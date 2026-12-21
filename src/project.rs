@@ -9,6 +9,62 @@ use std::{
 
 const BOARD: &str = "episodes/ep01/canvases/main.canvas.json";
 pub const MEDIA: &str = "episodes/ep01/assets";
+// Canvas JSON always uses slash-separated relative media names. Accept
+// backslashes from older Windows saves as well.
+pub(crate) mod paths {
+    use serde::{Deserialize, Deserializer, Serializer, ser::Error};
+    use std::path::{Path, PathBuf};
+    fn plain(s: &str) -> String {
+        s.replace('\\', "/")
+    }
+    pub fn serialize<S: Serializer>(p: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        let path = p
+            .to_str()
+            .ok_or_else(|| S::Error::custom("invalid relative path"))?;
+        serializer.serialize_str(&plain(path))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<PathBuf, D::Error> {
+        Ok(plain(&String::deserialize(de)?).into())
+    }
+    pub mod optional {
+        use super::*;
+        pub fn serialize<S: Serializer>(
+            p: &Option<PathBuf>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            match p {
+                None => serializer.serialize_none(),
+                Some(p) => super::serialize(p, serializer),
+            }
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Option<PathBuf>, D::Error> {
+            Ok(Option::<String>::deserialize(de)?.map(|s| plain(&s).into()))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn local_disk(root: PathBuf) -> io::Result<PathBuf> {
+    use std::path::Prefix;
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "请选择本机磁盘上的项目目录");
+    match root.components().next() {
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)) => Ok(root),
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_)) => {
+            // std::fs::canonicalize emits an extended-length path. Rune
+            // Media Foundation accepts ordinary local drive paths only.
+            let plain = PathBuf::from(
+                root.to_str()
+                    .and_then(|s| s.strip_prefix(r"\\?\"))
+                    .ok_or_else(invalid)?,
+            );
+            if plain.canonicalize()? != root {
+                return Err(invalid());
+            }
+            Ok(plain)
+        }
+        _ => Err(invalid()),
+    }
+}
 pub struct Project {
     pub root: PathBuf,
     _guard: File,
@@ -26,6 +82,8 @@ impl Project {
     pub fn open(root: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&root)?;
         let root = root.canonicalize()?;
+        #[cfg(windows)]
+        let root = local_disk(root)?;
         let guard = File::options()
             .read(true)
             .write(true)
@@ -51,6 +109,7 @@ impl Project {
             bytes => bytes?,
         };
         let board = Board::from_json(&raw)?;
+        let canonical_root = self.root.canonicalize()?;
         for node in board.nodes.values() {
             for path in node.image.iter().chain(node.roll.iter().map(|c| &c.file)) {
                 if !contained(path)
@@ -58,7 +117,7 @@ impl Project {
                         .root
                         .join(path)
                         .canonicalize()
-                        .is_ok_and(|p| !p.starts_with(&self.root))
+                        .is_ok_and(|p| !p.starts_with(&canonical_root))
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,

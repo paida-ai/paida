@@ -67,6 +67,7 @@ pub struct Node {
     pub title: String,
     pub kind: Kind,
     pub roll: Roll,
+    #[serde(default, with = "crate::project::paths::optional")]
     pub image: Option<PathBuf>,
     pub prompt: String,
 }

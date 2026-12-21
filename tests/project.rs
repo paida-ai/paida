@@ -97,3 +97,40 @@ fn relaunch_keeps_the_main_take_and_both_offline_candidates() {
     drop(s);
     fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn moving_a_windows_project_to_another_platform_keeps_the_video_visible() {
+    let path = std::env::temp_dir().join(format!("paida-路径-{}", std::process::id()));
+    let book = Project::open(path.clone()).unwrap();
+    let mut board = Board::default();
+    let id = board.add(Kind::Video, [0., 0.], "跨平台");
+    let asset = book
+        .import(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/sync.mp4"))
+        .unwrap();
+    let windows_file = asset.to_str().unwrap().replace('/', "\\");
+    board.receive(
+        id,
+        paida::video::Clip::new(21, windows_file.into(), [384, 216], 3.0),
+    );
+    book.save(&board).unwrap();
+    let saved = book.load().unwrap().unwrap();
+    let clip = saved.get(id).unwrap().roll.main().unwrap();
+    assert!(path.join(&clip.file).is_file());
+    let bytes = String::from_utf8(saved.to_json().unwrap()).unwrap();
+    assert!(bytes.contains("episodes/ep01/assets/"));
+    let movie = rune::Player::file(paida::media::playback_path(&book.root, clip));
+    let mut rt = rune::Runtime::new(
+        movie.clone(),
+        |v, _| rune::el().size(384., 216.).video(v, rune::SurfaceFit::Fit),
+        (384., 216.),
+        rune::Env::new(true, 1.),
+    );
+    rt.frame(0.);
+    rt.frame(0.);
+    assert_eq!(movie.state(), rune::PlayerState::Ready);
+    assert!(movie.presented_time().is_some());
+    drop(rt);
+    drop(movie);
+    drop(book);
+    fs::remove_dir_all(path).unwrap();
+}

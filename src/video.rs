@@ -5,6 +5,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Clip {
     pub id: u64,
+    #[serde(with = "crate::project::paths")]
     pub file: PathBuf,
     pub width: u32,
     pub height: u32,

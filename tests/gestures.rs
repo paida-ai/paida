@@ -88,3 +88,36 @@ fn importing_a_take_marks_only_the_target_as_waiting() {
     drop(rt);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated process with an empty GStreamer registry"]
+fn without_plugins_the_video_offers_recovery_and_other_nodes_still_move() {
+    assert_eq!(
+        std::env::var("GST_PLUGIN_SYSTEM_PATH_1_0").as_deref(),
+        Ok("")
+    );
+    let mut rt = Runtime::new(Studio::demo(), view, (1360., 850.), Env::new(true, 1.));
+    rt.frame(0.);
+    let (x, y) = rt.find("play-3").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..5 {
+        rt.frame(0.1);
+    }
+    assert!(rt.state.shown_time().is_none());
+    assert!(rt.find("missing-3").is_some());
+    assert!(rt.find("relink-3").is_some());
+    let (x, y) = rt.find("node-body-2").unwrap();
+    let start = rt.state.board.get(2).unwrap().pos;
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 50., y + 20.);
+    rt.pointer_up(x + 50., y + 20.);
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.board.get(2).unwrap().pos,
+        [start[0] + 50., start[1] + 20.]
+    );
+    assert_eq!(rt.state.board.get(3).unwrap().roll.len(), 2);
+    assert!(!rt.state.busy());
+}

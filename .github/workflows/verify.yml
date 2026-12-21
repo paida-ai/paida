@@ -126,6 +126,21 @@ jobs:
       - name: X11 and Wayland video with audio loopback
         if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"
         run: bash tools/linux-display.sh
+      - name: Empty GStreamer registry, then recovery in a fresh process
+        if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"
+        run: |
+          GST_PLUGIN_SYSTEM_PATH_1_0='' GST_PLUGIN_PATH_1_0='' GST_REGISTRY_1_0="$RUNNER_TEMP/paida-empty.bin" \
+            cargo test --release --features verify --locked --test gestures without_plugins -- --ignored --nocapture
+          cargo test --release --features verify --locked --test native_video -- --nocapture
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        with:
+          name: previews-${{ runner.os }}
+          path: |
+            evidence/*.png
+            evidence/*.json
+            evidence/load-*.txt
+          retention-days: 1
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         if: "!cancelled() && inputs.generation && steps.built.outcome == 'success'"
         with:
