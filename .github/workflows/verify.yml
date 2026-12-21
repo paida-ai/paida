@@ -30,7 +30,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          key: ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-native
           restore-keys: |
             ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-
       - name: Install Linux desktop and media runtime
@@ -46,3 +46,23 @@ jobs:
           rustc -Vv
       - name: Exercise playback and interaction
         run: cargo test --locked -- --nocapture
+      - name: Save a native render
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p evidence
+          cargo run --locked -- --snap evidence/canvas.png
+      - name: Windows media playback
+        if: always() && runner.os == 'Windows'
+        env:
+          PAIDA_EVIDENCE: evidence
+        run: cargo test --locked --test run-demo -- --ignored --nocapture
+      - name: X11 and Wayland video with audio loopback
+        if: always() && runner.os == 'Linux'
+        run: bash tools/linux-display.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playback-${{ runner.os }}
+          path: evidence/
+          retention-days: 4

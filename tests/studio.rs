@@ -44,3 +44,34 @@ fn compare_displays_a_second_playable_take_and_requires_selecting_it() {
     rt.frame(0.);
     assert_eq!(rt.state.board.get(3).unwrap().roll.main().unwrap().id, 2);
 }
+
+#[test]
+fn pan_an_empty_area_drag_a_card_and_undo_only_the_edit() {
+    let mut rt = Runtime::new(Studio::demo(), view, (1360., 850.), Env::new(true, 1.));
+    rt.frame(0.);
+    let start = rt.state.board.view;
+    rt.pointer_down(1200., 655.);
+    rt.pointer_move(1240., 671.);
+    rt.pointer_up(1240., 671.);
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.board.view.offset,
+        [start.offset[0] + 40., start.offset[1] + 16.]
+    );
+    let before = rt.state.board.get(1).unwrap().pos;
+    let (x, y) = rt.find("node-body-1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 15., y + 40.);
+    rt.pointer_up(x + 15., y + 40.);
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.board.get(1).unwrap().pos,
+        [before[0] + 15., before[1] + 40.]
+    );
+    let (x, y) = rt.find("undo").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert_eq!(rt.state.board.get(1).unwrap().pos, before);
+    assert_eq!(rt.state.board.inputs(3), vec![1, 2]);
+}

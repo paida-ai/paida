@@ -1,3 +1,5 @@
+mod probe;
+mod surface;
 use crate::canvas::{Board, Kind};
 use crate::video::{Clip, Deck, Mode, Target};
 use rune::{
@@ -11,6 +13,8 @@ use std::{
 };
 
 pub struct Studio {
+    probe: Option<probe::Probe>,
+    editor: surface::Editor,
     pub board: Board,
     pub deck: Deck,
     pub root: PathBuf,
@@ -38,7 +42,7 @@ impl Studio {
         let actress = board.add(Kind::Image, [100., 122.], "角色  ·  林岚");
         let environment = board.add(Kind::Image, [100., 430.], "场景  ·  雨夜");
         board.nodes.get_mut(&actress).unwrap().image = Some("samples/portrait.jpg".into());
-        board.nodes.get_mut(&environment).unwrap().image = Some("samples/rain.jpg".into());
+        board.nodes.get_mut(&environment).unwrap().image = Some("samples/tram.jpg".into());
         let video = board.add(Kind::Video, [503., 194.], "视频 03  ·  窗边");
         let mut node = board.get(video).unwrap().clone();
         node.size = [576., 324.];
@@ -46,16 +50,18 @@ impl Studio {
         board.put(node);
         board.receive(
             video,
-            Clip::new(1, "samples/rain.mp4".into(), [512, 288], 3.),
+            Clip::new(1, "samples/window.mp4".into(), [512, 288], 2.),
         );
         board.receive(
             video,
-            Clip::new(2, "samples/sync.mp4".into(), [384, 216], 3.),
+            Clip::new(2, "samples/turn.mp4".into(), [512, 288], 2.),
         );
         board.connect(actress, video);
         board.connect(environment, video);
         Self {
             board,
+            probe: None,
+            editor: surface::Editor::new(),
             deck: Deck::default(),
             root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             player: None,
@@ -124,11 +130,19 @@ impl Studio {
 fn setup(s: &mut Studio, w: Waker) {
     s.pictures = ImageCache::new(w.clone());
     s.waker = Some(w.clone());
+    s.probe = probe::Probe::start();
     if let Some((_, p)) = &s.player {
         p.set_waker(w);
     }
 }
 fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
+    let test_change = if let Some(mut probe) = s.probe.take() {
+        let changed = probe.tick(s, tx);
+        s.probe = Some(probe);
+        changed
+    } else {
+        false
+    };
     let old = s.deck.active();
     s.deck.clock(s.now());
     let changed = old != s.deck.active();
@@ -150,9 +164,9 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
         let update = s.last_state.as_ref() != Some(&state) || (now - s.last_time).abs() > 0.008;
         s.last_state = Some(state);
         s.last_time = now;
-        return update || changed;
+        return update || changed || test_change;
     }
-    changed
+    changed || test_change
 }
 fn on_key(s: &mut Studio, e: &KeyEvent, _: &mut Tx) -> bool {
     match &e.key {
@@ -177,7 +191,7 @@ fn on_key(s: &mut Studio, e: &KeyEvent, _: &mut Tx) -> bool {
             if let Some((t, p)) = &s.player {
                 p.pause();
                 s.deck.pause(*t);
-                p.step(if e.key == Key::Right { 1 } else { -1 })
+                crate::video::step_frame(p, if e.key == Key::Right { 1 } else { -1 })
             }
         }
         _ => return false,
@@ -447,7 +461,8 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
                     "设为主视频",
                     118.,
                     move |s| {
-                        s.board.nodes.get_mut(&id).unwrap().roll.choose(chosen);
+                        let old = s.apply(surface::Change::Main(id, chosen));
+                        s.editor.record(old);
                         s.deck.stop();
                         s.reconcile();
                         s.compare = None;
@@ -457,33 +472,5 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
                 .absolute(w - x - 118., y + ch + 22.),
             );
     }
-    let eye = s.board.view;
-    for id in s.board.visible([w, h]) {
-        let n = s.board.get(id).unwrap();
-        let [x, y] = eye.screen(n.pos);
-        let (nw, nh) = (n.size[0] * eye.zoom, n.size[1] * eye.zoom);
-        let body = if let Some(clip) = n.roll.main() {
-            movie(
-                s,
-                Target {
-                    node: id,
-                    take: clip.id,
-                },
-                nw,
-                nh,
-                false,
-            )
-        } else if let Some(path) = &n.image {
-            el().size(nw, nh).radius(10.).clip_rounded(10.).pixels_fit(
-                s.pictures.file(s.root.join(path), nw, 1.).pixels(),
-                SurfaceFit::Fill,
-            )
-        } else {
-            el().size(nw, nh).fill(c(0x1e2023)).radius(11.)
-        };
-        root = root
-            .child(label(&n.title, 13., 0xbac1c8).absolute(x, y - 26.))
-            .child(body.absolute(x, y));
-    }
-    root
+    root.child(surface::draw(s, w, h))
 }

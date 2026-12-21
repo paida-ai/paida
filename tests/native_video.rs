@@ -29,14 +29,16 @@ fn native_player_decodes_and_seeks_the_sync_clip() {
     // Require the *same* source frames on every backend, not a time-delta tolerance.
     let index = |time: f64| ((time * 24.) + 1e-5).floor() as i64;
     assert_eq!(index(pos), 30, "seek {pos}");
-    clip.step(1);
+    paida::video::step_frame(&clip, 1);
     rt.frame(0.);
     let next = clip.presented_time().unwrap();
     assert_eq!(index(next), 31, "step {pos} -> {next}");
-    clip.step(1);
+    paida::video::step_frame(&clip, 1);
     rt.frame(0.);
-    assert_eq!(index(clip.presented_time().unwrap()), 32);
-    clip.step(-1);
+    let p32 = clip.presented_time().unwrap();
+    println!("forward: {pos:.8} {next:.8} {p32:.8}");
+    assert_eq!(index(p32), 32);
+    paida::video::step_frame(&clip, -1);
     rt.frame(0.);
     assert_eq!(index(clip.presented_time().unwrap()), 31);
     assert_eq!(clip.has_sound(), Some(true));

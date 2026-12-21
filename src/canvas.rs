@@ -216,3 +216,45 @@ impl Board {
         seen.into_iter().collect()
     }
 }
+
+impl Board {
+    pub fn remove(&mut self, id: Id) -> Option<Node> {
+        let node = self.nodes.remove(&id)?;
+        for key in tiles(node.pos, node.size) {
+            if let Some(ids) = self.cells.get_mut(&key) {
+                ids.remove(&id);
+                if ids.is_empty() {
+                    self.cells.remove(&key);
+                }
+            }
+        }
+        self.links.retain(|(a, b)| *a != id && *b != id);
+        Some(node)
+    }
+    pub fn fit(&mut self, [w, h]: Point) {
+        if self.nodes.is_empty() {
+            self.view = Viewport::default();
+            return;
+        }
+        let mut l = f32::MAX;
+        let mut t = f32::MAX;
+        let mut r = f32::MIN;
+        let mut b = f32::MIN;
+        for n in self.nodes.values() {
+            l = l.min(n.pos[0]);
+            t = t.min(n.pos[1]);
+            r = r.max(n.pos[0] + n.size[0]);
+            b = b.max(n.pos[1] + n.size[1]);
+        }
+        let zoom = ((w - 220.) / (r - l))
+            .min((h - 266.) / (b - t))
+            .clamp(0.12, 1.38);
+        self.view = Viewport {
+            zoom,
+            offset: [
+                (w - (l + r) * zoom) / 2. + 16.,
+                (h - (b + t) * zoom) / 2. - 47.,
+            ],
+        }
+    }
+}
