@@ -91,7 +91,8 @@ def passive_measure(path, count, trial, links):
     moves = [e for e in events if "gesture" in e]
     if not moves:
         raise RuntimeError("the live test received no pointer input")
-    start = moves[0]["at"] + 120
+    first_move = moves[0].get("delivered_ms",moves[0]["at"])
+    start = first_move + 120
     frames = [e for e in events if e.get("submitted_ms", -1) >= start]
     actual = {e["seq"]: e["presented_ms"] for e in events if "presented_ms" in e}
     drawn = [e for e in events if "anchor" in e]
@@ -108,6 +109,7 @@ def passive_measure(path, count, trial, links):
     return dict(os=platform.system(),arch=platform.machine(),backend=os.getenv("RUNE_UNIX_BACKEND"),
                 trial=trial,nodes=count,links=links,viewport=drawn[-1]["viewport"],
                 clock="passive",hz=next((e["hz"] for e in frames if e["hz"]),None),
+                first_input_dispatch_ms=round(first_move,3),
                 wall_ms=submitted[-1]-submitted[0],motion_samples=len(motion),frames=len(frames),
                 missing_feedback=sum(f["seq"] not in actual for f in frames),
                 dropped=sum(f["seq"] in actual and actual[f["seq"]] is None for f in frames),

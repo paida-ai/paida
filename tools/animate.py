@@ -40,7 +40,8 @@ def render(base, prompt, seed, out, frames, width, height):
     cmd=[str(ffmpeg),"-hide_banner","-y","-v","error","-f","rawvideo","-pix_fmt","rgb24","-s",f"{width}x{height}",
          "-r","8","-i","-","-vf","fps=24","-c:v","libx264","-threads","2","-crf","16","-g","12","-bf","0","-pix_fmt","yuv420p","-movflags","+faststart",str(temp)]
     try:
-        subprocess.run(cmd,input=b"".join(frame.convert("RGB").tobytes() for frame in images),check=True)
+        subprocess.run(cmd,input=b"".join(frame.convert("RGB").tobytes() for frame in images),check=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
         temp.replace(out)
     finally:
         temp.unlink(missing_ok=True)

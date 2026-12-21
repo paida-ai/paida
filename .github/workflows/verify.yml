@@ -149,7 +149,7 @@ jobs:
         timeout-minutes: 8
         env:
           RUNE_CPU_FIRST: 'off'
-        run: python tools/native-trace.py --passive
+        run: python tools/native-trace.py --passive --seconds 14 --keep-traces
       - name: X11 and Wayland video with audio loopback
         timeout-minutes: 14
         if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"

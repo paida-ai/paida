@@ -75,9 +75,16 @@ pub(super) fn gesture(name: &'static str, release: bool, tx: &mut Tx) {
     LOG.with(|log|{
         let mut guard=log.borrow_mut();
         let Some(m)=guard.as_mut() else {return};
-        let at=tx.input_time().unwrap_or_else(Instant::now);
-        m.motion_start.get_or_insert(at);
-        m.line(json!({"gesture":name,"release":release,"at":m.ms(at)}));
+        // A software renderer can spend several seconds presenting its first
+        // frame. Script timestamps may already be old on delivery. Time the
+        // full observation period from delivery, while retaining input latency.
+        let delivered=Instant::now();
+        let at=tx.input_time().unwrap_or(delivered);
+        if m.motion_start.is_none() {
+            m.motion_start=Some(delivered);
+            tx.wake_after(m.duration);
+        }
+        m.line(json!({"gesture":name,"release":release,"at":m.ms(at),"delivered_ms":m.ms(delivered)}));
         tx.after_presented(move |_:&mut Studio,outcome,tx|{
             tx.live_only();
             LOG.with(|log|{
