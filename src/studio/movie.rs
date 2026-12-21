@@ -1,0 +1,311 @@
+use super::controls::glyph;
+use super::*;
+use rune::{col, row};
+
+fn action(key: impl Into<String>, title: &str, w: f32, act: impl Fn(&mut Studio) + 'static) -> El {
+    row()
+        .key(key.into())
+        .role("button")
+        .label(title.to_owned())
+        .size(w, 32.)
+        .center()
+        .gap(6.)
+        .cursor(Cursor::Pointer)
+        .radius(17.)
+        .fill(Color::srgba(0x0e1217a8))
+        .hover(Color::srgba(0x080c11ec))
+        .on_press(move |s: &mut Studio, tx: &mut Tx| {
+            tx.instant();
+            act(s);
+        })
+}
+fn code(t: f64) -> String {
+    let d = t.floor() as u32;
+    format!("{:02}:{:02}", d / 60, d % 60)
+}
+
+pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
+    let node = &s.board.nodes[&t.node];
+    let clip = node.roll.clip(t.take).unwrap();
+    let compare = !large && s.compare.is_some();
+    let name = if compare {
+        format!("{}-{}", t.node, t.take)
+    } else {
+        t.node.to_string()
+    };
+    let player = s.player_for(t);
+    let selected = s.editor.selected.contains(&t.node) && !compare;
+    let r = if large {
+        0.
+    } else {
+        (w * 0.025).clamp(5., 13.)
+    };
+    let mut card = el()
+        .key(format!("movie-{}-{}", t.node, t.take))
+        .size(w, h)
+        .fill(c(0x17191c))
+        .clip_rounded(r)
+        .radius(r);
+    let missing = s.missing.contains(&clip.file);
+    let failure = player.and_then(|p| {
+        if let PlayerState::Failed(e) = p.state() {
+            Some(e)
+        } else {
+            None
+        }
+    });
+    let unavailable = missing || failure.is_some();
+    if !unavailable {
+        if let Some(p) = player {
+            card = card.child(
+                el().key(format!("footage-{name}"))
+                    .size(w, h)
+                    .absolute(0., 0.)
+                    .video(p, SurfaceFit::Fit),
+            );
+        }
+        if player.is_none_or(|p| p.presented_time().is_none()) {
+            let cover = s.poster(&clip.file.with_extension("jpg"), 768.);
+            card = card.child(
+                el().size(w, h)
+                    .absolute(0., 0.)
+                    .pixels_fit(&cover, SurfaceFit::Fit),
+            );
+        }
+        card = card.child(
+            el().key(format!("play-{name}"))
+                .size(w, h)
+                .absolute(0., 0.)
+                .role("button")
+                .label("播放或暂停")
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut Studio, tx: &mut Tx| {
+                    tx.instant();
+                    s.play(t);
+                }),
+        );
+        if !large {
+            card = card.on_hover_change(move |s: &mut Studio, inside, tx| {
+                if inside {
+                    s.over = Some(t);
+                    s.deck.hover(t, s.now());
+                    tx.wake_after(Duration::from_millis(168));
+                } else {
+                    if s.over == Some(t) {
+                        s.over = None;
+                    }
+                    let previous = s.deck.active();
+                    s.deck.leave(t);
+                    if previous != s.deck.active() {
+                        s.reconcile();
+                    }
+                }
+            });
+        }
+    }
+    if w < 135. || h < 84. {
+        return card;
+    }
+    if !large && !compare && node.roll.len() > 1 {
+        card = card.child(
+            action(
+                format!("open-history-{}", t.node),
+                "展开视频候选",
+                51.,
+                move |s| {
+                    s.compare = Some((t.node, 0));
+                    s.deck.stop();
+                    s.reconcile();
+                },
+            )
+            .radius(9.)
+            .child(label(node.roll.len().to_string(), 14., 0xffffff))
+            .child(glyph("down", 14., 0xffffff))
+            .absolute(w - 62., 11.),
+        );
+    }
+    if unavailable {
+        let why = if missing {
+            "视频文件缺失"
+        } else {
+            "视频解码失败"
+        };
+        let mut message = col()
+            .key(format!("missing-{name}"))
+            .size(w, h)
+            .center()
+            .gap(9.)
+            .child(label(why, 15., 0xf0f3f5));
+        if let Some(error) = failure {
+            message = message
+                .child(label(error.chars().take(46).collect::<String>(), 12., 0xb7bac2).truncate());
+        }
+        message = message.child(
+            el().key(format!("relink-{name}"))
+                .role("button")
+                .label("导入新候选")
+                .size(110., 30.)
+                .center()
+                .fill(c(0x35393e))
+                .radius(8.)
+                .cursor(Cursor::Pointer)
+                .child(label("导入新候选", 13., 0xf1f3f4))
+                .on_press(move |s: &mut Studio, tx: &mut Tx| s.pick(Some(t.node), tx)),
+        );
+        if large {
+            message = message.child(button("collapse", "返回", 72., |s| s.deck.collapse()));
+        }
+        return card.child(message.absolute(0., 0.));
+    }
+    if player.is_none() && s.over != Some(t) && !selected && !large {
+        return card.child(
+            el().size(42., 42.)
+                .radius(21.)
+                .center()
+                .fill(Color::BLACK.alpha(0.32))
+                .child(glyph("play", 22., 0xffffff))
+                .absolute(w / 2. - 21., h / 2. - 21.),
+        );
+    }
+    let len = player
+        .and_then(|p| p.duration())
+        .unwrap_or(clip.duration)
+        .max(0.001);
+    let at = player
+        .map(|p| s.scrub.unwrap_or_else(|| p.time()))
+        .unwrap_or(0.);
+    let playing = player.is_some_and(|p| p.is_playing());
+    let tiny = w < 236.;
+    card = card.child(
+        el().size(w, 72.)
+            .absolute(0., h - 72.)
+            .gradient(Color::BLACK.alpha(0.), Color::BLACK.alpha(0.45)),
+    );
+    let mut toggle = action(
+        format!("toggle-{name}"),
+        if playing { "暂停" } else { "播放" },
+        if tiny { 32. } else { 127. },
+        move |s| s.play(t),
+    )
+    .child(glyph(if playing { "pause" } else { "play" }, 15., 0xffffff));
+    if !tiny {
+        toggle = toggle.child(label(
+            format!("{}  /  {}", code(at), code(len)),
+            12.5,
+            0xffffff,
+        ));
+    }
+    card = card.child(toggle.absolute(12., h - 46.));
+    let sound = player.and_then(|p| p.has_sound());
+    let quiet = s.deck.muted() || sound == Some(false);
+    card = card.child(
+        action(
+            format!("mute-{name}"),
+            if quiet { "开启声音" } else { "静音" },
+            32.,
+            move |s| {
+                if sound == Some(false) {
+                    s.jobs.note("这个视频没有音轨");
+                    return;
+                }
+                s.deck.silence(t);
+                s.reconcile();
+            },
+        )
+        .child(glyph(
+            if quiet { "mute" } else { "speaker" },
+            16.,
+            if sound == Some(false) {
+                0xa0a1a9
+            } else {
+                0xffffff
+            },
+        ))
+        .absolute(w - 82., h - 46.),
+    );
+    card = card.child(
+        action(
+            if large {
+                "collapse".into()
+            } else {
+                format!("expand-{name}")
+            },
+            if large {
+                "返回原节点"
+            } else {
+                "放大预览"
+            },
+            32.,
+            move |s| {
+                if large {
+                    s.deck.collapse()
+                } else {
+                    s.deck.enlarge(t);
+                    s.reconcile();
+                }
+            },
+        )
+        .child(glyph(
+            if large { "collapse" } else { "expand" },
+            17.,
+            0xffffff,
+        ))
+        .absolute(w - 43., h - 46.),
+    );
+    let progress = (at / len).clamp(0., 1.) as f32 * w;
+    let mut scrub = el()
+        .key(format!("scrub-{name}"))
+        .role("slider")
+        .label("播放进度")
+        .range_value(at, 0., len)
+        .range_step(1. / 24.)
+        .on_set_value(move |s: &mut Studio, value, _| {
+            if let Some(p) = s.player_for(t) {
+                p.seek(value.clamp(0., len));
+            }
+        })
+        .size(w, 14.)
+        .absolute(0., h - 14.)
+        .cursor(Cursor::Pointer)
+        .child(
+            el().size(w, 3.)
+                .absolute(0., 10.)
+                .fill(Color::srgba(0xffffff55)),
+        )
+        .child(el().size(progress, 3.).absolute(0., 10.).fill(Color::WHITE))
+        .on_drag(move |s: &mut Studio, d, tx| {
+            tx.instant();
+            if matches!(d.phase, Phase::Down) {
+                if s.deck.active() != Some(t) || s.deck.mode() == Mode::Preview {
+                    s.deck.pause(t);
+                    s.reconcile();
+                }
+                d.data = s.player_for(t).map_or(0., |p| p.time() as f32);
+            }
+            let position = (d.x / w).clamp(0., 1.) as f64 * len;
+            if d.phase == Phase::Up {
+                s.scrub = None;
+                if let Some(p) = s.player_for(t) {
+                    p.seek(if d.cancelled() {
+                        d.data as f64
+                    } else {
+                        position
+                    });
+                }
+            } else {
+                s.scrub = Some(position);
+                if let Some(p) = s.player_for(t) {
+                    p.seek_fast(position);
+                }
+            }
+        });
+    if player.is_some() && s.scrub.is_some() {
+        scrub = scrub.child(
+            el().size(10., 10.)
+                .radius(5.)
+                .fill(Color::WHITE)
+                .absolute((progress - 5.).clamp(0., w - 10.), 4.),
+        );
+    }
+    card.child(scrub)
+}

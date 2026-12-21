@@ -115,6 +115,7 @@ impl Studio {
         self.board.put(n);
         self.editor.selected = vec![id];
         self.editor.record(Change::Remove(vec![id]));
+        self.sync_text();
     }
     pub(super) fn zoom(&mut self, factor: f32) {
         let [w, h] = self.editor.viewport.get();
@@ -191,6 +192,13 @@ pub(super) fn chrome(s: &Studio, w: f32, h: f32, mut root: El) -> El {
             |s, _| s.add_node(Kind::Video),
         ))
         .child(el().size(22., 1.).fill(c(0x414348)))
+        .child(icon(
+            "import",
+            "import",
+            "导入图片或视频",
+            false,
+            |s, tx| s.pick(None, tx),
+        ))
         .child(icon(
             "delete",
             "trash",

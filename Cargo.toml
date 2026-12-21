@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+verify = ["rune/tooling"]
+
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367" }
 serde = { version = "1", features = ["derive"] }

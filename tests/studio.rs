@@ -94,3 +94,47 @@ fn quick_tools_add_video_fit_zoom_and_restore_the_same_frame() {
         }
     }
 }
+
+#[test]
+fn selected_video_keeps_reference_prompt_and_compare_out_of_the_frame() {
+    let mut rt = Runtime::new(Studio::demo(), view, (1360., 850.), Env::new(true, 1.));
+    rt.frame(0.);
+    let card = rt.presented("movie-3-1").unwrap().0;
+    let prompt = rt.presented("node-prompt").expect("editable in place").0;
+    let bar = rt.presented("shot-tools").expect("selection tools").0;
+    assert!(prompt[1] >= card[1] + card[3] && bar[1] + bar[3] < card[1]);
+    assert!(rt.find("generate").is_some());
+    assert!(rt.find("ref-1").is_some());
+    assert!(rt.find("ref-2").is_some());
+    assert!(rt.find("import").is_some());
+    let (x, y) = rt.find("clone").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert_eq!(rt.state.board.nodes.len(), 4);
+    assert_eq!(rt.state.board.inputs(4), vec![1, 2]);
+}
+
+#[test]
+fn ime_completion_updates_only_the_selected_prompt() {
+    let mut rt = Runtime::new(Studio::demo(), view, (1360., 850.), Env::new(true, 1.));
+    rt.frame(0.);
+    let (x, y) = rt.find("node-prompt").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    rt.ime(rune::Ime::Preedit(
+        "yujing".into(),
+        Some((0, 6)),
+        Vec::new(),
+    ));
+    rt.ime(rune::Ime::Commit("雨景".into()));
+    rt.frame(0.);
+    let (x, y) = rt.find("node-body-1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert!(rt.state.board.get(3).unwrap().prompt.contains("雨景"));
+    assert!(rt.state.board.get(1).unwrap().prompt.is_empty());
+    assert!(!rt.state.busy());
+}

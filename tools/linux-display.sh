@@ -30,7 +30,7 @@ for backend in x11 wayland; do
   ffmpeg -v error -f pulse -i paida_sample.monitor -ar 48000 -ac 1 -t 32 -y "$wav" &
   rec=$!
   sleep 0.6
-  "${runner[@]}" cargo test --release --locked --test run-demo -- --ignored --nocapture || status=1
+  "${runner[@]}" cargo test --release --features verify --locked --test run-demo -- --ignored --nocapture || status=1
   kill -INT "$rec" || true
   wait "$rec" || true
   python3 - "$wav" <<'PY' || status=1

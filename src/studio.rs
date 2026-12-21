@@ -1,5 +1,10 @@
+mod movie;
+use movie::movie;
 mod controls;
+mod jobs;
+mod panel;
 mod probe;
+mod storage;
 mod surface;
 use crate::canvas::{Board, Kind};
 use crate::video::{Clip, Deck, Mode, Target};
@@ -14,6 +19,11 @@ use std::{
 };
 
 pub struct Studio {
+    over: Option<Target>,
+    missing: std::collections::HashSet<PathBuf>,
+    draft: panel::Draft,
+    jobs: jobs::Jobs,
+    storage: storage::Storage,
     probe: Option<probe::Probe>,
     editor: surface::Editor,
     pub board: Board,
@@ -33,9 +43,18 @@ pub fn launch() {
     rune::run(AppSpec {
         min_size: Some((840., 560.)),
         setup: Some(setup),
+        scenes: &[
+            ("compare", |s| s.compare = Some((3, 0))),
+            ("playing", |s| s.play(Target { node: 3, take: 1 })),
+            ("expanded", |s| {
+                let target = Target { node: 3, take: 1 };
+                s.deck.enlarge(target);
+                s.reconcile();
+            }),
+        ],
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("拍嗒 · Paida", (1360., 850.), Studio::demo, view)
+        ..AppSpec::new("拍嗒 · Paida", (1360., 850.), Studio::startup, view)
     });
 }
 impl Studio {
@@ -61,8 +80,13 @@ impl Studio {
         board.connect(actress, video);
         board.connect(environment, video);
         Self {
+            over: None,
+            missing: Default::default(),
+            draft: panel::Draft::new(&board, Some(3)),
             board,
+            storage: storage::Storage::default(),
             probe: None,
+            jobs: jobs::Jobs::new(),
             editor: surface::Editor::new(),
             deck: Deck::default(),
             root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
@@ -128,8 +152,15 @@ impl Studio {
         }
     }
     fn play(&mut self, t: Target) {
+        if self.compare.is_none() && !self.deck.expanded() {
+            self.editor.selected = vec![t.node];
+            self.sync_text();
+        }
         self.deck.toggle(t);
         self.reconcile();
+    }
+    pub fn shown_time(&self) -> Option<f64> {
+        self.player.as_ref()?.1.presented_time()
     }
     fn player_for(&self, t: Target) -> Option<&Player> {
         self.player
@@ -147,6 +178,20 @@ fn setup(s: &mut Studio, w: Waker) {
     }
 }
 fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
+    let mut media_change = s.collect_media();
+    if s.busy() {
+        tx.wake_after(Duration::from_millis(150));
+    }
+    if !s.jobs.message.is_empty() && !s.busy() {
+        if let Some(remaining) = Duration::from_secs(6).checked_sub(s.jobs.changed.elapsed()) {
+            tx.wake_after(remaining);
+        } else {
+            s.jobs.message.clear();
+            media_change = true;
+        }
+    }
+    let text_changed = s.sync_text();
+    let storage_change = s.storage_tick(tx) || media_change || text_changed;
     let test_change = if let Some(mut probe) = s.probe.take() {
         let changed = probe.tick(s, tx);
         s.probe = Some(probe);
@@ -175,11 +220,24 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
         let update = s.last_state.as_ref() != Some(&state) || (now - s.last_time).abs() > 0.008;
         s.last_state = Some(state);
         s.last_time = now;
-        return update || changed || test_change;
+        return update || changed || test_change || storage_change;
     }
-    changed || test_change
+    changed || test_change || storage_change
 }
 fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if tx.focused() == Some("node-prompt") || s.draft.input.focused {
+        return false;
+    }
+    if e.is_command('o') {
+        s.pick(None, tx);
+        return true;
+    }
+    if e.is_command('s') {
+        if let Err(err) = s.flush() {
+            s.jobs.note(err.to_string());
+        }
+        return true;
+    }
     tx.instant();
     if !s.deck.expanded() && s.compare.is_none() {
         if e.is_command('z') {
@@ -266,167 +324,6 @@ fn button(key: impl Into<String>, name: &str, w: f32, act: impl Fn(&mut Studio) 
             act(s)
         })
 }
-fn timecode(t: f64) -> String {
-    let t = t.floor() as u32;
-    format!("{:02}:{:02}", t / 60, t % 60)
-}
-fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
-    let node = s.board.get(t.node).unwrap();
-    let clip = node.roll.clip(t.take).unwrap();
-    let side_by_side = !large && s.compare.is_some();
-    let name = if side_by_side {
-        format!("{}-{}", t.node, t.take)
-    } else {
-        t.node.to_string()
-    };
-    let player = s.player_for(t);
-    let mut card = el()
-        .key(format!("movie-{}-{}", t.node, t.take))
-        .size(w, h)
-        .fill(c(0x151719))
-        .clip_rounded(13.)
-        .radius(13.);
-    let mut picture = el()
-        .key(format!("play-{name}"))
-        .role("button")
-        .label("播放或暂停")
-        .size(w, h)
-        .cursor(Cursor::Pointer)
-        .absolute(0., 0.)
-        .on_press(move |s: &mut Studio| s.play(t));
-    picture = if let Some(p) = player {
-        picture.video(p, SurfaceFit::Fit)
-    } else {
-        picture.pixels_fit(
-            &s.poster(&clip.file.with_extension("jpg"), 768.),
-            SurfaceFit::Fit,
-        )
-    };
-    card = card.child(picture);
-    if !large {
-        card = card.on_hover_change(move |s: &mut Studio, inside, tx| {
-            if inside {
-                s.deck.hover(t, s.now());
-                tx.wake_after(Duration::from_millis(170));
-            } else {
-                let prev = s.deck.active();
-                s.deck.leave(t);
-                if prev != s.deck.active() {
-                    s.reconcile();
-                }
-            }
-        });
-    }
-    if w < 160. {
-        return card;
-    }
-    let duration = player
-        .and_then(|p| p.duration())
-        .unwrap_or(clip.duration)
-        .max(0.001);
-    let sec = player
-        .map(|p| s.scrub.unwrap_or_else(|| p.time()))
-        .unwrap_or(0.);
-    let play_mark = if player.is_some_and(|p| p.is_playing()) {
-        "Ⅱ"
-    } else {
-        "▶"
-    };
-    if !large && !side_by_side && node.roll.len() > 1 {
-        card = card.child(
-            button(
-                format!("open-history-{}", t.node),
-                &format!("{}  ﹀", node.roll.len()),
-                54.,
-                move |s| {
-                    s.compare = Some((t.node, 0));
-                    s.deck.stop();
-                    s.reconcile();
-                },
-            )
-            .absolute(w - 66., 12.),
-        );
-    }
-    card = card
-        .child(
-            button(
-                format!("toggle-{name}"),
-                &format!("{play_mark}   {} / {}", timecode(sec), timecode(duration)),
-                134.,
-                move |s| s.play(t),
-            )
-            .absolute(12., h - 48.),
-        )
-        .child(
-            button(
-                format!("mute-{name}"),
-                if s.deck.muted() { "静" } else { "声" },
-                32.,
-                move |s| {
-                    s.deck.silence(t);
-                    s.reconcile();
-                },
-            )
-            .absolute(w - 88., h - 48.),
-        )
-        .child(
-            button(
-                if large {
-                    "collapse".into()
-                } else {
-                    format!("expand-{name}")
-                },
-                if large { "返回" } else { "放大" },
-                48.,
-                move |s| {
-                    if large {
-                        s.deck.collapse();
-                    } else {
-                        s.deck.enlarge(t);
-                        s.reconcile();
-                    }
-                },
-            )
-            .absolute(w - 54., h - 48.),
-        );
-    card.child(
-        el().key(format!("scrub-{name}"))
-            .size(w, 13.)
-            .absolute(0., h - 13.)
-            .cursor(Cursor::Pointer)
-            .child(
-                el().size(w, 3.)
-                    .absolute(0., 9.)
-                    .fill(Color::srgba(0xffffff44)),
-            )
-            .child(
-                el().size(w * (sec / duration).clamp(0., 1.) as f32, 3.)
-                    .absolute(0., 9.)
-                    .fill(Color::WHITE),
-            )
-            .on_drag(move |s: &mut Studio, d, _| {
-                if matches!(d.phase, Phase::Down) {
-                    if s.deck.active() != Some(t) {
-                        s.deck.pause(t);
-                        s.reconcile();
-                    }
-                    d.data = s.player_for(t).map_or(0., |p| p.time() as f32);
-                }
-                let pos = (d.x / w).clamp(0., 1.) as f64 * duration;
-                if matches!(d.phase, Phase::Up) {
-                    s.scrub = None;
-                    if let Some(p) = s.player_for(t) {
-                        p.seek(if d.cancelled() { d.data as f64 } else { pos });
-                    }
-                } else {
-                    s.scrub = Some(pos);
-                    if let Some(p) = s.player_for(t) {
-                        p.seek_fast(pos);
-                    }
-                }
-            }),
-    )
-}
 pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
     let (w, h) = cx.window_size();
     let mut root = el().size(w, h).fill(c(0x101114));
@@ -504,11 +401,7 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
                     "设为主视频",
                     118.,
                     move |s| {
-                        let old = s.apply(surface::Change::Main(id, chosen));
-                        s.editor.record(old);
-                        s.deck.stop();
-                        s.reconcile();
-                        s.compare = None;
+                        s.choose(id, chosen);
                     },
                 )
                 .fill(c(0x25785f))

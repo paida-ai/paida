@@ -9,6 +9,8 @@ pub struct Clip {
     pub width: u32,
     pub height: u32,
     pub duration: f64,
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 impl Clip {
     pub fn new(id: u64, file: PathBuf, [width, height]: [u32; 2], duration: f64) -> Self {
@@ -18,6 +20,7 @@ impl Clip {
             width,
             height,
             duration,
+            prompt: None,
         }
     }
 }

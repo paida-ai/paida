@@ -157,7 +157,7 @@ impl Studio {
             self.editor.selected = vec![id];
         }
     }
-    fn location(&self, id: Id) -> Point {
+    pub(super) fn location(&self, id: Id) -> Point {
         let mut xy = self.board.view.screen(self.board.nodes[&id].pos);
         if let Some(d) = self.editor.drag
             && self.editor.selected.contains(&id)
@@ -172,6 +172,7 @@ impl Studio {
         match d.phase {
             Phase::Down => {
                 self.select(id, tx.mods().shift);
+                self.sync_text();
                 self.editor.drag = Some([0., 0.]);
             }
             Phase::Move => {
@@ -301,6 +302,10 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
         .size(w, h)
         .fill(c(0x101113))
         .clip_rounded(0.)
+        .on_drop_files(|s: &mut Studio, files, tx| {
+            s.import_paths(None, files);
+            tx.wake_after(Duration::from_millis(50));
+        })
         .on_wheel(|s: &mut Studio, ev, tx| {
             tx.instant();
             if ev.precise && !ev.mods.ctrl && !ev.mods.cmd {
@@ -334,6 +339,33 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
         .collect();
     if s.editor.drag.is_some() {
         ids.extend(s.editor.selected.iter().copied());
+    }
+    if eye.zoom < 0.22 {
+        let mut overview = Shape::new();
+        for id in ids {
+            let n = &s.board.nodes[&id];
+            let [x, y] = s.location(id);
+            let colour = if s.editor.selected.contains(&id) {
+                MINT
+            } else {
+                match n.kind {
+                    Kind::Image => 0x55656f,
+                    Kind::Video => 0x438b81,
+                    Kind::Text => 0x666073,
+                }
+            };
+            overview = overview.rect(
+                [
+                    x,
+                    y,
+                    (n.size[0] * eye.zoom).max(1.),
+                    (n.size[1] * eye.zoom).max(1.),
+                ],
+                c(colour),
+            );
+        }
+        page = page.child(canvas(overview).size(w, h).absolute(0., 0.));
+        return super::controls::chrome(s, w, h, page);
     }
     let endpoint = |i, output: bool| {
         let p = s.location(i);
@@ -445,5 +477,6 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .radius(5.),
         );
     }
-    super::controls::chrome(s, w, h, page)
+    page = super::panel::inspector(s, w, h, page);
+    super::panel::notice(s, w, h, super::controls::chrome(s, w, h, page))
 }

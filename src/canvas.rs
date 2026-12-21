@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub type Point = [f32; 2];
+const MIN_ZOOM: f32 = 0.00001;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Viewport {
@@ -39,7 +40,7 @@ impl Viewport {
             return;
         }
         let pivot = self.world(pointer);
-        self.zoom = (self.zoom * factor).clamp(0.12, 4.);
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, 4.);
         let after = self.screen(pivot);
         self.pan([pointer[0] - after[0], pointer[1] - after[1]]);
     }
@@ -98,7 +99,7 @@ impl Board {
     pub fn from_json(raw: &[u8]) -> Result<Self, serde_json::Error> {
         use serde::de::Error;
         let mut doc: Board = serde_json::from_slice(raw)?;
-        if !(0.12..=4.).contains(&doc.view.zoom) || doc.next >= u64::MAX - 1 {
+        if !(MIN_ZOOM..=4.).contains(&doc.view.zoom) || doc.next >= u64::MAX - 1 {
             return Err(serde_json::Error::custom("invalid viewport or sequence"));
         }
         for (id, node) in std::mem::take(&mut doc.nodes) {
@@ -198,19 +199,30 @@ impl Board {
         self.in_rect(p, q)
     }
     pub fn in_rect(&self, p: Point, q: Point) -> Vec<Id> {
+        let intersects = |n: &Node| {
+            n.pos[0] < q[0]
+                && n.pos[1] < q[1]
+                && n.pos[0] + n.size[0] > p[0]
+                && n.pos[1] + n.size[1] > p[1]
+        };
+        // A fit-to-board view can span millions of empty buckets. In that case
+        // scanning each real node once is cheaper than enumerating empty space.
+        if ((q[0] - p[0]) / CELL + 2.) * ((q[1] - p[1]) / CELL + 2.) > self.nodes.len() as f32 {
+            return self
+                .nodes
+                .values()
+                .filter(|n| intersects(n))
+                .map(|n| n.id)
+                .collect();
+        }
         let mut seen = BTreeSet::new();
-        for bucket in tiles(p, [q[0] - p[0], q[1] - p[1]]) {
-            if let Some(ids) = self.cells.get(&bucket) {
-                for id in ids {
-                    let n = &self.nodes[id];
-                    if n.pos[0] < q[0]
-                        && n.pos[1] < q[1]
-                        && n.pos[0] + n.size[0] > p[0]
-                        && n.pos[1] + n.size[1] > p[1]
-                    {
-                        seen.insert(*id);
-                    }
-                }
+        for key in tiles(p, [q[0] - p[0], q[1] - p[1]]) {
+            if let Some(ids) = self.cells.get(&key) {
+                seen.extend(
+                    ids.iter()
+                        .filter(|id| intersects(&self.nodes[*id]))
+                        .copied(),
+                );
             }
         }
         seen.into_iter().collect()
@@ -248,7 +260,7 @@ impl Board {
         }
         let zoom = ((w - 220.) / (r - l))
             .min((h - 266.) / (b - t))
-            .clamp(0.12, 1.38);
+            .clamp(MIN_ZOOM, 1.38);
         self.view = Viewport {
             zoom,
             offset: [
