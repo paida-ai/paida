@@ -1,0 +1,176 @@
+use serde::{Deserialize, Serialize};
+
+pub type Point = [f32; 2];
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Viewport {
+    pub offset: Point,
+    pub zoom: f32,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            offset: [0.; 2],
+            zoom: 1.,
+        }
+    }
+}
+
+impl Viewport {
+    pub fn world(self, p: Point) -> Point {
+        [
+            (p[0] - self.offset[0]) / self.zoom,
+            (p[1] - self.offset[1]) / self.zoom,
+        ]
+    }
+    pub fn screen(self, p: Point) -> Point {
+        [
+            p[0] * self.zoom + self.offset[0],
+            p[1] * self.zoom + self.offset[1],
+        ]
+    }
+    pub fn pan(&mut self, d: Point) {
+        self.offset[0] += d[0];
+        self.offset[1] += d[1];
+    }
+    pub fn zoom_at(&mut self, pointer: Point, factor: f32) {
+        if !factor.is_finite() || factor <= 0. {
+            return;
+        }
+        let pivot = self.world(pointer);
+        self.zoom = (self.zoom * factor).clamp(0.12, 4.);
+        let after = self.screen(pivot);
+        self.pan([pointer[0] - after[0], pointer[1] - after[1]]);
+    }
+}
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+pub type Id = u64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Copy, Serialize, Deserialize)]
+pub enum Kind {
+    Image,
+    Video,
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+    pub id: Id,
+    pub pos: Point,
+    pub size: Point,
+    pub title: String,
+    pub kind: Kind,
+}
+
+#[derive(Default, Debug)]
+pub struct Board {
+    pub view: Viewport,
+    next: Id,
+    pub nodes: BTreeMap<Id, Node>,
+    pub links: BTreeSet<(Id, Id)>,
+    cells: HashMap<(i32, i32), BTreeSet<Id>>,
+}
+
+const CELL: f32 = 384.;
+fn tiles(p: Point, s: Point) -> impl Iterator<Item = (i32, i32)> {
+    let x = (p[0] / CELL).floor() as i32..=((p[0] + s[0]) / CELL).floor() as i32;
+    let y = (p[1] / CELL).floor() as i32..=((p[1] + s[1]) / CELL).floor() as i32;
+    x.flat_map(move |a| y.clone().map(move |b| (a, b)))
+}
+impl Board {
+    pub fn get(&self, id: Id) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+    pub fn add(&mut self, kind: Kind, pos: Point, title: &str) -> Id {
+        self.next += 1;
+        let id = self.next;
+        self.put(Node {
+            id,
+            kind,
+            pos,
+            title: title.into(),
+            size: match kind {
+                Kind::Text => [252., 138.],
+                Kind::Image => [240., 164.],
+                Kind::Video => [424., 238.5],
+            },
+        });
+        id
+    }
+    pub fn put(&mut self, node: Node) {
+        if let Some(before) = self.nodes.get(&node.id) {
+            for key in tiles(before.pos, before.size) {
+                if let Some(ids) = self.cells.get_mut(&key) {
+                    ids.remove(&node.id);
+                    if ids.is_empty() {
+                        self.cells.remove(&key);
+                    }
+                }
+            }
+        }
+        self.next = self.next.max(node.id);
+        for key in tiles(node.pos, node.size) {
+            self.cells.entry(key).or_default().insert(node.id);
+        }
+        self.nodes.insert(node.id, node);
+    }
+    pub fn connect(&mut self, from: Id, to: Id) -> bool {
+        if !self.nodes.contains_key(&from) || !self.nodes.contains_key(&to) {
+            return false;
+        }
+        let mut reached = BTreeSet::new();
+        let mut pending = vec![to];
+        while let Some(cur) = pending.pop() {
+            if cur == from {
+                return false;
+            }
+            if reached.insert(cur) {
+                pending.extend(self.links.range((cur, 0)..=(cur, Id::MAX)).map(|p| p.1))
+            }
+        }
+        self.links.insert((from, to))
+    }
+    pub fn inputs(&self, id: Id) -> Vec<Id> {
+        self.links
+            .iter()
+            .filter_map(|&(a, b)| (b == id).then_some(a))
+            .collect()
+    }
+    pub fn move_by(&mut self, nodes: &[Id], delta: Point) {
+        for &id in nodes {
+            if let Some(node) = self.get(id) {
+                let mut moved = node.clone();
+                for (v, d) in moved.pos.iter_mut().zip(delta) {
+                    *v += d / self.view.zoom;
+                }
+                self.put(moved);
+            }
+        }
+    }
+    pub fn visible(&self, size: Point) -> Vec<Id> {
+        let p = self.view.world([0.; 2]);
+        let q = self.view.world(size);
+        self.in_rect(p, q)
+    }
+    pub fn in_rect(&self, p: Point, q: Point) -> Vec<Id> {
+        let mut seen = BTreeSet::new();
+        for bucket in tiles(p, [q[0] - p[0], q[1] - p[1]]) {
+            if let Some(ids) = self.cells.get(&bucket) {
+                for id in ids {
+                    let n = &self.nodes[id];
+                    if n.pos[0] < q[0]
+                        && n.pos[1] < q[1]
+                        && n.pos[0] + n.size[0] > p[0]
+                        && n.pos[1] + n.size[1] > p[1]
+                    {
+                        seen.insert(*id);
+                    }
+                }
+            }
+        }
+        seen.into_iter().collect()
+    }
+}

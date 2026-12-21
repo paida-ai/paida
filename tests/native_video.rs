@@ -1,0 +1,44 @@
+//! No decoder or missing-codec skipped success on Linux. Each tested platform must present real frames.
+use rune::{Cx, El, Env, Player, PlayerState, Runtime, SurfaceFit, el};
+use std::path::Path;
+
+fn view(player: &Player, _: &mut Cx<Player>) -> El {
+    el().size(384., 216.)
+        .key("screen")
+        .video(player, SurfaceFit::Fit)
+}
+
+#[test]
+fn native_player_decodes_and_seeks_the_sync_clip() {
+    let clip = Player::file(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/sync.mp4"));
+    let mut rt = Runtime::new(clip.clone(), view, (384., 216.), Env::new(true, 1.));
+    rt.frame(0.);
+    rt.frame(0.);
+    assert_eq!(
+        clip.state(),
+        PlayerState::Ready,
+        "No actual H.264 playback on {}",
+        std::env::consts::OS
+    );
+    let length = clip.duration().expect("actual clip duration");
+    assert!((length - 3.).abs() < 0.06, "{length}");
+    clip.seek(1.25);
+    rt.frame(0.);
+    let pos = clip.presented_time().expect("decoder presented a frame");
+    assert!(
+        (pos - 1.25).abs() <= 1. / 24. + 0.001,
+        "requested 1.25, got {pos}"
+    );
+    clip.step(1);
+    rt.frame(0.);
+    let next = clip.presented_time().unwrap();
+    assert!(
+        next > pos && (next - pos - 1. / 24.).abs() < 0.01,
+        "step {pos} -> {next}"
+    );
+    println!(
+        "{} H264 duration={length:.3}, PTS={pos:.4} next={next:.4}, audio={:?}",
+        std::env::consts::OS,
+        clip.has_sound()
+    );
+}

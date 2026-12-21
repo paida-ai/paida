@@ -1,0 +1,48 @@
+name: Verify desktop playback
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: paida-check-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    name: Native Rune · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 34
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: true
+      CARGO_BUILD_JOBS: 3
+      RUST_BACKTRACE: 1
+      RUST_MIN_STACK: 16777216
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-
+      - name: Install Linux desktop and media runtime
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev libegl1 libgl1 libasound2t64 pulseaudio pulseaudio-utils weston xvfb xauth xdotool ffmpeg gstreamer1.0-tools gstreamer1.0-libav gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio
+          gst-inspect-1.0 avdec_h264 | head -15
+          gst-inspect-1.0 avdec_aac | head -15
+      - name: Verify toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustc -Vv
+      - name: Exercise playback and interaction
+        run: cargo test --locked -- --nocapture

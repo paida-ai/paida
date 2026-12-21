@@ -1,0 +1,6 @@
+/target/
+/evidence/
+/work/
+/dist/
+.DS_Store
+.env
