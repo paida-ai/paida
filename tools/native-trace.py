@@ -148,8 +148,9 @@ def run():
                     env.update(PAIDA_FRAME_EVIDENCE=str(trace.resolve()),PAIDA_FRAME_SECONDS=str(args.seconds))
                 else:
                     cmd.extend(["--native","--trace", str(trace), "--frames", str(args.frames)])
-                subprocess.run(cmd, env=env, timeout=145, check=True)
+                subprocess.run(cmd, env=env, timeout=(args.seconds + 35 if args.passive else 145), check=True)
                 result = (passive_measure if args.passive else measure)(trace, size, trial, len(data["links"]))
+                result["cpu_first"]=env.get("RUNE_CPU_FIRST","auto")
                 line = json.dumps(result)
                 print("NATIVE",line,flush=True)
                 print(line, file=dest, flush=True)

@@ -60,7 +60,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev libegl1 libgl1 libasound2t64 pulseaudio pulseaudio-utils weston xvfb xauth xdotool ffmpeg gstreamer1.0-tools gstreamer1.0-libav gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev libegl1 libgl1 libasound2t64 pulseaudio pulseaudio-utils weston xvfb xauth x11-utils xdotool ffmpeg gstreamer1.0-tools gstreamer1.0-libav gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio
           gst-inspect-1.0 avdec_h264 | head -15
           gst-inspect-1.0 avdec_aac | head -15
       - name: Windows FFmpeg and graphics information
@@ -97,6 +97,14 @@ jobs:
           Copy-Item README.md dist/
           Compress-Archive -Path dist/* -DestinationPath evidence/Paida-win-x64.zip
           "PAIDA_TEST_EXE=$((Resolve-Path dist/Paida.exe).Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Prepare the isolated Linux virtual-clock decoder for QA
+        if: runner.os == 'Linux'
+        run: |
+          python3 tools/prepare-linux-qa.py
+          mkdir -p .cargo
+          test ! -f .cargo/config.toml
+          cp target/linux-qa/paths.toml .cargo/config.toml
+          cargo tree --locked --depth 0 -p rune-media-av
       - name: Compile runtime and render checks
         id: built
         run: cargo test --no-run --release --features verify --locked
@@ -109,6 +117,7 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Exercise playback and interaction
+        timeout-minutes: 5
         run: cargo test --release --features verify --locked --no-fail-fast -- --nocapture
       - name: Fixed visible work set (CPU layout)
         if: "!cancelled() && steps.built.outcome == 'success'"
@@ -137,8 +146,12 @@ jobs:
         run: cargo test --release --features verify --locked --test run-demo -- --ignored --nocapture
       - name: Windows native canvas timing
         if: "!cancelled() && inputs.timing && runner.os == 'Windows' && steps.built.outcome == 'success'"
+        timeout-minutes: 8
+        env:
+          RUNE_CPU_FIRST: 'off'
         run: python tools/native-trace.py --passive
       - name: X11 and Wayland video with audio loopback
+        timeout-minutes: 14
         if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"
         run: bash tools/linux-display.sh
       - name: Empty GStreamer registry, then recovery in a fresh process
@@ -162,6 +175,24 @@ jobs:
         if: "!cancelled() && inputs.generation && steps.built.outcome == 'success'"
         with:
           python-version: '3.11'
+      - name: Give the CPU inference pass enough temporary memory on small hosted Linux runners
+        if: "!cancelled() && inputs.generation && runner.os == 'Linux' && runner.environment == 'github-hosted' && steps.built.outcome == 'success'"
+        run: |
+          free -h
+          df -h "$RUNNER_TEMP"
+          # Duplicating the UNet during CPU initialization peaked above 11 GiB.
+          # Use only this disposable runner's scratch space, with room for the weights.
+          ram=$(awk '/^MemTotal:|^SwapTotal:/{s+=$2}END{print int(s/1024)}' /proc/meminfo)
+          need=$((14336-ram))
+          free_mb=$(df -Pm "$RUNNER_TEMP" | awk 'END {print $4}')
+          if (( need>0 && free_mb>need+7500 )); then
+            scratch=$(mktemp "$RUNNER_TEMP/paida-memory.XXXXXX")
+            fallocate -l "${need}M" "$scratch"
+            chmod 600 "$scratch"
+            sudo mkswap "$scratch" >/dev/null
+            sudo swapon "$scratch"
+            free -h
+          fi
       - name: Submit a local model job and reopen its result
         if: "!cancelled() && inputs.generation && steps.built.outcome == 'success'"
         timeout-minutes: 25

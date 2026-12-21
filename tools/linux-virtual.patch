@@ -1,0 +1,94 @@
+--- a/src/video/linux/still.rs
++++ b/src/video/linux/still.rs
+@@ -16,3 +15,0 @@
+-/// Maximum frames scanned forward in headless `decode_at` before stopping.
+-const MAX_STILL_SCAN: usize = 512;
+-
+@@ -23 +19,0 @@
+-    next: Option<(f64, ByteFrame)>,
+@@ -85 +80,0 @@
+-            next: None,
+@@ -92,23 +87,6 @@
+-        let shows = |t: f64| t <= at + 1e-6;
+-        let reads_on = self.current.as_ref().is_some_and(|(t, _)| shows(*t) && at - *t < 1.0);
+-        if !reads_on {
+-            if !self.pipe.playbin().seek(1.0, secs_to_gst_ns(at), true) {
+-                return Err("GStreamer seek failed".into());
+-            }
+-            self.wait_async_done()?;
+-            self.current = None;
+-            self.next = None;
+-        }
+-        if let Some((t, _)) = &self.next {
+-            if !shows(*t) {
+-                return self
+-                    .current
+-                    .as_ref()
+-                    .map(|(t, f)| (clone_byte_frame(f), *t))
+-                    .ok_or_else(|| "no video frame at that time".to_owned());
+-            }
+-            self.current = self.next.take();
+-        }
+-        if self.current.is_none()
+-            && let Some(sink) = &self.pipe.appsink
+-            && let Some(sample) = sink.appsink_try_pull_preroll(GST_SECOND)
++        // Keep the virtual-clock decoder paused. A one-buffer appsink can
++        // block its streaming thread while a PLAYING/PAUSED transition is
++        // waiting for that same thread. A flushing accurate seek produces
++        // one real preroll buffer; the live player is on a separate path.
++        if let Some((t, f)) = &self.current
++            && (at - *t).abs() <= 1e-6
+@@ -116,2 +94 @@
+-            let (frame, _, pts) = sample.unpack()?;
+-            self.current = Some((sanitize_time(pts.unwrap_or(at)), frame));
++            return Ok((clone_byte_frame(f), *t));
+@@ -119,4 +96,2 @@
+-        if self.current.as_ref().is_some_and(|(t, _)| shows(*t)) {
+-            let _state = self.pipe.playbin().set_state(GstState::Playing);
+-            self.scan_until(at)?;
+-            let _state = self.pipe.playbin().set_state(GstState::Paused);
++        if !self.pipe.playbin().seek(1.0, secs_to_gst_ns(at), true) {
++            return Err("GStreamer seek failed".into());
+@@ -124,4 +99,8 @@
+-        self.current
+-            .as_ref()
+-            .map(|(t, f)| (clone_byte_frame(f), *t))
+-            .ok_or_else(|| "no video frame at that time".to_owned())
++        self.wait_async_done()?;
++        let sample = self.pipe.appsink.as_ref()
++            .and_then(|s| s.appsink_try_pull_preroll(GST_SECOND))
++            .ok_or_else(|| "missing GStreamer frame after accurate seek".to_owned())?;
++        let (frame, _, pts) = sample.unpack()?;
++        let pts = sanitize_time(pts.unwrap_or(at));
++        self.current = Some((pts, clone_byte_frame(&frame)));
++        Ok((frame, pts))
+@@ -145,29 +123,0 @@
+-
+-    fn scan_until(&mut self, max_time: f64) -> Result<(), String> {
+-        let shows = |t: f64| t <= max_time + 1e-6;
+-        let sink = self
+-            .pipe
+-            .appsink
+-            .as_ref()
+-            .ok_or_else(|| "missing GStreamer video appsink".to_owned())?;
+-        for _ in 0..MAX_STILL_SCAN {
+-            while let Some(ev) = self.pipe.bus().pop() {
+-                match ev {
+-                    BusEvent::Error { message, .. } => return Err(message),
+-                    BusEvent::Eos => return Ok(()),
+-                    _ => {}
+-                }
+-            }
+-            let Some(sample) = sink.appsink_try_pull_sample(250_000_000) else {
+-                break;
+-            };
+-            let (frame, _, pts) = sample.unpack()?;
+-            let t = sanitize_time(pts.unwrap_or(max_time));
+-            if !shows(t) && self.current.is_some() {
+-                self.next = Some((t, frame));
+-                break;
+-            }
+-            self.current = Some((t, frame));
+-        }
+-        Ok(())
+-    }
