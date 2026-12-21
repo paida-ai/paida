@@ -34,6 +34,8 @@ pub struct Studio {
     pub root: PathBuf,
     player: Option<(Target, Player)>,
     preroll: Option<Instant>,
+    waiting_for_draw: bool,
+    last_fast_seek: Option<Instant>,
     pictures: ImageCache,
     snapshot: bool,
     waker: Option<Waker>,
@@ -102,6 +104,8 @@ impl Studio {
             root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             player: None,
             preroll: None,
+            waiting_for_draw: false,
+            last_fast_seek: None,
             snapshot: std::env::args_os().any(|arg| arg == "--snap"),
             pictures: ImageCache::new(Arc::new(|| {})),
             waker: None,
@@ -150,6 +154,8 @@ impl Studio {
                 p.pause();
             }
             let player = Player::file(crate::media::playback_path(&self.root, c));
+            self.last_fast_seek = None;
+            self.waiting_for_draw = false;
             self.preroll = None;
             if let Some(waker) = self.waker.clone() {
                 player.set_waker(waker);
@@ -195,6 +201,61 @@ impl Studio {
         self.controls_active = Instant::now();
         self.controls_dimmed = false;
         self.pointer_on_controls = near_bottom;
+    }
+    fn seek_media(&mut self, t: Target, at: f64, rough: bool) {
+        let Some(p) = self.player_for(t) else { return };
+        if cfg!(target_os = "windows") && self.waker.is_some() {
+            // A software Media Foundation reader can shut its source down
+            // during an in-place seek (MF_E_SHUTDOWN, 0xc00d3e85). Supply
+            // the request before opening a fresh reader on the same take.
+            // Only sample pointer moves; always land the release precisely.
+            if rough
+                && (p.is_seeking()
+                    || self
+                        .last_fast_seek
+                        .is_some_and(|v| v.elapsed() < Duration::from_millis(110)))
+            {
+                return;
+            }
+            let Some(clip) = self.board.get(t.node).and_then(|n| n.roll.clip(t.take)) else {
+                return;
+            };
+            let seconds = at.clamp(
+                0.,
+                (clip.duration - p.frame_duration().unwrap_or(0.04) * 0.5).max(0.),
+            );
+            p.pause();
+            let next = Player::file(crate::media::playback_path(&self.root, clip));
+            if let Some(w) = self.waker.clone() {
+                next.set_waker(w);
+            }
+            next.set_muted(self.deck.muted());
+            if rough {
+                next.seek_fast(seconds);
+            } else {
+                next.seek(seconds);
+            }
+            self.preroll = None;
+            self.last_state = None;
+            self.last_fast_seek = rough.then(Instant::now);
+            self.player = Some((t, next.clone()));
+            next.preload();
+        } else if rough {
+            p.seek_fast(at);
+        } else {
+            p.seek(at);
+        }
+    }
+    fn single_step(&mut self, t: Target, delta: i32) {
+        self.deck.pause(t);
+        self.reconcile();
+        if let Some(p) = self.player_for(t) {
+            if let Some(at) = crate::video::step_position(p, delta) {
+                self.seek_media(t, at, false);
+            } else {
+                p.step(delta);
+            }
+        }
     }
     fn retry(&mut self, t: Target) {
         let Some(clip) = self.board.get(t.node).and_then(|n| n.roll.clip(t.take)) else {
@@ -290,11 +351,29 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
         if let Some(began) = s.preroll {
             if matches!(state, PlayerState::Failed(_)) {
                 s.preroll = None;
-            } else if p.presented_time().is_some() || began.elapsed() > Duration::from_secs(4) {
+            } else if began.elapsed() > Duration::from_secs(12) {
                 s.preroll = None;
                 p.play();
             } else {
                 tx.wake_after(Duration::from_millis(12));
+                if p.presented_time().is_some() && !s.waiting_for_draw {
+                    s.waiting_for_draw = true;
+                    tx.after_presented(move |s: &mut Studio, result, tx| {
+                        if s.preroll != Some(began) {
+                            return;
+                        }
+                        s.waiting_for_draw = false;
+                        if result.is_presented()
+                            && let Some((_, p)) = &s.player
+                        {
+                            s.preroll = None;
+                            p.play();
+                            s.show_controls(false);
+                        }
+                        tx.instant();
+                    });
+                    return true;
+                }
             }
         }
         let now = p.time();
@@ -391,10 +470,8 @@ fn player_key(s: &mut Studio, e: &KeyEvent) -> bool {
             }
         }
         Key::Left | Key::Right => {
-            if let Some((t, p)) = &s.player {
-                p.pause();
-                s.deck.pause(*t);
-                crate::video::step_frame(p, if e.key == Key::Right { 1 } else { -1 })
+            if let Some(t) = s.deck.active() {
+                s.single_step(t, if e.key == Key::Right { 1 } else { -1 })
             }
         }
         _ => return false,

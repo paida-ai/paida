@@ -310,9 +310,9 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         .range_value(at, 0., len)
         .range_step(1. / 24.)
         .on_set_value(move |s: &mut Studio, value, _| {
-            if let Some(p) = s.player_for(t) {
-                p.seek(value.clamp(0., len));
-            }
+            s.deck.pause(t);
+            s.reconcile();
+            s.seek_media(t, value.clamp(0., len), false);
         })
         .size(w, 14.)
         .absolute(0., 58.)
@@ -336,18 +336,18 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             let position = (d.x / w).clamp(0., 1.) as f64 * len;
             if d.phase == Phase::Up {
                 s.scrub = None;
-                if let Some(p) = s.player_for(t) {
-                    p.seek(if d.cancelled() {
+                s.seek_media(
+                    t,
+                    if d.cancelled() {
                         d.data as f64
                     } else {
                         position
-                    });
-                }
+                    },
+                    false,
+                );
             } else {
                 s.scrub = Some(position);
-                if let Some(p) = s.player_for(t) {
-                    p.seek_fast(position);
-                }
+                s.seek_media(t, position, true);
             }
         });
     if player.is_some() && s.scrub.is_some() {

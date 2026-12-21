@@ -106,7 +106,7 @@ impl Probe {
                     s.deck.silence(target);
                     s.reconcile();
                     self.inspection = json!({"source":p.natural_size(),"muted":p.muted()});
-                    p.seek(3. + 0.2 / 24.);
+                    s.seek_media(target, 3. + 0.2 / 24., false);
                     self.phase = PhaseCheck::Seeking;
                     return true;
                 }
@@ -131,12 +131,15 @@ impl Probe {
                         self.finish(tx, Some("paused frame drifted".into()));
                         return false;
                     }
-                    crate::video::step_frame(&p, 1);
+                    s.single_step(target, 1);
                     self.phase = PhaseCheck::Stepping;
                     return true;
                 }
                 PhaseCheck::Stepping => {
-                    if p.is_seeking() || json!(index) == self.inspection["seek_frame"] {
+                    if p.is_seeking()
+                        || index.is_none()
+                        || json!(index) == self.inspection["seek_frame"]
+                    {
                         return false;
                     }
                     self.inspection["next_frame"] = json!(index);
