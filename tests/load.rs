@@ -116,7 +116,7 @@ fn repeatable_interaction_cost() {
         println!(
             "BOARD {} nodes, {} references, {visible} initially visible",
             total,
-            rt.state.board.links.len()
+            rt.state.board.link_count()
         );
         dist("pan", &mut pan);
         dist("drag", &mut drag);

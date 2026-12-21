@@ -105,10 +105,7 @@ impl Studio {
             Change::Remove(ids) => {
                 let wires = self
                     .board
-                    .links
-                    .iter()
-                    .filter(|(a, b)| ids.contains(a) || ids.contains(b))
-                    .copied()
+                    .touching(&ids.iter().copied().collect())
                     .collect();
                 if self.deck.active().is_some_and(|t| ids.contains(&t.node)) {
                     self.deck.stop();
@@ -134,7 +131,7 @@ impl Studio {
                 if on {
                     self.board.connect(a, b);
                 } else {
-                    self.board.links.remove(&(a, b));
+                    self.board.disconnect(a, b);
                 }
                 Change::Link(a, b, !on)
             }
@@ -234,6 +231,10 @@ impl Studio {
         self.editor.drag.is_some()
     }
     fn drag_node(&mut self, id: Id, d: &mut Drag, tx: &mut Tx) {
+        #[cfg(feature = "verify")]
+        if d.phase != Phase::Move {
+            super::meter::gesture("node", d.phase == Phase::Up, tx);
+        }
         tx.instant();
         match d.phase {
             Phase::Down => {
@@ -262,6 +263,10 @@ impl Studio {
         }
     }
     fn backdrop(&mut self, d: &mut Drag, tx: &mut Tx) {
+        #[cfg(feature = "verify")]
+        if d.phase != Phase::Move {
+            super::meter::gesture("canvas", d.phase == Phase::Up, tx);
+        }
         tx.instant();
         match d.phase {
             Phase::Down => {
@@ -318,8 +323,7 @@ impl Studio {
                 .rev()
                 .find(|i| *i != id);
             if let Some(b) = target {
-                if self.board.links.contains(&(id, b)) {
-                    self.board.links.remove(&(id, b));
+                if self.board.disconnect(id, b) {
                     self.editor.record(Change::Link(id, b, true));
                 } else if self.board.connect(id, b) {
                     self.editor.record(Change::Link(id, b, false));
@@ -335,6 +339,9 @@ fn bounds(a: Point, b: Point) -> (Point, Point) {
     )
 }
 fn link(shape: Shape, a: Point, b: Point, col: Color) -> Shape {
+    if (a[1] - b[1]).abs() < 0.5 && a[0] < b[0] {
+        return shape.stroke(vec![a, b], 1.55, col);
+    }
     let bend = (0.51 * (b[0] - a[0]).abs()).clamp(45., 280.);
     let points: Vec<_> = (0..=22)
         .map(|i| {
@@ -449,10 +456,7 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
         ]
     };
     let mut wires = Shape::new();
-    for &(a, b) in &s.board.links {
-        if !(ids.contains(&a) || ids.contains(&b)) {
-            continue;
-        }
+    for (a, b) in s.board.touching(&ids) {
         let selected = s.editor.selected.contains(&a) || s.editor.selected.contains(&b);
         wires = link(
             wires,

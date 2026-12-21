@@ -77,7 +77,9 @@ pub struct Board {
     pub view: Viewport,
     next: Id,
     pub nodes: BTreeMap<Id, Node>,
-    pub links: BTreeSet<(Id, Id)>,
+    links: BTreeSet<(Id, Id)>,
+    #[serde(skip)]
+    incoming: BTreeSet<(Id, Id)>,
     #[serde(skip)]
     cells: HashMap<(i32, i32), BTreeSet<Id>>,
 }
@@ -119,6 +121,33 @@ impl Board {
             .any(|(a, b)| a == b || doc.get(*a).is_none() || doc.get(*b).is_none())
         {
             return Err(serde_json::Error::custom("invalid reference"));
+        }
+        // Build the reverse index once. Check the graph for cycles without
+        // recursing through an entire long chain of references.
+        let mut indegrees = HashMap::<Id, usize>::new();
+        for &(a, b) in &doc.links {
+            doc.incoming.insert((b, a));
+            *indegrees.entry(b).or_default() += 1;
+        }
+        let mut roots: Vec<_> = doc
+            .nodes
+            .keys()
+            .filter(|n| !indegrees.contains_key(n))
+            .copied()
+            .collect();
+        let mut count = 0;
+        while let Some(id) = roots.pop() {
+            count += 1;
+            for &(_, to) in doc.links.range((id, 0)..=(id, Id::MAX)) {
+                let degree = indegrees.get_mut(&to).unwrap();
+                *degree -= 1;
+                if *degree == 0 {
+                    roots.push(to);
+                }
+            }
+        }
+        if count != doc.nodes.len() {
+            return Err(serde_json::Error::custom("cyclic canvas reference"));
         }
         Ok(doc)
     }
@@ -175,12 +204,31 @@ impl Board {
                 pending.extend(self.links.range((cur, 0)..=(cur, Id::MAX)).map(|p| p.1))
             }
         }
+        self.incoming.insert((to, from));
         self.links.insert((from, to))
     }
+    pub fn disconnect(&mut self, from: Id, to: Id) -> bool {
+        self.incoming.remove(&(to, from));
+        self.links.remove(&(from, to))
+    }
+    pub fn link_count(&self) -> usize {
+        self.links.len()
+    }
+    /// Return each wire touching a visible node exactly once.
+    pub fn touching<'a>(&'a self, ids: &'a BTreeSet<Id>) -> impl Iterator<Item = (Id, Id)> + 'a {
+        ids.iter().flat_map(move |&n| {
+            self.links.range((n, 0)..=(n, Id::MAX)).copied().chain(
+                self.incoming
+                    .range((n, 0)..=(n, Id::MAX))
+                    .filter(move |(_, a)| !ids.contains(a))
+                    .map(|(b, a)| (*a, *b)),
+            )
+        })
+    }
     pub fn inputs(&self, id: Id) -> Vec<Id> {
-        self.links
-            .iter()
-            .filter_map(|&(a, b)| (b == id).then_some(a))
+        self.incoming
+            .range((id, 0)..=(id, Id::MAX))
+            .map(|&(_, a)| a)
             .collect()
     }
     pub fn move_by(&mut self, nodes: &[Id], delta: Point) {
@@ -241,7 +289,10 @@ impl Board {
                 }
             }
         }
-        self.links.retain(|(a, b)| *a != id && *b != id);
+        let affected: Vec<_> = self.touching(&BTreeSet::from([id])).collect();
+        for (from, to) in affected {
+            self.disconnect(from, to);
+        }
         Some(node)
     }
     pub fn fit(&mut self, [w, h]: Point) {

@@ -2,6 +2,23 @@ use paida::studio::{Studio, view};
 use rune::{Env, Runtime};
 
 #[test]
+fn a_high_reference_toolbar_does_not_cover_the_project_name() {
+    let mut s = Studio::demo();
+    s.board.view.pan([-38., -15.]);
+    let mut rt = Runtime::new(s, view, (1360., 850.), Env::new(true, 1.));
+    rt.frame(0.);
+    let (x, y) = rt.find("node-body-1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    let [tx, ty, tw, th] = rt.presented("shot-tools").unwrap().0;
+    assert!(
+        tx >= 300. || ty >= 66. || tx + tw <= 10. || ty + th <= 15.,
+        "toolbar obscured title at {tx}x{ty}"
+    );
+}
+
+#[test]
 fn a_compact_window_opens_on_the_whole_shot_and_resize_keeps_a_manual_pan() {
     let mut rt = Runtime::new(Studio::demo(), view, (840., 560.), Env::new(true, 1.));
     for _ in 0..4 {

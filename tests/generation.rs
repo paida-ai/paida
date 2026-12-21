@@ -6,6 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn press(rt: &mut rune::Runtime<Studio>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+}
+
 #[test]
 fn late_video_arrives_at_original_node_even_after_creating_a_second_one() {
     let path = std::env::temp_dir().join(format!("paida-late-{}", std::process::id()));
@@ -50,9 +57,36 @@ fn live_generated_take_is_selectable_and_remains_playable_after_restart() {
     let n = s.board.get(id).unwrap();
     assert_eq!(n.roll.len(), before + 1, "{}", s.media_message());
     assert_ne!(n.roll.main().unwrap().id, task);
-    assert!(s.choose(id, task));
-    s.flush().unwrap();
-    drop(s);
+    let previous = n.roll.main().unwrap().id;
+    let duration = n.roll.clip(task).unwrap().duration;
+    let mut rt = rune::Runtime::new(
+        s,
+        paida::studio::view,
+        (1360., 850.),
+        rune::Env::new(true, 1.),
+    );
+    rt.frame(0.);
+    let eye = rt.state.board.view;
+    press(&mut rt, "open-history-3");
+    // The generator appends its result, so one step back wraps to it.
+    press(&mut rt, "prev-take");
+    press(&mut rt, &format!("play-3-{task}"));
+    for _ in 0..6 {
+        rt.frame(duration / 12.);
+    }
+    let playing = rt
+        .state
+        .shown_time()
+        .expect("actual new take presented on the board");
+    assert!(playing > 0. && playing < duration);
+    assert_eq!(
+        rt.state.board.get(id).unwrap().roll.main().unwrap().id,
+        previous
+    );
+    press(&mut rt, &format!("choose-3-{task}"));
+    assert_eq!(rt.state.board.view, eye);
+    rt.state.flush().unwrap();
+    drop(rt);
     let s = Studio::open_project(path.clone()).unwrap();
     let clip = s.board.get(id).unwrap().roll.main().unwrap();
     assert_eq!(clip.id, task);
@@ -78,6 +112,24 @@ fn live_generated_take_is_selectable_and_remains_playable_after_restart() {
         clip.height,
         clip.duration,
         clip.file.display()
+    );
+    drop(rt);
+    drop(p);
+    let mut reopened = rune::Runtime::new(
+        s,
+        paida::studio::view,
+        (1360., 850.),
+        rune::Env::new(true, 1.),
+    );
+    reopened.frame(0.);
+    press(&mut reopened, "play-3");
+    for _ in 0..6 {
+        reopened.frame(duration / 12.);
+    }
+    let after = reopened.state.shown_time().unwrap();
+    assert!(after > 0. && after < duration);
+    println!(
+        "RETURN TO NODE take={task} before selection PTS={playing:.4} reopened selected PTS={after:.4}"
     );
 }
 

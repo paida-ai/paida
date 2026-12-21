@@ -177,6 +177,9 @@ fn tools(n: &Node) -> El {
 }
 
 pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
+    if s.moving_nodes() {
+        return stage;
+    }
     let Some(id) = s.current() else {
         return stage;
     };
@@ -198,12 +201,15 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     } else {
         314.
     };
-    if y > 94. {
-        stage = stage.child(tools(n).absolute(
-            (cx - tools_width * 0.5).clamp(18., w - tools_width - 12.),
-            y - 87.,
-        ));
-    }
+    let bar_left = (cx - tools_width * 0.5).clamp(78., (w - tools_width - 12.).max(78.));
+    let (bar_x, bar_y) = if y >= 153. || (bar_left >= 300. && y > 94.) {
+        (bar_left, y - 87.)
+    } else if n.kind == Kind::Image && n.image.is_some() && y + nh + 70. < h {
+        (bar_left, y + nh + 16.)
+    } else {
+        (bar_left.max(302.).min(w - tools_width - 12.), 14.)
+    };
+    stage = stage.child(tools(n).absolute(bar_x, bar_y));
     if n.kind == Kind::Image && n.image.is_some() {
         return stage;
     }

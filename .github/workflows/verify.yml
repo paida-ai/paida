@@ -2,6 +2,15 @@ name: Verify desktop playback
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: "Limit this manual verification to one platform"
+        type: choice
+        options: [all, linux, windows]
+        default: all
+      timing:
+        description: "Record native presentation timings in addition to the CPU test"
+        type: boolean
+        default: false
       generation:
         description: "Also run a local offline AnimateDiff pass (downloads open model weights)"
         required: false
@@ -15,7 +24,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: paida-check-${{ github.ref }}
+  group: paida-check-${{ github.ref }}-${{ inputs.platform }}
   cancel-in-progress: false
 jobs:
   verify:
@@ -23,13 +32,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-24.04"]' || inputs.platform == 'windows' && '["windows-2025"]' || '["ubuntu-24.04","windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 105
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       RUNE_GPU_LOG: "1"
       CARGO_BUILD_JOBS: 3
+      PAIDA_TIMING: ${{ inputs.timing && 'yes' || 'no' }}
       RUST_BACKTRACE: 1
       RUST_MIN_STACK: 16777216
     steps:
@@ -108,21 +118,26 @@ jobs:
           for trial in 1 2 3; do
             cargo test --release --features verify --locked --test load -- --ignored --nocapture | tee "evidence/load-$trial.txt"
           done
-      - name: Save a native render
-        timeout-minutes: 5
+      - name: Save the four rendered states separately
+        timeout-minutes: 12
         if: "!cancelled() && steps.built.outcome == 'success'"
-        shell: bash
         run: |
-          mkdir -p evidence
-          cargo run --release --features verify --locked -- --snap evidence/canvas.png
-          cargo run --release --features verify --locked -- --scene compare --snap evidence/compare.png
-          cargo run --release --features verify --locked -- --scene playing --at 0.8 --snap evidence/playing.png
-          cargo run --release --features verify --locked -- --scene expanded --at 1.25 --snap evidence/expanded.png
+          cargo build --release --locked --features verify
+          python tools/capture-states.py
       - name: Windows media playback
         if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
         env:
           PAIDA_EVIDENCE: evidence
         run: cargo test --release --features verify --locked --test run-demo -- --ignored --nocapture
+      - name: Windows 1080p pause, seek, frame advance and resume
+        if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
+        env:
+          PAIDA_EVIDENCE: evidence
+          PAIDA_HD_TEST: '1'
+        run: cargo test --release --features verify --locked --test run-demo -- --ignored --nocapture
+      - name: Windows native canvas timing
+        if: "!cancelled() && inputs.timing && runner.os == 'Windows' && steps.built.outcome == 'success'"
+        run: python tools/native-trace.py --passive
       - name: X11 and Wayland video with audio loopback
         if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"
         run: bash tools/linux-display.sh
@@ -140,6 +155,8 @@ jobs:
             evidence/*.png
             evidence/*.json
             evidence/load-*.txt
+            evidence/*.log
+            evidence/*.jsonl
           retention-days: 1
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         if: "!cancelled() && inputs.generation && steps.built.outcome == 'success'"
@@ -148,7 +165,9 @@ jobs:
       - name: Submit a local model job and reopen its result
         if: "!cancelled() && inputs.generation && steps.built.outcome == 'success'"
         timeout-minutes: 25
-        run: python tools/generation-smoke.py
+        run: |
+          python tools/generation-smoke.py
+          python tools/capture-return.py evidence/model-project evidence
       - name: Repeated 500-node interaction and playback
         if: "!cancelled() && steps.built.outcome == 'success'"
         timeout-minutes: 37

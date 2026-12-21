@@ -84,9 +84,43 @@ def measure(path, count, trial, links):
                 submit_ms=stats(submit), presentation_ms=stats(presented), cpu_ms=stats(cpu))
 
 
+def passive_measure(path, count, trial, links):
+    # The wall clock comes from on_frame_encoded and on_frame_presented,
+    # rather than the frame-forcing motion trace. Ignore only startup.
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    moves = [e for e in events if "gesture" in e]
+    if not moves:
+        raise RuntimeError("the live test received no pointer input")
+    start = moves[0]["at"] + 120
+    frames = [e for e in events if e.get("submitted_ms", -1) >= start]
+    actual = {e["seq"]: e["presented_ms"] for e in events if "presented_ms" in e}
+    drawn = [e for e in events if "anchor" in e]
+    motion = {tuple(e["anchor"]) for e in drawn if e["anchor"]}
+    assert len(motion) > 2 and all(e["nodes"] == count for e in drawn), "no verified movement"
+    assert len(frames) > 3
+    def intervals(values):
+        return stats(b-a for a,b in zip(values,values[1:]))
+    def feedback(release):
+        return stats([e["delay_ms"] for e in events if "feedback" in e and
+                      e["release"] == release and e["delay_ms"] is not None])
+    submitted = [f["submitted_ms"] for f in frames]
+    times = [actual[f["seq"]] for f in frames if actual.get(f["seq"]) is not None]
+    return dict(os=platform.system(),arch=platform.machine(),backend=os.getenv("RUNE_UNIX_BACKEND"),
+                trial=trial,nodes=count,links=links,viewport=drawn[-1]["viewport"],
+                clock="passive",hz=next((e["hz"] for e in frames if e["hz"]),None),
+                wall_ms=submitted[-1]-submitted[0],motion_samples=len(motion),frames=len(frames),
+                missing_feedback=sum(f["seq"] not in actual for f in frames),
+                dropped=sum(f["seq"] in actual and actual[f["seq"]] is None for f in frames),
+                submit_ms=intervals(submitted),presentation_ms=intervals(times),
+                build_ms=stats([f["update_ms"] for f in frames if f["update_ms"] is not None]),
+                press_feedback_ms=feedback(False),release_feedback_ms=feedback(True))
+
+
 def run():
     parser = argparse.ArgumentParser()
     parser.add_argument("--frames", type=int, default=500)
+    parser.add_argument("--passive", action="store_true")
+    parser.add_argument("--seconds",type=int,default=7)
     parser.add_argument("--trials", type=int, default=3)
     parser.add_argument("--sizes", type=int, nargs="+", default=[100, 500, 1000])
     parser.add_argument("--keep-traces", action="store_true")
@@ -95,7 +129,7 @@ def run():
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     tag = os.getenv("RUNE_UNIX_BACKEND", platform.system().lower())
-    output = args.evidence / f"native-{tag}.jsonl"
+    output = args.evidence / f"{'passive' if args.passive else 'native'}-{tag}.jsonl"
     with tempfile.TemporaryDirectory(prefix="paida-native-") as tmp, output.open("w",encoding="utf-8") as dest:
         project = Path(tmp)
         shutil.copytree(ROOT/"samples", project/"samples")
@@ -109,10 +143,13 @@ def run():
                 canvas.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
                 trace = (args.evidence if args.keep_traces else project)/f"{tag}-{size}-{trial}.jsonl"
                 env = {**os.environ, "PAIDA_PROJECT_DIR": str(project)}
-                cmd = [str(args.exe), "--native", "--window-script", str(fixture),
-                       "--trace", str(trace), "--frames", str(args.frames)]
+                cmd = [str(args.exe), "--window-script", str(fixture)]
+                if args.passive:
+                    env.update(PAIDA_FRAME_EVIDENCE=str(trace.resolve()),PAIDA_FRAME_SECONDS=str(args.seconds))
+                else:
+                    cmd.extend(["--native","--trace", str(trace), "--frames", str(args.frames)])
                 subprocess.run(cmd, env=env, timeout=145, check=True)
-                result = measure(trace, size, trial, len(data["links"]))
+                result = (passive_measure if args.passive else measure)(trace, size, trial, len(data["links"]))
                 line = json.dumps(result)
                 print("NATIVE",line,flush=True)
                 print(line, file=dest, flush=True)

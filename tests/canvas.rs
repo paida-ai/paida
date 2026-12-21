@@ -45,3 +45,33 @@ fn link_cycle_and_duplicate_are_rejected_and_media_is_portable() {
     assert_eq!(restored.get(v).unwrap().roll.main(), Some(&sample));
     assert_eq!(restored.visible([1000., 700.]), vec![a, v]);
 }
+
+#[test]
+fn a_saved_cycle_cannot_be_reintroduced_by_opening_a_canvas() {
+    let mut b = Board::default();
+    let a = b.add(Kind::Image, [0., 0.], "灯光");
+    let v = b.add(Kind::Video, [350., 0.], "视频");
+    assert!(b.connect(a, v));
+    let mut json: serde_json::Value = serde_json::from_slice(&b.to_json().unwrap()).unwrap();
+    json["links"] = serde_json::json!([[1, 2], [2, 1]]);
+    assert!(Board::from_json(&serde_json::to_vec(&json).unwrap()).is_err());
+}
+
+#[test]
+fn removing_a_middle_node_drops_only_its_incident_links_even_after_reopening() {
+    let mut b = Board::default();
+    for name in ["甲", "乙", "丙", "丁"] {
+        b.add(Kind::Image, [0., 0.], name);
+    }
+    for (a, v) in [(1, 2), (1, 3), (2, 3), (2, 4), (3, 4)] {
+        assert!(b.connect(a, v));
+    }
+    let mut restored = Board::from_json(&b.to_json().unwrap()).unwrap();
+    let visible = std::collections::BTreeSet::from([2, 3]);
+    assert_eq!(restored.touching(&visible).count(), 5);
+    restored.remove(2);
+    assert_eq!(restored.touching(&visible).count(), 2);
+    assert_eq!(restored.inputs(3), vec![1]);
+    assert_eq!(restored.inputs(4), vec![3]);
+    assert!(restored.inputs(2).is_empty());
+}

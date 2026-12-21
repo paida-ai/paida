@@ -16,6 +16,7 @@ fn action(key: impl Into<String>, title: &str, w: f32, act: impl Fn(&mut Studio)
         .hover(Color::srgba(0x080c11ec))
         .on_press(move |s: &mut Studio, tx: &mut Tx| {
             tx.instant();
+            s.show_controls(false);
             act(s);
         })
 }
@@ -87,6 +88,16 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         } else {
             surface.on_drag(move |s: &mut Studio, d, tx| s.drag_movie(t, d, tx))
         });
+        if player.is_some() {
+            card = card.on_pointer_move_local(move |s: &mut Studio, p, tx| {
+                if s.controls_dimmed {
+                    tx.instant();
+                } else {
+                    tx.live_only();
+                }
+                s.show_controls(p.y >= h - 62.);
+            });
+        }
         if !large {
             card = card.on_hover_change(move |s: &mut Studio, inside, tx| {
                 if inside {
@@ -96,6 +107,9 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
                         tx.wake_after(Duration::from_millis(168));
                     }
                 } else {
+                    if s.deck.active() == Some(t) {
+                        s.pointer_on_controls = false;
+                    }
                     if s.over == Some(t) {
                         s.over = None;
                     }
@@ -197,11 +211,20 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         .unwrap_or(0.);
     let playing = player.is_some_and(|p| p.is_playing());
     let tiny = w < 236.;
-    card = card.child(
-        el().size(w, 72.)
-            .absolute(0., h - 72.)
-            .gradient(Color::BLACK.alpha(0.), Color::BLACK.alpha(0.45)),
-    );
+    let mut controls = el()
+        .key(format!("controls-{name}"))
+        .size(w, 72.)
+        .absolute(0., h - 72.)
+        .opacity(if player.is_some() && s.controls_dimmed && playing {
+            0.10
+        } else {
+            1.
+        })
+        .child(
+            el().size(w, 72.)
+                .absolute(0., 0.)
+                .gradient(Color::BLACK.alpha(0.), Color::BLACK.alpha(0.45)),
+        );
     let mut toggle = action(
         format!("toggle-{name}"),
         if playing { "暂停" } else { "播放" },
@@ -216,10 +239,10 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             0xffffff,
         ));
     }
-    card = card.child(toggle.absolute(12., h - 46.));
+    controls = controls.child(toggle.absolute(12., 26.));
     let sound = player.and_then(|p| p.has_sound());
     let quiet = s.deck.muted() || sound == Some(false);
-    card = card.child(
+    controls = controls.child(
         action(
             format!("mute-{name}"),
             if sound == Some(false) {
@@ -248,9 +271,9 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
                 0xffffff
             },
         ))
-        .absolute(w - 82., h - 46.),
+        .absolute(w - 82., 26.),
     );
-    card = card.child(
+    controls = controls.child(
         action(
             if large {
                 "collapse".into()
@@ -277,7 +300,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             17.,
             0xffffff,
         ))
-        .absolute(w - 43., h - 46.),
+        .absolute(w - 43., 26.),
     );
     let progress = (at / len).clamp(0., 1.) as f32 * w;
     let mut scrub = el()
@@ -292,7 +315,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             }
         })
         .size(w, 14.)
-        .absolute(0., h - 14.)
+        .absolute(0., 58.)
         .cursor(Cursor::Pointer)
         .child(
             el().size(w, 3.)
@@ -302,6 +325,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         .child(el().size(progress, 3.).absolute(0., 10.).fill(Color::WHITE))
         .on_drag(move |s: &mut Studio, d, tx| {
             tx.instant();
+            s.show_controls(true);
             if matches!(d.phase, Phase::Down) {
                 // Scrubbing is an inspection gesture. Stop at the released
                 // source frame until the director explicitly resumes.
@@ -334,5 +358,5 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
                 .absolute((progress - 5.).clamp(0., w - 10.), 4.),
         );
     }
-    card.child(scrub)
+    card.child(controls.child(scrub))
 }

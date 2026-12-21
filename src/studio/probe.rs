@@ -14,6 +14,17 @@ pub(super) struct Probe {
     last: f64,
     expanded: bool,
     source: Option<Target>,
+    inspection: Value,
+    phase: PhaseCheck,
+}
+#[derive(Default)]
+enum PhaseCheck {
+    #[default]
+    Initial,
+    Seeking,
+    Still(Instant),
+    Stepping,
+    Resumed,
 }
 
 impl Probe {
@@ -29,10 +40,12 @@ impl Probe {
             last: -1.,
             expanded: false,
             source: None,
+            inspection: Value::Null,
+            phase: PhaseCheck::Initial,
         })
     }
     fn finish(&mut self, tx: &mut Tx, error: Option<String>) {
-        let report = json!({"platform":std::env::consts::OS,"backend":std::env::var("RUNE_UNIX_BACKEND").ok(),"arch":std::env::consts::ARCH,"shots":self.shots,"error":error});
+        let report = json!({"platform":std::env::consts::OS,"backend":std::env::var("RUNE_UNIX_BACKEND").ok(),"arch":std::env::consts::ARCH,"shots":self.shots,"inspection":self.inspection,"error":error});
         let _ = writeln!(self.file, "{report}");
         let _ = self.file.sync_all();
         tx.quit();
@@ -58,7 +71,7 @@ impl Probe {
             return true;
         }
         let target = self.source.unwrap();
-        let Some(p) = s.player_for(target) else {
+        let Some(p) = s.player_for(target).cloned() else {
             self.finish(tx, Some("missing video player".into()));
             return false;
         };
@@ -68,6 +81,11 @@ impl Probe {
         }
         let audio = p.has_sound();
         let duration = p.duration();
+        let hd = target.take == 1 && std::env::var_os("PAIDA_HD_TEST").is_some();
+        if hd && elapsed > 50. {
+            self.finish(tx, Some("1080p inspection stalled".into()));
+            return false;
+        }
         if let Some(pts) = p.presented_time()
             && pts > self.last + 0.00001
         {
@@ -75,6 +93,65 @@ impl Probe {
             self.frames += 1;
             self.furthest = self.furthest.max(pts);
             self.last = pts;
+        }
+        if hd && self.furthest > 0.25 {
+            // Inspect the actual source PTS. Waiting for the current frame
+            // matters because Media Foundation and AVPlayer seek asynchronously.
+            let index = p
+                .presented_time()
+                .map(|at| ((at * 24. + 1e-5).floor()) as i64);
+            match self.phase {
+                PhaseCheck::Initial => {
+                    s.deck.pause(target);
+                    s.deck.silence(target);
+                    s.reconcile();
+                    self.inspection = json!({"source":p.natural_size(),"muted":p.muted()});
+                    p.seek(3. + 0.2 / 24.);
+                    self.phase = PhaseCheck::Seeking;
+                    return true;
+                }
+                PhaseCheck::Seeking => {
+                    if !p.is_seeking() && index.is_some_and(|i| i >= 71) {
+                        self.inspection["seek_frame"] = json!(index);
+                        self.inspection["seek_pts"] = json!(p.presented_time());
+                        self.phase = PhaseCheck::Still(Instant::now());
+                        s.deck.enlarge(target);
+                        self.expanded = true;
+                        return true;
+                    }
+                    return false;
+                }
+                PhaseCheck::Still(start) => {
+                    let ms = start.elapsed().as_secs_f64() * 1000.;
+                    if ms < 140. {
+                        return false;
+                    }
+                    self.inspection["paused_ms"] = json!(ms);
+                    if json!(index) != self.inspection["seek_frame"] || p.is_playing() {
+                        self.finish(tx, Some("paused frame drifted".into()));
+                        return false;
+                    }
+                    crate::video::step_frame(&p, 1);
+                    self.phase = PhaseCheck::Stepping;
+                    return true;
+                }
+                PhaseCheck::Stepping => {
+                    if p.is_seeking() || json!(index) == self.inspection["seek_frame"] {
+                        return false;
+                    }
+                    self.inspection["next_frame"] = json!(index);
+                    self.inspection["next_pts"] = json!(p.presented_time());
+                    s.deck.collapse();
+                    s.deck.silence(target);
+                    s.play(target);
+                    self.inspection["unmuted"] = json!(!p.muted());
+                    self.phase = PhaseCheck::Resumed;
+                    self.last = p.presented_time().unwrap_or(0.);
+                    self.furthest = self.last;
+                    return true;
+                }
+                PhaseCheck::Resumed => (),
+            }
         }
         if self.furthest > 0.45 && !self.expanded {
             self.expanded = true;
@@ -87,7 +164,8 @@ impl Probe {
             tx.instant();
             return true;
         }
-        if self.furthest >= 1.7
+        let goal = if hd { 4.5 } else { 1.7 };
+        if self.furthest >= goal
             || self
                 .first
                 .map_or(elapsed > 35., |start| elapsed - start > 18.)

@@ -1,4 +1,6 @@
 mod local;
+#[cfg(feature = "verify")]
+mod meter;
 mod movie;
 use movie::movie;
 mod controls;
@@ -39,10 +41,13 @@ pub struct Studio {
     last_time: f64,
     last_state: Option<PlayerState>,
     scrub: Option<f64>,
+    controls_active: Instant,
+    controls_dimmed: bool,
+    pointer_on_controls: bool,
     pub compare: Option<(u64, usize)>,
 }
 pub fn launch() {
-    rune::run(AppSpec {
+    let app = rune::App::new(AppSpec {
         min_size: Some((840., 560.)),
         setup: Some(setup),
         scenes: &[
@@ -58,6 +63,9 @@ pub fn launch() {
         on_key: Some(on_key),
         ..AppSpec::new("拍嗒 · Paida", (1360., 850.), Studio::startup, view)
     });
+    #[cfg(feature = "verify")]
+    let app = meter::attach(app);
+    app.run();
 }
 impl Studio {
     pub fn demo() -> Self {
@@ -101,6 +109,9 @@ impl Studio {
             last_time: 0.,
             last_state: None,
             scrub: None,
+            controls_active: Instant::now(),
+            controls_dimmed: false,
+            pointer_on_controls: false,
             compare: None,
         }
     }
@@ -166,12 +177,24 @@ impl Studio {
         }
     }
     fn play(&mut self, t: Target) {
+        self.show_controls(false);
+        if self
+            .player_for(t)
+            .is_some_and(|p| matches!(p.state(), PlayerState::Ended))
+        {
+            self.deck.ended(t);
+        }
         if self.compare.is_none() && !self.deck.expanded() {
             self.editor.selected = vec![t.node];
             self.sync_text();
         }
         self.deck.toggle(t);
         self.reconcile();
+    }
+    fn show_controls(&mut self, near_bottom: bool) {
+        self.controls_active = Instant::now();
+        self.controls_dimmed = false;
+        self.pointer_on_controls = near_bottom;
     }
     fn retry(&mut self, t: Target) {
         let Some(clip) = self.board.get(t.node).and_then(|n| n.roll.clip(t.take)) else {
@@ -228,6 +251,10 @@ fn setup(s: &mut Studio, w: Waker) {
     }
 }
 fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
+    #[cfg(feature = "verify")]
+    if meter::complete(tx) {
+        return false;
+    }
     let mut media_change = s.collect_media();
     if s.busy() {
         tx.wake_after(Duration::from_millis(150));
@@ -277,7 +304,15 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
         if p.is_playing() || p.is_seeking() || matches!(state, PlayerState::Loading) {
             tx.wake_after(Duration::from_millis(33));
         }
-        let update = s.last_state.as_ref() != Some(&state) || (now - s.last_time).abs() > 0.008;
+        let dim = p.is_playing()
+            && s.deck.mode() == Mode::Playing
+            && s.scrub.is_none()
+            && !s.pointer_on_controls
+            && s.controls_active.elapsed() >= Duration::from_millis(1550);
+        let update = s.controls_dimmed != dim
+            || s.last_state.as_ref() != Some(&state)
+            || (now - s.last_time).abs() > 0.008;
+        s.controls_dimmed = dim;
         s.last_state = Some(state);
         s.last_time = now;
         return update || changed || test_change || storage_change;
@@ -340,6 +375,13 @@ fn player_key(s: &mut Studio, e: &KeyEvent) -> bool {
         Key::Text(k) if k == " " => {
             if let Some(t) = s.deck.active() {
                 s.play(t)
+            } else if let [node] = s.editor.selected.as_slice()
+                && let Some(c) = s.board.get(*node).and_then(|n| n.roll.main())
+            {
+                s.play(Target {
+                    node: *node,
+                    take: c.id,
+                });
             }
         }
         Key::Text(k) if k == "m" => {
