@@ -2,11 +2,11 @@ use super::*;
 use crate::{
     canvas::Id,
     media::inspect_video,
-    project::{MEDIA, import_file, uid},
+    project::{import_file, uid},
 };
 use std::{
     path::PathBuf,
-    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
     sync::mpsc::{self, Receiver, Sender},
     thread,
 };
@@ -23,6 +23,7 @@ pub(super) struct Jobs {
     sender: Sender<Done>,
     receiver: Receiver<Done>,
     waiting: Vec<Option<Id>>,
+    pub generation: Option<(Id, Arc<AtomicBool>)>,
     pub message: String,
     pub changed: Instant,
 }
@@ -33,6 +34,7 @@ impl Jobs {
             sender,
             receiver,
             waiting: Vec::new(),
+            generation: None,
             message: String::new(),
             changed: Instant::now(),
         }
@@ -72,6 +74,9 @@ impl Studio {
     pub fn import_media(&mut self, target: Option<Id>, file: PathBuf) -> Result<(), String> {
         if self.storage.project.is_none() {
             return Err("示例项目只读".into());
+        }
+        if self.jobs.generation.is_some() {
+            return Err("当前正在生成，完成或停止后再导入".into());
         }
         if self.jobs.waiting.len() >= 8 {
             return Err("请等本批素材导入完成".into());
@@ -118,46 +123,29 @@ impl Studio {
         let take = uid();
         let root = self.root.clone();
         self.jobs.note("本机生成中 · 完成后自动加入该节点");
+        let stop = Arc::new(AtomicBool::new(false));
+        self.jobs.generation = Some((id, stop.clone()));
+        let req = super::local::Request {
+            root,
+            python,
+            models,
+            take,
+            prompt,
+            stop,
+        };
         self.jobs.start(Some(id), self.waker.clone(), move || {
-            let rel = std::path::Path::new(MEDIA).join(format!("render-{take}.mp4"));
-            let mut cmd = Command::new(python);
-            cmd.arg("-I")
-                .arg("-c")
-                .arg(include_str!("../../tools/animate.py"))
-                .arg("--models")
-                .arg(models)
-                .arg("--prompt")
-                .arg(&prompt)
-                .arg("--seed")
-                .arg((take % 2_147_483_647).to_string())
-                .arg("--out")
-                .arg(root.join(&rel));
-            if std::env::var_os("PAIDA_SMALL_SAMPLE").is_some() {
-                cmd.args(["--frames", "8", "--width", "256", "--height", "144"]);
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x08000000);
-            }
-            let output = cmd.output().map_err(|e| format!("本地模型无法启动：{e}"))?;
-            if !output.status.success() {
-                let data = String::from_utf8_lossy(&output.stderr);
-                return Err(format!(
-                    "视频生成失败 · {}",
-                    data.lines()
-                        .last()
-                        .unwrap_or("请检查模型环境")
-                        .chars()
-                        .take(118)
-                        .collect::<String>()
-                ));
-            }
-            let mut clip = inspect_video(&root, rel, take)?;
-            clip.prompt = Some(prompt);
-            Ok(ResultMedia::Video(clip))
+            req.run().map(ResultMedia::Video)
         });
         Ok(take)
+    }
+    pub fn stop_generation(&mut self) -> bool {
+        if let Some((_, cancel)) = &self.jobs.generation {
+            cancel.store(true, Ordering::Relaxed);
+            self.jobs.note("正在停止本机生成");
+            true
+        } else {
+            false
+        }
     }
     pub fn collect_media(&mut self) -> bool {
         let mut changed = false;
@@ -171,6 +159,7 @@ impl Studio {
             {
                 self.jobs.waiting.swap_remove(i);
             }
+            self.jobs.generation = None;
             match done.response {
                 Err(e) => self.jobs.note(e),
                 Ok(media) => {

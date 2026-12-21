@@ -1,3 +1,4 @@
+mod local;
 mod movie;
 use movie::movie;
 mod controls;
@@ -30,6 +31,7 @@ pub struct Studio {
     pub deck: Deck,
     pub root: PathBuf,
     player: Option<(Target, Player)>,
+    preroll: Option<Instant>,
     pictures: ImageCache,
     snapshot: bool,
     waker: Option<Waker>,
@@ -91,6 +93,7 @@ impl Studio {
             deck: Deck::default(),
             root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             player: None,
+            preroll: None,
             snapshot: std::env::args_os().any(|arg| arg == "--snap"),
             pictures: ImageCache::new(Arc::new(|| {})),
             waker: None,
@@ -115,6 +118,7 @@ impl Studio {
     }
     fn reconcile(&mut self) {
         let Some(target) = self.deck.active() else {
+            self.preroll = None;
             if let Some((_, p)) = self.player.take() {
                 p.pause();
             }
@@ -134,9 +138,15 @@ impl Studio {
             if let Some((_, p)) = self.player.take() {
                 p.pause();
             }
-            let player = Player::file(self.root.join(&c.file));
+            let player = Player::file(crate::media::playback_path(&self.root, c));
+            self.preroll = None;
             if let Some(waker) = self.waker.clone() {
                 player.set_waker(waker);
+                // Present the first paused picture before advancing the
+                // audio clock. On a cold software GPU, the first texture
+                // upload and pipeline creation can outlast a short clip.
+                self.preroll = Some(Instant::now());
+                player.preload();
             }
             self.player = Some((target, player));
             self.scrub = None;
@@ -146,8 +156,12 @@ impl Studio {
             p.set_muted(self.deck.muted());
             p.set_looping(self.deck.mode() == Mode::Preview);
             match self.deck.mode() {
-                Mode::Playing | Mode::Preview => p.play(),
-                _ => p.pause(),
+                Mode::Playing | Mode::Preview if self.preroll.is_none() => p.play(),
+                Mode::Playing | Mode::Preview => (),
+                _ => {
+                    self.preroll = None;
+                    p.pause();
+                }
             }
         }
     }
@@ -210,6 +224,16 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
     }
     if let Some((target, p)) = s.player.as_ref() {
         let state = p.state();
+        if let Some(began) = s.preroll {
+            if matches!(state, PlayerState::Failed(_)) {
+                s.preroll = None;
+            } else if p.presented_time().is_some() || began.elapsed() > Duration::from_secs(4) {
+                s.preroll = None;
+                p.play();
+            } else {
+                tx.wake_after(Duration::from_millis(12));
+            }
+        }
         let now = p.time();
         if matches!(state, PlayerState::Ended) {
             s.deck.ended(*target);

@@ -42,6 +42,31 @@ fn materialised_return_is_probed_and_has_its_own_offline_poster() {
     let clip = paida::media::inspect_video(&dir, file, 238).unwrap();
     assert_eq!([clip.width, clip.height], [512, 288]);
     assert!((clip.duration - 2.).abs() < 0.05);
+    let preview = dir.join(clip.file.with_extension("preview.mp4"));
+    assert!(
+        preview.is_file(),
+        "seek proxy missing for source with B-frames"
+    );
+    assert_eq!(
+        fs::read(dir.join(&clip.file)).unwrap(),
+        include_bytes!("../samples/window.mp4")
+    );
+    let probe = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=has_b_frames",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(preview)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "0");
     assert!(
         dir.join(clip.file.with_extension("jpg"))
             .metadata()

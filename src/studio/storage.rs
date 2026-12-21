@@ -13,6 +13,14 @@ const DEMO: &[(&str, &[u8])] = &[
     ("window.jpg", include_bytes!("../../samples/window.jpg")),
     ("turn.mp4", include_bytes!("../../samples/turn.mp4")),
     ("turn.jpg", include_bytes!("../../samples/turn.jpg")),
+    (
+        "window.preview.mp4",
+        include_bytes!("../../samples/window.preview.mp4"),
+    ),
+    (
+        "turn.preview.mp4",
+        include_bytes!("../../samples/turn.preview.mp4"),
+    ),
 ];
 
 #[derive(Default)]
@@ -34,9 +42,11 @@ fn path() -> PathBuf {
 }
 impl Studio {
     pub(super) fn startup() -> Self {
-        if std::env::args_os().any(|a| a == "--snap")
-            || std::env::var_os("PAIDA_SMOKE_REPORT").is_some()
-        {
+        if let Some(report) = std::env::var_os("PAIDA_SMOKE_REPORT") {
+            return Self::open_project(PathBuf::from(report).with_extension("project"))
+                .expect("open isolated validation project");
+        }
+        if std::env::args_os().any(|a| a == "--snap") {
             return Self::demo();
         }
         Self::open_project(path()).unwrap_or_else(|e| {
@@ -156,6 +166,8 @@ impl Studio {
 }
 impl Drop for Studio {
     fn drop(&mut self) {
+        self.sync_text();
+        self.stop_generation();
         if self.storage.project.is_some()
             && (self.is_saving() || self.storage.error.is_some())
             && let Err(err) = self.flush()

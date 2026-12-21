@@ -12,3 +12,5 @@ The two featured 512×288 shots use local AnimateDiff-Lightning (four steps, 16 
 | sync.mp4 | H.264/AAC, 24 fps. A white flash and test tone at whole seconds. | FFmpeg test pattern |
 
 Each poster is a frame from its accompanying video. The example canvas illustrates how to organize references. These samples were generated from prompts, without reference conditioning.
+
+The `*.preview.mp4` companions were encoded from the two originals with FFmpeg, H.264, no B-frames, and at most 12 frames per GOP. They avoid a GStreamer PTS offset seen while seeking. Original exports use the unchanged input files.

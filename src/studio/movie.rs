@@ -276,10 +276,10 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         .on_drag(move |s: &mut Studio, d, tx| {
             tx.instant();
             if matches!(d.phase, Phase::Down) {
-                if s.deck.active() != Some(t) || s.deck.mode() == Mode::Preview {
-                    s.deck.pause(t);
-                    s.reconcile();
-                }
+                // Scrubbing is an inspection gesture. Stop at the released
+                // source frame until the director explicitly resumes.
+                s.deck.pause(t);
+                s.reconcile();
                 d.data = s.player_for(t).map_or(0., |p| p.time() as f32);
             }
             let position = (d.x / w).clamp(0., 1.) as f64 * len;

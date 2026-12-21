@@ -80,3 +80,37 @@ fn live_generated_take_is_selectable_and_remains_playable_after_restart() {
         clip.file.display()
     );
 }
+
+#[test]
+fn stopped_local_job_is_not_added_as_a_new_take() {
+    let path = std::env::temp_dir().join(format!("paida-stop-{}", std::process::id()));
+    let mut s = Studio::open_project(path.clone()).unwrap();
+    assert!(!s.stop_generation());
+    assert!(!s.busy());
+    assert_eq!(s.board.get(3).unwrap().roll.len(), 2);
+    drop(s);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+#[ignore = "requires a configured local Python binary"]
+fn cancelling_a_submission_releases_the_worker_and_preserves_the_main_take() {
+    let path = std::env::temp_dir().join(format!("paida-cancel-{}", std::process::id()));
+    let mut s = Studio::open_project(path.clone()).unwrap();
+    let id = s.generate(3, "A misty mountain").unwrap();
+    sleep(Duration::from_millis(350));
+    assert!(s.busy());
+    assert!(s.stop_generation());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while s.busy() && Instant::now() < deadline {
+        s.collect_media();
+        sleep(Duration::from_millis(25));
+    }
+    assert!(!s.busy(), "worker failed to stop");
+    assert!(s.media_message().contains("停止"));
+    let roll = &s.board.get(3).unwrap().roll;
+    assert!(roll.clip(id).is_none());
+    assert_eq!(roll.main().unwrap().id, 1);
+    drop(s);
+    fs::remove_dir_all(path).unwrap();
+}

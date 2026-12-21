@@ -7,6 +7,11 @@ on:
         required: false
         type: boolean
         default: false
+      soak:
+        description: "Run the 31 minute interaction and playback exercise"
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -20,7 +25,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 46
+    timeout-minutes: 105
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       RUNE_GPU_LOG: "1"
@@ -31,7 +36,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: cache
         with:
           path: |
             ~/.cargo/registry
@@ -61,13 +67,50 @@ jobs:
         run: |
           rustup update stable --no-self-update
           rustc -Vv
+      - name: Build desktop client
+        id: desktop
+        run: cargo build --release --locked
+      - name: Package, install and locate the Linux client
+        if: runner.os == 'Linux'
+        run: |
+          bash tools/package-linux.sh
+          sudo dpkg -i dist/*.deb
+          mkdir -p evidence
+          cp dist/*.deb evidence/
+          echo "PAIDA_TEST_EXE=$(command -v paida-preview)" >> "$GITHUB_ENV"
+      - name: Package and locate the Windows portable client
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -Type Directory -Path evidence,dist -Force | Out-Null
+          Copy-Item target/release/paida.exe dist/Paida.exe
+          Copy-Item README.md dist/
+          Compress-Archive -Path dist/* -DestinationPath evidence/Paida-win-x64.zip
+          "PAIDA_TEST_EXE=$((Resolve-Path dist/Paida.exe).Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Compile runtime and render checks
+        id: built
+        run: cargo test --no-run --release --features verify --locked
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Exercise playback and interaction
-        run: cargo test --release --features verify --locked -- --nocapture
+        run: cargo test --release --features verify --locked --no-fail-fast -- --nocapture
       - name: Fixed visible work set (CPU layout)
-        run: cargo test --release --features verify --locked --test load -- --ignored --nocapture
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
+        run: |
+          set -o pipefail
+          for trial in 1 2 3; do
+            cargo test --release --features verify --locked --test load -- --ignored --nocapture | tee "evidence/load-$trial.txt"
+          done
       - name: Save a native render
         timeout-minutes: 5
-        if: always()
+        if: "!cancelled() && steps.built.outcome == 'success'"
         shell: bash
         run: |
           mkdir -p evidence
@@ -76,24 +119,31 @@ jobs:
           cargo run --release --features verify --locked -- --scene playing --at 0.8 --snap evidence/playing.png
           cargo run --release --features verify --locked -- --scene expanded --at 1.25 --snap evidence/expanded.png
       - name: Windows media playback
-        if: always() && runner.os == 'Windows'
+        if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
         env:
           PAIDA_EVIDENCE: evidence
         run: cargo test --release --features verify --locked --test run-demo -- --ignored --nocapture
       - name: X11 and Wayland video with audio loopback
-        if: always() && runner.os == 'Linux'
+        if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"
         run: bash tools/linux-display.sh
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        if: inputs.generation
+        if: "!cancelled() && inputs.generation && steps.built.outcome == 'success'"
         with:
           python-version: '3.11'
       - name: Submit a local model job and reopen its result
-        if: inputs.generation
-        timeout-minutes: 23
+        if: "!cancelled() && inputs.generation && steps.built.outcome == 'success'"
+        timeout-minutes: 25
         run: python tools/generation-smoke.py
+      - name: Repeated 500-node interaction and playback
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        timeout-minutes: 37
+        env:
+          PAIDA_EVIDENCE: evidence
+          PAIDA_SOAK_SECONDS: ${{ inputs.soak && '1860' || '9' }}
+        run: cargo test --release --features verify --locked --test soak -- --ignored --nocapture
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: playback-${{ runner.os }}
           path: evidence/
-          retention-days: 4
+          retention-days: 5

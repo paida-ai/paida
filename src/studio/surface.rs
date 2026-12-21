@@ -435,6 +435,29 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
         };
         page = page.child(body.absolute(x, y));
+        if nw > 154. && s.jobs.waiting(id) {
+            let generating = s.jobs.generation.as_ref().is_some_and(|(n, _)| *n == id);
+            page = page.child(
+                rune::row()
+                    .key(format!("working-{id}"))
+                    .size(104., 27.)
+                    .radius(13.5)
+                    .absolute(x + 10., y + 10.)
+                    .fill(Color::srgba(0x111819e8))
+                    .center()
+                    .gap(6.)
+                    .child(el().size(6., 6.).radius(3.).fill(c(MINT)))
+                    .child(label(
+                        if generating {
+                            "本机生成中"
+                        } else {
+                            "正在导入"
+                        },
+                        12.,
+                        0xe9faf5,
+                    )),
+            );
+        }
         if nw > 100. {
             page = page.child(
                 el().key(format!("handle-{id}"))

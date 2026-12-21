@@ -12,12 +12,14 @@ use std::{
 fn presented_video_keeps_advancing_in_a_native_window() {
     let path = std::env::temp_dir().join(format!("paida-{}-smoke.json", std::process::id()));
     assert!(!path.exists());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_paida"))
-        .env("PAIDA_SMOKE_REPORT", &path)
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
+    let mut child = Command::new(
+        std::env::var_os("PAIDA_TEST_EXE").unwrap_or_else(|| env!("CARGO_BIN_EXE_paida").into()),
+    )
+    .env("PAIDA_SMOKE_REPORT", &path)
+    .stdout(Stdio::inherit())
+    .stderr(Stdio::inherit())
+    .spawn()
+    .unwrap();
     let start = Instant::now();
     while child.try_wait().unwrap().is_none() {
         if start.elapsed() > Duration::from_secs(120) {
@@ -31,6 +33,12 @@ fn presented_video_keeps_advancing_in_a_native_window() {
     let report = fs::read_to_string(&path).expect("native test produced a report");
     println!("PAIDA WINDOW {report}");
     fs::remove_file(&path).unwrap();
+    assert!(
+        path.with_extension("project")
+            .join("samples/window.mp4")
+            .is_file()
+    );
+    fs::remove_dir_all(path.with_extension("project")).unwrap();
     let result: serde_json::Value = serde_json::from_str(&report).unwrap();
     if let Ok(dir) = std::env::var("PAIDA_EVIDENCE") {
         let name = format!(

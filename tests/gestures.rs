@@ -20,6 +20,9 @@ fn scrubbing_does_not_move_the_card_or_change_the_view_and_enlarge_preserves_tim
     rt.pointer_up(lane[0] + lane[2] * 0.65, y);
     rt.frame(0.);
     let pos = rt.state.shown_time().unwrap();
+    assert_eq!(rt.state.deck.mode(), Mode::Paused);
+    rt.frame(0.3);
+    assert!((rt.state.shown_time().unwrap() - pos).abs() < 0.043);
     assert!((pos - 1.30).abs() < 0.055, "got {pos}");
     for name in ["expand-3", "collapse"] {
         let (x, y) = rt.find(name).unwrap();
@@ -61,4 +64,27 @@ fn missing_movie_shows_a_recovery_action_in_the_card() {
     }
     assert!(rt.find("missing-3").is_some());
     assert!(rt.find("relink-3").is_some());
+}
+
+#[test]
+fn importing_a_take_marks_only_the_target_as_waiting() {
+    let path = std::env::temp_dir().join(format!("paida-waiting-{}", std::process::id()));
+    let mut s = Studio::open_project(path.clone()).unwrap();
+    s.import_media(
+        Some(3),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/sync.mp4"),
+    )
+    .unwrap();
+    let mut rt = Runtime::new(s, view, (1360., 850.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(rt.find("working-3").is_some());
+    assert!(rt.find("play-3").is_some());
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while rt.state.busy() && std::time::Instant::now() < limit {
+        rt.state.collect_media();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!rt.state.busy());
+    drop(rt);
+    std::fs::remove_dir_all(path).unwrap();
 }

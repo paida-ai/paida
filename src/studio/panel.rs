@@ -258,7 +258,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                 .fill(c(0x313439)),
             ),
         );
-        let pending = s.jobs.waiting(id);
+        let pending = s.jobs.generation.as_ref().is_some_and(|(n, _)| *n == id);
         panel = panel
             .child(
                 row()
@@ -267,13 +267,17 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                     .absolute(16., ph - 42.)
                     .child(glyph("star", 16., MINT))
                     .child(label("AnimateDiff", 13., 0xe0e4e6))
-                    .child(label("·  本机生成", 12., 0x9fa5ad)),
+                    .child(label("·  本机文生视频", 12., 0x9fa5ad)),
             )
             .child(
                 row()
                     .key("generate")
                     .role("button")
-                    .label("本机生成候选")
+                    .label(if pending {
+                        "停止本机生成"
+                    } else {
+                        "本机生成候选"
+                    })
                     .absolute(pw - 129., ph - 50.)
                     .size(115., 36.)
                     .gap(7.)
@@ -284,7 +288,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                     .cursor(Cursor::Pointer)
                     .child(label(
                         if pending {
-                            "生成中"
+                            "停止生成"
                         } else if n.roll.is_empty() {
                             "生成视频"
                         } else {
@@ -293,9 +297,17 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                         14.,
                         if pending { MINT } else { 0x0c2921 },
                     ))
-                    .child(glyph("send", 16., if pending { MINT } else { 0x0c2921 }))
+                    .child(glyph(
+                        if pending { "close" } else { "send" },
+                        16.,
+                        if pending { MINT } else { 0x0c2921 },
+                    ))
                     .on_press(move |s: &mut Studio, tx: &mut Tx| {
                         s.sync_text();
+                        if pending {
+                            s.stop_generation();
+                            return;
+                        }
                         let prompt = s.board.nodes[&id].prompt.clone();
                         if let Err(e) = s.generate(id, &prompt) {
                             s.jobs.note(e);
