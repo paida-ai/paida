@@ -252,9 +252,35 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
         }
         panel = panel.child(
             refs.child(
-                icon("add-ref", "plus", "导入素材", false, |s, tx| {
-                    s.pick(None, tx)
-                })
+                icon(
+                    "add-ref",
+                    "plus",
+                    "添加参考素材",
+                    false,
+                    move |_, tx| {
+                        tx.open_files(
+                            FileDialogOptions {
+                                title: "添加参考素材并连接到视频".into(),
+                                ..Default::default()
+                            },
+                            move |s: &mut Studio, result, tx| {
+                                match result {
+                                    Ok(Some(files)) => {
+                                        for file in files {
+                                            if let Err(err) = s.import_reference(id, file) {
+                                                s.jobs.note(err);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Err(e) => s.jobs.note(format!("选择文件失败 · {e}")),
+                                    Ok(None) => (),
+                                }
+                                tx.wake_after(Duration::from_millis(50));
+                            },
+                        )
+                    },
+                )
                 .fill(c(0x313439)),
             ),
         );

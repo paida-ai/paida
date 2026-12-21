@@ -134,3 +134,25 @@ fn moving_a_windows_project_to_another_platform_keeps_the_video_visible() {
     drop(book);
     fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+#[ignore = "set PAIDA_MOVED_PROJECT to a copy of a generated project from a different host"]
+fn play_a_real_generated_project_from_another_host() {
+    use paida::studio::{Studio, view};
+    let path = std::path::PathBuf::from(std::env::var_os("PAIDA_MOVED_PROJECT").unwrap());
+    let s = Studio::open_project(path).unwrap();
+    let take = s.board.get(3).unwrap().roll.main().unwrap();
+    assert!(take.id > 2 && take.prompt.is_some());
+    let (width, height, id, seconds) = (take.width, take.height, take.id, take.duration);
+    let mut rt = rune::Runtime::new(s, view, (1360., 850.), rune::Env::new(true, 1.));
+    rt.frame(0.);
+    let (x, y) = rt.find("play-3").expect("moved video on original node");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..6 {
+        rt.frame(seconds / 12.);
+    }
+    let pts = rt.state.shown_time().expect("moved clip presented");
+    assert!(pts > 0. && pts <= seconds);
+    println!("TRANSFER take={id} {width}x{height}, duration={seconds:.3}s, PTS={pts:.4}");
+}

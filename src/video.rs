@@ -127,6 +127,9 @@ impl Deck {
     pub fn pending(&self) -> bool {
         self.pending.is_some()
     }
+    pub fn cancel_pending(&mut self) {
+        self.pending = None;
+    }
     pub fn toggle(&mut self, t: Target) {
         self.pending = None;
         self.mode = if self.active == Some(t) && self.mode == Mode::Playing {

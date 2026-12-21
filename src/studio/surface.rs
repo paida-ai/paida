@@ -1,5 +1,5 @@
 use super::*;
-use crate::canvas::{Id, Node, Point};
+use crate::canvas::{Id, Node, Point, Viewport};
 use rune::{Drag, Pixels, PixelsWrap, PointerButton, Shape, canvas};
 use std::collections::BTreeSet;
 pub(super) const MINT: u32 = 0x8ae8d1;
@@ -10,6 +10,7 @@ pub(super) enum Change {
     Remove(Vec<Id>),
     Link(Id, Id, bool),
     Main(Id, u64),
+    Image(Id, Option<PathBuf>),
 }
 pub(super) struct Editor {
     pub selected: Vec<Id>,
@@ -21,6 +22,7 @@ pub(super) struct Editor {
     pub future: Vec<Change>,
     pub grid: Pixels,
     pub viewport: std::cell::Cell<Point>,
+    initial_view: Option<Viewport>,
     pub dirty: bool,
 }
 impl Editor {
@@ -48,6 +50,7 @@ impl Editor {
             future: vec![],
             grid: Pixels::from_rgba(48, 48, px),
             viewport: std::cell::Cell::new([1360., 850.]),
+            initial_view: Some(Viewport::default()),
             dirty: false,
         }
     }
@@ -61,6 +64,31 @@ impl Editor {
     }
 }
 impl Studio {
+    fn initial_layout(&mut self, w: f32, h: f32, tx: &mut Tx) {
+        // Only the pristine example follows the initial window size. Never
+        // refit after the user has edited the layout, panned or zoomed.
+        if self.editor.initial_view != Some(self.board.view)
+            || self.deck.active().is_some()
+            || self.board.nodes.len() != 3
+            || ![[100., 122.], [100., 430.], [503., 194.]]
+                .into_iter()
+                .enumerate()
+                .all(|(i, pos)| self.board.get(i as u64 + 1).is_some_and(|n| n.pos == pos))
+        {
+            self.editor.initial_view = None;
+            return;
+        }
+        let z = ((w - 190.) / 979.).min((h - 332.) / 396.).clamp(0.48, 1.);
+        let left = 100. + (w - 1510.).max(0.) * 0.5;
+        let top = 122. + (h - 916.).max(0.) * 0.4;
+        let eye = Viewport {
+            zoom: z,
+            offset: [left - 100. * z, top - 122. * z],
+        };
+        self.board.view = eye;
+        self.editor.initial_view = Some(eye);
+        tx.instant();
+    }
     pub(super) fn apply(&mut self, change: Change) -> Change {
         self.editor.dirty = true;
         match change {
@@ -125,6 +153,12 @@ impl Studio {
                 self.reconcile();
                 Change::Main(id, old)
             }
+            Change::Image(id, mut image) => {
+                if let Some(node) = self.board.nodes.get_mut(&id) {
+                    std::mem::swap(&mut image, &mut node.image);
+                }
+                Change::Image(id, image)
+            }
         }
     }
     pub fn undo(&mut self) {
@@ -167,6 +201,38 @@ impl Studio {
         }
         xy
     }
+    pub(super) fn drag_movie(&mut self, t: Target, d: &mut Drag, tx: &mut Tx) {
+        // Keep a slight tremor on a trackpad from moving a movie. Once
+        // dragged, even returning to its original point is never a click.
+        if d.phase == Phase::Down {
+            self.deck.cancel_pending();
+            d.data = 0.;
+        }
+        if d.dx.hypot(d.dy) >= 4. {
+            d.data = 1.;
+        }
+        if d.data == 0. && d.phase != Phase::Down {
+            if d.phase == Phase::Up {
+                self.editor.drag = None;
+                if !d.cancelled() && !tx.mods().shift {
+                    self.play(t);
+                }
+            }
+            tx.instant();
+            return;
+        }
+        if d.data > 0. {
+            self.deck.cancel_pending();
+            if self.deck.mode() == Mode::Preview {
+                self.deck.stop();
+                self.reconcile();
+            }
+        }
+        self.drag_node(t.node, d, tx);
+    }
+    pub(super) fn moving_nodes(&self) -> bool {
+        self.editor.drag.is_some()
+    }
     fn drag_node(&mut self, id: Id, d: &mut Drag, tx: &mut Tx) {
         tx.instant();
         match d.phase {
@@ -190,6 +256,7 @@ impl Studio {
                     .map(|&i| (i, self.board.nodes[&i].pos))
                     .collect();
                 self.board.move_by(&self.editor.selected, [d.dx, d.dy]);
+                self.release_outside_view();
                 self.editor.record(Change::Move(old));
             }
         }
@@ -222,6 +289,7 @@ impl Studio {
                     if !d.cancelled() {
                         self.board.view.pan([d.dx, d.dy]);
                     }
+                    self.release_outside_view();
                     if d.phase == Phase::Up {
                         self.editor.dirty = true;
                         if d.dx.abs() + d.dy.abs() < 2. {
@@ -302,6 +370,9 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
         .size(w, h)
         .fill(c(0x101113))
         .clip_rounded(0.)
+        .on_layout_tx(|s: &mut Studio, [_, _, width, height], tx| {
+            s.initial_layout(width, height, tx)
+        })
         .on_drop_files(|s: &mut Studio, files, tx| {
             s.import_paths(None, files);
             tx.wake_after(Duration::from_millis(50));
@@ -316,12 +387,14 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     .zoom_at([ev.x, ev.y], (ev.dy * 0.003).clamp(-1., 1.).exp());
             }
             s.editor.dirty = true;
+            s.release_outside_view();
             true
         })
         .on_magnify(|s: &mut Studio, ev, tx| {
             tx.instant();
             s.board.view.zoom_at([ev.x, ev.y], 1. + ev.delta);
             s.editor.dirty = true;
+            s.release_outside_view();
             true
         })
         .child(

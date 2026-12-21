@@ -1,0 +1,20 @@
+{
+  "events": [
+    {"t": 0.6, "type": "drag", "key": "node-body-1", "dx": 45, "dy": 50, "dur": 0.75},
+    {"t": 1.7, "type": "drag", "x": 1240, "y": 614, "dx": -40, "dy": -15, "dur": 0.7},
+    {"t": 2.8, "key": "zoom-in"},
+    {"t": 3.45, "key": "zoom-out"},
+    {"t": 4.05, "key": "play-3"},
+    {"t": 4.9, "key": "expand-3"},
+    {"t": 5.75, "key": "collapse"},
+    {"t": 6.55, "type": "drag", "key": "scrub-3", "dx": -161, "dy": 0, "dur": 0.58},
+    {"t": 7.5, "key": "toggle-3"},
+    {"t": 8.6, "key": "open-history-3"},
+    {"t": 9.4, "key": "play-3-2"},
+    {"t": 10.4, "key": "expand-3-2"},
+    {"t": 11.4, "key": "collapse"},
+    {"t": 12.2, "key": "choose-3-2"},
+    {"t": 13.2, "key": "undo"},
+    {"t": 14.1, "key": "play-3"}
+  ]
+}

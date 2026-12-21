@@ -15,15 +15,31 @@ enum ResultMedia {
     Video(Clip),
     Still(PathBuf),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Destination {
+    New,
+    Into(Id),
+    ReferenceFor(Id),
+    Generate(Id),
+}
+impl Destination {
+    fn node(self) -> Option<Id> {
+        match self {
+            Self::New => None,
+            Self::Into(n) | Self::ReferenceFor(n) | Self::Generate(n) => Some(n),
+        }
+    }
+}
 struct Done {
-    target: Option<Id>,
+    target: Destination,
     response: Result<ResultMedia, String>,
 }
 pub(super) struct Jobs {
     sender: Sender<Done>,
     receiver: Receiver<Done>,
-    waiting: Vec<Option<Id>>,
+    waiting: Vec<Destination>,
     pub generation: Option<(Id, Arc<AtomicBool>)>,
+    worker: Option<thread::JoinHandle<()>>,
     pub message: String,
     pub changed: Instant,
 }
@@ -35,12 +51,13 @@ impl Jobs {
             receiver,
             waiting: Vec::new(),
             generation: None,
+            worker: None,
             message: String::new(),
             changed: Instant::now(),
         }
     }
     pub fn waiting(&self, id: Id) -> bool {
-        self.waiting.contains(&Some(id))
+        self.waiting.iter().any(|d| d.node() == Some(id))
     }
     pub fn note(&mut self, msg: impl Into<String>) {
         self.message = msg.into();
@@ -48,13 +65,13 @@ impl Jobs {
     }
     fn start(
         &mut self,
-        target: Option<Id>,
+        target: Destination,
         wake: Option<Waker>,
         f: impl FnOnce() -> Result<ResultMedia, String> + Send + 'static,
     ) {
         let send = self.sender.clone();
         self.waiting.push(target);
-        thread::spawn(move || {
+        let worker = thread::spawn(move || {
             let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
                 .unwrap_or_else(|_| Err("本地任务意外中止，原片已保留".into()));
             let _ = send.send(Done { target, response });
@@ -62,6 +79,17 @@ impl Jobs {
                 w();
             }
         });
+        if matches!(target, Destination::Generate(_)) {
+            self.worker = Some(worker);
+        }
+    }
+    pub(super) fn stop_worker(&mut self) {
+        if let Some((_, stop)) = &self.generation {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 impl Studio {
@@ -71,26 +99,36 @@ impl Studio {
     pub fn media_message(&self) -> &str {
         &self.jobs.message
     }
+    pub fn import_reference(&mut self, input_for: Id, path: PathBuf) -> Result<(), String> {
+        if !self
+            .board
+            .get(input_for)
+            .is_some_and(|n| n.kind == Kind::Video)
+        {
+            return Err("请先选择目标视频节点".into());
+        }
+        self.import_to(Destination::ReferenceFor(input_for), path)
+    }
     pub fn import_media(&mut self, target: Option<Id>, file: PathBuf) -> Result<(), String> {
+        self.import_to(target.map_or(Destination::New, Destination::Into), file)
+    }
+    fn import_to(&mut self, target: Destination, file: PathBuf) -> Result<(), String> {
         if self.storage.project.is_none() {
             return Err("示例项目只读".into());
-        }
-        if self.jobs.generation.is_some() {
-            return Err("当前正在生成，完成或停止后再导入".into());
         }
         if self.jobs.waiting.len() >= 8 {
             return Err("请等本批素材导入完成".into());
         }
         let root = self.root.clone();
-        let ty = target.and_then(|id| self.board.get(id)).map(|n| n.kind);
         let img = file
             .extension()
             .and_then(|x| x.to_str())
             .is_some_and(|x| matches!(x.to_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp"));
-        if let Some(ty) = ty
-            && (ty == Kind::Image) != img
-        {
-            return Err("素材类型不匹配".into());
+        if let Destination::Into(id) = target {
+            let kind = self.board.get(id).ok_or("找不到导入目标")?.kind;
+            if kind != if img { Kind::Image } else { Kind::Video } {
+                return Err("素材类型不匹配".into());
+            }
         }
         self.jobs.note("正在导入素材");
         self.jobs.start(target, self.waker.clone(), move || {
@@ -133,9 +171,10 @@ impl Studio {
             prompt,
             stop,
         };
-        self.jobs.start(Some(id), self.waker.clone(), move || {
-            req.run().map(ResultMedia::Video)
-        });
+        self.jobs
+            .start(Destination::Generate(id), self.waker.clone(), move || {
+                req.run().map(ResultMedia::Video)
+            });
         Ok(take)
     }
     pub fn stop_generation(&mut self) -> bool {
@@ -159,7 +198,9 @@ impl Studio {
             {
                 self.jobs.waiting.swap_remove(i);
             }
-            self.jobs.generation = None;
+            if matches!(done.target, Destination::Generate(_)) {
+                self.jobs.generation = None;
+            }
             match done.response {
                 Err(e) => self.jobs.note(e),
                 Ok(media) => {
@@ -167,19 +208,26 @@ impl Studio {
                         ResultMedia::Still(_) => Kind::Image,
                         ResultMedia::Video(_) => Kind::Video,
                     };
-                    let id = if let Some(id) = done.target {
+                    let id = if let Some(id) = done.target.node() {
                         if self.board.get(id).is_none() {
                             self.jobs.note("目标已移除，素材已保存在项目目录");
                             continue;
                         }
-                        id
+                        if let Destination::ReferenceFor(owner) = done.target {
+                            self.link_import(owner, &media)
+                        } else {
+                            id
+                        }
                     } else {
                         self.add_node(kind);
                         *self.editor.selected.last().unwrap()
                     };
                     match media {
                         ResultMedia::Still(path) => {
-                            self.board.nodes.get_mut(&id).unwrap().image = Some(path);
+                            let old = self.board.nodes.get_mut(&id).unwrap().image.replace(path);
+                            if matches!(done.target, Destination::Into(_)) {
+                                self.editor.record(super::surface::Change::Image(id, old));
+                            }
                             self.jobs.note("图片已导入");
                         }
                         ResultMedia::Video(clip) => {
@@ -204,5 +252,33 @@ impl Studio {
             }
         }
         changed
+    }
+
+    fn link_import(&mut self, owner: Id, media: &ResultMedia) -> Id {
+        let source = &self.board.nodes[&owner];
+        let (kind, size, title) = match media {
+            ResultMedia::Still(_) => (Kind::Image, [240., 164.], "参考图"),
+            ResultMedia::Video(v) => {
+                let ratio = v.width as f32 / v.height as f32;
+                let width = 426_f32.min(430. * ratio);
+                (Kind::Video, [width, width / ratio], "参考视频")
+            }
+        };
+        let x = source.pos[0] - size[0] - 110.;
+        let y = source.pos[1] + (source.size[1] - size[1]) * 0.5;
+        let pos = (0..=self.board.nodes.len() + 1)
+            .flat_map(|i| [i as f32, -(i as f32)])
+            .map(|i| [x, y + i * (size[1] + 68.)])
+            .find(|[x, y]| {
+                self.board
+                    .in_rect([x - 22., y - 40.], [x + size[0] + 22., y + size[1] + 20.])
+                    .is_empty()
+            })
+            .unwrap_or([x, y]);
+        let new_id = self.board.add(kind, pos, title);
+        self.board.connect(new_id, owner);
+        self.editor
+            .record(super::surface::Change::Remove(vec![new_id]));
+        new_id
     }
 }

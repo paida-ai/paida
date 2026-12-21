@@ -70,10 +70,17 @@ pub struct Project {
     _guard: File,
 }
 pub fn uid() -> u64 {
-    SystemTime::now()
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_micros() as u64
+        .as_micros() as u64;
+    let next = |previous: u64| time.max(previous + 1);
+    let prev = LAST
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(next(v)))
+        .unwrap();
+    next(prev)
 }
 fn contained(p: &Path) -> bool {
     !p.as_os_str().is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))

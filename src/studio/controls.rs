@@ -120,10 +120,12 @@ impl Studio {
     pub(super) fn zoom(&mut self, factor: f32) {
         let [w, h] = self.editor.viewport.get();
         self.board.view.zoom_at([w * 0.5, h * 0.5], factor);
+        self.release_outside_view();
         self.editor.dirty = true;
     }
     pub(super) fn fit(&mut self) {
         self.board.fit(self.editor.viewport.get());
+        self.release_outside_view();
         self.editor.dirty = true;
     }
 }

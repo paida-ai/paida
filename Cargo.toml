@@ -6,6 +6,7 @@ publish = false
 
 [features]
 verify = ["rune/tooling"]
+record = ["verify", "rune/keys-overlay"]
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367" }

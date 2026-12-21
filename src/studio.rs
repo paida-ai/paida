@@ -173,6 +173,42 @@ impl Studio {
         self.deck.toggle(t);
         self.reconcile();
     }
+    fn retry(&mut self, t: Target) {
+        let Some(clip) = self.board.get(t.node).and_then(|n| n.roll.clip(t.take)) else {
+            return;
+        };
+        if !self.root.join(&clip.file).is_file() {
+            self.jobs.note("仍找不到原片，可还原文件后再试或导入新候选");
+            return;
+        }
+        self.missing.remove(&clip.file);
+        let large = self.deck.expanded();
+        self.deck.stop();
+        self.reconcile();
+        self.deck.toggle(t);
+        if large {
+            self.deck.enlarge(t);
+        }
+        self.reconcile();
+    }
+    fn release_outside_view(&mut self) {
+        if self.compare.is_some() || self.deck.expanded() {
+            return;
+        }
+        self.deck.cancel_pending();
+        let Some(t) = self.deck.active() else { return };
+        let [w, h] = self.editor.viewport.get();
+        let z = self.board.view.zoom;
+        let visible = self.board.get(t.node).is_some_and(|n| {
+            let [x, y] = self.board.view.screen(n.pos);
+            z >= 0.22 && x < w && y < h && x + n.size[0] * z > 0. && y + n.size[1] * z > 0.
+        });
+        if !visible {
+            self.deck.stop();
+            self.over = None;
+            self.reconcile();
+        }
+    }
     pub fn shown_time(&self) -> Option<f64> {
         self.player.as_ref()?.1.presented_time()
     }

@@ -2,6 +2,42 @@ use paida::studio::{Studio, view};
 use rune::{Env, Runtime};
 
 #[test]
+fn a_compact_window_opens_on_the_whole_shot_and_resize_keeps_a_manual_pan() {
+    let mut rt = Runtime::new(Studio::demo(), view, (840., 560.), Env::new(true, 1.));
+    for _ in 0..4 {
+        rt.frame(0.);
+    }
+    for key in [
+        "movie-3-1",
+        "open-history-3",
+        "shot-tools",
+        "edit-panel",
+        "generate",
+        "node-body-1",
+        "node-body-2",
+    ] {
+        let [x, y, w, h] = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .0;
+        assert!(
+            x >= 0. && y >= 0. && x + w <= 840. && y + h <= 560.,
+            "clipped {key}: {x}, {y}, {w}, {h}"
+        );
+    }
+    rt.pointer_down(790., 420.);
+    rt.pointer_move(748., 443.);
+    rt.pointer_up(748., 443.);
+    rt.frame(0.);
+    let eye = rt.state.board.view;
+    rt.set_viewport((1240., 820.), 1.);
+    for _ in 0..4 {
+        rt.frame(0.);
+    }
+    assert_eq!(rt.state.board.view, eye);
+}
+
+#[test]
 fn a_click_on_video_plays_inside_the_canvas_and_enlarge_retains_the_position() {
     let mut app = Runtime::new(Studio::demo(), view, (1440., 900.), Env::new(true, 1.));
     app.frame(0.);

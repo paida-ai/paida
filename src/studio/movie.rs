@@ -72,24 +72,29 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
                     .pixels_fit(&cover, SurfaceFit::Fit),
             );
         }
-        card = card.child(
-            el().key(format!("play-{name}"))
-                .size(w, h)
-                .absolute(0., 0.)
-                .role("button")
-                .label("播放或暂停")
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                    tx.instant();
-                    s.play(t);
-                }),
-        );
+        let surface = el()
+            .key(format!("play-{name}"))
+            .size(w, h)
+            .absolute(0., 0.)
+            .role("button")
+            .label("播放或暂停")
+            .cursor(Cursor::Pointer);
+        card = card.child(if large || compare {
+            surface.on_press(move |s: &mut Studio, tx: &mut Tx| {
+                tx.instant();
+                s.play(t);
+            })
+        } else {
+            surface.on_drag(move |s: &mut Studio, d, tx| s.drag_movie(t, d, tx))
+        });
         if !large {
             card = card.on_hover_change(move |s: &mut Studio, inside, tx| {
                 if inside {
                     s.over = Some(t);
-                    s.deck.hover(t, s.now());
-                    tx.wake_after(Duration::from_millis(168));
+                    if !s.moving_nodes() {
+                        s.deck.hover(t, s.now());
+                        tx.wake_after(Duration::from_millis(168));
+                    }
                 } else {
                     if s.over == Some(t) {
                         s.over = None;
@@ -127,6 +132,13 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
     if unavailable {
         let why = if missing {
             "视频文件缺失"
+        } else if cfg!(target_os = "linux")
+            && failure.as_ref().is_some_and(|e| {
+                let e = e.to_lowercase();
+                e.contains("plugin") || e.contains("gstreamer") || e.contains("decoder")
+            })
+        {
+            "请检查 GStreamer 解码插件"
         } else {
             "视频解码失败"
         };
@@ -140,18 +152,27 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             message = message
                 .child(label(error.chars().take(46).collect::<String>(), 12., 0xb7bac2).truncate());
         }
-        message = message.child(
-            el().key(format!("relink-{name}"))
-                .role("button")
-                .label("导入新候选")
-                .size(110., 30.)
-                .center()
-                .fill(c(0x35393e))
-                .radius(8.)
-                .cursor(Cursor::Pointer)
-                .child(label("导入新候选", 13., 0xf1f3f4))
-                .on_press(move |s: &mut Studio, tx: &mut Tx| s.pick(Some(t.node), tx)),
-        );
+        let buttons = row()
+            .gap(8.)
+            .child(button(
+                format!("retry-{name}"),
+                "重新检查",
+                86.,
+                move |s| s.retry(t),
+            ))
+            .child(
+                el().key(format!("relink-{name}"))
+                    .role("button")
+                    .label("导入新候选")
+                    .size(110., 30.)
+                    .center()
+                    .fill(c(0x35393e))
+                    .radius(8.)
+                    .cursor(Cursor::Pointer)
+                    .child(label("导入新候选", 13., 0xf1f3f4))
+                    .on_press(move |s: &mut Studio, tx: &mut Tx| s.pick(Some(t.node), tx)),
+            );
+        message = message.child(buttons);
         if large {
             message = message.child(button("collapse", "返回", 72., |s| s.deck.collapse()));
         }
@@ -201,7 +222,13 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
     card = card.child(
         action(
             format!("mute-{name}"),
-            if quiet { "开启声音" } else { "静音" },
+            if sound == Some(false) {
+                "没有音轨"
+            } else if quiet {
+                "开启声音"
+            } else {
+                "静音"
+            },
             32.,
             move |s| {
                 if sound == Some(false) {

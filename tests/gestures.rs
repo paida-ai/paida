@@ -5,6 +5,36 @@ use paida::{
 use rune::{Env, Runtime};
 
 #[test]
+fn dragging_the_movie_moves_the_node_without_starting_audio_and_clicking_still_plays() {
+    let mut rt = Runtime::new(Studio::demo(), view, (1360., 850.), Env::new(true, 1.));
+    rt.frame(0.);
+    let start = rt.state.board.get(3).unwrap().pos;
+    let (x, y) = rt.find("play-3").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 48., y - 27.);
+    rt.frame(0.);
+    rt.pointer_up(x + 48., y - 27.);
+    rt.frame(0.);
+    rt.state.deck.clock(u64::MAX);
+    assert_eq!(
+        rt.state.board.get(3).unwrap().pos,
+        [start[0] + 48., start[1] - 27.]
+    );
+    assert_eq!(rt.state.deck.mode(), Mode::Idle);
+    assert_eq!(rt.state.board.inputs(3), vec![1, 2]);
+    rt.state.undo();
+    rt.frame(0.);
+    assert_eq!(rt.state.board.get(3).unwrap().pos, start);
+    let (x, y) = rt.find("play-3").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x + 1., y + 1.);
+    rt.frame(0.);
+    assert_eq!(rt.state.deck.mode(), Mode::Playing);
+    assert_eq!(rt.state.board.get(3).unwrap().pos, start);
+}
+
+#[test]
 fn scrubbing_does_not_move_the_card_or_change_the_view_and_enlarge_preserves_time() {
     let mut rt = Runtime::new(Studio::demo(), view, (1360., 850.), Env::new(true, 1.));
     rt.frame(0.);

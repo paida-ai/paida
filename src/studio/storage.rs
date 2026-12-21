@@ -167,7 +167,10 @@ impl Studio {
 impl Drop for Studio {
     fn drop(&mut self) {
         self.sync_text();
-        self.stop_generation();
+        self.jobs.stop_worker();
+        if self.storage.project.is_some() {
+            self.collect_media();
+        }
         if self.storage.project.is_some()
             && (self.is_saving() || self.storage.error.is_some())
             && let Err(err) = self.flush()
