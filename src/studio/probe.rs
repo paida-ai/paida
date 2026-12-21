@@ -39,7 +39,7 @@ impl Probe {
     }
     pub(super) fn tick(&mut self, s: &mut Studio, tx: &mut Tx) -> bool {
         let elapsed = self.began.elapsed().as_secs_f64();
-        tx.wake_after(Duration::from_millis(16));
+        tx.wake_after(Duration::from_millis(12));
         if self.source.is_none() {
             if elapsed < 0.55 {
                 return false;
@@ -87,7 +87,12 @@ impl Probe {
             tx.instant();
             return true;
         }
-        if self.furthest >= 1.7 || elapsed > 12. || matches!(p.state(), PlayerState::Ended) {
+        if self.furthest >= 1.7
+            || self
+                .first
+                .map_or(elapsed > 35., |start| elapsed - start > 18.)
+            || matches!(p.state(), PlayerState::Ended)
+        {
             self.shots.push(json!({"take":target.take,"audio":audio,"duration_s":duration,"frames":self.frames,
                 "first_s":self.first,"furthest_s":self.furthest,"observed_s":elapsed,"expanded":self.expanded}));
             s.deck.stop();

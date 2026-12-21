@@ -75,3 +75,22 @@ fn pan_an_empty_area_drag_a_card_and_undo_only_the_edit() {
     assert_eq!(rt.state.board.get(1).unwrap().pos, before);
     assert_eq!(rt.state.board.inputs(3), vec![1, 2]);
 }
+
+#[test]
+fn quick_tools_add_video_fit_zoom_and_restore_the_same_frame() {
+    let mut rt = Runtime::new(Studio::demo(), view, (1360., 850.), Env::new(true, 1.));
+    rt.frame(0.);
+    for name in ["add-video", "fit", "zoom-in", "undo"] {
+        let before = rt.state.board.view.zoom;
+        let (x, y) = rt.find(name).unwrap_or_else(|| panic!("missing {name}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+        match name {
+            "add-video" => assert_eq!(rt.state.board.nodes.len(), 4),
+            "fit" => assert_eq!(rt.state.board.visible([1360., 850.]).len(), 4),
+            "zoom-in" => assert!(rt.state.board.view.zoom > before),
+            _ => assert_eq!(rt.state.board.nodes.len(), 3),
+        }
+    }
+}

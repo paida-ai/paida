@@ -392,12 +392,7 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .radius(11.)
                 .clip_rounded(11.)
                 .key(format!("node-body-{id}"))
-                .pixels_fit(
-                    s.pictures
-                        .file(s.root.join(path), n.size[0].max(360.), 1.)
-                        .pixels(),
-                    SurfaceFit::Fill,
-                )
+                .pixels_fit(&s.poster(path, n.size[0].max(360.)), SurfaceFit::Fill)
                 .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
         } else {
             el().key(format!("node-body-{id}"))
@@ -450,6 +445,5 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .radius(5.),
         );
     }
-    page.child(button("undo", "撤销", 64., Studio::undo).absolute(24., h - 64.))
-        .child(button("redo", "重做", 64., Studio::redo).absolute(94., h - 64.))
+    super::controls::chrome(s, w, h, page)
 }

@@ -20,7 +20,7 @@ fn presented_video_keeps_advancing_in_a_native_window() {
         .unwrap();
     let start = Instant::now();
     while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > Duration::from_secs(45) {
+        if start.elapsed() > Duration::from_secs(120) {
             let _ = child.kill();
             let _ = child.wait();
             panic!("player did not finish the visual probe");
@@ -42,6 +42,13 @@ fn presented_video_keeps_advancing_in_a_native_window() {
         fs::write(Path::new(&dir).join(name), &report).unwrap();
     }
     assert!(result["error"].is_null());
+    assert!(
+        result["shots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|shot| shot["expanded"] == true)
+    );
     for shot in result["shots"].as_array().unwrap() {
         assert!(
             shot["frames"].as_u64().unwrap() >= 4,

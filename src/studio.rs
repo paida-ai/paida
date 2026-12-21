@@ -1,3 +1,4 @@
+mod controls;
 mod probe;
 mod surface;
 use crate::canvas::{Board, Kind};
@@ -20,6 +21,7 @@ pub struct Studio {
     pub root: PathBuf,
     player: Option<(Target, Player)>,
     pictures: ImageCache,
+    snapshot: bool,
     waker: Option<Waker>,
     started: Instant,
     last_time: f64,
@@ -65,6 +67,7 @@ impl Studio {
             deck: Deck::default(),
             root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             player: None,
+            snapshot: std::env::args_os().any(|arg| arg == "--snap"),
             pictures: ImageCache::new(Arc::new(|| {})),
             waker: None,
             started: Instant::now(),
@@ -75,6 +78,14 @@ impl Studio {
         }
     }
 
+    fn poster(&self, path: &std::path::Path, size: f32) -> rune::Pixels {
+        let img = self.pictures.file(self.root.join(path), size, 1.);
+        // The single-shot render has no event loop in which an async image can wake us.
+        if self.snapshot {
+            let _ = img.wait();
+        }
+        img.pixels().clone()
+    }
     fn now(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
     }
@@ -168,7 +179,39 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
     }
     changed || test_change
 }
-fn on_key(s: &mut Studio, e: &KeyEvent, _: &mut Tx) -> bool {
+fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
+    tx.instant();
+    if !s.deck.expanded() && s.compare.is_none() {
+        if e.is_command('z') {
+            if e.mods.shift {
+                s.redo()
+            } else {
+                s.undo()
+            }
+            return true;
+        }
+        if matches!(e.key, Key::Delete | Key::Backspace) {
+            s.delete_selection();
+            return true;
+        }
+        if let Key::Text(key) = &e.key {
+            match key.as_str() {
+                "v" => s.editor.select_tool = true,
+                "h" => s.editor.select_tool = false,
+                "f" => s.fit(),
+                "i" => s.add_node(Kind::Image),
+                "t" => s.add_node(Kind::Text),
+                "n" => s.add_node(Kind::Video),
+                "+" | "=" => s.zoom(1.18),
+                "-" => s.zoom(1. / 1.18),
+                _ => return player_key(s, e),
+            }
+            return true;
+        }
+    }
+    player_key(s, e)
+}
+fn player_key(s: &mut Studio, e: &KeyEvent) -> bool {
     match &e.key {
         Key::Escape if s.deck.expanded() => s.deck.collapse(),
         Key::Escape if s.compare.is_some() => {
@@ -254,10 +297,10 @@ fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
     picture = if let Some(p) = player {
         picture.video(p, SurfaceFit::Fit)
     } else {
-        let poster = s
-            .pictures
-            .file(s.root.join(clip.file.with_extension("jpg")), w, 1.);
-        picture.pixels_fit(poster.pixels(), SurfaceFit::Fit)
+        picture.pixels_fit(
+            &s.poster(&clip.file.with_extension("jpg"), 768.),
+            SurfaceFit::Fit,
+        )
     };
     card = card.child(picture);
     if !large {

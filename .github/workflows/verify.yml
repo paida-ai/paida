@@ -14,25 +14,26 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 34
+    timeout-minutes: 46
     env:
-      CARGO_NET_GIT_FETCH_WITH_CLI: true
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      RUNE_GPU_LOG: "1"
       CARGO_BUILD_JOBS: 3
       RUST_BACKTRACE: 1
       RUST_MIN_STACK: 16777216
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/cache@v4
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-native
+          key: ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-release-v1
           restore-keys: |
-            ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-
+            ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-release-
       - name: Install Linux desktop and media runtime
         if: runner.os == 'Linux'
         run: |
@@ -45,22 +46,22 @@ jobs:
           rustup update stable --no-self-update
           rustc -Vv
       - name: Exercise playback and interaction
-        run: cargo test --locked -- --nocapture
+        run: cargo test --release --locked -- --nocapture
       - name: Save a native render
         if: always()
         shell: bash
         run: |
           mkdir -p evidence
-          cargo run --locked -- --snap evidence/canvas.png
+          cargo run --release --locked -- --snap evidence/canvas.png
       - name: Windows media playback
         if: always() && runner.os == 'Windows'
         env:
           PAIDA_EVIDENCE: evidence
-        run: cargo test --locked --test run-demo -- --ignored --nocapture
+        run: cargo test --release --locked --test run-demo -- --ignored --nocapture
       - name: X11 and Wayland video with audio loopback
         if: always() && runner.os == 'Linux'
         run: bash tools/linux-display.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: playback-${{ runner.os }}
