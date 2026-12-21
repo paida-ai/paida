@@ -25,17 +25,21 @@ fn native_player_decodes_and_seeks_the_sync_clip() {
     clip.seek(1.25);
     rt.frame(0.);
     let pos = clip.presented_time().expect("decoder presented a frame");
-    assert!(
-        (pos - 1.25).abs() <= 1. / 24. + 0.001,
-        "requested 1.25, got {pos}"
-    );
+    // GStreamer can report a clipped timestamp inside a frame after an accurate seek.
+    // Require the *same* source frames on every backend, not a time-delta tolerance.
+    let index = |time: f64| ((time * 24.) + 1e-5).floor() as i64;
+    assert_eq!(index(pos), 30, "seek {pos}");
     clip.step(1);
     rt.frame(0.);
     let next = clip.presented_time().unwrap();
-    assert!(
-        next > pos && (next - pos - 1. / 24.).abs() < 0.01,
-        "step {pos} -> {next}"
-    );
+    assert_eq!(index(next), 31, "step {pos} -> {next}");
+    clip.step(1);
+    rt.frame(0.);
+    assert_eq!(index(clip.presented_time().unwrap()), 32);
+    clip.step(-1);
+    rt.frame(0.);
+    assert_eq!(index(clip.presented_time().unwrap()), 31);
+    assert_eq!(clip.has_sound(), Some(true));
     println!(
         "{} H264 duration={length:.3}, PTS={pos:.4} next={next:.4}, audio={:?}",
         std::env::consts::OS,

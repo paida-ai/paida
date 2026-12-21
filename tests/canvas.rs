@@ -26,3 +26,22 @@ fn dragging_at_two_hundred_percent_moves_only_the_target_and_keeps_its_reference
     assert_eq!(board.inputs(dst), vec![src]);
     assert_eq!(board.visible([400., 200.]), vec![src]);
 }
+
+#[test]
+fn link_cycle_and_duplicate_are_rejected_and_media_is_portable() {
+    use paida::video::Clip;
+    let mut b = Board::default();
+    let a = b.add(Kind::Image, [-40., 30.], "女主");
+    let v = b.add(Kind::Video, [300., 35.], "窗边");
+    assert!(b.connect(a, v));
+    assert!(!b.connect(v, a));
+    assert!(!b.connect(a, v));
+    let sample = Clip::new(81, "media/0302.mp4".into(), [1280, 720], 4.);
+    assert!(b.receive(v, sample.clone()));
+    b.view.pan([90., 27.]);
+    let restored = Board::from_json(&b.to_json().unwrap()).unwrap();
+    assert_eq!(restored.inputs(v), vec![a]);
+    assert_eq!(restored.view, b.view);
+    assert_eq!(restored.get(v).unwrap().roll.main(), Some(&sample));
+    assert_eq!(restored.visible([1000., 700.]), vec![a, v]);
+}

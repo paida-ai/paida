@@ -1,0 +1,46 @@
+use paida::studio::{Studio, view};
+use rune::{Env, Runtime};
+
+#[test]
+fn a_click_on_video_plays_inside_the_canvas_and_enlarge_retains_the_position() {
+    let mut app = Runtime::new(Studio::demo(), view, (1440., 900.), Env::new(true, 1.));
+    app.frame(0.);
+    let before = app.state.board.view;
+    let (x, y) = app.find("play-3").expect("visible movie");
+    app.pointer_down(x, y);
+    app.pointer_up(x, y);
+    app.frame(0.);
+    app.frame(0.);
+    assert_eq!(app.state.deck.active().unwrap().node, 3);
+    let (u, v) = app.find("expand-3").expect("expand control");
+    app.pointer_down(u, v);
+    app.pointer_up(u, v);
+    app.frame(0.);
+    assert!(app.state.deck.expanded());
+    let (u, v) = app.find("collapse").expect("return to canvas");
+    app.pointer_down(u, v);
+    app.pointer_up(u, v);
+    app.frame(0.);
+    assert_eq!(app.state.board.view, before);
+    assert!(!app.state.deck.expanded());
+    assert_eq!(app.state.deck.active().unwrap().node, 3);
+}
+
+#[test]
+fn compare_displays_a_second_playable_take_and_requires_selecting_it() {
+    let mut rt = Runtime::new(Studio::demo(), view, (1440., 900.), Env::new(true, 1.));
+    rt.frame(0.);
+    for name in ["open-history-3", "play-3-2"] {
+        let (x, y) = rt.find(name).unwrap_or_else(|| panic!("missing {name}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+    }
+    assert_eq!(rt.state.deck.active().unwrap().take, 2);
+    assert_eq!(rt.state.board.get(3).unwrap().roll.main().unwrap().id, 1);
+    let (x, y) = rt.find("choose-3-2").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert_eq!(rt.state.board.get(3).unwrap().roll.main().unwrap().id, 2);
+}

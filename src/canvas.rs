@@ -45,7 +45,9 @@ impl Viewport {
     }
 }
 
+use crate::video::{Clip, Roll};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 
 pub type Id = u64;
 
@@ -63,14 +65,18 @@ pub struct Node {
     pub size: Point,
     pub title: String,
     pub kind: Kind,
+    pub roll: Roll,
+    pub image: Option<PathBuf>,
+    pub prompt: String,
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Board {
     pub view: Viewport,
     next: Id,
     pub nodes: BTreeMap<Id, Node>,
     pub links: BTreeSet<(Id, Id)>,
+    #[serde(skip)]
     cells: HashMap<(i32, i32), BTreeSet<Id>>,
 }
 
@@ -81,6 +87,39 @@ fn tiles(p: Point, s: Point) -> impl Iterator<Item = (i32, i32)> {
     x.flat_map(move |a| y.clone().map(move |b| (a, b)))
 }
 impl Board {
+    pub fn receive(&mut self, id: Id, clip: Clip) -> bool {
+        self.nodes
+            .get_mut(&id)
+            .is_some_and(|node| node.kind == Kind::Video && node.roll.receive(clip))
+    }
+    pub fn to_json(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec_pretty(self)
+    }
+    pub fn from_json(raw: &[u8]) -> Result<Self, serde_json::Error> {
+        use serde::de::Error;
+        let mut doc: Board = serde_json::from_slice(raw)?;
+        if !(0.12..=4.).contains(&doc.view.zoom) || doc.next >= u64::MAX - 1 {
+            return Err(serde_json::Error::custom("invalid viewport or sequence"));
+        }
+        for (id, node) in std::mem::take(&mut doc.nodes) {
+            if id != node.id
+                || id > doc.next
+                || !node.size.iter().all(|d| (1.0..=8192.).contains(d))
+                || node.pos.iter().any(|d| d.abs() > 10_000_000.)
+            {
+                return Err(serde_json::Error::custom("invalid canvas node"));
+            }
+            doc.put(node);
+        }
+        if doc
+            .links
+            .iter()
+            .any(|(a, b)| a == b || doc.get(*a).is_none() || doc.get(*b).is_none())
+        {
+            return Err(serde_json::Error::custom("invalid reference"));
+        }
+        Ok(doc)
+    }
     pub fn get(&self, id: Id) -> Option<&Node> {
         self.nodes.get(&id)
     }
@@ -92,6 +131,9 @@ impl Board {
             kind,
             pos,
             title: title.into(),
+            prompt: String::new(),
+            image: None,
+            roll: Roll::default(),
             size: match kind {
                 Kind::Text => [252., 138.],
                 Kind::Image => [240., 164.],
