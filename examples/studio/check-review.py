@@ -129,7 +129,7 @@ def check_canvas(exe, folder, video):
         (6.5, "start-1"),
         (7.5, "use-template-0"),
         (8.5, "empty-canvas"),
-        (9.5, "menu-item-9"),
+        (9.5, "menu-item-13"),
         (10.5, "pick-media-0"),
         (11.5, "out-0"),
         (12.5, "wires"),

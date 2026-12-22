@@ -7,10 +7,21 @@ use rune::{
     App, AppSpec, Color, ColorScheme, Cursor, Cx, El, Key, KeyEvent, LineCap, Pixels, Shape,
     SurfaceFit, TextEdit, TextStyle, Titlebar, Tx, canvas, el, text, text_input,
 };
-const BAR: f32 = 44.;
+const BAR: f32 = metrics::TITLE_BAR;
+mod appearance;
+#[path = "../../ui/tokens/mod.rs"]
+mod tokens;
+use appearance::Elevation;
+use tokens::*;
 mod agent;
 mod catalog;
 mod composer;
+mod creation;
+mod creation_input;
+mod creation_page;
+#[cfg(feature = "verify")]
+mod review_sheets;
+use creation::Mode;
 mod delivery;
 mod editing;
 mod fixture;
@@ -19,17 +30,24 @@ mod glyph;
 mod graph;
 mod jobs;
 mod keys;
+mod library;
 mod lobby;
 mod local;
 mod model;
 mod monitor;
+mod motion;
+mod node_extras;
 mod nodes;
 mod overlay;
 mod ownership;
 mod paint;
 mod panels;
 mod popover;
+mod preferences;
+mod provider_form;
+mod providers;
 mod shots;
+mod split;
 mod stage_ui;
 mod start;
 mod surface;
@@ -46,23 +64,35 @@ use paint::*;
 use tabs::Page;
 
 fn view(s: &Desk, cx: &mut Cx<Desk>) -> El {
+    let dark = s.appearance.is_dark(cx.system_dark());
+    s.render_dark.set(dark);
+    appearance::render(dark, || window_contents(s, cx))
+}
+fn window_contents(s: &Desk, cx: &mut Cx<Desk>) -> El {
     let (w, h) = cx.window_size();
     s.window.set([w, h]);
     let h = h.max(600.);
+    #[cfg(feature = "verify")]
+    if let Some(sheet) = s.review_sheet {
+        return review_sheets::view(sheet, w, h);
+    }
     let content = match s.tabs.active {
         Page::Home => lobby::view(s, w, h - BAR),
+        Page::Generate(mode) => creation_page::view(s, mode, w, h - BAR).absolute(0., BAR),
         _ => work::view(s, w, h - BAR),
     };
     let page = el()
         .size(w, h)
         .fill(c(BG))
-        .child(content.key(format!("page-{:?}", s.tabs.active)))
+        .child(if s.creation().is_some() {
+            content
+        } else {
+            content.key(format!("page-{:?}", s.tabs.active))
+        })
         .child(tabs::view(s, w, cx.chrome_insets()))
         .on_drop_move(|s: &mut Desk, p, tx| {
             if s.is_canvas() && s.dialog == Dialog::None {
-                let pos = s
-                    .current_eye()
-                    .point([p.x, p.y], matches!(s.tabs.active, Page::Canvas(_)));
+                let pos = s.current_eye().point([p.x, p.y]);
                 s.edit_ui().ghost = Some((graph::Kind::Image, pos));
                 tx.instant();
             }
@@ -79,7 +109,8 @@ fn view(s: &Desk, cx: &mut Cx<Desk>) -> El {
                 tx.instant()
             }
         });
-    overlay::show(s, w, h, page)
+    let page = overlay::show(s, w, h, page);
+    motion::hint_layer(s, cx, page, w, h)
 }
 fn main() {
     let wh = std::env::var("PAIDA_REVIEW_SIZE")
@@ -94,6 +125,14 @@ fn main() {
         .unwrap_or((1370., 900.));
     let spec = AppSpec::<Desk> {
         scenes: &[
+            #[cfg(feature = "verify")]
+            ("project-host", |s| {
+                s.review_sheet = Some(review_sheets::Sheet::Host)
+            }),
+            #[cfg(feature = "verify")]
+            ("token-reference", |s| {
+                s.review_sheet = Some(review_sheets::Sheet::Tokens)
+            }),
             ("script", |s| {
                 s.visit(Page::Canvas(0));
                 s.visit(Page::Drama(0));
@@ -201,6 +240,9 @@ fn main() {
             ("new", |s| s.dialog = Dialog::New(138.)),
             ("mcp", |s| s.dialog = Dialog::Settings(1)),
             ("empty", |s| s.start()),
+            ("generate-image", |s| s.open_creation(Mode::Image)),
+            ("generate-video", |s| s.open_creation(Mode::Video)),
+            ("appearance", |s| s.dialog = Dialog::Settings(4)),
             ("workspace-tabs", |s| {
                 s.projects[0].title = "末班车里的陌生人".into();
                 s.visit(Page::Drama(0));
@@ -227,12 +269,12 @@ fn main() {
         }),
         poll: Some(transport::poll),
         min_size: Some((900., 600.)),
-        ..AppSpec::new("拍嗒 · 桌面设计预览 04", wh, Desk::new, view)
+        ..AppSpec::new("拍嗒 · 桌面设计预览 05", wh, Desk::new, view)
     };
-    rune::set_app_id("ai.paida.studio.review04");
+    rune::set_app_id("ai.paida.studio.review05");
     let app = App::new(spec)
         .titlebar(Titlebar::new(BAR))
-        .color_scheme(ColorScheme::Dark)
+        .color_scheme(ColorScheme::System)
         .font_smoothing(rune::FontSmoothing::Off)
         .cpu_first(rune::CpuFirst::Off)
         .on_window_event(|s, event, tx| {
@@ -270,6 +312,7 @@ fn main() {
             if matches!(event, rune::WindowEvent::Focused(false)) {
                 s.space = false;
                 s.tap_media = false;
+                s.motion.clear_hover();
             }
             if matches!(event, rune::WindowEvent::Occluded(true)) {
                 s.tv.pause();

@@ -8,11 +8,13 @@ pub enum Page {
     Canvas(usize),
     Drama(usize),
     Chat(usize),
+    Generate(Mode),
 }
 impl Page {
     fn icon(self) -> &'static str {
         match self {
             Self::Home => "home",
+            Self::Generate(mode) => mode.icon(),
             Self::Canvas(_) => "frame",
             Self::Drama(_) => "clip",
             Self::Chat(_) => "stars",
@@ -109,9 +111,6 @@ impl Tabs {
 }
 // Width includes 30 pt leading content and a reserved close target. Neither hover nor
 // activation changes the strip's metrics. Long CJK titles shrink before short ones.
-const STRIP: u32 = 0x171717;
-const ROLLOVER: u32 = 0x2d2d2d;
-const ACTIVE: u32 = 0x0f0f0f;
 const GAP: f32 = 6.;
 fn title_len(s: &str) -> f32 {
     s.chars()
@@ -126,7 +125,7 @@ fn title_len(s: &str) -> f32 {
 fn width(name: &str) -> f32 {
     (title_len(name) + 70.).ceil().clamp(135., 246.)
 }
-fn tail(left: bool, tone: u32) -> El {
+fn tail(left: bool, tone: Swatch) -> El {
     let d = if left {
         "M0 10 C6 10 10 6 10 0 V10 Z"
     } else {
@@ -134,7 +133,7 @@ fn tail(left: bool, tone: u32) -> El {
     };
     canvas(Shape::new().fill_svg(d, c(tone)).view_box(10., 10.)).size(10., 10.)
 }
-fn caption_tab(name: Page, fg: u32) -> El {
+fn caption_tab(name: Page, fg: Swatch) -> El {
     if matches!(name, Page::Drama(_)) {
         let path=Shape::new().stroke_svg("M3 10V19Q3 21 5 21H19Q21 21 21 19V10ZM3 10L2 6Q2 5 4 4.8L18 2Q20 1.5 20.5 3L21 6ZM7 4L10 8.5M14 3L17 7",1.55,LineCap::Round,c(fg));
         return canvas(path.view_box(24., 24.)).size(15., 15.);
@@ -224,11 +223,7 @@ fn item(s: &Desk, slot: Slot, slots: &std::rc::Rc<Vec<Slot>>) -> El {
     } = slot;
     let selected = s.tabs.active == name;
     let hover = s.tabs.over == Some(name);
-    let fg = if selected || hover {
-        0xffffff
-    } else {
-        0xb8b8b8
-    };
+    let fg = if selected || hover { INK } else { LESS };
     let label = s.tab_name(name);
     let shift = s
         .tabs
@@ -236,11 +231,7 @@ fn item(s: &Desk, slot: Slot, slots: &std::rc::Rc<Vec<Slot>>) -> El {
         .filter(|(p, _)| *p == name)
         .map_or(0., |(_, dx)| dx);
     let held = shift.abs() >= 4.;
-    let active = if s.light_canvas && matches!(name, Page::Canvas(_)) {
-        0x3a3a3b
-    } else {
-        ACTIVE
-    };
+    let active = TAB.active;
     let h = if selected { 38. } else { 32. };
     let motion = slots.clone();
     let mut body = el()
@@ -254,9 +245,9 @@ fn item(s: &Desk, slot: Slot, slots: &std::rc::Rc<Vec<Slot>>) -> El {
         .fill(c(if selected {
             active
         } else if hover {
-            ROLLOVER
+            TAB.hover
         } else {
-            STRIP
+            TAB.normal
         }))
         .corners(if selected { [8., 8., 0., 0.] } else { [8.; 4] })
         .cursor(Cursor::Pointer)
@@ -320,7 +311,7 @@ fn item(s: &Desk, slot: Slot, slots: &std::rc::Rc<Vec<Slot>>) -> El {
     }
     body = body.child(caption_tab(name, fg).absolute(9., 8.5)).child(
         box_at(30., 0., max, 32.).center_y().clip_rounded(0.).child(
-            caption(label, 13., if selected { 540. } else { 400. }, fg)
+            caption(label, font::BODY, if selected { 540. } else { 400. }, fg)
                 .max_w(max)
                 .single_line()
                 .truncate_fade(),
@@ -336,8 +327,8 @@ fn item(s: &Desk, slot: Slot, slots: &std::rc::Rc<Vec<Slot>>) -> El {
                 move |s| s.close_page(name),
             )
             .center()
-            .radius(5.)
-            .hover(c(0x454545))
+            .radius(radius::CHIP)
+            .hover(c(PRESSED))
             .child(
                 canvas(
                     Shape::new()
@@ -360,7 +351,7 @@ pub fn view(s: &Desk, w: f32, margin: ChromeInsets) -> El {
         .max(if cfg!(target_os = "macos") { 90. } else { 12. });
     let (slots, extra) = slots(s, x + 44., w - margin.trailing - 96.);
     let slots = std::rc::Rc::new(slots);
-    let mut strip = rect(0., 0., w, BAR, 0., STRIP)
+    let mut strip = rect(0., 0., w, BAR, 0., TAB.normal)
         .key("window-tabs")
         .role("tablist")
         .label("已打开的页面")
@@ -371,14 +362,13 @@ pub fn view(s: &Desk, w: f32, margin: ChromeInsets) -> El {
                 .a11y_selected(s.tabs.active == Page::Home)
                 .center()
                 .fill(c(if s.tabs.active == Page::Home {
-                    0x292929
+                    PAPER
                 } else {
-                    STRIP
+                    TAB.normal
                 }))
-                .radius(8.)
-                .hover(c(ROLLOVER))
-                .help("首页")
-                .child(canvas(Shape::new().stroke_svg("M3.5 10Q3.5 9 5 7.8L10.5 3Q12 2 13.5 3L19 7.8Q20.5 9 20.5 10V19Q20.5 20.8 18.7 20.8H14V16Q12 14.5 10 16V20.8H5Q3.5 20.8 3.5 19Z",1.72,LineCap::Round,c(if s.tabs.active==Page::Home{LESS}else{0x909090})).view_box(24.,24.)).size(17.,17.))
+                .radius(radius::ELEMENT)
+                .hover(c(TAB.hover))
+                .child(canvas(Shape::new().stroke_svg("M3.5 10Q3.5 9 5 7.8L10.5 3Q12 2 13.5 3L19 7.8Q20.5 9 20.5 10V19Q20.5 20.8 18.7 20.8H14V16Q12 14.5 10 16V20.8H5Q3.5 20.8 3.5 19Z",1.72,LineCap::Round,c(if s.tabs.active==Page::Home{LESS}else{MUTED})).view_box(24.,24.)).size(17.,17.))
                 .absolute(x, 6.),
         );
     let hide = |p: Page| p == s.tabs.active || Some(p) == s.tabs.over;
@@ -400,7 +390,7 @@ pub fn view(s: &Desk, w: f32, margin: ChromeInsets) -> El {
         }
     }
     if slots.first().is_none_or(|k| !hide(k.page)) {
-        strip = strip.child(rect(x + 40., 16., 1., 12., 0., 0x383838).key("home-separator"));
+        strip = strip.child(rect(x + 40., 16., 1., 12., 0., SELECTED).key("home-separator"));
     }
     for (i, q) in preview.iter().enumerate() {
         if !hide(q.page)
@@ -408,7 +398,7 @@ pub fn view(s: &Desk, w: f32, margin: ChromeInsets) -> El {
             && s.tabs.moving.is_none()
         {
             strip =
-                strip.child(rect(q.end() + 2., 16., 1., 12., 0., 0x383838).key(format!("rule-{i}")))
+                strip.child(rect(q.end() + 2., 16., 1., 12., 0., SELECTED).key(format!("rule-{i}")))
         }
         let face = item(s, *q, &slots);
         if s.tabs.moving.is_some_and(|(k, _)| k == q.page) {
@@ -423,10 +413,9 @@ pub fn view(s: &Desk, w: f32, margin: ChromeInsets) -> El {
             s.dialog = Dialog::New(px)
         })
         .center()
-        .hover(c(ROLLOVER))
-        .radius(8.)
-        .help("新建画布项目或对话")
-        .child(icon("add", 17., 0x898989))
+        .hover(c(TAB.hover))
+        .radius(radius::ELEMENT)
+        .child(icon("add", 17., SUBTLE))
         .absolute(if slots.is_empty() { px + 12. } else { px }, 6.),
     );
     if extra {

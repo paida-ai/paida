@@ -6,9 +6,8 @@ use popover::Panel;
 pub fn header(s: &Desk, w: f32) -> El {
     let b = s.board();
     let blank = b.is_empty();
-    let light = s.light_canvas;
-    let fg = if light { 0x212124 } else { INK };
-    let hover = if light { 0xe2e3e7 } else { PAPER };
+    let fg = INK;
+    let hover = PAPER;
     let title_text = trim(&b.title, if w > 760. { 14 } else { 8 });
     let width = (title_text
         .chars()
@@ -33,7 +32,7 @@ pub fn header(s: &Desk, w: f32) -> El {
                 tx.focus("board-name", false)
             })
             .help("重命名项目")
-            .radius(8.)
+            .radius(radius::ELEMENT)
             .hover(c(hover))
             .child(caption(title_text, 13.5, 530., fg).absolute(6., 7.))
             .absolute(54., 13.),
@@ -42,7 +41,6 @@ pub fn header(s: &Desk, w: f32) -> El {
             hit("header-menu", "项目", 23., 30., |s| {
                 s.popup(Panel::Project, [55., 50.])
             })
-            .help("项目菜单")
             .radius(7.)
             .hover(c(hover))
             .center()
@@ -52,15 +50,19 @@ pub fn header(s: &Desk, w: f32) -> El {
         .child(border(next, 25., 1., 10.))
         .child(
             hit("open-assets", "资产管理", 91., 34., |s| {
-                s.dialog = Dialog::Reference
+                s.toggle_library();
             })
-            .radius(8.)
+            .radius(radius::ELEMENT)
             .hover(c(hover))
             .child(icon("list", 17., fg).absolute(8., 8.))
-            .child(txt("资产管理", 13., fg, 30., 7.))
+            .child(txt("资产管理", font::BODY, fg, 30., 7.))
             .absolute(next + 10., 13.),
         );
     let mut pos = next + 116.;
+    if s.state().library.open {
+        bar = el().size(w, 60.);
+        pos = 18.;
+    }
     let join = !blank && w > 780.;
     let edge = w - if join { 221. } else { 111. };
     if !blank && edge - pos > 234. {
@@ -113,12 +115,12 @@ pub fn header(s: &Desk, w: f32) -> El {
             hit("join-screen", "进入短剧工作室", 108., 35., |s| {
                 s.join_drama()
             })
-            .radius(8.)
+            .radius(radius::ELEMENT)
             .border(1., c(EDGE))
             .fill(c(SURF))
-            .hover(c(0x2a2a2d))
+            .hover(c(HOVER_SOFT))
             .center()
-            .child(label("短剧工作室  ↗", 13., INK))
+            .child(label("短剧工作室  ↗", font::BODY, INK))
             .absolute(w - 223., 12.),
         );
     }
@@ -143,13 +145,13 @@ fn create(s: &mut Desk, tx: &mut Tx, k: usize, at: [f32; 2]) {
         _ => s.popup(Panel::Pointer, at),
     }
 }
-pub fn tools(s: &Desk, mut frame: El, eye: Eye, direct: bool, light: bool) -> El {
+pub fn tools(s: &Desk, mut frame: El, eye: Eye, direct: bool) -> El {
     let [w, h] = eye.size;
     let ui = s.stage_ui();
     let blank = s.board().is_empty();
-    let shade = if light { 0xffffff } else { 0x1d1d1f };
-    let edge = if light { 0xe1e2e4 } else { 0x2b2b2f };
-    let fg = if light { BLACK } else { INK };
+    let shade = SURF;
+    let edge = EDGE;
+    let fg = INK;
     let tools = [
         ("text", "文本  T"),
         ("image", "图片  I"),
@@ -157,11 +159,11 @@ pub fn tools(s: &Desk, mut frame: El, eye: Eye, direct: bool, light: bool) -> El
         ("sound", "音频"),
         ("filmstrip", "时间线"),
         ("person", "主体"),
-        ("cube", "场景与取景"),
+        ("cube", "3D"),
         ("toolkit", "更多"),
         ("canvas", "工作流模板"),
         ("folder", "资产库"),
-        ("export", "导入本机图片"),
+        ("export", "上传"),
         ("add", "新建节点"),
         ("keyboard", "快捷键"),
         ("select", "指针工具"),
@@ -174,21 +176,48 @@ pub fn tools(s: &Desk, mut frame: El, eye: Eye, direct: bool, light: bool) -> El
     };
     let extent = step * n as f32 + if direct { 24. } else { 8. };
     let (tw, th, x, y) = if direct {
-        (48., extent, 12., (h - extent) / 2.)
+        (metrics::CANVAS_TOOLS, extent, space::SM, (h - extent) / 2.)
     } else {
         (extent, 44., ((w - extent) / 2.).max(190.), h - 56.)
     };
     let mut tray = rect(x, y, tw, th, 12., shade)
         .key("node-palette")
         .border(1., c(edge))
-        .shadow(2., 9., Color::BLACK.alpha(0.12));
+        .elevation(BUTTON_SHADOW);
     if direct {
         tray = tray.child(border(14., step * 8. + 10., 20., 1.));
     }
+    let reveal = if direct && !ui.drag && ui.ghost.is_none() && ui.menu.is_none() {
+        s.motion.palette.at()
+    } else {
+        0.
+    };
+    let mut hints = if reveal > 0.001 {
+        let tint = GLASS_TINT;
+        box_at(x + tw - 5., y - 15., 155., th + 30.)
+            .key("palette-hints")
+            .child(
+                box_at(0., 0., 118., th + 30.)
+                    .backdrop_blur(11. * reveal)
+                    .radius(21.),
+            )
+            .linear_gradient(
+                std::f32::consts::FRAC_PI_2,
+                [
+                    (0., c(tint).alpha(0.96)),
+                    (0.41, c(tint).alpha(0.85)),
+                    (0.68, c(tint).alpha(0.68)),
+                    (1., c(tint).alpha(0.)),
+                ],
+            )
+            .layer_opacity(reveal)
+    } else {
+        el()
+    };
     for j in 0..n {
         let k = if direct { j } else { [11, 7, 8, 12, 13][j] };
         let (ic, name) = tools[k];
-        let length = if direct { (step - 2.).min(37.) } else { 36. };
+        let length = if direct { (step - 2.).min(40.) } else { 36. };
         let at = if direct {
             (step - length) / 2. + step * j as f32 + if j >= 8 { 17. } else { 3. }
         } else {
@@ -212,34 +241,69 @@ pub fn tools(s: &Desk, mut frame: El, eye: Eye, direct: bool, light: bool) -> El
                 create(s, tx, k, anchor)
             })
         }
-        .help(name)
         .fill(if k == 11 { c(INK) } else { Color::TRANSPARENT })
-        .radius(8.)
-        .hover(c(if light { 0xe7e7ee } else { 0x343437 }))
+        .radius(radius::ELEMENT)
+        .hover(c(HOVER))
         .press_scale(0.95)
         .center()
         .child(icon(
             ic,
-            if direct { 20. } else { 18. },
-            if k == 11 { BLACK } else { fg },
+            if direct { 19. } else { 18. },
+            if k == 11 { ON_PRIMARY } else { fg },
         ));
         if (5..=7).contains(&k) {
-            button = button.child(icon("right", 8., MUTED).absolute(length - 8., length / 2. - 4.));
+            button =
+                button.child(icon("arrowtip", 7., DIM).absolute(length - 8., length / 2. - 3.5));
+        }
+        if direct {
+            button = button.on_hover_change(move |s: &mut Desk, on, tx| {
+                if on {
+                    s.motion.tool = Some(k)
+                } else if s.motion.tool == Some(k) {
+                    s.motion.tool = None;
+                }
+                tx.instant();
+            });
+            if s.motion.tool == Some(k) {
+                button = button.fill(c(GLASS_HOVER));
+            }
+            if reveal > 0.001 {
+                let label = name.split_whitespace().next().unwrap_or(name);
+                let tone = if s.motion.tool == Some(k) { fg } else { MUTED };
+                let top = at + 15. + (length - 17.) / 2.;
+                hints = hints.child(
+                    txt(label, font::CAPTION, tone, 21. - 6. * (1. - reveal), top)
+                        .key(format!("palette-label-{k}")),
+                );
+            }
+        } else {
+            button = motion::hint(button, &format!("canvas-{k}"), name);
         }
         tray = tray.child(button.absolute(
             if direct { (tw - length) / 2. } else { at },
             if direct { at } else { (th - length) / 2. },
         ));
     }
+    if reveal > 0.001 {
+        frame = frame.child(hints);
+    }
     frame = frame.child(tray);
     let mut bar = rect(12., h - 48., 158., 36., 9., shade)
         .key("zoom-palette")
-        .fill(c(if light { 0xffffff } else { 0x101011 }).alpha(0.90))
-        .border(1., c(if light { edge } else { 0x19191a }));
+        .fill(c(CANVAS_GLASS).alpha(0.90))
+        .border(space::HAIR, c(EDGE_SOFT));
     for (k, (ic, name, on)) in [
         (if ui.hand { "hand" } else { "select" }, "指针工具", true),
         ("map", "画布小地图", ui.map),
-        ("link", "显示连线", !ui.hide_edges),
+        (
+            "connections",
+            if ui.hide_edges {
+                "显示连线"
+            } else {
+                "隐藏连线"
+            },
+            !ui.hide_edges,
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -251,12 +315,7 @@ pub fn tools(s: &Desk, mut frame: El, eye: Eye, direct: bool, light: bool) -> El
         })
         .center()
         .radius(7.)
-        .help(name)
-        .fill(if on {
-            c(if light { 0xe9e9ed } else { 0x232324 })
-        } else {
-            Color::TRANSPARENT
-        })
+        .fill(if on { c(LAYER) } else { Color::TRANSPARENT })
         .hover(c(MUTED).alpha(0.28))
         .child(icon(ic, 15., if on { fg } else { LESS }));
         bar = bar.child(
@@ -274,7 +333,7 @@ pub fn tools(s: &Desk, mut frame: El, eye: Eye, direct: bool, light: bool) -> El
         s.popup(Panel::Zoom, [88., h - 54.])
     })
     .center()
-    .radius(6.)
+    .radius(radius::SMALL)
     .hover(c(MUTED).alpha(0.2))
     .child(label(format!("{:.0}%", eye.z * 100.), 11., LESS));
     bar = bar.child(border(99., 13., 1., 10.)).child(
@@ -319,8 +378,8 @@ fn minimap(s: &Desk, eye: Eye) -> El {
     let mut map = el()
         .size(198., 120.)
         .key("minimap")
-        .clip_rounded(10.)
-        .radius(10.)
+        .clip_rounded(radius::CONTROL)
+        .radius(radius::CONTROL)
         .fill(c(SURF))
         .border(1., c(EDGE));
     for (i, n) in s
@@ -339,7 +398,7 @@ fn minimap(s: &Desk, eye: Eye) -> El {
             if s.state().selected == Some(i) {
                 BLUE
             } else {
-                0x646469
+                DISABLED
             },
         ));
     }

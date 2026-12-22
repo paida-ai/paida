@@ -90,7 +90,7 @@ fn episodes(s: &Desk, w: f32, h: f32) -> El {
     let mut body = el()
         .size(w, h)
         .clip_rounded(0.)
-        .child(title("分镜", 24., pad, 25.))
+        .child(title("分镜", font::PAGE, pad, 25.))
         .child(txt(
             format!("共 {} 集", s.book().episodes.len()),
             13.,
@@ -127,9 +127,9 @@ fn episodes(s: &Desk, w: f32, h: f32) -> El {
             .count();
         let mut cell = el()
             .size(tw, th + 141.)
-            .fill(c(0x1b1b1d))
+            .fill(c(PANEL_QUIET))
             .border(1., c(EDGE))
-            .radius(12.);
+            .radius(radius::MENU);
         let image = ep.shots.first().map_or(12, |p| p.picture());
         let open = hit(
             format!("choose-episode-{i}"),
@@ -142,9 +142,9 @@ fn episodes(s: &Desk, w: f32, h: f32) -> El {
         .child(
             box_at(tw - 63., th - 31., 53., 22.)
                 .center()
-                .fill(c(BLACK).alpha(0.69))
-                .radius(6.)
-                .child(label(&code(ep.duration())[..5], 11., INK)),
+                .fill(c(MEDIA).alpha(0.69))
+                .radius(radius::SMALL)
+                .child(label(&code(ep.duration())[..5], font::MICRO, INK)),
         )
         .child(
             caption(
@@ -172,9 +172,9 @@ fn episodes(s: &Desk, w: f32, h: f32) -> El {
                 3.,
                 2.,
                 if TAKES.contains(&shot.picture()) {
-                    0x80d6f0
+                    LINK
                 } else {
-                    0x505054
+                    EDGE_STRONG
                 },
             ));
         }
@@ -243,7 +243,7 @@ pub fn heading(s: &Desk, w: f32, stage: Stage) -> El {
             })
             .hover(c(PAPER))
             .radius(7.)
-            .child(title(&label, 13., 4., 6.))
+            .child(title(&label, font::BODY, 4., 6.))
             .child(icon("drop", 14., LESS).absolute(148., 9.))
             .absolute(48., 9.),
         );
@@ -256,8 +256,8 @@ pub fn heading(s: &Desk, w: f32, stage: Stage) -> El {
                     s.active().list_scroll = 0.
                 })
                 .radius(7.)
-                .fill(c(if on { 0x2c2c2d } else { NAV }))
-                .hover(c(0x313132))
+                .fill(c(if on { HOVER_SOFT } else { NAV }))
+                .hover(c(SLOT))
                 .child(
                     icon(
                         if i == 0 { "list" } else { "grid" },
@@ -266,7 +266,13 @@ pub fn heading(s: &Desk, w: f32, stage: Stage) -> El {
                     )
                     .absolute(8., 8.),
                 )
-                .child(txt(text, 12., if on { INK } else { LESS }, 27., 7.))
+                .child(txt(
+                    text,
+                    font::CAPTION,
+                    if on { INK } else { LESS },
+                    27.,
+                    7.,
+                ))
                 .absolute(222. + i as f32 * 62., 9.),
             );
         }
@@ -395,11 +401,11 @@ fn row(s: &Desk, i: usize, sh: &Shot, w: f32, h: f32) -> El {
     let mut line = el()
         .size(w, h)
         .radius(13.)
-        .fill(c(0x1c1c1d))
+        .fill(c(PANEL_QUIET))
         .border(
             1.,
             c(if s.sequence().active == i {
-                0x505155
+                EDGE_STRONG
             } else {
                 EDGE
             }),
@@ -410,7 +416,7 @@ fn row(s: &Desk, i: usize, sh: &Shot, w: f32, h: f32) -> El {
             })
             .child(title(format!("片段 {:02}", i + 1), 14., 0., 8.))
             .child(icon("open", 13., LESS).absolute(64., 11.))
-            .child(txt(&sh.name, 12., MUTED, 87., 9.))
+            .child(txt(&sh.name, font::CAPTION, MUTED, 87., 9.))
             .absolute(17., 10.),
         )
         .child(
@@ -460,7 +466,7 @@ fn row(s: &Desk, i: usize, sh: &Shot, w: f32, h: f32) -> El {
             )
             .radius(7.)
             .fill(c(PAPER))
-            .hover(c(0x353536))
+            .hover(c(HOVER))
             .child(s.img(a, 4., 4., 23., 22., 5.))
             .child(txt(trim(scene_name(a), 4), 11., LESS, 31., 7.))
             .absolute(x, 65.),
@@ -474,7 +480,7 @@ fn row(s: &Desk, i: usize, sh: &Shot, w: f32, h: f32) -> El {
         .on_edit(move |s: &mut Desk| &mut s.seq().shots[i].brief)
         .return_inserts_newline(true)
         .color(c(INK))
-        .caret(c(BLUE), c(0x275370))
+        .caret(c(BLUE), c(SELECTION))
         .placeholder("描述动作和运镜…", c(MUTED))
         .size(left - 28., h - 181.)
         .wrap();
@@ -487,16 +493,23 @@ fn row(s: &Desk, i: usize, sh: &Shot, w: f32, h: f32) -> El {
     )
     .child(s.img(sh.picture(), 0., 0., right, h - 71., 10.))
     .child(
-        rect(right / 2. - 17., (h - 71.) / 2. - 17., 34., 34., 17., BLACK)
-            .fill(c(BLACK).alpha(0.44))
-            .center()
-            .child(icon(if movie { "play" } else { "expand" }, 17., INK)),
+        rect(
+            right / 2. - 17.,
+            (h - 71.) / 2. - 17.,
+            34.,
+            34.,
+            17.,
+            ON_PRIMARY,
+        )
+        .fill(c(MEDIA).alpha(0.44))
+        .center()
+        .child(icon(if movie { "play" } else { "expand" }, 17., INK)),
     )
     .child(
-        rect(right - 77., h - 104., 68., 23., 10., BLACK)
-            .fill(c(BLACK).alpha(0.65))
+        rect(right - 77., h - 104., 68., 23., 10., ON_PRIMARY)
+            .fill(c(MEDIA).alpha(0.65))
             .center()
-            .child(label(tag, 11., INK)),
+            .child(label(tag, font::MICRO, INK)),
     );
     line.child(
         tool(
@@ -522,7 +535,7 @@ fn row(s: &Desk, i: usize, sh: &Shot, w: f32, h: f32) -> El {
         .center()
         .radius(7.)
         .hover(c(PAPER))
-        .child(label(words, 12., LESS))
+        .child(label(words, font::CAPTION, LESS))
         .absolute(21., h - 64.),
     )
     .child(
@@ -551,11 +564,11 @@ fn row(s: &Desk, i: usize, sh: &Shot, w: f32, h: f32) -> El {
             s.seq().active = i;
             s.dialog = Dialog::Plan(target)
         })
-        .radius(16.)
+        .radius(radius::TILE)
         .fill(c(INK))
         .hover(c(LESS))
         .center()
-        .child(icon("send", 18., BLACK))
+        .child(icon("send", 18., ON_PRIMARY))
         .absolute(left - 26., h - 65.),
     )
     .child(image.absolute(w - right - 17., 53.))

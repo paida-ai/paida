@@ -31,6 +31,13 @@ impl Desk {
                     n.art,
                 ))
             }
+            Target::Generation(mode, index) => {
+                let request = &self.generator(mode).history.get(index)?.request;
+                Some((
+                    format!("{} · {}", mode.title(), trim(&request.prompt, 14)),
+                    request.reference.first().copied().unwrap_or(graph::EMPTY),
+                ))
+            }
             Target::Chat => None,
         }
     }
@@ -43,26 +50,42 @@ impl Desk {
             let (pair, amount) = if let Target::Node(b, k) = target {
                 let n = &self.boards[b].nodes[k];
                 let pair = match n.kind {
-                    graph::Kind::Video => [18, 19],
-                    graph::Kind::Place => [0, 8],
-                    graph::Kind::Actor => [13, 4],
-                    graph::Kind::Image => [4, 21],
+                    graph::Kind::Video => vec![18, 19, 20],
+                    graph::Kind::Place => vec![0, 8, 3, 6],
+                    graph::Kind::Actor => vec![13, 4, 21, 2],
+                    graph::Kind::Image => vec![4, 21, 13, 0],
                     _ => continue,
                 };
                 (pair, n.amount)
+            } else if let Target::Generation(mode, i) = target {
+                let draft = &self.generator(mode).history[i].request;
+                let takes = if mode.video() {
+                    vec![18, 19, 20]
+                } else if draft.preset.style == 4 {
+                    vec![12, 17, 16, 15]
+                } else {
+                    vec![4, 13, 21, 0]
+                };
+                (takes, draft.preset.count)
             } else {
-                ([19, 20], 2)
+                (vec![19, 20], 2)
             };
             for (k, media) in pair.into_iter().take(amount).enumerate() {
                 self.jobs.push(Job {
                     source: self.tabs.active,
                     target,
-                    title: format!("{} · 方案 {}", label, if k == 0 { "A" } else { "B" }),
+                    title: format!("{} · 方案 {}", label, ["A", "B", "C", "D"][k]),
                     result: media,
                     finished: false,
                     candidate: None,
                     timer: Timer::default(),
-                    delay: 1.65 + 0.3 * j as f64 + if k == 0 && amount > 1 { 1.57 } else { 0. },
+                    delay: 1.65
+                        + 0.3 * j as f64
+                        + if k == 0 && amount > 1 {
+                            1.57
+                        } else {
+                            (k.saturating_sub(1) as f64) * 0.38
+                        },
                 });
                 made += 1;
             }
@@ -109,6 +132,26 @@ impl Desk {
                     }
                     job.candidate = Some(n.versions.len());
                     n.versions.push(job.result);
+                }
+                Target::Generation(mode, index) => {
+                    if let Some(item) = self.generators[mode.id()].history.get_mut(index) {
+                        job.candidate = Some(item.results.len());
+                        item.results.push(job.result);
+                        for &(board, id) in &item.destinations {
+                            if let Some(node) =
+                                self.boards.get_mut(board).and_then(|b| b.nodes.get_mut(id))
+                            {
+                                // Append to live and undoable nodes, never replace a chosen take.
+                                node.versions.push(job.result);
+                                if !node.hidden {
+                                    touched.push(board);
+                                }
+                            }
+                        }
+                        if item.results.len() >= item.request.preset.count {
+                            item.destinations.clear();
+                        }
+                    }
                 }
                 Target::Chat => {}
             }
@@ -157,6 +200,13 @@ impl Desk {
                 self.reveal(id);
                 self.dialog = Dialog::Compare;
             }
+            Target::Generation(mode, index) => {
+                let g = self.generator_mut(mode);
+                g.current = Some(index);
+                if let Some(e) = g.history.get_mut(index) {
+                    e.selected = candidate;
+                }
+            }
             Target::Chat => {}
         }
     }
@@ -170,8 +220,12 @@ pub fn tasks(s: &Desk, w: f32, h: f32) -> El {
                 .absolute(0., 0.)
                 .center()
                 .child(icon("task", 30., MUTED))
-                .child(center("还没有试拍任务", 16., INK, w, 49.))
-                .child(label("确认试拍后，可以从这里回到原片段。", 13., MUTED)),
+                .child(center("还没有试拍任务", font::SECTION, INK, w, 49.))
+                .child(label(
+                    "确认试拍后，可以从这里回到原片段。",
+                    font::BODY,
+                    MUTED,
+                )),
         );
     }
     let limit = (s.jobs.len() as f32 * 71. - h).max(0.);
@@ -193,8 +247,8 @@ pub fn tasks(s: &Desk, w: f32, h: f32) -> El {
         let row = hit(format!("job-{i}"), &job.title, w, 64., move |s| {
             s.find_job(i)
         })
-        .fill(c(0x242427))
-        .hover(c(0x2c2c30))
+        .fill(c(LAYER))
+        .hover(c(HOVER_SOFT))
         .radius(9.)
         .child(s.img(job.result, 8., 8., 80., 48., 5.))
         .child(txt(trim(&job.title, 29), 13., INK, 105., 10.))
@@ -212,7 +266,9 @@ pub fn tasks(s: &Desk, w: f32, h: f32) -> El {
 }
 pub fn controls(s: &Desk, target: Target, w: f32, h: f32) -> El {
     let Some((name, pic)) = s.target_info(target) else {
-        return el().size(w, h).child(label("请先选择试拍目标", 14., INK));
+        return el()
+            .size(w, h)
+            .child(label("请先选择试拍目标", font::CONTROL, INK));
     };
     let (provider, brief, scope) = if let Target::Node(b, k) = target {
         let n = &s.boards[b].nodes[k];
@@ -231,11 +287,19 @@ pub fn controls(s: &Desk, target: Target, w: f32, h: f32) -> El {
                 n.amount,
                 spec
             ),
-            format!("当前节点  ·  {refs} 份参考"),
+            format!(
+                "当前节点  ·  {refs} 份参考{}  ·  {}",
+                if n.kind == graph::Kind::Video {
+                    format!("  ·  {} 秒", creation::LENGTHS[n.length])
+                } else {
+                    String::new()
+                },
+                creation::STYLES[n.style]
+            ),
         )
     } else {
         (
-            if s.service == 0 { 1 } else { s.service },
+            s.providers.defaults[1],
             "保留已选画面，新增两份候选".into(),
             "原片段和所引用的素材".into(),
         )
@@ -244,9 +308,9 @@ pub fn controls(s: &Desk, target: Target, w: f32, h: f32) -> El {
         .size(w, h)
         .child(s.img(pic, 0., 0., 96., 55., 8.))
         .child(title(trim(&name, 22), 14., 110., 4.))
-        .child(txt(brief, 12., MUTED, 110., 31.));
+        .child(txt(brief, font::CAPTION, MUTED, 110., 31.));
     for (i, (a, b)) in [
-        ("生成服务", panels::PROVIDERS[provider].0),
+        ("生成服务", s.providers.name(provider)),
         ("费用预估", "设计演示，不调用服务、不扣费"),
         ("提交范围", scope.as_str()),
     ]
@@ -256,8 +320,14 @@ pub fn controls(s: &Desk, target: Target, w: f32, h: f32) -> El {
         let y = 80. + 44. * i as f32;
         body = body
             .child(border(0., y - 8., w, 1.))
-            .child(txt(a, 13., MUTED, 0., y + 3.))
-            .child(txt(b, 13., INK, 120., y + 3.));
+            .child(txt(a, font::BODY, MUTED, 0., y + 3.))
+            .child(
+                label(b, font::BODY, INK)
+                    .single_line()
+                    .max_w(w - 120.)
+                    .truncate_fade()
+                    .absolute(120., y + 3.),
+            );
     }
     body.child(
         btn("trial-service", "返回调整", 100., 36., false, |s| {

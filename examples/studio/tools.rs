@@ -103,15 +103,15 @@ fn quick(s: &Desk, w: f32, h: f32, tool: usize) -> El {
                 }
             })
             .fill(c(INK))
-            .radius(8.)
-            .hover(c(0xe0e0e2))
+            .radius(radius::ELEMENT)
+            .hover(c(SECONDARY))
             .center()
-            .child(caption(label, 13., 550., BLACK))
+            .child(caption(label, font::BODY, 550., ON_PRIMARY))
             .absolute(w - 142., h - 40.),
         )
 }
 pub fn label_wrap(t: &str, w: f32, y: f32) -> El {
-    label(t, 14., LESS).w(w).wrap().absolute(0., y)
+    label(t, font::CONTROL, LESS).w(w).wrap().absolute(0., y)
 }
 fn asset(s: &Desk, w: f32, h: f32, a: usize) -> El {
     let th = w * 0.5625;
@@ -126,7 +126,7 @@ fn asset(s: &Desk, w: f32, h: f32, a: usize) -> El {
             .center()
             .child(
                 rect(0., 0., 40., 40., 20., BG)
-                    .fill(c(BLACK).alpha(0.68))
+                    .fill(c(MEDIA).alpha(0.68))
                     .center()
                     .child(icon(if s.tv.running { "pause" } else { "play" }, 18., INK))
                     .absolute((w - 40.) / 2., (th - 40.) / 2.),
@@ -207,9 +207,9 @@ fn compare(s: &Desk, w: f32, h: f32) -> El {
                     tap.center().child(
                         el().size(33., 33.)
                             .radius(17.)
-                            .fill(c(BLACK).alpha(0.55))
+                            .fill(c(MEDIA).alpha(0.55))
                             .center()
-                            .child(icon("play", 17., INK)),
+                            .child(icon("play", 17., ON_MEDIA)),
                     )
                 } else {
                     tap
@@ -298,10 +298,10 @@ pub fn zoom(s: &Desk, w: f32, h: f32) -> El {
     let hh = ww * 0.5625;
     let x = (w - ww) / 2.;
     let y = (h - hh) / 2. - 6.;
-    let mut screen = rect(0., 0., w, h, 0., 0x0b0b0c)
+    let mut screen = rect(0., 0., w, h, 0., MEDIA)
         .child(transport::screen(s, source, art, ww, hh, 9.).absolute(x, y))
         .child(
-            tool("close-zoom", "collapse", "返回原视图", 36., 36., |s| {
+            media_tool("close-zoom", "collapse", "返回原视图", 36., 36., |s| {
                 s.dismiss()
             })
             .absolute(w - 61., 16.),
@@ -317,7 +317,7 @@ pub fn zoom(s: &Desk, w: f32, h: f32) -> El {
                 .absolute(x, y),
             )
             .child(
-                tool(
+                media_tool(
                     "zoom-toggle",
                     if s.tv.running { "pause" } else { "play" },
                     "播放或暂停",
@@ -331,7 +331,7 @@ pub fn zoom(s: &Desk, w: f32, h: f32) -> El {
                 .absolute(w / 2. - 19., h - 54.),
             )
             .child(
-                tool(
+                media_tool(
                     "zoom-sound",
                     if s.tv.audible { "volume" } else { "mute" },
                     "声音",
@@ -343,8 +343,8 @@ pub fn zoom(s: &Desk, w: f32, h: f32) -> El {
             )
             .child(txt(
                 transport::code(s.state().cursor),
-                13.,
-                INK,
+                font::BODY,
+                ON_MEDIA,
                 32.,
                 h - 48.,
             ));
@@ -365,7 +365,7 @@ fn mask(s: &Desk, w: f32, h: f32) -> El {
             .map(|[a, b]| [a * pw, b * ph])
             .collect::<Vec<_>>();
         if points.len() > 1 {
-            ink = ink.stroke(points, 24., c(0x5fc8ff).alpha(0.54));
+            ink = ink.stroke(points, 24., c(BLUE).alpha(0.54));
         }
     }
     let image = box_at(x, 0., pw, ph)
@@ -431,7 +431,9 @@ fn pano(s: &Desk, w: f32, h: f32) -> El {
     let high = h - 106.;
     let wide = high * 2.;
     let left = (s.yaw / 360.).rem_euclid(1.) * wide;
-    let mut frame = box_at(0., 0., w, high).fill(c(BG)).clip_rounded(12.);
+    let mut frame = box_at(0., 0., w, high)
+        .fill(c(BG))
+        .clip_rounded(radius::MENU);
     for n in -1..=2 {
         frame = frame.child(s.img(22, n as f32 * wide - left, 0., wide, high, 0.));
     }

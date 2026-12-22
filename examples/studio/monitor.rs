@@ -19,7 +19,7 @@ pub fn page(s: &Desk, w: f32, h: f32, cut: bool) -> El {
         (ww - pw) / 2.
     };
     let py = (area - ph) / 2.;
-    let mut player = rect(23., 52., ww, area, 11., 0x0b0b0c).clip_rounded(11.);
+    let mut player = rect(23., 52., ww, area, 11., MEDIA).clip_rounded(11.);
     if compare {
         player = player
             .child(s.img(sh.picture(), px, py, pw, ph, 8.))
@@ -46,8 +46,8 @@ pub fn page(s: &Desk, w: f32, h: f32, cut: bool) -> El {
         ));
     if cut && !sh.line.text.is_empty() && s.settings[0] {
         player = player.child(
-            center(trim(&sh.line.text, 35), 15., INK, pw, 30.)
-                .fill(c(BLACK).alpha(0.5))
+            center(trim(&sh.line.text, 35), 15., ON_MEDIA, pw, 30.)
+                .fill(c(MEDIA).alpha(0.5))
                 .absolute(px, py + ph - 43.),
         );
     }
@@ -67,10 +67,10 @@ pub fn page(s: &Desk, w: f32, h: f32, cut: bool) -> El {
 }
 fn badge(v: String, x: f32, y: f32, w: f32) -> El {
     box_at(x, y, w, 25.)
-        .radius(6.)
+        .radius(radius::SMALL)
         .center()
-        .fill(c(BLACK).alpha(0.71))
-        .child(label(v, 12., INK))
+        .fill(c(MEDIA).alpha(0.71))
+        .child(label(v, font::CAPTION, ON_MEDIA))
 }
 impl Desk {
     pub fn next_clip(&mut self, n: isize) {
@@ -138,7 +138,7 @@ fn controls(s: &Desk, w: f32, cut: bool) -> El {
     let k = s.sequence().active;
     let mut panel = el()
         .size(w, 60.)
-        .child(rect(0., 10., w, 3., 2., 0x424244))
+        .child(rect(0., 10., w, 3., 2., PRESSED))
         .child(rect(0., 10., p, 3., 2., INK))
         .child(rect(p - 3.5, 8., 7., 7., 4., INK))
         .child(
@@ -246,10 +246,10 @@ fn variants(s: &Desk, w: f32) -> El {
         .border(if on == i { 1.5 } else { 0. }, c(INK))
         .child(s.img(pic, 3., 3., 56., 33., 4.))
         .child(
-            rect(4., 19., 28., 16., 3., BLACK)
-                .fill(c(BLACK).alpha(0.72))
+            rect(4., 19., 28., 16., 3., ON_PRIMARY)
+                .fill(c(MEDIA).alpha(0.72))
                 .center()
-                .child(label(format!("V{}", i + 1), 10., INK)),
+                .child(label(format!("V{}", i + 1), font::DETAIL, ON_MEDIA)),
         );
         bar = bar.child(cell.absolute(x, 8.));
         x += 69.;
@@ -264,7 +264,7 @@ fn variants(s: &Desk, w: f32) -> El {
         x += 30.;
     }
     if cur.chosen == on {
-        bar = bar.child(txt("已选用", 12., 0x8ad9b4, x + 9., 18.));
+        bar = bar.child(txt("已选用", font::CAPTION, SUCCESS, x + 9., 18.));
     } else {
         bar = bar.child(
             btn(
@@ -311,7 +311,11 @@ fn strip(s: &Desk, w: f32) -> El {
             move |s| s.open_shot(k),
         )
         .child(s.img(sh.picture(), 3., 3., tw - 6., tw * 0.56 - 6., 6.))
-        .child(box_at(0., 0., tw, tw * 0.56).radius(8.).border(top, c(INK)))
+        .child(
+            box_at(0., 0., tw, tw * 0.56)
+                .radius(radius::ELEMENT)
+                .border(top, c(INK)),
+        )
         .child(txt(
             format!("{:02}  {}", k + 1, trim(&sh.name, 5)),
             11.,
@@ -329,9 +333,9 @@ fn timeline(s: &Desk, w: f32) -> El {
     let px = (w - 54.) / len as f32;
     let mut track = el()
         .size(w, 200.)
-        .fill(c(0x19191b))
-        .radius(10.)
-        .child(title("整集时间线", 13., 15., 13.))
+        .fill(c(PANEL_QUIET))
+        .radius(radius::CONTROL)
+        .child(title("整集时间线", font::BODY, 15., 13.))
         .child(txt(
             format!("{} 个片段", ep.shots.len()),
             11.,
@@ -388,12 +392,12 @@ fn timeline(s: &Desk, w: f32) -> El {
             s.seq().active = i;
             s.active().cursor = 0.;
         })
-        .radius(6.)
+        .radius(radius::SMALL)
         .child(s.img(sh.picture(), 0., 0., tw, 61., 6.))
         .child(
             box_at(0., 0., tw, 61.)
-                .radius(6.)
-                .gradient(Color::TRANSPARENT, c(BLACK).alpha(0.86))
+                .radius(radius::SMALL)
+                .gradient(Color::TRANSPARENT, c(MEDIA).alpha(0.86))
                 .border(if k { 1.8 } else { 0. }, c(INK)),
         );
         if tw > 36. {
@@ -404,7 +408,7 @@ fn timeline(s: &Desk, w: f32) -> El {
                     trim(&sh.name, ((tw - 27.) / 11.) as usize)
                 ),
                 11.,
-                INK,
+                ON_MEDIA,
                 7.,
                 38.,
             ));
@@ -418,7 +422,7 @@ fn timeline(s: &Desk, w: f32) -> El {
                 p.set_muted(!s.tv.audible || !s.shot().sound)
             }
         })
-        .fill(c(if sh.sound { 0x1d383c } else { 0x2d2d2f }))
+        .fill(c(if sh.sound { SUCCESS_BG } else { HOVER_SOFT }))
         .radius(4.);
         let mut line = hit(format!("caption-{i}"), "编辑对白", tw, 25., move |s| {
             s.seq().active = i;
@@ -428,9 +432,9 @@ fn timeline(s: &Desk, w: f32) -> El {
         })
         .radius(4.)
         .fill(c(if sh.line.text.is_empty() {
-            0x252528
+            EDGE_SOFT
         } else {
-            0x524632
+            WARNING_BG
         }))
         .clip_rounded(4.);
         if sh.sound && sh.picture() == 18 {
@@ -442,11 +446,11 @@ fn timeline(s: &Desk, w: f32) -> El {
                     1.5,
                     h,
                     1.,
-                    0x70c5c7,
+                    SUCCESS,
                 ));
             }
         } else if tw > 23. {
-            sound = sound.center().child(icon("mute", 13., 0x729397));
+            sound = sound.center().child(icon("mute", font::BODY, TIMELINE[2]));
         }
         if tw > 22. {
             line = line.center().child(label(

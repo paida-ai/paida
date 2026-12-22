@@ -2,12 +2,7 @@
 use super::*;
 use Dialog as D;
 use overlay::option;
-pub const PROVIDERS: [(&str, &str); 4] = [
-    ("自定义图片接口", "文生图、参考图和局部修改"),
-    ("自定义视频接口", "文生视频、图生视频"),
-    ("ComfyUI", "工作流与输入映射"),
-    ("Tela", "图片和视频生成"),
-];
+
 pub fn view(s: &Desk, w: f32, h: f32) -> El {
     let mut pane = el().size(w, h);
     match s.dialog {
@@ -34,13 +29,9 @@ pub fn view(s: &Desk, w: f32, h: f32) -> El {
             .enumerate()
             {
                 let y = i as f32 * 37.;
-                pane = pane.child(txt(name, 13., INK, 5., y + 5.)).child(txt(
-                    keys,
-                    13.,
-                    LESS,
-                    w - 114.,
-                    y + 5.,
-                ));
+                pane = pane
+                    .child(txt(name, font::BODY, INK, 5., y + 5.))
+                    .child(txt(keys, 13., LESS, w - 114., y + 5.));
             }
             pane = pane.child(txt(
                 "Windows 与 Linux 使用 Ctrl。所有更改只保留到退出样板。",
@@ -50,13 +41,18 @@ pub fn view(s: &Desk, w: f32, h: f32) -> El {
                 h - 30.,
             ));
         }
-        D::Settings(active) => return settings(s, w, h, active),
         D::Project | D::BoardList | D::Search => return jump(s, w, h),
         D::ChatReference | D::Reference | D::AddShot => return picker(s, w, h),
         D::Folder => return folder(s, w, h),
         D::Memory => {
             pane = pane
-                .child(txt("写下整部作品要保持一致的要求", 13., LESS, 0., 0.))
+                .child(txt(
+                    "写下整部作品要保持一致的要求",
+                    font::BODY,
+                    LESS,
+                    0.,
+                    0.,
+                ))
                 .child(
                     rect(0., 35., w, h - 102., 11., BG).child(
                         edit(
@@ -171,6 +167,7 @@ impl Desk {
                 }
             }
             Page::Canvas(_) => self.place_art(art),
+            Page::Generate(mode) => self.material(mode, art),
             Page::Drama(_) if self.stage() == Stage::Graph => self.place_art(art),
             Page::Drama(id) if self.stage() == Stage::Assets => {
                 let art_list = &mut self.projects[id].assets;
@@ -210,155 +207,7 @@ impl Desk {
         }
     }
 }
-fn settings(s: &Desk, w: f32, h: f32, k: usize) -> El {
-    let mut pane = el().size(w, h).child(border(148., 0., 1., h - 4.));
-    for (j, (ic, name)) in [
-        ("service", "生成服务"),
-        ("lock", "MCP 权限"),
-        ("sliders", "创作偏好"),
-        ("laptop", "关于预览"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let row = option(name, ic, 132., move |s| s.dialog = D::Settings(j)).fill(c(if k == j {
-            0x303033
-        } else {
-            SURF
-        }));
-        pane = pane.child(row.absolute(0., j as f32 * 44.));
-    }
-    let start = 177.;
-    let col = w - start;
-    let mut right = el().size(col, h);
-    if k == 0 {
-        right = right.child(title("生成服务", 16., 0., 2.)).child(txt(
-            "以下为界面示例。拍嗒只连接你配置的服务。",
-            13.,
-            MUTED,
-            0.,
-            36.,
-        ));
-        for (i, (name, detail)) in PROVIDERS.into_iter().enumerate() {
-            let on = i == s.service;
-            let row = hit(format!("choose-provider-{i}"), name, col, 67., move |s| {
-                s.service = i;
-                s.alert("已选择演示服务")
-            })
-            .fill(c(0x242426))
-            .border(1., c(if on { 0x5e899d } else { 0x303035 }))
-            .hover(c(PAPER))
-            .radius(11.)
-            .child(
-                icon(
-                    ["image", "film", "canvas", "cube"][i],
-                    20.,
-                    if on { BLUE } else { LESS },
-                )
-                .absolute(16., 23.),
-            )
-            .child(title(name, 13., 52., 11.))
-            .child(txt(detail, 12., MUTED, 52., 35.))
-            .child(
-                icon(
-                    if on { "done" } else { "circle" },
-                    18.,
-                    if on { BLUE } else { MUTED },
-                )
-                .absolute(col - 38., 24.),
-            );
-            right = right.child(row.absolute(0., 79. + i as f32 * 75.));
-        }
-        right = right.child(
-            label("本预览没有密钥输入框，不会连接真实接口。", 12., MUTED).absolute(0., h - 32.),
-        );
-    } else if k == 1 || k == 2 {
-        let permissions = k == 1;
-        let items = if permissions {
-            [
-                (2, "允许访问当前项目", "仅预览授权范围"),
-                (3, "允许修改创作内容", "可操作节点、连线和选片"),
-                (4, "允许提交生成", "费用提醒由本人设置"),
-            ]
-        } else {
-            [
-                (0, "显示对白字幕", "整集预览时显示已填写的对白"),
-                (1, "悬停静音预览", "移开指针停止临时预览"),
-                (5, "按额度提醒", "关闭时每次生成都要确认"),
-            ]
-        };
-        right = right.child(title(
-            if permissions {
-                "MCP 访问范围"
-            } else {
-                "创作偏好"
-            },
-            16.,
-            0.,
-            2.,
-        ));
-        for (i, (num, name, note)) in items.into_iter().enumerate() {
-            let on = s.settings[num];
-            let disabled = permissions && num > 2 && !s.settings[num - 1];
-            let row = hit(format!("setting-{num}"), name, col, 74., move |s| {
-                if disabled {
-                    return;
-                }
-                s.settings[num] = !s.settings[num];
-                if num == 2 && !s.settings[2] {
-                    s.settings[3] = false
-                }
-                if !s.settings[3] {
-                    s.settings[4] = false
-                }
-            })
-            .radius(9.)
-            .fill(c(0x222224))
-            .hover(c(PAPER))
-            .child(title(name, 14., 16., 13.))
-            .child(txt(note, 12., MUTED, 16., 41.))
-            .child(
-                rect(
-                    col - 59.,
-                    27.,
-                    40.,
-                    22.,
-                    11.,
-                    if on { 0x329bef } else { 0x48484b },
-                )
-                .child(rect(if on { 21. } else { 3. }, 3., 16., 16., 8., INK)),
-            );
-            right = right.child(
-                if disabled {
-                    row.inert().layer_opacity(0.46)
-                } else {
-                    row
-                }
-                .absolute(0., 55. + i as f32 * 85.),
-            );
-        }
-        right = right.child(
-            label(
-                if permissions {
-                    "授权仅作演示，不开放配置或凭据，也不会启动 MCP 服务。"
-                } else {
-                    "本次偏好只在这个预览窗口生效。"
-                },
-                12.,
-                MUTED,
-            )
-            .w(col)
-            .wrap()
-            .absolute(0., 338.),
-        );
-    } else {
-        right=right.child(mark(47.).absolute(0.,23.)).child(title("拍嗒 Paida",23.,0.,81.))
-            .child(txt("Rune 桌面外壳 · 交互评审版",14.,LESS,0.,131.))
-            .child(label("这是一份独立的桌面设计样板。作品、对话、任务均为演示数据，退出时清空。生成与交接不会访问外部服务。",14.,LESS).w(col-18.).wrap().absolute(0.,183.))
-            .child(btn("open-help","帮助与快捷键",133.,36.,false,|s|s.dialog=D::Help).absolute(0.,295.));
-    }
-    pane.child(right.absolute(start, 0.))
-}
+
 fn jump(s: &Desk, w: f32, h: f32) -> El {
     let search = s.dialog == D::Search;
     let canvas = s.dialog == D::BoardList;
@@ -419,7 +268,7 @@ fn jump(s: &Desk, w: f32, h: f32) -> El {
             .radius(7.)
             .child(s.img(art, 4., 5., 61., 37., 6.))
             .child(txt(trim(&name, 19), 14., INK, 81., 12.))
-            .child(txt(tag, 12., MUTED, w - 51., 13.))
+            .child(txt(tag, font::CAPTION, MUTED, w - 51., 13.))
             .absolute(0., y),
         );
         y += 52.;
@@ -438,7 +287,7 @@ fn jump(s: &Desk, w: f32, h: f32) -> El {
             y += 42.;
         }
         if y <= 57. {
-            body = body.child(txt("未找到匹配内容", 14., MUTED, 12., 98.));
+            body = body.child(txt("未找到匹配内容", font::CONTROL, MUTED, 12., 98.));
         }
     }
     body.child(
@@ -459,16 +308,22 @@ fn picker(s: &Desk, w: f32, h: f32) -> El {
     let mut body = el().size(w, h);
     let cw = (w - 40.) / 5.;
     let ch = (h - 68.) / 3.;
-    for (i, (name, pic, kind)) in s.assets().into_iter().take(15).enumerate() {
+    for (i, (name, pic, kind)) in s
+        .assets()
+        .into_iter()
+        .filter(|(_, art, _)| s.creation().is_none() || !TAKES.contains(art))
+        .take(15)
+        .enumerate()
+    {
         body = body.child(
             hit(format!("pick-media-{i}"), name, cw, ch, move |s| {
                 s.pick_art(pic)
             })
-            .hover(c(0x28282b))
+            .hover(c(PAPER))
             .radius(9.)
             .child(s.img(pic, 0., 0., cw, cw * 0.5625, 8.))
             .child(txt(trim(name, 9), 12., INK, 4., cw * 0.5625 + 5.))
-            .child(txt(kind, 11., MUTED, 4., cw * 0.5625 + 25.))
+            .child(txt(kind, font::MICRO, MUTED, 4., cw * 0.5625 + 25.))
             .absolute((i % 5) as f32 * (cw + 10.), (i / 5) as f32 * ch),
         );
     }
@@ -479,13 +334,13 @@ fn picker(s: &Desk, w: f32, h: f32) -> El {
         .center()
         .radius(7.)
         .fill(c(PAPER))
-        .hover(c(0x363638))
-        .child(label("选择本机图片", 13., INK))
+        .hover(c(HOVER))
+        .child(label("选择本机图片", font::BODY, INK))
         .absolute(0., h - 40.),
     )
 }
 fn folder(s: &Desk, w: f32, h: f32) -> El {
-    let mut body=el().size(w,h).child(label("从最近关联的文件夹选图，或将图片直接拖入画布。只读取你选中的图片，不扫描目录或写入原文件。",14.,LESS).w(w-5.).wrap().absolute(0.,3.));
+    let mut body=el().size(w,h).child(label("从最近关联的文件夹选图，或将图片直接拖入画布。只读取你选中的图片，不扫描目录或写入原文件。",font::CONTROL,LESS).w(w-5.).wrap().absolute(0.,3.));
     for (i, p) in s.home.folders.iter().enumerate().rev().take(3) {
         let path = p.clone();
         let n = s.home.folders.len() - 1 - i;
@@ -505,7 +360,7 @@ fn folder(s: &Desk, w: f32, h: f32) -> El {
             },
         )
         .hover(c(PAPER))
-        .radius(8.)
+        .radius(radius::ELEMENT)
         .child(icon("folder", 18., LESS).absolute(7., 13.))
         .child(txt(trim(&title, 24), 13., INK, 35., 12.))
         .child(icon("open", 14., LESS).absolute(w - 76., 16.));
@@ -535,11 +390,11 @@ fn folder(s: &Desk, w: f32, h: f32) -> El {
             rune::col()
                 .size(w, 108.)
                 .absolute(0., 75.)
-                .radius(12.)
-                .fill(c(0x242428))
+                .radius(radius::MENU)
+                .fill(c(LAYER))
                 .center()
                 .child(icon("folder", 29., BLUE))
-                .child(center("尚未关联本机目录", 13., LESS, w, 37.)),
+                .child(center("尚未关联本机目录", font::BODY, LESS, w, 37.)),
         );
     }
     let pick = action("local-image-import", "选择图片", 120., 36., |s, tx| {
@@ -547,9 +402,9 @@ fn folder(s: &Desk, w: f32, h: f32) -> El {
     })
     .center()
     .fill(c(PAPER))
-    .hover(c(0x333337))
-    .radius(8.)
-    .child(label("选择图片", 13., INK));
+    .hover(c(HOVER))
+    .radius(radius::ELEMENT)
+    .child(label("选择图片", font::BODY, INK));
     body = body.child(pick.absolute(0., h - 41.));
     let button = action("link-folder", "选择文件夹", 126., 36., |s, tx| {
         s.connect_folder(tx)
@@ -557,7 +412,7 @@ fn folder(s: &Desk, w: f32, h: f32) -> El {
     .center()
     .fill(c(INK))
     .hover(c(LESS))
-    .radius(8.)
-    .child(label("选择文件夹", 13., BLACK));
+    .radius(radius::ELEMENT)
+    .child(label("选择文件夹", font::BODY, ON_PRIMARY));
     body.child(button.absolute(w - 126., h - 41.))
 }

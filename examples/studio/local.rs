@@ -126,6 +126,12 @@ impl Desk {
                         .extend(photos.iter().map(|(i, _)| *i));
                 }
                 Page::Drama(_) => self.quote(first),
+                Page::Generate(mode) => {
+                    for (art, _) in photos {
+                        self.material(mode, art);
+                    }
+                    return;
+                }
                 Page::Home if self.home.section == Section::Shelf => self.shelf(5),
                 Page::Home if origin == Dialog::Folder => {
                     self.start();

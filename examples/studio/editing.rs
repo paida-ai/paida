@@ -23,6 +23,7 @@ pub struct Interaction {
     pub target: Option<usize>,
     pub ghost: Option<(Kind, [f32; 2])>,
     pub tools_page: usize,
+    pub layer_scroll: f32,
     pub hover_template: Option<usize>,
     pub focus_name: Option<usize>,
     pub rename: TextEdit,
@@ -36,7 +37,9 @@ pub enum Change {
     Visible(Vec<usize>),
     Move(Vec<(usize, [f32; 2])>),
     Wire((usize, usize)),
+    Reorder(usize, usize),
     Title(usize, String),
+    Tag(usize, Option<usize>),
     References(usize, Vec<usize>),
     SelectedTake(usize, usize),
     Imported(usize, usize, String),
@@ -95,6 +98,7 @@ impl Board {
                 }
             }
             // Results arrive asynchronously. Restore only the field that was edited.
+            Change::Tag(i, saved) => std::mem::swap(&mut self.nodes[*i].tag, saved),
             Change::Title(i, s) => std::mem::swap(&mut self.nodes[*i].name, s),
             Change::References(i, r) => std::mem::swap(&mut self.nodes[*i].refs, r),
             Change::SelectedTake(i, previous) => {
@@ -114,6 +118,7 @@ impl Board {
                 n.main = 0;
                 n.art = n.versions.first().copied().unwrap_or(graph::EMPTY);
             }
+            Change::Reorder(i, j) => self.layers.swap(*i, *j),
             Change::Wire(pair) => {
                 if let Some(i) = self.wires.iter().position(|e| *e == *pair) {
                     self.wires.remove(i);
@@ -260,6 +265,7 @@ impl Desk {
     }
     pub fn draft(&self, kind: Kind, name: String) -> Node {
         let mut n = Node::blank(kind, name, [0., 0.]);
+        n.provider = self.providers.defaults[usize::from(kind == Kind::Video)];
         let eye = self.current_eye();
         let available = (eye.size[1] - 337.).max(152.);
         if n.height() * eye.z > available && eye.z <= 1.05 {
@@ -599,7 +605,7 @@ impl Desk {
             }
         }
     }
-    fn toggle_selection(&mut self, i: usize) {
+    pub fn toggle_selection(&mut self, i: usize) {
         let mut ids = self.selected_nodes();
         if ids.contains(&i) {
             ids.retain(|v| *v != i)

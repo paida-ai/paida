@@ -10,7 +10,7 @@
     {"t":7.85,"type":"key","name":"Escape"},
     {"t":8.45,"x":398,"y":312},
     {"t":8.64,"x":398,"y":312},
-    {"t":9.59,"key":"menu-item-9"},
+    {"t":9.59,"key":"menu-item-13"},
     {"t":10.64,"key":"pick-media-0"},
     {"t":11.88,"key":"out-0","type":"drag","dx":335,"dy":18,"dur":0.8},
     {"t":13.65,"key":"menu-item-2"},

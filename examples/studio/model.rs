@@ -6,6 +6,7 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Dialog {
     ChatReference,
+    Approval,
     None,
     New(f32),
     Tab(Page, f32, f32),
@@ -37,6 +38,8 @@ pub enum Dialog {
     Panorama,
     Memory,
     Scene,
+    Layers,
+    CreateTrial,
 }
 pub struct Home {
     pub section: Section,
@@ -73,6 +76,9 @@ impl Default for Home {
     }
 }
 pub struct Desk {
+    #[cfg(feature = "verify")]
+    pub review_sheet: Option<review_sheets::Sheet>,
+    pub motion: motion::Motion,
     pub window: std::cell::Cell<[f32; 2]>,
     pub paste: Option<editing::CopySet>,
     pub space: bool,
@@ -90,11 +96,16 @@ pub struct Desk {
     pub dialog: Dialog,
     pub chat_no: usize,
     pub agent_w: f32,
-    pub light_canvas: bool,
+    pub appearance: Appearance,
+    pub render_dark: std::cell::Cell<bool>,
 
     pub search: TextEdit,
     pub settings: [bool; 6],
-    pub service: usize,
+    pub generators: [creation::Generator; 2],
+    pub pending_creation: Option<creation::Intent>,
+    pub providers: providers::Registry,
+    pub chrome_ready: bool,
+    pub observe_only: bool,
     pub paper: TextEdit,
     pub delivery: [bool; 3],
     pub batch: Vec<usize>,
@@ -109,6 +120,9 @@ impl Desk {
         let mut work = HashMap::new();
         work.insert(Page::Home, ViewState::new(Page::Home));
         Self {
+            #[cfg(feature = "verify")]
+            review_sheet: None,
+            motion: Default::default(),
             pics: Pictures::new(),
             window: std::cell::Cell::new([1370., 900.]),
             paste: None,
@@ -125,12 +139,20 @@ impl Desk {
             jobs: vec![],
             dialog: Dialog::None,
             chat_no: 0,
-            agent_w: 400.,
-            light_canvas: false,
+            agent_w: metrics::AGENT,
+            appearance: appearance::load(),
+            render_dark: std::cell::Cell::new(true),
 
             search: TextEdit::new(""),
             settings: [true, true, false, false, false, false],
-            service: 0,
+            generators: [
+                creation::Generator::new(Mode::Image),
+                creation::Generator::new(Mode::Video),
+            ],
+            pending_creation: None,
+            providers: Default::default(),
+            chrome_ready: false,
+            observe_only: false,
             paper: TextEdit::new(""),
             delivery: [true, true, false],
             batch: vec![],
@@ -150,7 +172,12 @@ impl Desk {
     pub fn visit(&mut self, key: Page) {
         self.toast = None;
         self.dialog = Dialog::None;
+        self.pending_creation = None;
+        if let Some(mode) = self.creation() {
+            self.generator_mut(mode).popup = None;
+        }
         if key != self.tabs.active {
+            self.motion.clear_hover();
             self.cancel_board_action();
             self.stop_media();
             self.settings[2..5].fill(false);
@@ -173,6 +200,7 @@ impl Desk {
     pub fn tab_name(&self, key: Page) -> String {
         match key {
             Page::Home => "首页".into(),
+            Page::Generate(mode) => mode.title().into(),
             Page::Drama(i) => format!("{} - 拍嗒短剧", self.projects[i].title),
             Page::Canvas(i) => self.boards[i].title.clone(),
             Page::Chat(_) => {

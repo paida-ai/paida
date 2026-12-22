@@ -1,6 +1,5 @@
 //! A conversation belongs to a document. The request keeps its explicit target when the director moves on.
 use super::*;
-use rune::Phase;
 
 pub fn chat(s: &Desk, w: f32, h: f32) -> El {
     let ww = (w - 88.).min(795.);
@@ -8,7 +7,7 @@ pub fn chat(s: &Desk, w: f32, h: f32) -> El {
     let thread = &s.state().thread;
     let mut body = el()
         .size(w, h)
-        .fill(c(0x0f0f0f))
+        .fill(c(CANVAS))
         .child(
             hit("back-home", "返回首页", 43., 43., |s| {
                 s.visit(Page::Home)
@@ -50,7 +49,9 @@ pub fn chat(s: &Desk, w: f32, h: f32) -> El {
                 top + 263.,
             ));
     }
-    body.child(center("本机设计预览，助手使用示例回复", 11., MUTED, w, 20.).absolute(0., h - 35.))
+    body.child(
+        center("本机设计预览，助手使用示例回复", font::MICRO, MUTED, w, 20.).absolute(0., h - 35.),
+    )
 }
 
 pub fn sidebar(s: &Desk, w: f32, h: f32) -> El {
@@ -63,8 +64,8 @@ pub fn sidebar(s: &Desk, w: f32, h: f32) -> El {
     let outer = el()
         .size(w, h)
         .key("assistant")
-        .radius(20.)
-        .fill(c(SURF))
+        .radius(radius::PANEL)
+        .fill(c(PANEL))
         .border(1., c(EDGE))
         .child(
             hit("list-conversations", "最近会话", w - 185., 37., |s| {
@@ -113,23 +114,6 @@ pub fn sidebar(s: &Desk, w: f32, h: f32) -> El {
                 s.active().drawer = false
             })
             .absolute(w - 46., 13.),
-        )
-        .child(
-            box_at(-4., 20., 8., h - 40.)
-                .key("splitter")
-                .help("拖动调整对话宽度")
-                .hover(c(BLUE).alpha(0.35))
-                .on_drag(|s: &mut Desk, d, tx| {
-                    if d.phase == Phase::Down {
-                        d.data = s.agent_w;
-                    }
-                    s.agent_w = if d.cancelled() {
-                        d.data
-                    } else {
-                        (d.data - d.dx).clamp(320., 620.)
-                    };
-                    tx.instant();
-                }),
         );
     let input_h = if h < 620. { 114. } else { 164. };
     let pos = h - input_h - 25.;
@@ -137,12 +121,15 @@ pub fn sidebar(s: &Desk, w: f32, h: f32) -> El {
         let bh = (pos - 76.).min(378.);
         reply(s, w - 42., bh).absolute(21., pos - bh - 16.)
     } else {
-        welcome(s, w - 42., (pos - 84.).min(288.)).absolute(21., (pos - 305.).max(60.))
+        welcome(s, w - 42., (pos - 84.).min(256.)).absolute(21., ((pos - 218.) * 0.53).max(62.))
     };
     outer
         .child(content)
         .child(composer(s, w - 12., input_h).absolute(6., pos))
-        .child(center("设计预览，使用本机样片", 10., 0x828285, w, 19.).absolute(0., h - 23.))
+        .child(
+            center("设计预览，使用本机样片", font::DETAIL, PLACEHOLDER, w, 19.)
+                .absolute(0., h - 23.),
+        )
 }
 fn welcome(s: &Desk, w: f32, h: f32) -> El {
     let (subject, suggestions) = match (s.tabs.active, s.stage()) {
@@ -180,43 +167,122 @@ fn welcome(s: &Desk, w: f32, h: f32) -> El {
             }
         }
     };
-    let mut empty = el()
-        .size(w, h)
-        .child(icon("sparkle", 24., BLUE).absolute(0., 0.))
-        .child(title(format!("一起完成{subject}"), 19., 0., 34.))
-        .child(txt(trim(&context, 21), 12., MUTED, 0., 66.));
-    for (i, label) in suggestions.into_iter().enumerate() {
-        let hh = if compact { 33. } else { 49. };
+    let mut empty = el().size(w, h);
+    let chosen = s.current_target() != Target::Chat;
+    let heading = if chosen {
+        format!("一起完成{subject}")
+    } else {
+        "让导演助手为你工作".into()
+    };
+    empty = empty.child(box_at(0., 0., w, 35.).center().child(caption(
+        heading,
+        19.,
+        font::MEDIUM,
+        DARK_TEXT,
+    )));
+    if chosen {
+        empty =
+            empty.child(center(trim(&context, 21), font::CAPTION, MUTED, w, 23.).absolute(0., 34.))
+    }
+    for (i, name) in suggestions.into_iter().enumerate() {
+        let hh = if compact { 33. } else { 36. };
+        let width = ((name.chars().count() as f32 * 13. + 70.).max(191.) + 16.).min(w - 8.);
         empty = empty.child(
-            hit(format!("suggestion-{i}"), label, w, hh, move |s| {
-                s.set_draft(label);
+            hit(format!("suggestion-{i}"), name, width, hh, move |s| {
+                s.set_draft(name);
                 match s.current_target() {
-                    Target::Node(_, i) => s.quote(s.board().nodes[i].art),
+                    Target::Node(_, j) => s.quote(s.board().nodes[j].art),
                     Target::Shot(_, _, _) => s.quote(s.shot().sample()),
                     _ => {}
                 }
             })
-            .radius(11.)
-            .fill(c(0x262628))
-            .hover(c(0x303035))
-            .child(txt(label, 13., 0xd6d6d9, 15., (hh - 19.) / 2.))
-            .child(icon("arrow", 15., MUTED).absolute(w - 32., (hh - 15.) / 2.))
-            .absolute(0., 99. + (hh + 9.) * i as f32),
+            .radius(hh / 2.)
+            .fill(c(INPUT.mix(LAYER, 0.46)))
+            .border(space::HAIR, c(EDGE))
+            .hover(c(ROW.hover))
+            .press_scale(duration::PRESS_SCALE)
+            .child(
+                icon(["person", "filmstrip", "sparkle"][i], 16., INK).absolute(
+                    (width - name.chars().count() as f32 * 13. - 26.) / 2.,
+                    (hh - 16.) / 2.,
+                ),
+            )
+            .child(center(name, font::BODY, INK, width - 25., hh).absolute(24., 0.))
+            .absolute(
+                (w - width) * 0.5,
+                if chosen { 71. } else { 56. } + (hh + space::XS) * i as f32,
+            ),
         );
     }
     empty
 }
+pub fn permission(s: &Desk, w: f32) -> El {
+    let mut body = el().size(w, 210.);
+    for (i, (ic, title, desc)) in [
+        (
+            "hand",
+            "请求批准",
+            "先查看试拍对象、参考素材和用量，再手动确认。",
+        ),
+        (
+            "bubble",
+            "仅讨论",
+            "可以讨论创意和镜头，隐藏助手提交试拍的入口。",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let selected = s.observe_only == (i == 1);
+        body = body.child(
+            hit(format!("approval-mode-{i}"), title, w, 76., move |s| {
+                s.observe_only = i == 1;
+                s.dismiss()
+            })
+            .role("radio")
+            .checked(selected)
+            .fill(c(if selected { ACCENT_SOFT } else { CARD }))
+            .border(space::HAIR, c(if selected { FIELD.focus } else { EDGE }))
+            .radius(radius::MENU)
+            .hover(c(ROW.hover))
+            .child(icon(ic, 19., INK).absolute(14., 16.))
+            .child(caption(title, font::CONTROL, font::MEDIUM, INK).absolute(44., 14.))
+            .child(txt(desc, font::CAPTION, LESS, 44., 41.))
+            .child(
+                icon(
+                    if selected { "done" } else { "circle" },
+                    16.,
+                    if selected { BLUE } else { MUTED },
+                )
+                .absolute(w - 33., 16.),
+            )
+            .absolute(0., i as f32 * 85.),
+        );
+    }
+    body.child(txt(
+        "不会更改系统权限或授予助手配置模型的权限。",
+        font::CAPTION,
+        MUTED,
+        0.,
+        184.,
+    ))
+}
 fn composer(s: &Desk, w: f32, h: f32) -> El {
     let thread = &s.state().thread;
     let ready = !thread.input.text.trim().is_empty();
-    let mut shell = el().size(w, h).radius(20.).fill(c(0x141416)).border(
-        1.,
-        c(if thread.input.focused {
-            0x45454b
-        } else {
-            0x242426
-        }),
-    );
+    let mut shell = el()
+        .size(w, h)
+        .radius(radius::PANEL)
+        .fill(c(INPUT))
+        .elevation(BUTTON_SHADOW)
+        .border(
+            1.,
+            c(if thread.input.focused {
+                EDGE_STRONG
+            } else {
+                LAYER
+            }),
+        );
     let y = if let Some(pic) = thread.quoted {
         shell = shell.child(
             hit("unquote", "移除引用", 165., 29., |s| {
@@ -225,7 +291,7 @@ fn composer(s: &Desk, w: f32, h: f32) -> El {
             })
             .radius(7.)
             .fill(c(PAPER))
-            .hover(c(0x363639))
+            .hover(c(HOVER))
             .child(s.img(pic, 3., 3., 31., 23., 5.))
             .child(txt(trim(s.display_name(pic), 8), 12., INK, 41., 6.))
             .child(icon("close", 12., MUTED).absolute(143., 8.))
@@ -235,60 +301,122 @@ fn composer(s: &Desk, w: f32, h: f32) -> El {
     } else {
         17.
     };
-    shell = shell.child(
-        edit(
-            "ask",
-            &thread.input,
-            |s| &mut s.active().thread.input,
-            "输入想法、剧本或上传参考，/ 使用技能，@ 添加素材",
-            w - 32.,
-            (h - y - 48.).max(24.),
-            14.,
+    let input = text_input(&thread.input, TextStyle::new(font::CONTROL, font::NORMAL))
+        .key("ask")
+        .label("对话输入")
+        .on_edit(|s: &mut Desk| &mut s.active().thread.input)
+        .placeholder(
+            "输入想法、剧本或上传参考，支持“/”使用技能，@ 添加主体，和导演助手一起创作",
+            c(PLACEHOLDER),
         )
+        .caret(c(BLUE), c(SELECTION))
+        .color(c(INK))
+        .on_key_preview(|s: &mut Desk, k, tx| {
+            let draft = &s.state().thread.input;
+            if draft.is_composing() {
+                return false;
+            }
+            if let Key::Text(ch) = &k.key
+                && !k.mods.ctrl
+                && !k.mods.cmd
+            {
+                if ch == "@" || ch == "＠" {
+                    s.dialog = Dialog::ChatReference;
+                    tx.instant();
+                    return true;
+                }
+                if ch == "/" && draft.text.trim().is_empty() {
+                    s.dialog = Dialog::Skills;
+                    tx.instant();
+                    return true;
+                }
+            }
+            false
+        })
         .on_submit(|s: &mut Desk, tx| {
             s.send();
             tx.instant()
-        })
-        .absolute(16., y),
+        });
+    shell = shell.child(
+        text_viewport("chat-viewport", input, w - 32., (h - y - 48.).max(24.)).absolute(16., y),
     );
-    for (i, (ic, n, x)) in [
-        ("add", "添加参考", 14.),
-        ("prompt", "技能", 49.),
-        ("cube", "模型", 116.),
-        ("at", "引用素材", 183.),
+    let bar = h - 49.;
+    let permission = if s.observe_only {
+        "仅讨论"
+    } else {
+        "请求批准"
+    };
+    for (i, (glyph, name)) in [
+        ("add", "添加参考素材"),
+        ("sliders", "创作设置"),
+        ("hand", permission),
     ]
     .into_iter()
     .enumerate()
     {
-        let mut b = tool(format!("composer-{i}"), ic, n, 28., 30., move |s| {
-            s.dialog = match i {
-                1 => Dialog::Skills,
-                2 => Dialog::Settings(0),
-                _ => Dialog::ChatReference,
-            }
-        });
-        if i == 1 || i == 2 {
-            b = hit(format!("composer-text-{i}"), n, 63., 30., move |s| {
-                s.dialog = if i == 1 {
-                    Dialog::Skills
-                } else {
-                    Dialog::Settings(0)
-                }
-            })
-            .radius(7.)
-            .hover(c(PAPER))
-            .child(icon(ic, 16., INK).absolute(6., 7.))
-            .child(txt(n, 12., INK, 27., 6.));
-        }
-        shell = shell.child(b.absolute(x, h - 46.))
+        shell = shell.child(
+            tool(
+                format!("composer-{i}"),
+                glyph,
+                name,
+                metrics::HIT,
+                metrics::HIT,
+                move |s| {
+                    s.dialog = match i {
+                        0 => Dialog::ChatReference,
+                        1 => Dialog::Settings(2),
+                        _ => Dialog::Approval,
+                    };
+                },
+            )
+            .absolute(space::MD + 36. * i as f32, bar),
+        );
     }
+    if w > 357. {
+        shell = shell.child(
+            tool(
+                "composer-skills",
+                "prompt",
+                "选择创作技能",
+                metrics::HIT,
+                metrics::HIT,
+                |s| s.dialog = Dialog::Skills,
+            )
+            .absolute(124., bar),
+        );
+    }
+    let pos = if w > 357. { (w - 204.).max(160.) } else { 128. };
+    let width = (w - 86. - pos).clamp(74., 123.);
+    let model = hit(
+        "composer-model",
+        "选择生成服务",
+        width,
+        metrics::HIT,
+        |s| s.dialog = Dialog::Settings(0),
+    )
+    .radius(radius::ELEMENT)
+    .hover(c(ROW.hover))
+    .child(caption("生成服务", font::BODY, font::MEDIUM, INK).absolute(9., 6.))
+    .child(icon("drop", 14., LESS).absolute(width - 23., 9.));
+    shell = shell.child(motion::hint(model, "composer-model", "选择生成服务").absolute(pos, bar));
+    shell = shell.child(
+        tool(
+            "composer-3",
+            "at",
+            "引用主体与资产",
+            metrics::HIT,
+            metrics::HIT,
+            |s| s.dialog = Dialog::ChatReference,
+        )
+        .absolute(w - 83., bar),
+    );
     shell.child(
         hit("submit-chat", "发送", 33., 33., |s| s.send())
             .center()
-            .fill(c(if ready { INK } else { 0x333336 }))
+            .fill(c(if ready { INK } else { SLOT }))
             .radius(17.)
-            .hover(c(if ready { 0xdddddd } else { 0x444446 }))
-            .child(icon("send", 18., if ready { BLACK } else { MUTED }))
+            .hover(c(if ready { EMPHASIS_HOVER } else { PRESSED }))
+            .child(icon("send", 18., if ready { ON_PRIMARY } else { MUTED }))
             .absolute(w - 48., h - 48.),
     )
 }
@@ -300,7 +428,7 @@ fn reply(s: &Desk, w: f32, h: f32) -> El {
     let iw = (msg.sent.chars().count() as f32 * 14.
         + if msg.sent_ref.is_some() { 72. } else { 36. })
     .min(w - 4.);
-    let mut question = rect(w - iw, 0., iw, 45., 12., 0x303033);
+    let mut question = rect(w - iw, 0., iw, 45., 12., SLOT);
     if let Some(pic) = msg.sent_ref {
         question = question.child(s.img(pic, 7., 7., 34., 31., 6.));
     }
@@ -315,7 +443,7 @@ fn reply(s: &Desk, w: f32, h: f32) -> El {
     body = body
         .child(question)
         .child(icon("sparkle", 21., BLUE).absolute(0., 69.))
-        .child(title("导演助手", 14., 30., 69.));
+        .child(title("导演助手", font::CONTROL, 30., 69.));
     let (a, b, copy, cta) = match target {
         Target::Node(_, _) => (
             "暖色侧光",
@@ -329,7 +457,7 @@ fn reply(s: &Desk, w: f32, h: f32) -> El {
             "保留对白与原时长，两个候选会回到原片段。",
             "检查试拍内容",
         ),
-        Target::Chat => (
+        Target::Chat | Target::Generation(_, _) => (
             "从动作开始",
             "用声音开场",
             "从人物动作或画外音切入，选一个方向继续。",
@@ -337,7 +465,7 @@ fn reply(s: &Desk, w: f32, h: f32) -> El {
         ),
     };
     let top = h - 66.;
-    body = body.child(label(copy, 13., LESS).w(w).wrap().absolute(0., 105.));
+    body = body.child(label(copy, font::BODY, LESS).w(w).wrap().absolute(0., 105.));
     if top >= 195. {
         let thumb = ((w - 10.) / 2.).min(221.);
         let ph = (top - 146.).min(104.);
@@ -351,12 +479,21 @@ fn reply(s: &Desk, w: f32, h: f32) -> El {
                 .child(
                     box_at(0., 0., thumb, ph)
                         .radius(9.)
-                        .gradient(Color::TRANSPARENT, c(BLACK).alpha(0.85)),
+                        .gradient(Color::TRANSPARENT, c(MEDIA).alpha(0.85)),
                 )
-                .child(title(txt, 12., 10., ph - 26.))
+                .child(caption(txt, font::CAPTION, font::BOLD, ON_MEDIA).absolute(10., ph - 26.))
                 .absolute(i as f32 * (thumb + 10.), 136.),
             );
         }
+    }
+    if shooting && s.observe_only {
+        return body.child(txt(
+            "仅讨论模式 · 不会提交试拍",
+            font::BODY,
+            LESS,
+            0.,
+            top.max(151.),
+        ));
     }
     body.child(
         btn("check-proposal", cta, w.min(452.), 39., true, move |s| {

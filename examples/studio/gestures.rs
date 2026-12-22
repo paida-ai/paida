@@ -5,7 +5,7 @@ use rune::{Drag, Phase};
 impl Desk {
     pub fn drag_tool(&mut self, kind: Kind, eye: Eye, d: &mut Drag, tx: &mut Tx) {
         tx.instant();
-        let at = eye.point(d.window_point(), true);
+        let at = eye.point(d.window_point());
         let inside = at[0] > 64. && at[1] > 54. && at[0] < eye.size[0] && at[1] < eye.size[1];
         match d.phase {
             Phase::Down => {
@@ -39,7 +39,7 @@ impl Desk {
             && let Some(p) = tx.drop_point()
         {
             let eye = self.current_eye();
-            let at = eye.point([p.x, p.y], matches!(self.tabs.active, Page::Canvas(_)));
+            let at = eye.point([p.x, p.y]);
             self.cancel_board_action();
             if at[0] < 0. || at[0] > eye.size[0] || at[1] < 0. || at[1] > eye.size[1] {
                 return;
@@ -71,8 +71,8 @@ pub fn preview(s: &Desk, kind: Kind, at: [f32; 2], eye: Eye) -> El {
     let w = item.width * eye.z;
     let h = item.height() * eye.z;
     let mut view = box_at(x, y, w, h)
-        .radius(12.)
-        .fill(c(0x466a82).alpha(0.25))
+        .radius(radius::MENU)
+        .fill(c(FOCUS).alpha(0.25))
         .key("placement-preview")
         .border(1.4, c(BLUE))
         .center()
@@ -80,7 +80,7 @@ pub fn preview(s: &Desk, kind: Kind, at: [f32; 2], eye: Eye) -> El {
     if w > 74. && h > 49. {
         view = view.child(icon(kind.glyph(), 21., BLUE)).child(label(
             format!("　放置{}", kind.label()),
-            13.,
+            font::BODY,
             INK,
         ));
     }

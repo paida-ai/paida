@@ -255,7 +255,7 @@ pub fn screen(s: &Desk, place: Source, art: usize, w: f32, h: f32, r: f32) -> El
         .size(w, h)
         .radius(r)
         .clip_rounded(r)
-        .fill(c(0x111113))
+        .fill(c(INPUT))
         .child(s.img(art, 0., 0., w, h, r));
     if s.tv.place == Some(place)
         && art == s.tv.art
@@ -274,7 +274,14 @@ pub fn code(t: f64) -> String {
     format!("{:02}:{:02}:{:02}", f / 1440, (f / 24) % 60, f % 24)
 }
 pub fn poll(s: &mut Desk, clock: f64, tx: &mut Tx) -> bool {
+    if !s.chrome_ready {
+        s.chrome_ready = true;
+        if s.appearance != Appearance::System {
+            tx.set_color_scheme(appearance::native(s.appearance));
+        }
+    }
     let mut dirty = s.tick_video(tx);
+    dirty |= motion::Motion::poll(s, clock, tx);
     if s.intro > 0.
         && s.intro < 1.32
         && s.is_canvas()

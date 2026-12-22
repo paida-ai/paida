@@ -17,7 +17,7 @@ EXE = (
 )
 
 
-def replay(events, times, *, size="1370x900", scene=None):
+def replay(events, times, *, size="1370x900", scene=None, theme="dark"):
     with tempfile.TemporaryDirectory(prefix="paida-smoke-") as folder:
         stage = Path(folder)
         (stage / "input.json").write_text(
@@ -25,6 +25,8 @@ def replay(events, times, *, size="1370x900", scene=None):
         )
         command = [
             str(EXE),
+            "--theme",
+            theme,
             "--size",
             size,
             "--script",
@@ -165,7 +167,7 @@ def check_popup():
             press(0.67, "Escape"),
             tap(0.98, 440, 283, button="secondary"),
             action(1.30, "menu-item-0"),
-            action(1.61, "menu-item-0"),
+            action(1.61, "submenu-1-0"),
             paste(1.9, "雨夜"),
             press(2.13, "Enter"),
             paste(2.27, "电车 i t f v"),
@@ -281,7 +283,7 @@ def check_asset_fork():
         [
             action(0.1, "canvas-1"),
             drag(0.32, "out-0", 220, 0),
-            action(0.84, "menu-item-9"),
+            action(0.84, "menu-item-13"),
             action(1.2, "pick-media-0"),
         ],
         [1.52],

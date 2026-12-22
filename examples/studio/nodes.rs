@@ -4,13 +4,17 @@ use graph::{EMPTY, Eye, Node};
 use rune::Phase;
 use transport::Source;
 
-pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool) -> El {
+pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, selected: bool) -> El {
     let [x, y] = eye.map(n.pos);
     let w = n.width * eye.z;
     let h = n.height() * eye.z;
     let ui = s.stage_ui();
     let hover = ui.hovered == Some(i);
-    let fg = if light { 0x242426 } else { 0xbebec2 };
+    let fg = if n.kind == graph::Kind::Note {
+        NOTE_INK
+    } else {
+        LESS
+    };
     let play = TAKES.contains(&n.art);
     let active = s.tv.place == Some(Source::Node(i));
     let controls = active || hover || selected;
@@ -27,14 +31,13 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
             tx.instant();
         },
     );
+    if let Some(tag) = n.tag
+        && w > 98.
+    {
+        node = node.child(rect(w - 13., -16., 9., 9., 4.5, TAGS[tag]));
+    }
     if selected || hover {
-        let tone = if selected {
-            BLUE
-        } else if light {
-            0x898992
-        } else {
-            0x636368
-        };
+        let tone = if selected { BLUE } else { DISABLED };
         node = node.child(
             box_at(-2., -2., w + 4., h + 4.)
                 .border(if selected { 1.6 } else { 1. }, c(tone))
@@ -81,7 +84,18 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
                         s.node_name(i, tx)
                     }
                 })
-                .child(icon(n.kind.glyph(), size + 1., fg).absolute(1., (21. - size) / 2.))
+                .child(
+                    icon(
+                        if n.cells.is_empty() {
+                            n.kind.glyph()
+                        } else {
+                            "table"
+                        },
+                        size + 1.,
+                        fg,
+                    )
+                    .absolute(1., (21. - size) / 2.),
+                )
                 .child(txt(
                     trim(&label, ((w.min(260.) - 29.) / size) as usize),
                     size,
@@ -100,13 +114,13 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
         && ui.source.is_none()
         && !ui.hand
         && !s.space;
-    if n.kind.text() {
+    if !n.cells.is_empty() {
+        node = node.child(node_extras::table(n, i, w, h, writing));
+    } else if n.kind.text() {
         let tint = if n.kind == graph::Kind::Note {
-            0x43391d
-        } else if light {
-            0xffffff
+            STICKY
         } else {
-            0x1b1b1d
+            PANEL
         };
         let content = if writing {
             text_input(
@@ -118,7 +132,7 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
             .color(c(fg))
             .wrap()
             .return_inserts_newline(true)
-            .caret(c(BLUE), c(0x275370))
+            .caret(c(BLUE), c(SELECTION))
             .placeholder(n.kind.hint(), c(MUTED))
             .on_edit(move |s: &mut Desk| &mut s.board_mut().nodes[i].prompt)
         } else {
@@ -145,21 +159,14 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
                 ),
         )
     } else if n.art == EMPTY {
-        let mut shell = rect(0., 0., w, h, 10., if light { 0xffffff } else { 0x1c1c1e })
-            .border(1., c(if light { 0xdcdce0 } else { 0x303034 }))
-            .clip_rounded(10.);
+        let mut shell = rect(0., 0., w, h, 10., SURF)
+            .border(1., c(EDGE))
+            .clip_rounded(radius::CONTROL);
         let symbol = (h * 0.175).clamp(13., 37.);
-        shell = shell.child(
-            icon(
-                n.kind.glyph(),
-                symbol,
-                if light { 0xb4b5bb } else { 0x56565b },
-            )
-            .absolute(
-                (w - symbol) / 2.,
-                (h - symbol) / 2. - if h > 100. { 13. } else { 0. },
-            ),
-        );
+        shell = shell.child(icon(n.kind.glyph(), symbol, DISABLED).absolute(
+            (w - symbol) / 2.,
+            (h - symbol) / 2. - if h > 100. { 13. } else { 0. },
+        ));
         if h > 100. && w > 150. {
             let empty_msg = match n.kind {
                 graph::Kind::Actor => "描述角色或添加参考图",
@@ -168,7 +175,8 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
                 graph::Kind::Video => "输入提示词或连接参考图",
                 _ => "输入提示词或添加图片",
             };
-            shell = shell.child(center(empty_msg, 12., MUTED, w, 24.).absolute(0., h / 2. + 12.));
+            shell = shell
+                .child(center(empty_msg, font::CAPTION, MUTED, w, 24.).absolute(0., h / 2. + 12.));
         }
         node = node.child(shell);
     } else {
@@ -185,7 +193,7 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
         })
         .on_drag(move |s: &mut Desk, d, tx| s.graph_drag(eye, i, false, d, tx))
         .on_secondary_press(move |s: &mut Desk, p, tx| {
-            let at = eye.point([p.x, p.y], matches!(s.tabs.active, Page::Canvas(_)));
+            let at = eye.point([p.x, p.y]);
             if !s.selected_nodes().contains(&i) {
                 s.focus_node(i)
             }
@@ -196,9 +204,9 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
         layer = layer.child(
             box_at(w / 2. - 14., h / 2. - 14., 28., 28.)
                 .radius(14.)
-                .fill(c(BLACK).alpha(0.49))
+                .fill(c(MEDIA).alpha(0.49))
                 .center()
-                .child(icon("play", 15., INK)),
+                .child(icon("play", 15., ON_MEDIA)),
         )
     }
     if !writing {
@@ -227,15 +235,21 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
                 s.dialog = Dialog::Compare
             },
         )
-        .fill(c(BLACK).alpha(0.7))
-        .hover(c(BLACK))
+        .fill(c(MEDIA).alpha(0.7))
+        .hover(c(MEDIA))
         .radius(7.)
-        .child(txt(n.versions.len().to_string(), 12., INK, 8., 3.))
-        .child(icon("drop", 13., INK).absolute(24., 5.));
+        .child(txt(
+            n.versions.len().to_string(),
+            font::CAPTION,
+            ON_MEDIA,
+            8.,
+            3.,
+        ))
+        .child(icon("drop", 13., ON_MEDIA).absolute(24., 5.));
         node = node.child(badge.absolute(w - 51., 8.));
     }
     if (selected || hover || ui.source.is_some()) && !ui.drag && eye.z >= 0.16 {
-        let dot = if light { 0xededee } else { 0x303033 };
+        let dot = SLOT;
         if ui.source.is_none() || ui.source == Some(i) {
             let out = el()
                 .size(22., 22.)
@@ -246,7 +260,7 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
                 .radius(11.)
                 .fill(c(dot))
                 .center()
-                .hover(c(0x4185a8))
+                .hover(c(FOCUS))
                 .child(icon("add", 15., fg))
                 .on_drag(move |s: &mut Desk, d, tx| s.wire_drag(eye, i, d, tx));
             node = node.child(out.absolute(w + 1., h / 2. - 11.));
@@ -276,11 +290,11 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
             } else {
                 dot
             }))
-            .hover(c(0x5688a6))
+            .hover(c(TIMELINE[0]))
             .child(icon(
                 "add",
                 14.,
-                if ui.source.is_some() { BLACK } else { fg },
+                if ui.source.is_some() { ON_PRIMARY } else { fg },
             ));
             node = node.child(input.absolute(-22., h / 2. - 10.5));
         }
@@ -293,9 +307,9 @@ pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool)
         node = node.child(
             box_at(0., 0., w, h)
                 .radius(9.)
-                .fill(c(BLACK).alpha(0.53))
+                .fill(c(MEDIA).alpha(0.53))
                 .center()
-                .child(label("正在试拍…", 13., INK)),
+                .child(label("正在试拍…", font::BODY, ON_MEDIA)),
         );
     }
     node
@@ -307,19 +321,25 @@ fn movie_bar(s: &Desk, i: usize, w: f32, _h: f32, active: bool) -> El {
     let icon_name = if playing { "pause" } else { "play" };
     let mut panel = el()
         .size(w, 37.)
-        .gradient(Color::TRANSPARENT, c(0x080808).alpha(0.88))
+        .gradient(Color::TRANSPARENT, c(MEDIA).alpha(0.88))
         .corners([0., 0., 7., 7.]);
     panel = panel
         .child(
             hit(format!("play-{i}"), "播放或暂停", 65., 29., move |s| {
                 s.toggle_node(i)
             })
-            .child(icon(icon_name, 14., INK).absolute(6., 7.))
-            .child(txt(format!("00:{:02}", at as usize), 11., INK, 25., 6.))
+            .child(icon(icon_name, 14., ON_MEDIA).absolute(6., 7.))
+            .child(txt(
+                format!("00:{:02}", at as usize),
+                11.,
+                ON_MEDIA,
+                25.,
+                6.,
+            ))
             .absolute(0., 2.),
         )
         .child(
-            tool(
+            media_tool(
                 format!("sound-{i}"),
                 if active && s.tv.audible {
                     "volume"
@@ -339,7 +359,7 @@ fn movie_bar(s: &Desk, i: usize, w: f32, _h: f32, active: bool) -> El {
             .absolute(w - 59., 2.),
         )
         .child(
-            tool(
+            media_tool(
                 format!("zoom-{i}"),
                 "expand",
                 "放大播放",
@@ -357,8 +377,15 @@ fn movie_bar(s: &Desk, i: usize, w: f32, _h: f32, active: bool) -> El {
             .absolute(w - 30., 2.),
         );
     panel
-        .child(rect(9., 30., w - 18., 2., 1., 0x7b7b82))
-        .child(rect(9., 30., (w - 18.) * (at / total) as f32, 2., 1., INK))
+        .child(rect(9., 30., w - 18., 2., 1., DIM))
+        .child(rect(
+            9.,
+            30.,
+            (w - 18.) * (at / total) as f32,
+            2.,
+            1.,
+            ON_MEDIA,
+        ))
         .child(
             box_at(9., 26., w - 18., 10.)
                 .key(format!("seek-{i}"))

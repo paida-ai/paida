@@ -7,6 +7,7 @@ use rune::{Drag, Phase, PointerButton};
 #[derive(Clone, Copy)]
 pub struct Eye {
     pub origin: [f32; 2],
+    pub inset: f32,
     pub z: f32,
     pub centre: [f32; 2],
     pub size: [f32; 2],
@@ -29,6 +30,11 @@ impl Eye {
         let z = (base * s.state().zoom).clamp(0.05, 4.);
         let [px, py] = s.state().pan;
         Self {
+            inset: if plain {
+                library::left(s, s.window.get()[0])
+            } else {
+                work::RAIL
+            },
             origin: [
                 centre[0] + px - z * (x + ww / 2.),
                 centre[1] + py - z * (y + hh / 2.),
@@ -44,8 +50,8 @@ impl Eye {
     pub fn world(&self, [x, y]: [f32; 2]) -> [f32; 2] {
         [(x - self.origin[0]) / self.z, (y - self.origin[1]) / self.z]
     }
-    pub fn point(self, p: [f32; 2], plain: bool) -> [f32; 2] {
-        [p[0] - if plain { 0. } else { work::RAIL }, p[1] - BAR]
+    pub fn point(self, p: [f32; 2]) -> [f32; 2] {
+        [p[0] - self.inset, p[1] - BAR]
     }
     pub fn endpoint(self, n: &graph::Node, out: bool) -> [f32; 2] {
         let [x, y] = self.map(n.pos);
@@ -57,14 +63,14 @@ impl Eye {
     pub fn hit(self, b: &graph::Board, p: [f32; 2], except: usize) -> Option<usize> {
         let [x, y] = self.world(p);
         let reach = 20. / self.z;
-        b.nodes.iter().enumerate().rev().find_map(|(i, n)| {
-            (i != except
+        b.stack().rev().find(|&i| {
+            let n = &b.nodes[i];
+            i != except
                 && !n.hidden
                 && x > n.pos[0] - reach
                 && x < n.pos[0] + n.width + reach
                 && y > n.pos[1] - reach
-                && y < n.pos[1] + n.height() + reach)
-                .then_some(i)
+                && y < n.pos[1] + n.height() + reach
         })
     }
 }
@@ -223,8 +229,7 @@ fn curve(path: Shape, a: [f32; 2], b: [f32; 2], colour: Color) -> Shape {
 }
 
 pub fn view(s: &Desk, w: f32, h: f32, plain: bool) -> El {
-    let fb = s.light_canvas && plain;
-    let back = if fb { 0xf2f2f4 } else { 0x0f0f0f };
+    let back = CANVAS;
     let eye = Eye::new(s, w, h, plain);
     let [cx, cy] = eye.centre;
     let blank = s.board().is_empty();
@@ -243,7 +248,7 @@ pub fn view(s: &Desk, w: f32, h: f32, plain: bool) -> El {
     world = world.child(
         box_at(0., 0., w, h)
             .pixels_wrap(
-                &s.pics.grid,
+                s.pics.grid(),
                 [
                     px.rem_euclid(gap) - gap * 0.5,
                     py.rem_euclid(gap) - gap * 0.5,
@@ -271,6 +276,12 @@ pub fn view(s: &Desk, w: f32, h: f32, plain: bool) -> El {
     }
     world = world
         .on_wheel(move |s: &mut Desk, e, tx| {
+            if let Some(i) = s.stage_ui().editing
+                && (tx.is_hovered(&format!("prompt-viewport-{i}"))
+                    || tx.is_hovered(&format!("node-prompt-{i}")))
+            {
+                return false;
+            }
             if blank || s.stage_ui().menu.is_some() {
                 return false;
             }
@@ -294,7 +305,7 @@ pub fn view(s: &Desk, w: f32, h: f32, plain: bool) -> El {
         })
         .child(background);
     if blank && ui.ghost.is_none() && ui.menu.is_none() && s.dialog != Dialog::Templates {
-        world = world.child(start::view(s, eye, plain, fb));
+        world = world.child(start::view(s, eye, plain));
     }
     let sel = s.state().selected;
     for (i, title) in GROUPS.iter().enumerate() {
@@ -308,8 +319,8 @@ pub fn view(s: &Desk, w: f32, h: f32, plain: bool) -> El {
         world = world.child(
             box_at(left, top, (ww + 26.) * z, (hh + 49.) * z)
                 .key(format!("group-frame-{i}"))
-                .fill(c(if fb { 0x333340 } else { 0xc1c1ca }).alpha(if fb { 0.035 } else { 0.043 }))
-                .border(1., c(if fb { 0xd7d7d9 } else { 0x232325 }))
+                .fill(c(INK).alpha(appearance::dim(0.043, 0.035)))
+                .border(1., c(MENU))
                 .radius(3.),
         );
         let ht = if plain { 22. } else { 19. };
@@ -317,18 +328,12 @@ pub fn view(s: &Desk, w: f32, h: f32, plain: bool) -> El {
             .key(format!("group-{i}"))
             .role("button")
             .label(*title)
-            .fill(c(if fb { INK } else { 0x202023 }))
-            .hover(c(if fb { 0xe0e0e0 } else { 0x343438 }))
-            .radius(5.)
+            .fill(c(CARD))
+            .hover(c(HOVER))
+            .radius(radius::CHIP)
             .size(26. + title.chars().count() as f32 * 11.6, ht)
-            .child(icon("group", 13., if fb { BLACK } else { INK }).absolute(4., (ht - 13.) * 0.5))
-            .child(txt(
-                *title,
-                11.,
-                if fb { BLACK } else { INK },
-                21.,
-                (ht - 16.) * 0.5,
-            ))
+            .child(icon("group", 13., INK).absolute(4., (ht - 13.) * 0.5))
+            .child(txt(*title, 11., INK, 21., (ht - 16.) * 0.5))
             .on_drag(move |s: &mut Desk, d, tx| s.graph_drag(eye, i, true, d, tx));
         world = world.child(label.cursor(Cursor::Grab).absolute(left, top - ht - 5.));
     }
@@ -345,7 +350,7 @@ pub fn view(s: &Desk, w: f32, h: f32, plain: bool) -> El {
             let tint = if set.contains(&a) || set.contains(&b) {
                 c(BLUE).alpha(0.88)
             } else {
-                c(if fb { 0x85868a } else { 0x777779 }).alpha(0.45)
+                c(WIRE).alpha(0.45)
             };
             let [mut ax, ay] = eye.endpoint(aa, true);
             let [mut bx, by] = eye.endpoint(bb, false);
@@ -361,7 +366,8 @@ pub fn view(s: &Desk, w: f32, h: f32, plain: bool) -> El {
         wires = curve(wires, eye.endpoint(&s.board().nodes[i], true), end, c(BLUE))
     }
     world = world.child(canvas(wires).key("wires").size(w, h).absolute(0., 0.));
-    for (i, n) in s.board().nodes.iter().enumerate() {
+    for i in s.board().stack() {
+        let n = &s.board().nodes[i];
         if n.hidden || sel == Some(i) {
             continue;
         }
@@ -370,13 +376,13 @@ pub fn view(s: &Desk, w: f32, h: f32, plain: bool) -> El {
         {
             continue;
         }
-        world = world.child(nodes::card(s, eye, i, n, fb, set.contains(&i)));
+        world = world.child(nodes::card(s, eye, i, n, set.contains(&i)));
     }
     if let Some(i) = sel
         && s.board().alive(i)
     {
         let n = &s.board().nodes[i];
-        world = world.child(nodes::card(s, eye, i, n, fb, true));
+        world = world.child(nodes::card(s, eye, i, n, true));
         if !ui.drag
             && ui.rubber.is_none()
             && ui.source.is_none()
@@ -391,7 +397,7 @@ pub fn view(s: &Desk, w: f32, h: f32, plain: bool) -> El {
                 }))
             && s.dialog == Dialog::None
         {
-            world = composer::over(s, world, eye, i, n, fb);
+            world = composer::over(s, world, eye, i, n);
         }
     }
     if let Some(([x, y], [a, b])) = ui.rubber {
@@ -405,7 +411,7 @@ pub fn view(s: &Desk, w: f32, h: f32, plain: bool) -> El {
     if let Some((kind, centre)) = ui.ghost {
         world = world.child(gestures::preview(s, kind, centre, eye))
     }
-    world = stage_ui::tools(s, world, eye, plain, fb);
+    world = stage_ui::tools(s, world, eye, plain);
     if let Some(menu) = ui.menu
         && s.dialog == Dialog::None
     {

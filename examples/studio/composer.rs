@@ -1,15 +1,16 @@
 //! Selection actions float above the card. Reference chips, writing and trial settings sit below.
 //! Their hit areas remain in desktop points at every canvas zoom level.
 use super::*;
+pub use creation::RATIOS as RATIO;
 use graph::{Eye, Kind, Node};
 use popover::Panel;
-pub const RATIO: [&str; 5] = ["16:9", "9:16", "1:1", "4:3", "21:9"];
 pub fn resolution(n: &Node) -> &'static str {
     if n.kind == Kind::Video {
-        ["1080p", "720p", "2K"][n.quality]
+        Mode::Video
     } else {
-        ["2K", "4K", "1K"][n.quality]
+        Mode::Image
     }
+    .qualities()[n.quality]
 }
 impl Desk {
     pub fn attach_ref(&mut self, i: usize, art: usize) {
@@ -59,7 +60,7 @@ impl Desk {
         self.dialog = Dialog::Plan(Target::Node(self.board_id(), i));
     }
 }
-pub fn over(s: &Desk, mut frame: El, eye: Eye, i: usize, n: &Node, light: bool) -> El {
+pub fn over(s: &Desk, mut frame: El, eye: Eye, i: usize, n: &Node) -> El {
     let [w, h] = eye.size;
     let [x, y] = eye.map(n.pos);
     let nw = n.width * eye.z;
@@ -81,7 +82,7 @@ pub fn over(s: &Desk, mut frame: El, eye: Eye, i: usize, n: &Node, light: bool) 
     let tx = (cx - toolbar_w / 2.).clamp(62., w - toolbar_w - 8.);
     let ty = (y - 78.).clamp(64., h - 65.);
     if s.stage_ui().focus_name.is_none() {
-        frame = frame.child(actions(s, i, n, toolbar_w, light, cluster).absolute(tx, ty))
+        frame = frame.child(actions(s, i, n, toolbar_w, cluster).absolute(tx, ty))
     }
     if n.kind.text()
         || cluster
@@ -115,16 +116,16 @@ pub fn over(s: &Desk, mut frame: El, eye: Eye, i: usize, n: &Node, light: bool) 
     let panel = composer(s, i, n, pw, ph, px, py);
     frame.child(panel.absolute(px, py))
 }
-fn actions(s: &Desk, i: usize, n: &Node, w: f32, light: bool, many: bool) -> El {
-    let shade = if light { INK } else { SURF };
-    let fg = if light { BLACK } else { INK };
+fn actions(s: &Desk, i: usize, n: &Node, w: f32, many: bool) -> El {
+    let shade = SURF;
+    let fg = INK;
     let mut bar = el()
         .size(w, 39.)
         .key("node-tools")
-        .radius(12.)
+        .radius(radius::MENU)
         .fill(c(shade))
-        .border(1., c(if light { 0xdfdfe3 } else { 0x333335 }))
-        .shadow(4., 18., c(BLACK).alpha(0.21));
+        .border(1., c(HOVER))
+        .elevation(BUTTON_SHADOW);
     if many {
         return bar
             .child(txt(
@@ -243,9 +244,8 @@ fn actions(s: &Desk, i: usize, n: &Node, w: f32, light: bool, many: bool) -> El 
                 }
             },
         )
-        .help(name)
         .center()
-        .radius(6.)
+        .radius(radius::SMALL)
         .hover(c(MUTED).alpha(0.22))
         .child(icon(ic, 16., fg));
         bar = bar.child(item.absolute(x, 5.))
@@ -265,9 +265,16 @@ fn composer(s: &Desk, i: usize, n: &Node, w: f32, h: f32, x: f32, y: f32) -> El 
         .size(w, h)
         .key(format!("generator-{i}"))
         .radius(19.)
-        .fill(c(0x202022))
-        .border(1., c(if n.prompt.focused { 0x46464d } else { 0x303034 }))
-        .shadow(5., 28., Color::BLACK.alpha(0.26));
+        .fill(c(HOME_INPUT))
+        .border(
+            1.,
+            c(if n.prompt.focused {
+                FIELD.focus
+            } else {
+                FIELD.normal
+            }),
+        )
+        .elevation(POPOVER_SHADOW);
     let refs = s
         .board()
         .input_ids(i)
@@ -293,13 +300,12 @@ fn composer(s: &Desk, i: usize, n: &Node, w: f32, h: f32, x: f32, y: f32) -> El 
                 }
             },
         )
-        .help("点击移除参考")
         .child(s.img(art, 0., 0., side, side, 7.));
         chip = chip.child(
             rect(3., 3., 15., 15., 7.5, BG)
-                .fill(c(BLACK).alpha(0.66))
+                .fill(c(MEDIA).alpha(0.66))
                 .center()
-                .child(label((k + 1).to_string(), 10., INK)),
+                .child(label((k + 1).to_string(), font::DETAIL, ON_MEDIA)),
         );
         pane = pane.child(chip.absolute(at, 14.));
         at += side + 8.;
@@ -308,11 +314,10 @@ fn composer(s: &Desk, i: usize, n: &Node, w: f32, h: f32, x: f32, y: f32) -> El 
         hit(format!("ref-{i}"), "添加参考", side, side, move |s| {
             s.popup(Panel::Reference, [x + at, y + side + 20.])
         })
-        .radius(8.)
-        .help("添加参考")
-        .fill(c(0x2f2f31))
-        .border(1., c(0x414143))
-        .hover(c(0x3d3d40))
+        .radius(radius::ELEMENT)
+        .fill(c(SLOT))
+        .border(1., c(PRESSED))
+        .hover(c(SELECTED))
         .center()
         .child(icon("add", 21., INK))
         .absolute(at, 14.),
@@ -334,8 +339,8 @@ fn composer(s: &Desk, i: usize, n: &Node, w: f32, h: f32, x: f32, y: f32) -> El 
         .label(format!("{}提示词", n.kind.label()))
         .color(c(INK))
         .on_edit(move |s: &mut Desk| &mut s.board_mut().nodes[i].prompt)
-        .placeholder(n.kind.hint(), c(0x95959c))
-        .caret(c(BLUE), c(0x275370))
+        .placeholder(n.kind.hint(), c(MUTED))
+        .caret(c(BLUE), c(SELECTION))
         .wrap()
         .return_inserts_newline(true)
         .on_submit(move |s: &mut Desk, tx| {
@@ -359,14 +364,19 @@ fn composer(s: &Desk, i: usize, n: &Node, w: f32, h: f32, x: f32, y: f32) -> El 
                 return true;
             }
             false
-        })
-        .size(w - 34., (h - start - 50.).max(24.));
-    pane = pane.child(input.absolute(17., start));
+        });
+    let area = text_viewport(
+        format!("prompt-viewport-{i}"),
+        input,
+        w - 34.,
+        (h - start - 50.).max(24.),
+    );
+    pane = pane.child(area.absolute(17., start));
     let yy = h - 47.;
     if n.kind == Kind::Audio {
         return pane
             .child(icon("sound", 17., LESS).absolute(15., yy + 7.))
-            .child(txt("声音草稿", 13., LESS, 42., yy + 6.))
+            .child(txt("声音草稿", font::BODY, LESS, 42., yy + 6.))
             .child(
                 btn(
                     "audio-draft",
@@ -385,20 +395,20 @@ fn composer(s: &Desk, i: usize, n: &Node, w: f32, h: f32, x: f32, y: f32) -> El 
         resolution(n),
         n.amount
     );
-    let service = panels::PROVIDERS[n.provider].0;
+    let service = s.providers.name(n.provider);
     let pick = hit("supplier", service, 129., 32., move |s| {
         s.popup(Panel::Provider, [x + 11., y + yy])
     })
     .radius(7.)
-    .hover(c(0x363638))
-    .child(txt(service, 12., INK, 6., 7.))
+    .hover(c(HOVER))
+    .child(txt(trim(service, 8), font::CAPTION, INK, 6., 7.))
     .child(icon("drop", 13., LESS).absolute(111., 9.));
     let pref = hit("trial-options", &options, 151., 32., move |s| {
         s.popup(Panel::Options, [x + 150., y + yy])
     })
     .radius(7.)
-    .hover(c(0x363638))
-    .child(txt(&options, 12., INK, 7., 7.))
+    .hover(c(HOVER))
+    .child(txt(&options, font::CAPTION, INK, 7., 7.))
     .child(icon("drop", 13., LESS).absolute(131., 9.));
     pane = pane
         .child(pick.absolute(11., yy))
@@ -435,12 +445,12 @@ fn composer(s: &Desk, i: usize, n: &Node, w: f32, h: f32, x: f32, y: f32) -> El 
             32.,
             move |s| s.shoot_node(i),
         )
-        .radius(16.)
+        .radius(radius::TILE)
         .center()
         .fill(c(INK))
-        .hover(c(0xd9d9dc))
+        .hover(c(EMPHASIS_HOVER))
         .press_scale(0.94)
-        .child(icon(if busy { "clock" } else { "send" }, 19., BLACK))
+        .child(icon(if busy { "clock" } else { "send" }, 19., ON_PRIMARY))
         .absolute(w - 47., yy),
     )
 }
@@ -450,42 +460,50 @@ pub fn settings(s: &Desk, at: [f32; 2], w: f32, h: f32, i: usize) -> El {
     let n = &s.board().nodes[i];
     let video = n.kind == Kind::Video;
     let bw = (w - 30.).min(404.);
-    let bh = if video { 260. } else { 207. };
+    let bh = if video { 349. } else { 253. };
     let x = (at[0] - 32.).clamp(12., w - bw - 12.);
     let y = if at[1] >= bh + 75. {
         at[1] - bh - 8.
     } else {
         (at[1] + 36.).min(h - bh - 10.).max(63.)
     };
-    let res = if video {
-        ["1080p", "720p", "2K"]
+    let res = if video { Mode::Video } else { Mode::Image }.qualities();
+    let qty = if video {
+        &["1 版", "2 版", "3 版"][..]
     } else {
-        ["2K", "4K", "1K"]
+        &["1 版", "2 版", "3 版", "4 版"][..]
     };
-    let qty = ["1 版", "2 版"];
-    let rows = [
+    let mut rows = vec![
         ("画幅", RATIO.as_slice(), n.ratio),
         ("清晰度", res.as_slice(), n.quality),
-        ("候选数", qty.as_slice(), n.amount - 1),
+        ("候选数", qty, n.amount - 1),
         ("运镜", shots::MOVE.as_slice(), n.motion),
+        (
+            "时长",
+            &["4 秒", "5 秒", "6 秒", "8 秒", "10 秒"][..],
+            n.length,
+        ),
+        ("风格", creation::STYLES.as_slice(), n.style),
     ];
+    if !video {
+        rows.drain(3..5);
+    }
     let mut p = overlay::popup(x, y, bw, bh)
         .key("canvas-popover")
         .role("dialog")
         .label("生成参数")
         .modal(true, |s: &mut Desk| s.edit_ui().menu = None)
-        .child(title("生成参数", 14., 17., 14.))
+        .child(title("生成参数", font::CONTROL, 17., 14.))
         .child(
             tool("done-options", "close", "关闭参数", 27., 27., |s| {
                 s.edit_ui().menu = None
             })
             .absolute(bw - 40., 8.),
         );
-    for (j, (title, names, current)) in rows.into_iter().take(if video { 4 } else { 3 }).enumerate()
-    {
-        let yy = 48. + j as f32 * 53.;
+    for (j, (title, names, current)) in rows.into_iter().enumerate() {
+        let yy = 48. + j as f32 * 48.;
         let step = (bw - 78.) / names.len() as f32;
-        p = p.child(txt(title, 12., LESS, 15., yy + 9.));
+        p = p.child(txt(title, font::CAPTION, LESS, 15., yy + 9.));
         for (k, &name) in names.iter().enumerate() {
             let on = k == current;
             let choice = hit(format!("choose-{j}-{k}"), name, step - 4., 34., move |s| {
@@ -494,14 +512,16 @@ pub fn settings(s: &Desk, at: [f32; 2], w: f32, h: f32, i: usize) -> El {
                     0 => n.ratio = k,
                     1 => n.quality = k,
                     2 => n.amount = k + 1,
-                    _ => n.motion = k,
+                    3 if video => n.motion = k,
+                    4 => n.length = k,
+                    _ => n.style = k,
                 }
             })
             .radius(7.)
             .center()
-            .fill(c(if on { 0x3c4146 } else { 0x2d2d30 }))
-            .hover(c(0x414144))
-            .border(1., c(if on { 0x7898a8 } else { 0x323236 }))
+            .fill(c(if on { ACCENT_ACTIVE } else { HOVER_SOFT }))
+            .hover(c(PRESSED))
+            .border(1., c(if on { FOCUS } else { SLOT }))
             .a11y_selected(on)
             .child(label(
                 name,

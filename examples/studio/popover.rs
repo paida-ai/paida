@@ -4,6 +4,8 @@ use graph::{Eye, Kind};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Panel {
     Create,
+    Add,
+    Director,
     Empty,
     Subject,
     Scene,
@@ -20,12 +22,20 @@ pub enum Panel {
 pub struct Menu {
     pub panel: Panel,
     pub at: [f32; 2],
-    pub cursor: usize,
+    trail: [Option<Panel>; 2],
+    cursor: [Option<usize>; 3],
+    focus: usize,
+    pending: Option<(usize, usize, Option<f64>)>,
+    branch_start: [Option<f64>; 2],
 }
 #[derive(Clone, Copy)]
 enum Cmd {
     Make(Kind),
     Open(Panel),
+    Director(usize),
+    Sheet,
+    Layer,
+    Model,
     Import,
     Assets,
     Templates,
@@ -87,7 +97,11 @@ impl Desk {
         self.edit_ui().menu = Some(Menu {
             panel,
             at,
-            cursor: 0,
+            cursor: [None; 3],
+            trail: [None; 2],
+            focus: 0,
+            pending: None,
+            branch_start: [None; 2],
         });
         self.toast = None;
     }
@@ -113,26 +127,42 @@ impl Desk {
             Line::new("undo", "撤销", Undo).enabled(board.history.can_undo()),
         ];
         match menu.panel {
-            P::Create => vec![
-                row("text", "文本", Make(Kind::Text)),
-                row("image", "图片", Make(Kind::Image)),
-                row("video", "视频", Make(Kind::Video)),
-                row("sound", "音频", Make(Kind::Audio)),
-                row("filmstrip", "时间线", Timeline),
-                row("person", "主体", Open(P::Subject)),
-                row("cube", "场景与取景", Open(P::Scene)),
-                row("note", "便签", Make(Kind::Note)),
-                row("canvas", "工作流模板", Templates),
-                row("folder", "从资产库选择", Assets),
-                row("export", "本地上传", Import),
-            ],
+            P::Create | P::Add => {
+                let mut list = vec![
+                    row("text", "文本", Make(Kind::Text)),
+                    row("image", "图片", Make(Kind::Image)),
+                    row("video", "视频", Make(Kind::Video)),
+                    row("sound", "音频", Make(Kind::Audio)),
+                    row("filmstrip", "时间线", Timeline),
+                    row("table", "表格", Sheet),
+                    row("person", "主体", Make(Kind::Actor)),
+                    row("cubes", "3D 模型", Model),
+                    row("palette", "导演工具箱", Open(P::Director)),
+                    row("cube", "导演台", Camera),
+                    row("layers", "图层编辑", Layer),
+                    row("note", "便签", Make(Kind::Note)),
+                ];
+                if menu.panel == P::Create {
+                    list.extend([
+                        row("canvas", "工作流模板", Templates),
+                        row("folder", "从资产库选择", Assets),
+                        row("export", "本地上传", Import),
+                    ]);
+                }
+                list
+            }
+            P::Director => ["相机", "配色", "风格", "运镜"]
+                .into_iter()
+                .enumerate()
+                .map(|(k, name)| row(["camera", "palette", "brush", "film"][k], name, Director(k)))
+                .collect(),
             P::Empty => {
                 let mut list = vec![
-                    row("add", "新建节点", Open(P::Create)),
+                    row("add", "新建节点", Open(P::Add)),
                     row("folder", "从资产库选择", Assets),
                     row("export", "本地上传", Import),
                     row("canvas", "工作流模板", Templates),
-                    row("person", "创建角色", Make(Kind::Actor)),
+                    row("person", "角色造型室", Make(Kind::Actor)),
                     row("copy", "粘贴", Paste).enabled(can_paste),
                 ];
                 list.extend(controls);
@@ -149,6 +179,9 @@ impl Desk {
             ],
             P::More => {
                 let mut items = vec![
+                    row("table", "表格", Sheet),
+                    row("palette", "导演工具箱", Open(P::Director)),
+                    row("layers", "图层编辑", Layer),
                     row("note", "便签", Make(Kind::Note)),
                     row("clip", "短剧工作室", Drama),
                     row("palette", "切换画布配色", Tone),
@@ -189,14 +222,12 @@ impl Desk {
             ],
             P::Provider => {
                 let Some(n) = selected else { return vec![] };
-                panels::PROVIDERS
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| *i >= 2 || (*i == 1) == (n.kind == Kind::Video))
-                    .map(|(i, (name, _))| {
+                self.providers
+                    .capable(n.kind == Kind::Video)
+                    .map(|i| {
                         Line::new(
                             if i < 2 { n.kind.glyph() } else { "cube" },
-                            *name,
+                            self.providers.name(i),
                             Supplier(i),
                         )
                         .selected(n.provider == i)
@@ -225,6 +256,26 @@ impl Desk {
         match line.code {
             Make(kind) => self.make_node(kind, tx),
             Open(panel) => self.popup(panel, menu.at),
+            Sheet => self.add_table(tx),
+            Model => {
+                let mut n = self.draft(Kind::Place, "3D 模型参考".into());
+                n.prompt = TextEdit::new("以参考图为准，描述主体形体、材质、朝向和空间尺度。");
+                let id = self.insert(n);
+                tx.focus(format!("node-prompt-{id}"), false);
+            }
+            Layer => self.dialog = Dialog::Layers,
+            Director(k) => {
+                let text = [
+                    "相机  ·  焦距与景别\n35 mm，平视中景，人物位于画面右侧三分之一。",
+                    "配色  ·  画面基调\n冷色环境，窗边留一束暖光，控制亮部饱和度。",
+                    "风格  ·  质感设计\n低反差胶片，保留皮肤纹理与自然颗粒。",
+                    "运镜  ·  运动轨迹\n从中景缓慢前推至近景，镜头保持平视。",
+                ][k];
+                let mut n = self.draft(Kind::Text, ["相机", "配色", "风格", "运镜"][k].into());
+                n.prompt = TextEdit::new(text).with_return_inserts_newline(true);
+                let index = self.insert(n);
+                tx.focus(format!("edit-text-{index}"), false);
+            }
             Import => local::choose(tx, self.linked_folder().cloned()),
             Assets => {
                 if menu.panel == Panel::Reference
@@ -268,7 +319,14 @@ impl Desk {
                     self.zoom(v, 0., 0.)
                 }
             }
-            Tone => self.light_canvas = !self.light_canvas,
+            Tone => self.theme(
+                if self.render_dark.get() {
+                    Appearance::Day
+                } else {
+                    Appearance::Night
+                },
+                tx,
+            ),
             Editor => {
                 if let Some(i) = index {
                     self.put_shot(self.board().nodes[i].art, false)
@@ -301,108 +359,8 @@ impl Desk {
         }
         tx.instant()
     }
-    pub fn popup_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
-        let Some(mut m) = self.stage_ui().menu else {
-            return false;
-        };
-        if m.panel == Panel::Options {
-            if matches!(e.key, Key::Escape | Key::Enter) {
-                self.edit_ui().menu = None;
-                return true;
-            }
-            return false;
-        }
-        let lines = self.lines(m);
-        if lines.is_empty() {
-            self.cancel_board_action();
-            return true;
-        }
-        match &e.key {
-            Key::Escape => self.cancel_board_action(),
-            Key::Enter => self.handle_line(m, m.cursor, tx),
-            Key::Down | Key::Up => {
-                let dir = if e.key == Key::Up { lines.len() - 1 } else { 1 };
-                for _ in 0..lines.len() {
-                    m.cursor = (m.cursor + dir) % lines.len();
-                    if lines[m.cursor].allowed {
-                        break;
-                    }
-                }
-                self.edit_ui().menu = Some(m);
-            }
-            _ => return false,
-        }
-        true
-    }
 }
-pub fn view(s: &Desk, menu: Menu, w: f32, h: f32) -> El {
-    if menu.panel == Panel::Options
-        && let Some(i) = s.state().selected
-    {
-        return composer::settings(s, menu.at, w, h, i);
-    }
-    let list = s.lines(menu);
-    let create = menu.panel == Panel::Create;
-    let title = if create { 31. } else { 0. };
-    let tw = if menu.panel == Panel::Provider {
-        235.
-    } else {
-        200.
-    };
-    let gap = if create { 10. } else { 0. };
-    let each = ((h - title - gap - 106.) / list.len().max(1) as f32).clamp(28., 39.);
-    let th = list.len() as f32 * each + 14. + title + gap;
-    let [px, py] = menu.at;
-    let left = if px + tw + 12. > w { px - tw } else { px };
-    let top = if py + th > h - 7. {
-        (py - th).max(h - th - 8.)
-    } else {
-        py
-    };
-    let x = left.clamp(8., w - tw - 8.);
-    let y = top.clamp(61., (h - th - 8.).max(61.));
-    let mut root = overlay::popup(x, y, tw, th)
-        .key("canvas-popover")
-        .role("dialog")
-        .modal(true, |s: &mut Desk| s.cancel_board_action())
-        .fill(c(0x222223));
-    if create {
-        root = root.child(txt("新建节点", 12., MUTED, 16., 11.));
-    }
-    for (i, l) in list.into_iter().enumerate() {
-        let top = 7. + title + each * i as f32 + if create && i >= 8 { gap } else { 0. };
-        if create && i == 8 {
-            root = root.child(border(14., top - 5., tw - 28., 1.).fill(c(0x353535)))
-        }
-        let hue = if l.allowed { INK } else { 0x69696b };
-        let mut option = action(
-            format!("menu-item-{i}"),
-            &l.label,
-            tw - 12.,
-            each - 1.,
-            move |s, tx| s.handle_line(menu, i, tx),
-        )
-        .radius(7.)
-        .hover(c(0x353536))
-        .child(icon(l.icon, 16., hue).absolute(10., (each - 16.) / 2.))
-        .child(txt(&l.label, 13., hue, 34., (each - 19.) / 2.));
-        if menu.cursor == i && menu.cursor != 0 {
-            option = option.fill(c(0x323234))
-        }
-        if matches!(l.code, Cmd::Open(_)) || l.active {
-            option = option.child(
-                icon(
-                    if l.active { "check" } else { "right" },
-                    15.,
-                    if l.active { BLUE } else { MUTED },
-                )
-                .absolute(tw - 38., (each - 16.) / 2.),
-            );
-        }
-        if !l.allowed {
-            option = option.inert()
-        }
-        root = root.child(option.absolute(6., top));
-    }
-    root
-}
+
+#[path = "menu_stack.rs"]
+mod stack;
+pub use stack::view;

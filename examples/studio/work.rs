@@ -2,23 +2,7 @@ use super::*;
 pub const RAIL: f32 = 56.;
 pub const HEAD: f32 = 64.;
 
-pub fn widths(s: &Desk, w: f32, plain: bool) -> (f32, f32, bool) {
-    let narrow = w < 1110.;
-    let left = if plain { 0. } else { RAIL };
-    let state = s.state();
-    let assist = if narrow { state.drawer } else { state.agent };
-    let sidebar = if assist {
-        s.agent_w.min((w * 0.42).max(336.)).max(320.)
-    } else {
-        0.
-    };
-    let inner = if assist && !narrow {
-        w - sidebar - 8. - left
-    } else {
-        w - left
-    };
-    (inner, sidebar, assist)
-}
+pub use crate::split::horizontal as widths;
 pub fn view(s: &Desk, w: f32, h: f32) -> El {
     let screen = s.tabs.active;
     let plain = matches!(screen, Page::Canvas(_));
@@ -26,10 +10,9 @@ pub fn view(s: &Desk, w: f32, h: f32) -> El {
         return agent::chat(s, w, h).absolute(0., BAR);
     }
     let (inner, sidebar, assist) = widths(s, w, plain);
-    let narrow = w < 1110.;
-    let left = if plain { 0. } else { RAIL };
+    let left = if plain { library::left(s, w) } else { RAIL };
     let state = s.state();
-    let mut screen = rect(0., BAR, w, h, 0., BG);
+    let mut screen = rect(0., BAR, w, h, 0., BG).clip_rounded(0.);
     if !plain {
         screen = screen.child(rail(s, h).key("production-rail"))
     }
@@ -51,56 +34,14 @@ pub fn view(s: &Desk, w: f32, h: f32) -> El {
             .key("inside-heading")
             .absolute(left, 0.),
     );
-    if assist {
-        if narrow {
-            screen = screen.child(
-                hit("dismiss-narrow", "收起对话", w, h, |s| {
-                    s.active().drawer = false
-                })
-                .fill(c(0x060606).alpha(0.62))
-                .absolute(0., 0.),
-            );
-        }
-        screen = screen.child(agent::sidebar(s, sidebar, h - 16.).absolute(w - sidebar - 8., 8.));
-    } else {
-        let light = plain && s.light_canvas;
-        screen = screen.child(
-            hit("agent-on", "与 AI 对话", 123., 36., move |s| {
-                s.active().agent = true;
-                s.active().drawer = narrow
-            })
-            .fill(c(if light { INK } else { 0x202021 }))
-            .gradient(Color::TRANSPARENT, c(0x5899dc).alpha(0.14))
-            .border(1., c(if light { 0xd6d6d6 } else { 0x363638 }))
-            .radius(18.)
-            .hover(c(if light { 0xe6f6ff } else { 0x343536 }))
-            .child(icon("assistant", 19., 0x18a7ff).absolute(15., 8.))
-            .child(txt(
-                "与 AI 对话",
-                13.5,
-                if light { BLACK } else { INK },
-                41.,
-                8.,
-            ))
-            .absolute(
-                if plain || s.stage() == Stage::Graph {
-                    w - 137.
-                } else {
-                    w - 245.
-                },
-                if plain || s.stage() == Stage::Graph {
-                    h - 52.
-                } else {
-                    13.
-                },
-            ),
-        );
+    if plain && left > 0. {
+        screen = library::draw(s, screen, w, h, left);
     }
-    screen
+    split::draw(s, screen, w, h, plain, sidebar, assist)
 }
 fn rail(s: &Desk, h: f32) -> El {
     let mut panel = rect(0., 0., RAIL, h, 0., BG)
-        .child(border(RAIL - 1., 0., 1., h).fill(c(0x202020)))
+        .child(border(RAIL - 1., 0., 1., h).fill(c(CARD)))
         .child(
             hit("project-home", "返回首页", 40., 40., |s| {
                 s.visit(Page::Home)
@@ -130,7 +71,7 @@ fn rail(s: &Desk, h: f32) -> El {
             tool(format!("stage-{i}"), ic, name, 40., 40., move |s| {
                 s.change_stage(go)
             })
-            .fill(c(if i == selected { 0x29292a } else { BG }))
+            .fill(c(if i == selected { PAPER } else { BG }))
             .absolute(8., y),
         );
     }
@@ -163,8 +104,7 @@ fn rail(s: &Desk, h: f32) -> El {
 }
 fn header(s: &Desk, w: f32, plain: bool, assist: bool) -> El {
     let board = s.stage() == Stage::Graph || plain;
-    let light = s.light_canvas && plain;
-    let fg = if light { BLACK } else { INK };
+    let fg = INK;
     if plain {
         return stage_ui::header(s, w);
     }
@@ -188,16 +128,23 @@ fn header(s: &Desk, w: f32, plain: bool, assist: bool) -> El {
                 Dialog::Project
             }
         })
-        .radius(8.)
-        .hover(c(if light { 0xe5e5e7 } else { PAPER }))
+        .radius(radius::ELEMENT)
+        .hover(c(PAPER))
         .child(caption(label, 13.5, 555., fg).absolute(4., 7.))
         .child(icon("drop", 14., fg).absolute(wide - 20., 10.))
         .absolute(offset, 14.),
     );
     let next = offset + wide + 6.;
     if board || s.stage() == Stage::Assets {
-        let mut switch =
-            rect(next, 14., 232., 36., 9., if board { 0x1b1b1c } else { BG }).border(1., c(EDGE));
+        let mut switch = rect(
+            next,
+            14.,
+            232.,
+            36.,
+            9.,
+            if board { PANEL_QUIET } else { BG },
+        )
+        .border(1., c(EDGE));
         for (i, (name, ic, stage)) in [
             ("列表", "grid", Stage::Assets),
             ("画布", "frame", Stage::Graph),
@@ -211,13 +158,13 @@ fn header(s: &Desk, w: f32, plain: bool, assist: bool) -> El {
                 hit(format!("switch-{i}"), name, 60., 28., move |s| {
                     s.change_stage(stage)
                 })
-                .radius(6.)
+                .radius(radius::SMALL)
                 .fill(if selected {
-                    c(0x29292a)
+                    c(PAPER)
                 } else {
                     Color::TRANSPARENT
                 })
-                .hover(c(0x303031))
+                .hover(c(SLOT))
                 .child(icon(ic, 14., tone).absolute(8., 7.))
                 .child(txt(name, 12.5, tone, 26., 5.))
                 .absolute(4. + 61. * i as f32, 4.),
@@ -228,15 +175,21 @@ fn header(s: &Desk, w: f32, plain: bool, assist: bool) -> El {
                 hit("board-menu", "选择画布", 97., 28., |s| {
                     s.dialog = Dialog::BoardList
                 })
-                .hover(c(0x252527))
-                .radius(6.)
+                .hover(c(EDGE_SOFT))
+                .radius(radius::SMALL)
                 .child(txt(trim(&s.board().title, 5), 12., LESS, 7., 6.))
                 .child(icon("drop", 13., LESS).absolute(77., 7.))
                 .absolute(129., 4.),
             ),
         );
     } else if w > 630. && assist {
-        header = header.child(txt("电影写实    |    16:9", 12., LESS, w - 293., 23.));
+        header = header.child(txt(
+            "电影写实    |    16:9",
+            font::CAPTION,
+            LESS,
+            w - 293.,
+            23.,
+        ));
     }
     header.child(lobby::utility_bar(s).absolute(w - 110., 13.))
 }
@@ -249,7 +202,7 @@ fn manuscript(s: &Desk, w: f32, h: f32) -> El {
     let mut y = 22.;
     main = main
         .child(icon("side", 15., LESS).absolute(23., y + 2.))
-        .child(txt("目录", 13., INK, 45., y));
+        .child(txt("目录", font::BODY, INK, 45., y));
     y += 34.;
     for (i, ep) in s.book().episodes.iter().enumerate() {
         let sel = s.book().episode == i;
@@ -265,7 +218,7 @@ fn manuscript(s: &Desk, w: f32, h: f32) -> El {
                 s.active().list_scroll = 0.;
             },
         )
-        .fill(c(if sel { 0x222223 } else { BG }))
+        .fill(c(if sel { MENU } else { BG }))
         .radius(7.)
         .hover(c(PAPER))
         .child(txt(
@@ -292,7 +245,7 @@ fn manuscript(s: &Desk, w: f32, h: f32) -> El {
                     s.active().scene = k;
                     s.active().list_scroll = prev;
                 })
-                .radius(5.)
+                .radius(radius::CHIP)
                 .hover(c(PAPER))
                 .child(txt(
                     trim(name, 7),
@@ -318,7 +271,7 @@ fn manuscript(s: &Desk, w: f32, h: f32) -> El {
     );
     let x = mx + (w - mx - 32. - ww) / 2.;
     let mut line = 107.;
-    let mut manuscript = el().size(ww, 5000.).fill(c(0x1b1b1c)).radius(14.).child(
+    let mut manuscript = el().size(ww, 5000.).fill(c(PANEL_QUIET)).radius(14.).child(
         box_at(10., 31., ww - 20., 36.).center().child(caption(
             format!(
                 "第 {:02} 集　{}",
@@ -342,7 +295,7 @@ fn manuscript(s: &Desk, w: f32, h: f32) -> El {
                 42.,
                 line + 3.,
             ))
-            .child(title(name, 14., 71., line))
+            .child(title(name, font::CONTROL, 71., line))
             .child(
                 btn(format!("scene-time-{i}"), site, 56., 23., false, move |s| {
                     let at = &mut s.seq().scenes[i].1;
@@ -362,8 +315,8 @@ fn manuscript(s: &Desk, w: f32, h: f32) -> El {
                     .key(format!("scene-text-{i}"))
                     .label(format!("场次正文 {}", i + 1))
                     .return_inserts_newline(true)
-                    .color(c(0xd4d4d6))
-                    .caret(c(BLUE), c(0x275370))
+                    .color(c(SECONDARY))
+                    .caret(c(BLUE), c(SELECTION))
                     .placeholder("写下场景动作与台词…", c(MUTED))
                     .size(ww - 84., high)
                     .wrap()
@@ -385,7 +338,7 @@ fn manuscript(s: &Desk, w: f32, h: f32) -> El {
     );
     let scroll_limit = (line + 54. - (h - 100.)).max(0.);
     main = main
-        .child(title("剧本", 24., x, 19.))
+        .child(title("剧本", font::PAGE, x, 19.))
         .child(txt(
             format!("共 {} 集   ·   电影写实", s.book().episodes.len()),
             12.,
@@ -399,9 +352,9 @@ fn manuscript(s: &Desk, w: f32, h: f32) -> El {
             })
             .center()
             .fill(c(PAPER))
-            .hover(c(0x343436))
-            .radius(8.)
-            .child(label("导入剧本", 13., INK))
+            .hover(c(HOVER))
+            .radius(radius::ELEMENT)
+            .child(label("导入剧本", font::BODY, INK))
             .absolute(x + ww - 226., 30.),
         )
         .child(
@@ -448,7 +401,7 @@ fn assets(s: &Desk, w: f32, h: f32) -> El {
     let mut root = el()
         .size(w, h)
         .clip_rounded(0.)
-        .child(title("资产", 24., px, 24.))
+        .child(title("资产", font::PAGE, px, 24.))
         .child(txt(
             "查看当前短剧的人物、场景与拍摄参考",
             13.,
@@ -539,7 +492,7 @@ fn assets(s: &Desk, w: f32, h: f32) -> El {
     }
     if items.is_empty() {
         gallery = gallery
-            .child(center("暂时没有这类素材", 13., MUTED, width, 54.).absolute(0., 36.))
+            .child(center("暂时没有这类素材", font::BODY, MUTED, width, 54.).absolute(0., 36.))
             .child(
                 btn(
                     "asset-choose",

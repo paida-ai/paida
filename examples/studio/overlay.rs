@@ -3,6 +3,9 @@ use Dialog as D;
 
 impl Desk {
     pub fn dismiss(&mut self) {
+        self.providers.sheet = None;
+        self.pending_creation = None;
+        self.motion.forget();
         if matches!(self.dialog, D::Compare | D::Asset(_))
             && self.tv.place == Some(transport::Source::Preview)
         {
@@ -20,7 +23,9 @@ impl Desk {
 }
 pub fn show(s: &Desk, w: f32, h: f32, mut page: El) -> El {
     let v = s.dialog;
-    if v != D::None {
+    if matches!(v, D::Settings(_)) || (v == D::None && s.motion.settings.at() > 0.) {
+        page = preferences::show(s, page, w, h);
+    } else if v != D::None {
         let under = matches!(v, D::New(_) | D::Tab(_, _, _) | D::AllTabs);
         let alert = match v {
             D::New(x) => pop_new(x, w),
@@ -30,6 +35,8 @@ pub fn show(s: &Desk, w: f32, h: f32, mut page: El) -> El {
             D::Templates => start::templates(s, w, h),
             _ => {
                 let (label, width, height): (&str, f32, f32) = match v {
+                    D::CreateTrial => ("确认生成", 523., 396.),
+                    D::Approval => ("助手操作权限", 448., 296.),
                     D::Help => ("帮助与快捷键", 525., 432.),
                     D::Search => ("查找项目与素材", 574., 519.),
                     D::Skills => ("创作技能", 385., 418.),
@@ -38,10 +45,10 @@ pub fn show(s: &Desk, w: f32, h: f32, mut page: El) -> El {
                     D::BoardName => ("重命名项目", 404., 217.),
                     D::ChatReference | D::Reference => ("选择参考素材", 746., 557.),
                     D::AddShot => ("添加片段", 746., 557.),
-                    D::Settings(_) => ("偏好设置", 722., 512.),
                     D::Asset(a) => (s.display_name(a), 620., 488.),
                     D::Tasks => ("任务中心", 524., 423.),
                     D::Memory => ("项目记忆", 508., 342.),
+                    D::Layers => ("图层编辑", 488., 486.),
                     D::Scene => ("新建一集", 420., 220.),
                     D::BoardList => ("选择画布", 495., 444.),
                     D::Compare => ("比较候选", 808., 390.),
@@ -61,6 +68,9 @@ pub fn show(s: &Desk, w: f32, h: f32, mut page: El) -> El {
                 let bw = width - 48.;
                 let bh = height - 82.;
                 let contents = match v {
+                    D::CreateTrial => creation_page::review(s, bw, bh),
+                    D::Approval => agent::permission(s, bw),
+                    D::Layers => node_extras::layers(s, bw, bh),
                     D::Tasks => jobs::tasks(s, bw, bh),
                     D::Plan(target) => jobs::controls(s, target, bw, bh),
                     D::Mask | D::Compare | D::Work(_) | D::Panorama | D::Asset(_) => {
@@ -79,8 +89,8 @@ pub fn show(s: &Desk, w: f32, h: f32, mut page: El) -> El {
                     18.,
                     SURF,
                 )
-                .border(1., c(0x37373b))
-                .shadow(14., 56., Color::BLACK.alpha(0.48))
+                .border(1., c(OUTLINE))
+                .elevation(WINDOW_SHADOW)
                 .clip_rounded(18.)
                 .child(title(label, 17., 24., 19.))
                 .child(
@@ -93,7 +103,8 @@ pub fn show(s: &Desk, w: f32, h: f32, mut page: El) -> El {
             }
         };
         if !under {
-            page = page.child(box_at(0., 0., w, h).fill(c(0x050508).alpha(0.63)))
+            page =
+                page.child(box_at(0., 0., w, h).fill(c(SCRIM).alpha(appearance::dim(0.63, 0.32))))
         }
         page = page.child(
             alert
@@ -104,26 +115,31 @@ pub fn show(s: &Desk, w: f32, h: f32, mut page: El) -> El {
     }
     if let Some((_, message)) = &s.toast {
         let width = (message.chars().count() as f32 * 14. + 48.).min(w - 100.);
+        let top = if s.creation().is_some() {
+            BAR + space::XL
+        } else {
+            h - 87.
+        };
         page = page.child(
-            box_at((w - width) / 2., h - 87., width, 39.)
+            box_at((w - width) / 2., top, width, 39.)
                 .radius(19.5)
-                .fill(c(0x343438))
-                .border(1., c(0x444448))
-                .shadow(6., 20., c(BLACK).alpha(0.5))
+                .fill(c(HOVER))
+                .border(1., c(PRESSED))
+                .elevation(POPOVER_SHADOW)
                 .center()
-                .child(label(message, 13., INK)),
+                .child(label(message, font::BODY, INK)),
         );
     }
     page
 }
 pub fn popup(x: f32, y: f32, w: f32, h: f32) -> El {
-    rect(x, y, w, h, 12., 0x232325)
-        .shadow(8., 25., Color::BLACK.alpha(0.38))
-        .border(1., c(0x303034))
+    rect(x, y, w, h, 12., MENU)
+        .elevation(POPOVER_SHADOW)
+        .border(1., c(SLOT))
 }
 pub fn option(name: &str, ic: &str, w: f32, job: impl Fn(&mut Desk) + 'static) -> El {
     hit(format!("pick-{name}"), name, w, 38., job)
-        .hover(c(0x323235))
+        .hover(c(HOVER))
         .radius(7.)
         .child(icon(ic, 17., INK).absolute(12., 10.))
         .child(txt(

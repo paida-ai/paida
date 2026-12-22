@@ -81,8 +81,8 @@ pub fn pointer() -> Pixels {
     }
     Pixels::from_rgba(112, 112, rgba)
 }
-fn folder(s: &Desk) -> El {
-    let outline = Shape::new().fill_svg("M2 7Q2 4 5 4H14L18 8H30Q33 8 33 11V30H2Z", c(0x559fdd));
+fn folder(s: &Desk, t: f32) -> El {
+    let outline = Shape::new().fill_svg("M2 7Q2 4 5 4H14L18 8H30Q33 8 33 11V30H2Z", c(art::FOLDER));
     el().size(35., 35.)
         .child(
             canvas(outline.view_box(35., 35.))
@@ -90,23 +90,33 @@ fn folder(s: &Desk) -> El {
                 .absolute(0., 0.),
         )
         .child(
-            s.img(15, 5., 9., 19., 19., 2.)
-                .rotate(-0.2)
-                .border(0.55, c(INK)),
+            s.img(15, 5. - 5. * t, 9. - 6. * t, 19., 19., 2.)
+                .rotate(-0.15 - 0.19 * t)
+                .border(0.55, c(ON_MEDIA)),
         )
         .child(
-            s.img(17, 11., 11., 20., 19., 2.)
-                .rotate(0.10)
-                .border(0.55, c(INK)),
+            s.img(17, 11. + 4. * t, 11. - 4. * t, 20., 19., 2.)
+                .rotate(0.10 + 0.16 * t)
+                .border(0.55, c(ON_MEDIA)),
         )
-        .child(rect(1.5, 24., 32., 8., 2., 0x91b8de).gradient(c(0xc8e3ff), c(0x8cb5df)))
+        .child(
+            rect(
+                1.5 - 0.8 * t,
+                24. - t,
+                32. + 1.6 * t,
+                8. + t,
+                2.,
+                art::FOLDER_EDGE,
+            )
+            .gradient(c(art::FOLDER_LIGHT), c(art::FOLDER_DARK)),
+        )
 }
-fn links(s: &Desk) -> El {
+fn links(s: &Desk, t: f32) -> El {
     let curve = Shape::new().stroke_svg(
         "M10 18H15C20 18 17 8 24 8M10 18H15C20 18 17 28 24 28",
         0.9,
         LineCap::Round,
-        c(0xe3ecff),
+        c(art::CONNECTOR),
     );
     el().size(36., 36.)
         .child(
@@ -114,9 +124,21 @@ fn links(s: &Desk) -> El {
                 .size(36., 36.)
                 .absolute(0., 0.),
         )
-        .child(s.img(8, 0., 7., 14., 21., 3.).border(0.7, c(INK)))
-        .child(s.img(17, 21., 1., 14., 15., 3.).border(0.7, c(INK)))
-        .child(s.img(10, 21., 20., 14., 15., 3.).border(0.7, c(INK)))
+        .child(
+            s.img(8, -3. * t, 7. - 1.8 * t, 14., 21., 3.)
+                .rotate(0.06 * t)
+                .border(0.7, c(ON_MEDIA)),
+        )
+        .child(
+            s.img(17, 21. + t, 1. - 3. * t, 14., 15., 3.)
+                .rotate(-0.17 * t)
+                .border(0.7, c(ON_MEDIA)),
+        )
+        .child(
+            s.img(10, 21. + 2. * t, 20. + t, 14., 15., 3.)
+                .rotate(0.11 * t)
+                .border(0.7, c(ON_MEDIA)),
+        )
 }
 fn mouse(s: &Desk, size: f32) -> El {
     let t = s.intro as f32;
@@ -136,7 +158,7 @@ fn mouse(s: &Desk, size: f32) -> El {
             pointer = pointer.child(
                 box_at(19. - d / 2., 18. - d / 2., d, d)
                     .key(format!("cue-{j}"))
-                    .border(1.5, c(0xc6c6ca).alpha((1. - q) * 0.52))
+                    .border(1.5, c(INK).alpha((1. - q) * 0.52))
                     .radius(d / 2.),
             );
         }
@@ -144,20 +166,20 @@ fn mouse(s: &Desk, size: f32) -> El {
     pointer
         .child(box_at(16. + dx, 14. + dx, size, size).pixels_fit(&s.pics.pointer, SurfaceFit::Fit))
 }
-pub fn view(s: &Desk, eye: Eye, plain: bool, light: bool) -> El {
+pub fn view(s: &Desk, eye: Eye, plain: bool) -> El {
     if !plain {
         return production(s, eye);
     }
     let [w, h] = eye.size;
     let [cx, cy] = eye.centre;
     let mut pane = el().size(w, h).key("empty-canvas").absolute(0., 0.);
-    let gap = if w >= 840. { 24. } else { 12. };
-    let cw = 220f32.min((w - 123. - 2. * gap) / 3.);
+    let gap = 12. + 12. * ((w - 735.) / 145.).clamp(0., 1.);
+    let cw = 220f32.min((w - 116. - 2. * gap) / 3.);
     let ch = if cw < 174. { 119. } else { 128. };
     let start = cx - 1.5 * cw - gap;
     let y = cy - ch * 0.5;
-    let dark = if light { 0x252526 } else { 0xfafafa };
-    let faint = if light { 0x65656b } else { 0x909093 };
+    let dark = INK;
+    let faint = MUTED;
     let field_x = ((cx - 342.) / 18.).round() * 18. - 9.;
     let field_y = ((cy - 306.) / 18.).round() * 18. - 9.;
     pane = pane
@@ -166,21 +188,9 @@ pub fn view(s: &Desk, eye: Eye, plain: bool, light: bool) -> El {
                 .pixels(&s.pics.glow)
                 .key("field-glow"),
         )
-        .child(txt(
-            "双击画布",
-            16.,
-            if light { 0x54545b } else { 0xb8b8ba },
-            cx - 106.,
-            y - 81.,
-        ))
+        .child(txt("双击画布", 16., LESS, cx - 106., y - 81.))
         .child(mouse(s, 27.).absolute(cx - 25., y - 91.))
-        .child(txt(
-            "创建节点",
-            16.,
-            if light { 0x54545b } else { 0xb8b8ba },
-            cx + 43.,
-            y - 81.,
-        ));
+        .child(txt("创建节点", 16., LESS, cx + 43., y - 81.));
     for (i, (name, note)) in [
         ("连接本地文件夹", "直连文件夹，素材随取即用"),
         ("从模板开始", "挑选心仪的模板，自由编辑"),
@@ -190,11 +200,13 @@ pub fn view(s: &Desk, eye: Eye, plain: bool, light: bool) -> El {
     .enumerate()
     {
         let linked = s.linked_folder().filter(|_| i == 0);
+        let t = s.motion.cards[i].at();
         let face = match i {
-            0 => folder(s),
-            1 => links(s),
-            _ => s.pics.photo(23, 36., 36., 0.),
-        };
+            0 => folder(s, t),
+            1 => links(s, t),
+            _ => glyph::portrait(t),
+        }
+        .scale(1. + 0.115 * t);
         let left = if cw > 195. { 24. } else { 15. };
         let title = if linked.is_some() {
             "从文件夹选图"
@@ -219,14 +231,32 @@ pub fn view(s: &Desk, eye: Eye, plain: bool, light: bool) -> El {
             1 => s.dialog = Dialog::Templates,
             _ => s.make_node(Kind::Actor, tx),
         })
-        .radius(16.)
-        .border(1., c(if light { 0xdddddf } else { 0x252526 }))
-        .fill(c(if light { 0xffffff } else { 0x1a1a1a }))
-        .hover(c(if light { 0xedf2fc } else { 0x252527 }))
-        .hover_scale(1.014)
-        .press_scale(0.986)
-        .child(face.absolute(left - 1., 17.))
-        .child(caption(title, 14., 535., dark).absolute(left, ch - 61.))
+        .on_hover_change(move |s: &mut Desk, on, tx| {
+            if on {
+                s.motion.hot_card = Some(i);
+            } else if s.motion.hot_card == Some(i) {
+                s.motion.hot_card = None;
+            }
+            tx.instant();
+        })
+        .radius(radius::TILE)
+        .border(1., c(TILE_EDGE.mix(OUTLINE, t)))
+        .fill(c(TILE.normal))
+        .radial_gradient(
+            [0.91, 0.5],
+            [cw * 0.61, ch * 0.96],
+            [
+                (0., c([BLUE, art::SHIMMER, VIOLET][i]).alpha(t * 0.082)),
+                (1., Color::TRANSPARENT),
+            ],
+        )
+        .scale(1. + 0.032 * t)
+        .press_scale(0.978)
+        .child(
+            face.key(format!("tile-art-{i}"))
+                .absolute(left - 1. - 1.2 * t, 17. - 2.7 * t),
+        )
+        .child(caption(title, font::CONTROL, 535., dark).absolute(left, ch - 61.))
         .child(txt(
             trim(&foot, ((cw - 2. * left) / 12.) as usize),
             12.,
@@ -267,10 +297,10 @@ fn production(s: &Desk, eye: Eye) -> El {
             ["新建场景节点", "场景设定板", "昼夜天气变体", "无人物空镜"]
         };
         let kind = if j == 0 { Kind::Actor } else { Kind::Place };
-        let mut card = rect(x + (col + 12.) * j as f32, top, col, deck, 16., 0x19191a)
+        let mut card = rect(x + (col + 12.) * j as f32, top, col, deck, 16., PANEL)
             .border(1., c(EDGE))
-            .clip_rounded(16.)
-            .child(txt(name, 13., LESS, 19., 19.));
+            .clip_rounded(radius::TILE)
+            .child(txt(name, font::BODY, LESS, 19., 19.));
         for (k, t) in labels.into_iter().enumerate() {
             let row = action(format!("start-{j}-{k}"), t, col - 22., 34., move |s, tx| {
                 s.make_node(kind, tx);
@@ -285,7 +315,7 @@ fn production(s: &Desk, eye: Eye) -> El {
             .radius(7.)
             .hover(c(PAPER))
             .child(icon(["add", "person", "palette", "image"][k], 15., INK).absolute(7., 9.))
-            .child(txt(t, 13., INK, 34., 7.));
+            .child(txt(t, font::BODY, INK, 34., 7.));
             card = card.child(row.absolute(11., 50. + k as f32 * 37.));
         }
         for i in 0..3 {
@@ -331,18 +361,18 @@ fn production(s: &Desk, eye: Eye) -> El {
                 _ => s.make_node([Kind::Image, Kind::Video, Kind::Audio][i - 4], tx),
             },
         )
-        .radius(12.)
+        .radius(radius::MENU)
         .border(1., c(EDGE))
         .fill(c(BG))
-        .hover(c(0x242426))
+        .hover(c(LAYER))
         .child(icon(ic, 16., LESS).absolute(15., (bt - 16.) / 2.))
-        .child(txt(name, 13., INK, 41., (bt - 20.) / 2.));
+        .child(txt(name, font::BODY, INK, 41., (bt - 20.) / 2.));
         pane = pane.child(b.absolute(x + (col + 12.) * 2., top + i as f32 * (bt + 8.)));
     }
     if !short {
         let y = top + deck + 36.;
         pane = pane
-            .child(title("试试这些工具", 14., x, y))
+            .child(title("试试这些工具", font::CONTROL, x, y))
             .child(
                 tool("earlier-tools", "left", "上一组", 29., 28., |s| {
                     s.edit_ui().tools_page = 0
@@ -378,9 +408,9 @@ fn production(s: &Desk, eye: Eye) -> El {
                 },
             )
             .hover(c(PAPER))
-            .radius(12.)
+            .radius(radius::MENU)
             .child(s.img(pic, 7., 12., 54., 37., 8.))
-            .child(txt(name, 12., INK, 70., 10.))
+            .child(txt(name, font::CAPTION, INK, 70., 10.))
             .child(txt(
                 trim(hint, ((col - 74.) / 11.) as usize),
                 11.,
@@ -406,7 +436,10 @@ fn production(s: &Desk, eye: Eye) -> El {
         }
     }
     pane.child(mouse(s, 16.).absolute(w / 2. - 134., h - 123.))
-        .child(center("你也可以双击画布，直接创建节点", 13., MUTED, w, 32.).absolute(12., h - 116.))
+        .child(
+            center("你也可以双击画布，直接创建节点", font::BODY, MUTED, w, 32.)
+                .absolute(12., h - 116.),
+        )
 }
 pub fn templates(s: &Desk, w: f32, h: f32) -> El {
     let cw = ((w - 150.) / 5.).min(150.);
@@ -444,9 +477,9 @@ pub fn templates(s: &Desk, w: f32, h: f32) -> El {
         .clip_rounded(13.)
         .child(s.img(art, 0., 0., cw, cw, 13.))
         .child(
-            box_at(0., cw * 0.44, cw, cw * 0.56).gradient(Color::TRANSPARENT, c(BLACK).alpha(0.87)),
+            box_at(0., cw * 0.44, cw, cw * 0.56).gradient(Color::TRANSPARENT, c(MEDIA).alpha(0.87)),
         )
-        .child(center(title, 13., INK, cw, 30.).absolute(0., cw - 39.))
+        .child(center(title, font::BODY, ON_MEDIA, cw, 30.).absolute(0., cw - 39.))
         .border(1., c(if over { INK } else { EDGE }))
         .hover_scale(1.035)
         .press_scale(0.98)
@@ -468,7 +501,16 @@ pub fn templates(s: &Desk, w: f32, h: f32) -> El {
         })
         .absolute(span + 9., 0.),
     )
-    .child(center("选择后放入当前画布，可以撤销", 12., LESS, span, 29.).absolute(20., cw + 58.))
+    .child(
+        center(
+            "选择后放入当前画布，可以撤销",
+            font::CAPTION,
+            LESS,
+            span,
+            29.,
+        )
+        .absolute(20., cw + 58.),
+    )
 }
 impl Desk {
     pub fn apply_template(&mut self, k: usize) {

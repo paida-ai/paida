@@ -295,6 +295,7 @@ impl Conversation {
     }
 }
 pub struct ViewState {
+    pub library: library::Library,
     pub canvas: editing::Interaction,
     pub stage: Stage,
     pub agent: bool,
@@ -314,6 +315,7 @@ pub struct ViewState {
 impl ViewState {
     pub fn new(key: Page) -> Self {
         Self {
+            library: Default::default(),
             canvas: Default::default(),
             stage: Stage::Script,
             agent: matches!(key, Page::Drama(_)),
@@ -354,6 +356,7 @@ pub struct Job {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
+    Generation(Mode, usize),
     Shot(usize, usize, usize),
     Node(usize, usize),
     Chat,

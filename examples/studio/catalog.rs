@@ -48,8 +48,8 @@ pub fn drama(s: &Desk, w: f32, h: f32) -> (El, f32) {
     };
     let mut slab = el()
         .size(wide, ph)
-        .fill(c(0x1b1b1c))
-        .border(1., c(0x303032))
+        .fill(c(PANEL_QUIET))
+        .border(1., c(SLOT))
         .radius(23.)
         .clip_rounded(23.);
     for (i, (ic, name)) in [
@@ -65,8 +65,8 @@ pub fn drama(s: &Desk, w: f32, h: f32) -> (El, f32) {
         let control = hit(format!("intake-{i}"), name, tw, 37., move |s| {
             s.home.writing = i
         })
-        .fill(c(if chosen { 0x1a1a1a } else { 0x212122 }))
-        .hover(c(0x2c2c2d))
+        .fill(c(if chosen { PANEL } else { CARD }))
+        .hover(c(HOVER_SOFT))
         .child(icon(ic, 16., if chosen { INK } else { MUTED }).absolute(tw / 2. - 42., 11.))
         .child(
             caption(
@@ -88,19 +88,19 @@ pub fn drama(s: &Desk, w: f32, h: f32) -> (El, f32) {
             s.dialog = Dialog::Reference
         }
     })
-    .border(1., c(0x303033))
+    .border(1., c(SLOT))
     .radius(13.)
-    .hover(c(0x252528));
+    .hover(c(EDGE_SOFT));
     if let Some(id) = s.home.reference {
         insert = insert.child(s.pics.photo(id, fw, fh, 12.));
     } else {
         insert = insert
             .child(
-                rect(fw / 2. - 12., fh / 2. - 34., 24., 24., 12., 0x38383a)
+                rect(fw / 2. - 12., fh / 2. - 34., 24., 24., 12., SELECTED)
                     .center()
                     .child(icon("add", 15., INK)),
             )
-            .child(center(name, 13., INK, fw, 22.).absolute(0., fh / 2. - 3.))
+            .child(center(name, font::BODY, INK, fw, 22.).absolute(0., fh / 2. - 3.))
             .child(
                 center(
                     if s.home.writing == 0 {
@@ -155,7 +155,7 @@ pub fn drama(s: &Desk, w: f32, h: f32) -> (El, f32) {
             .hover(c(PAPER))
             .radius(9.)
             .child(icon(ic, 16., INK).absolute(7., 8.))
-            .child(txt(caption, 12., INK, 29., 7.))
+            .child(txt(caption, font::CAPTION, INK, 29., 7.))
             .absolute(13. + 69. * i as f32, ph - 48.),
         );
     }
@@ -171,8 +171,8 @@ pub fn drama(s: &Desk, w: f32, h: f32) -> (El, f32) {
             hit("open-drama", "开始创作", 32., 32., |s| s.open_story())
                 .center()
                 .fill(c(INK))
-                .hover(c(0xdddddd))
-                .radius(16.)
+                .hover(c(EMPHASIS_HOVER))
+                .radius(radius::TILE)
                 .child(icon("send", 18., BG))
                 .absolute(wide - 50., ph - 48.),
         );
@@ -185,7 +185,7 @@ pub fn drama(s: &Desk, w: f32, h: f32) -> (El, f32) {
         .child(box_at(0., 0., w, top + 90.).radial_gradient(
             [0.5, 0.],
             [0.66, 1.],
-            [(0., c(0x12232f)), (1., c(BG))],
+            [(0., c(ACCENT_SOFT)), (1., c(BG))],
         ))
         .child(
             s.pics
@@ -214,11 +214,17 @@ pub fn drama(s: &Desk, w: f32, h: f32) -> (El, f32) {
     .child(
         box_at(0., 0., main_w, deck_h)
             .radius(15.)
-            .gradient(Color::TRANSPARENT, c(0x040809).alpha(0.85)),
+            .gradient(Color::TRANSPARENT, c(MEDIA).alpha(0.85)),
     );
     main = main
-        .child(txt("继续上次的短剧", 11., LESS, 16., deck_h - 66.))
-        .child(title("雨夜来电", 19., 16., deck_h - 43.));
+        .child(txt(
+            "继续上次的短剧",
+            font::MICRO,
+            ON_MEDIA_SECONDARY,
+            16.,
+            deck_h - 66.,
+        ))
+        .child(caption("雨夜来电", 19., font::BOLD, ON_MEDIA).absolute(16., deck_h - 43.));
     app = app.child(main.absolute(0., y));
     let tw = (w - main_w - 36.) / 2.;
     let th = (deck_h - 10.) / 2.;
@@ -243,8 +249,8 @@ pub fn drama(s: &Desk, w: f32, h: f32) -> (El, f32) {
             }
         });
         let mut entry = action
-            .fill(c(0x19191a))
-            .hover(c(0x232325))
+            .fill(c(PANEL))
+            .hover(c(MENU))
             .radius(14.)
             .child(s.img(media, 4., 4., iw, th - 8., 10.))
             .child(txt(
@@ -262,14 +268,16 @@ pub fn drama(s: &Desk, w: f32, h: f32) -> (El, f32) {
             y + (i / 2) as f32 * (th + 10.),
         ));
     }
-    app = app.child(title("我的短剧", 14., 8., base + 31.)).child(
-        hit("browse-drama", "全部短剧", 54., 32., |s| s.shelf(2))
-            .center()
-            .radius(7.)
-            .hover(c(PAPER))
-            .child(label("全部", 13., LESS))
-            .absolute(w - 54., base + 26.),
-    );
+    app = app
+        .child(title("我的短剧", font::CONTROL, 8., base + 31.))
+        .child(
+            hit("browse-drama", "全部短剧", 54., 32., |s| s.shelf(2))
+                .center()
+                .radius(7.)
+                .hover(c(PAPER))
+                .child(label("全部", font::BODY, LESS))
+                .absolute(w - 54., base + 26.),
+        );
     for (i, p) in s.projects.iter().enumerate() {
         let cw = (w - 48.) / 4.;
         app = app.child(
@@ -385,8 +393,8 @@ pub fn card(
 ) -> El {
     let h = w * 0.5625;
     hit(key, name, w, h + 49., run)
-        .hover(c(0x1c1c1d))
-        .radius(8.)
+        .hover(c(PANEL_QUIET))
+        .radius(radius::ELEMENT)
         .child(s.img(media, 0., 0., w, h, 8.))
         .child(txt(
             trim(name, ((w - 16.) / 13.) as usize),
@@ -432,9 +440,13 @@ pub fn browser(s: &Desk, w: f32, h: f32) -> (El, f32) {
             Section::Tools => ("AI 工具", "用已有素材试做一版，在画布或分镜里继续。"),
             _ => ("探索", "选择一张图，把它和拍摄想法带回创作。"),
         };
-        body = body
-            .child(title(heading, 24., 0., 31.))
-            .child(txt(note, 13., MUTED, 0., 78.));
+        body = body.child(title(heading, font::PAGE, 0., 31.)).child(txt(
+            note,
+            font::BODY,
+            MUTED,
+            0.,
+            78.,
+        ));
     }
     if shelf {
         if section == 0 || section == 3 {
@@ -473,7 +485,7 @@ pub fn browser(s: &Desk, w: f32, h: f32) -> (El, f32) {
         body = body.child(
             box_at(w - 214., 65., 214., 32.)
                 .border(1., c(EDGE))
-                .radius(8.)
+                .radius(radius::ELEMENT)
                 .child(icon("search", 15., MUTED).absolute(10., 8.))
                 .child(
                     edit(
@@ -533,7 +545,7 @@ pub fn browser(s: &Desk, w: f32, h: f32) -> (El, f32) {
                     name,
                     sub,
                     cw,
-                    move |s| s.dialog = Dialog::Work(i),
+                    move |s| s.choose_tool(i),
                 )));
             }
         }
@@ -626,7 +638,7 @@ pub fn browser(s: &Desk, w: f32, h: f32) -> (El, f32) {
                             .center()
                             .child(icon("add", 25., LESS)),
                     )
-                    .child(txt(text, 13., INK, 8., th + 10.));
+                    .child(txt(text, font::BODY, INK, 8., th + 10.));
                     body = body.child(add(create));
                 }
                 let mut list = s.recents(section == 4);
@@ -668,7 +680,7 @@ pub fn browser(s: &Desk, w: f32, h: f32) -> (El, f32) {
         } else {
             "没有找到符合条件的素材"
         };
-        body = body.child(center(msg, 14., MUTED, w, 60.).absolute(0., h * 0.42));
+        body = body.child(center(msg, font::CONTROL, MUTED, w, 60.).absolute(0., h * 0.42));
     }
     let rows = count.div_ceil(cols);
     (body, top + rows as f32 * stride)

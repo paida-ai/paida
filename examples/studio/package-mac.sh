@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root="$PWD"
-out="${PAIDA_STUDIO_DIST:-$root/dist/Paida-Studio-04}"
+out="${PAIDA_STUDIO_DIST:-$root/dist/Paida-Studio-05}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 tmp="$(mktemp -d "$out/.paida-studio.XXXXXXXX")"
@@ -35,10 +35,10 @@ contents=Path(sys.argv[1])/"Contents"
 exe=contents/"MacOS"/"PaidaStudio"
 build=subprocess.check_output(["xcrun","vtool","-show-build",exe],text=True)
 minos=re.search(r"(?m)^\s*minos\s+([0-9.]+)",build)[1]
-props=dict(CFBundleName="PaidaStudio",CFBundleDisplayName="拍嗒 · 桌面设计预览 04",
-    CFBundleIdentifier="ai.paida.studio.review04",CFBundlePackageType="APPL",
-    CFBundleExecutable="PaidaStudio",CFBundleIconFile="Paida.icns",CFBundleVersion="4",
-    CFBundleShortVersionString="0.0.4",LSMinimumSystemVersion=minos,NSHighResolutionCapable=True,
+props=dict(CFBundleName="PaidaStudio",CFBundleDisplayName="拍嗒 · 桌面设计预览 05",
+    CFBundleIdentifier="ai.paida.studio.review05",CFBundlePackageType="APPL",
+    CFBundleExecutable="PaidaStudio",CFBundleIconFile="Paida.icns",CFBundleVersion="5",
+    CFBundleShortVersionString="0.0.5",LSMinimumSystemVersion=minos,NSHighResolutionCapable=True,
     NSHumanReadableCopyright="拍嗒 Paida · 桌面设计预览")
 (contents/"Info.plist").write_bytes(plistlib.dumps(props))
 PY
@@ -47,7 +47,7 @@ otool -L "$bundle/Contents/MacOS/PaidaStudio" | awk 'NR>1 && $1 !~ /^\/(usr\/lib
 codesign --force --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
 if [[ -e "$out/PaidaStudio.app" ]]; then
-    test "$(plutil -extract CFBundleIdentifier raw -o - "$out/PaidaStudio.app/Contents/Info.plist")" = ai.paida.studio.review04
+    test "$(plutil -extract CFBundleIdentifier raw -o - "$out/PaidaStudio.app/Contents/Info.plist")" = ai.paida.studio.review05
     mv "$out/PaidaStudio.app" "$tmp/previous.app"
 fi
 mv "$bundle" "$out/"

@@ -1,6 +1,14 @@
-# 拍嗒桌面外壳 · Rune 评审样板 04
+# 拍嗒桌面外壳 · Rune 评审样板 05
 
 这是单独的 Rust 示例。窗口、菜单、输入、拖放和视频由 Rune 绘制或交给系统处理。首页、多个画布、短剧和单独对话共用同一标题栏。示例与 0.1.4 使用不同的应用标识，不会打开或迁移正式项目。
+
+## 先验证这次变化
+
+1. 从首页点「图片生成」。选择示例并调整比例，再点发送。确认演示生成后，切换到「视频生成」，写下另一段提示词。返回图片页，选第二张，点「添加到画布」。两种生成页各有独立标签、参数和历史。
+2. 进画布，鼠标移过左侧工具栏和空白起步卡。进入「资产管理」可搜索、筛选、设标签、切换宫格或列表、定位画布节点和添加素材。左栏与助手都可以拖动边缘调宽。
+3. 右键空白处，移到「新建节点」再进入「导演工具箱」。左右方向键和 Esc 可以逐层返回。双击是另一条入口，会直接列出所有节点。可试用表格、文字、图层顺序和撤销。
+4. 打开助手，指向手形图标查看当前权限。切换到「仅讨论」可关闭助手试拍入口。输入 `@` 引用素材，输入 `/` 选择技能。
+5. 在设置的「外观」里切换跟随系统、白天和暗夜。打开「模型供应商」选择 ComfyUI，展开高级选项并编辑工作流参数。编辑表单并「检查格式」，校验复用 `paida-generation`。预览只接收密钥环境变量名，不读取真实密钥，没有联网操作。
 
 ## 从空画布到试拍
 
@@ -28,21 +36,25 @@ python3 tools/paida-cargo.py test --locked --example studio --features verify
 python3 tools/paida-cargo.py clippy --locked --example studio --features verify -- -D warnings
 ```
 
-在 macOS 上运行 `bash examples/studio/package-mac.sh` 生成独立的 `dist/Paida-Studio-04/PaidaStudio.app` 和对应架构的压缩包。该脚本只为 Apple Silicon 版做过实机验证。它不会安装、替换或启动正式应用。需要系统原生播放能力，视频是已随包带入的示例，未接入正式版的任意视频转换流程。
+在 macOS 上运行 `bash examples/studio/package-mac.sh` 生成独立的 `dist/Paida-Studio-05/PaidaStudio.app` 和对应架构的压缩包。该脚本只为 Apple Silicon 版做过实机验证。它不会安装、替换或启动正式应用。需要系统原生播放能力，视频是已随包带入的示例，未接入正式版的任意视频转换流程。
 
 用下面的命令在独立输入脚本下检查组拖动、视频放大、版本选用、剪辑、文件投放和导出。脚本使用 Python 3.10 或更新版本，回放只操作本示例的离屏窗口，导出写入临时目录。录制视频时构建机需要可用的 FFmpeg。
 
 ```sh
 python3 tools/paida-cargo.py build --release --locked --example studio --features record
 python3 examples/studio/check-canvas.py
+python3 examples/studio/check-interactions.py
+python3 examples/studio/check-motion.py --out target/studio-05-recording
 python3 examples/studio/check-review.py --canvas-video target/studio-new.mp4 --video target/studio-walkthrough.mp4
 ```
 
 `check-canvas.py` 检查首次打开、标签、双击、文字编辑、连线、模板、框选、拖放和项目隔离，支持把可执行文件路径作为第一个参数。`check-review.py` 回放完整的画布试拍、短剧和临时文件流程，覆盖 64 个检查点。省略两项视频参数可跳过录屏，也可用 `--executable` 指定已构建的示例。已有的视频文件不会被覆盖。截图场景见 `--list-scenes`。
 
+`check-interactions.py` 检查两种系统外观下的手动切换和恢复、菜单、分隔条、独立生成页、提示、长文本滚动和 token 边界。`check-motion.py` 在 60 fps 下回放 `motion-walkthrough.json` 与 `generation-walkthrough.json`，有 64 个检查点。省略 `--out` 时只验证，不录制。应用打包命令请放在录制之后，或用 `--executable` 显式指定带 `record` 的构建。
+
 ## 边界
 
-- 本机图片支持拖放和文件选择器，示例只解码明确选中的 JPG、PNG 和 WebP。关联目录用于下次选择和在文件管理器中打开，不遍历目录。剧本支持纯文本导入。项目、偏好、任务和对话只在运行期间保留。
+- 本机图片支持拖放和文件选择器，示例只解码明确选中的 JPG、PNG 和 WebP。关联目录用于下次选择和在文件管理器中打开，不遍历目录。剧本支持纯文本导入。只有外观选择保存在独立的 `ai.paida.studio.review05` 设备目录。预览项目、其余偏好、供应商表单、任务和对话在本次运行期间保留。测试和录制构建不会读写外观文件。
 - 画布、分镜和剪辑共享内存中的示例内容。任务乱序返回靠固定的片段和节点标识定位。生成参数、助手回复、MCP 授权、局部涂抹和交付检查用于评审流程。不会发起网络请求、访问真实凭据或上传素材。
 - 可播放三段原生测试视频，其余镜头按静帧预演。全景控件演示参考图取景，未接图片转场景的外部服务。音轨与声线为界面示例。未接工程导出、正式合成和项目持久化。
 - 这些入口进入正式产品时，创作命令要走共享项目服务及对应 MCP 权限测试。保留窗口视野、标签和输入焦点属于表现层，接入配置与凭据由用户在设备上管理。禁止把此示例的数据结构当作新的项目格式。
@@ -58,7 +70,11 @@ python3 examples/studio/check-review.py --canvas-video target/studio-new.mp4 --v
 | 节点、提示词与选片 | `nodes.rs`、`composer.rs`、`popover.rs`、`tools.rs` |
 | 助手、任务与临时数据 | `agent.rs`、`jobs.rs`、`model.rs`、`fixture.rs` |
 | 分镜、监看、交付 | `shots.rs`、`monitor.rs`、`transport.rs`、`delivery.rs` |
-| 视觉控件、弹窗与偏好 | `paint.rs`、`glyph.rs`、`overlay.rs`、`panels.rs` |
+| 界面与主题 | [共享令牌](../../ui/tokens/README.md)、`appearance.rs`、`paint.rs`、`glyph.rs`、`motion.rs` |
+| 面板、分隔和菜单 | `split.rs`、`library.rs`、`overlay.rs`、`panels.rs`、`menu_stack.rs`、`node_extras.rs` |
+| 独立生成页 | `creation.rs`、`creation_page.rs`、`creation_input.rs` |
+| 模型配置和偏好 | `providers.rs`、`provider_form.rs`、`preferences.rs` |
+| 设计评审图 | `review_sheets.rs` 仅用于验证构建的 `project-host` 和 `token-reference` 场景 |
 | 回归样例 | `tests.rs`、`walkthrough.json`、`canvas-walkthrough.json`、`check-canvas.py`、`check-review.py` |
 
-图片图集和角色入口头像由内置 ImageGen 生成，人物为虚构。测试视频和全景来自本仓库已有样例，见[样片说明](../../samples/README.md)。不含即梦的素材、账号信息或网页代码。
+05 版图标与起步卡角色头像由拍嗒自行绘制。卡片照片取自此前内置 ImageGen 生成的原创图集，人物为虚构。测试视频和全景来自本仓库已有样例，见[样片说明](../../samples/README.md)。不含即梦的素材、账号信息或网页代码。

@@ -41,7 +41,7 @@ fn inspector(s: &Desk, w: f32, h: f32) -> El {
             110.,
             32.,
         ))
-        .child(title("画面描述", 13., 0., 77.))
+        .child(title("画面描述", font::BODY, 0., 77.))
         .child(
             rect(0., 105., w, 92., 10., BG).child(
                 edit(
@@ -61,7 +61,7 @@ fn inspector(s: &Desk, w: f32, h: f32) -> El {
         let choices = if k == 0 { SCALE } else { MOVE };
         let active = if k == 0 { sh.framing } else { sh.motion };
         let y = 218. + 47. * k as f32;
-        pane = pane.child(txt(name, 13., MUTED, 0., y + 7.));
+        pane = pane.child(txt(name, font::BODY, MUTED, 0., y + 7.));
         let cw = (w - 53.) / 5. - 5.;
         for (i, t) in choices.into_iter().enumerate() {
             pane = pane.child(
@@ -95,7 +95,9 @@ fn inspector(s: &Desk, w: f32, h: f32) -> El {
 }
 fn dialogue(s: &Desk, w: f32, h: f32) -> El {
     let sh = s.shot();
-    let mut pane = el().size(w, h).child(txt("发声角色", 13., MUTED, 0., 11.));
+    let mut pane = el()
+        .size(w, h)
+        .child(txt("发声角色", font::BODY, MUTED, 0., 11.));
     for (i, name) in ["林岚", "许川", "画外音"].into_iter().enumerate() {
         pane = pane.child(
             select(
@@ -141,7 +143,7 @@ fn trim_clip(s: &Desk, w: f32, h: f32) -> El {
     let mut pane = el()
         .size(w, h)
         .child(s.img(sh.picture(), 0., 0., 154., 86., 9.))
-        .child(title(&sh.name, 16., 173., 11.))
+        .child(title(&sh.name, font::SECTION, 173., 11.))
         .child(txt(
             format!("保留 {}   ·   原长 {:.1} s", code(sh.length()), sh.seconds),
             12.,
@@ -161,10 +163,10 @@ fn trim_clip(s: &Desk, w: f32, h: f32) -> El {
                 0.,
                 y + 3.,
             ))
-            .child(rect(54., y + 11., tw, 4., 2., 0x434347))
+            .child(rect(54., y + 11., tw, 4., 2., PRESSED))
             .child(rect(54., y + 11., p, 4., 2., BLUE))
             .child(rect(48. + p, y + 7., 12., 12., 6., INK))
-            .child(txt(code(val), 13., LESS, w - 83., y + 3.))
+            .child(txt(code(val), font::BODY, LESS, w - 83., y + 3.))
             .child(
                 box_at(54., y, tw, 26.)
                     .key(format!("trim-{i}"))
@@ -225,9 +227,9 @@ fn batch(s: &Desk, w: f32, h: f32) -> El {
                     s.batch.push(i)
                 }
             })
-            .radius(8.)
-            .fill(c(0x252528))
-            .hover(c(0x323235))
+            .radius(radius::ELEMENT)
+            .fill(c(EDGE_SOFT))
+            .hover(c(HOVER))
             .child(s.img(sh.picture(), 5., 4., 56., 32., 6.))
             .child(txt(
                 format!("{:02}　{}", i + 1, sh.name),
@@ -276,7 +278,10 @@ fn batch(s: &Desk, w: f32, h: f32) -> El {
             .absolute(w - 76., 0.),
         )
         .child(rows)
-        .child(label("只使用本机样片演示，不调用外部服务。", 12., MUTED).absolute(0., h - 82.));
+        .child(
+            label("只使用本机样片演示，不调用外部服务。", font::CAPTION, MUTED)
+                .absolute(0., h - 82.),
+        );
     area.child(
         btn("run-batch", "确认演示试拍", 139., 36., true, |s| {
             let requests = s
@@ -318,11 +323,11 @@ fn export(s: &Desk, w: f32, h: f32) -> El {
                 s.delivery[i] = !s.delivery[i]
             })
             .radius(9.)
-            .fill(c(0x242426))
-            .hover(c(0x29292e))
+            .fill(c(LAYER))
+            .hover(c(PAPER))
             .child(icon(ic, 19., LESS).absolute(14., 21.))
             .child(title(name, 13.5, 48., 9.))
-            .child(txt(note, 12., MUTED, 48., 34.))
+            .child(txt(note, font::CAPTION, MUTED, 48., 34.))
             .child(
                 icon(
                     if on { "done" } else { "circle" },
@@ -400,8 +405,8 @@ fn confirm(s: &Desk, w: f32, h: f32) -> El {
     .center()
     .fill(c(INK))
     .hover(c(LESS))
-    .radius(8.)
-    .child(label("另存片序清单", 13., BLACK));
+    .radius(radius::ELEMENT)
+    .child(label("另存片序清单", font::BODY, ON_PRIMARY));
     body.child(label(info, 13.5, LESS).w(w - 10.).wrap().absolute(0., 164.))
         .child(txt(
             "可将本次片序和时码保存为本机 JSON 文件。",

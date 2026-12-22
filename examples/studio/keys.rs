@@ -86,10 +86,15 @@ pub fn editing(tx: &Tx) -> bool {
             "idea",
             "ask",
             "filter",
+            "library-search",
+            "creation-brief",
+            "provider-",
+            "pref-search",
             "drama-idea",
             "scene-text",
             "brief-",
             "edit-text-",
+            "edit-cell-",
             "node-prompt-",
             "editing-title",
         ]
@@ -101,6 +106,9 @@ pub fn key(s: &mut Desk, e: &KeyEvent, tx: &mut Tx) -> bool {
     tx.instant();
     if s.dialog != Dialog::None {
         if e.key == Key::Escape {
+            if matches!(s.dialog, Dialog::Settings(_)) && s.providers.sheet.take().is_some() {
+                return true;
+            }
             s.dismiss();
             return true;
         }
@@ -109,6 +117,26 @@ pub fn key(s: &mut Desk, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    if let Some(mode) = s.creation() {
+        if e.key == Key::Escape {
+            let g = s.generator_mut(mode);
+            if g.popup.take().is_some() {
+                return true;
+            }
+            if g.expanded {
+                g.expanded = false;
+                return true;
+            }
+        }
+        if (e.mods.ctrl || e.mods.cmd) && e.key == Key::Enter {
+            s.plan_creation(mode);
+            return true;
+        }
+    }
+    if s.is_canvas() && e.key == Key::Escape && s.state().library.menu.is_some() {
+        s.active().library.menu = None;
+        return true;
     }
     if s.is_canvas() && s.popup_key(e, tx) {
         return true;

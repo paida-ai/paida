@@ -2,16 +2,12 @@
 use super::*;
 
 pub fn view(s: &Desk, w: f32, h: f32) -> El {
-    let narrow = s.home.collapsed;
-    let rail = if narrow {
-        64.
-    } else if w < 1080. {
-        210.
-    } else {
-        260.
-    };
+    let t = s.motion.collapsed.read(s.home.collapsed);
+    let expanded = if w < 1080. { 210. } else { metrics::HOME_RAIL };
+    let rail = expanded - (expanded - metrics::RAIL_SMALL) * t;
+    let narrow = rail < 92.;
     let rw = w - rail;
-    let side = if rw < 920. { 26. } else { 40. };
+    let side = 26. + 14. * ((rw - 840.) / 140.).clamp(0., 1.);
     let inner = (rw - side * 2.).min(1430.);
     let x = (rw - inner) / 2.;
     let (area, bottom) = match s.home.section {
@@ -22,8 +18,9 @@ pub fn view(s: &Desk, w: f32, h: f32) -> El {
     let limit = (bottom - h + 26.).max(0.);
     let body = rect(rail, 0., rw, h, 9., BG)
         .corners([9., 9., 0., 0.])
-        .clip_rounded(8.)
+        .clip_rounded(radius::ELEMENT)
         .key("home-view")
+        .linear_gradient(std::f32::consts::PI, [(0., c(HOME_HEADER)), (0.54, c(BG))])
         .on_wheel(move |s: &mut Desk, e, tx| {
             if limit <= 0. {
                 return false;
@@ -38,7 +35,7 @@ pub fn view(s: &Desk, w: f32, h: f32) -> El {
             tool("help", "headset", "帮助与快捷键", 36., 36., |s| {
                 s.dialog = Dialog::Help
             })
-            .fill(c(0x222224))
+            .fill(c(CARD))
             .border(1., c(EDGE))
             .absolute(rw - 39., h - 47.),
         );
@@ -47,7 +44,9 @@ pub fn view(s: &Desk, w: f32, h: f32) -> El {
         .child(body)
 }
 fn nav(s: &Desk, w: f32, h: f32, small: bool) -> El {
-    let mut rail = rect(0., 0., w, h, 0., NAV);
+    let t = s.motion.collapsed.read(s.home.collapsed);
+    let opacity = ((w - 75.) / 113.).clamp(0., 1.);
+    let mut rail = rect(0., 0., w, h, 0., NAV).clip_rounded(0.);
     let mark_btn = hit(
         "brand-home",
         "返回创作首页",
@@ -60,7 +59,11 @@ fn nav(s: &Desk, w: f32, h: f32, small: bool) -> El {
         if small {
             mark_btn
         } else {
-            mark_btn.child(caption("拍嗒 AI", 19., 690., INK).absolute(42., 7.))
+            mark_btn.child(
+                caption("拍嗒 AI", 19., 690., INK)
+                    .layer_opacity(opacity)
+                    .absolute(42., 7.),
+            )
         }
         .absolute(12., 14.),
     );
@@ -68,17 +71,18 @@ fn nav(s: &Desk, w: f32, h: f32, small: bool) -> El {
         tool(
             "side-toggle",
             "side",
-            "收起或展开侧边栏",
+            if s.home.collapsed {
+                "展开侧边栏"
+            } else {
+                "收起侧边栏"
+            },
             30.,
             30.,
             |s| s.home.collapsed = !s.home.collapsed,
         )
-        .absolute(
-            if small { 17. } else { w - 41. },
-            if small { 67. } else { 22. },
-        ),
+        .absolute(w - 41. - 6. * t, 22. + 45. * t),
     );
-    let shift = if small { 0. } else { 42. };
+    let shift = 42. * (1. - t);
     let links = [
         ("home", "创作", Section::Create, 112.),
         ("compass", "探索", Section::Explore, 148.),
@@ -92,17 +96,19 @@ fn nav(s: &Desk, w: f32, h: f32, small: bool) -> El {
         let mut entry = hit(format!("nav-{page:?}"), name, w - 24., 32., move |s| {
             s.section(page)
         })
-        .fill(c(if active { 0x282829 } else { NAV }))
-        .hover(c(0x29292a))
+        .fill(c(if active { RAIL_ACTIVE } else { NAV }))
+        .hover(c(PAPER))
         .radius(9.)
         .child(
             icon(if active && ic == "home" { "homeOn" } else { ic }, 20., INK).absolute(10., 6.),
         );
         if small {
-            entry = entry.help(name)
+            entry = motion::hint(entry, &format!("nav-{page:?}"), name)
         } else {
             entry = entry.child(
-                caption(name, 13.5, if active { 610. } else { 475. }, INK).absolute(40., 6.),
+                caption(name, 13.5, if active { 610. } else { 475. }, INK)
+                    .layer_opacity(opacity)
+                    .absolute(40., 6.),
             );
         }
         rail = rail.child(entry.absolute(12., y - shift));
@@ -110,19 +116,27 @@ fn nav(s: &Desk, w: f32, h: f32, small: bool) -> El {
     for y in [262., 351.] {
         rail = rail.child(border(20., y - shift, w - 40., 1.));
     }
-    for (k, ic, name) in [(0, "image", "图片生成"), (1, "sound", "视频生成")] {
+    for (k, ic, name) in [(0, "image", "图片生成"), (1, "video", "视频生成")] {
         let mut cell = hit(format!("quick-{k}"), name, w - 24., 32., move |s| {
-            s.dialog = Dialog::Work(k)
+            s.choose_tool(k)
         })
-        .hover(c(0x232425))
-        .radius(8.)
-        .child(icon(ic, 20., 0x8ccefb).absolute(10., 6.));
+        .hover(c(CARD))
+        .radius(radius::ELEMENT)
+        .child(icon(ic, 20., LINK).absolute(10., 6.));
         if !small {
             cell = cell
-                .child(caption(name, 13.5, 540., 0xd5ecff).absolute(40., 6.))
-                .child(icon("right", 13., 0x77787a).absolute(w - 51., 9.));
+                .child(
+                    caption(name, 13.5, 540., SKY)
+                        .layer_opacity(opacity)
+                        .absolute(40., 6.),
+                )
+                .child(
+                    icon("right", 13., DIM)
+                        .layer_opacity(opacity)
+                        .absolute(w - 51., 9.),
+                );
         } else {
-            cell = cell.help(name)
+            cell = motion::hint(cell, &format!("quick-{k}"), name)
         }
         rail = rail.child(cell.absolute(12., 273. - shift + 36. * k as f32));
     }
@@ -131,7 +145,7 @@ fn nav(s: &Desk, w: f32, h: f32, small: bool) -> El {
             tool("nav-config", "settings", "偏好设置", 36., 36., |s| {
                 s.dialog = Dialog::Settings(0)
             })
-            .absolute(if small { 14. } else { w - 51. }, h - 49.),
+            .absolute(w - 51. + t, h - 49.),
         );
         if !small {
             rail = rail.child(
@@ -139,9 +153,10 @@ fn nav(s: &Desk, w: f32, h: f32, small: bool) -> El {
                     s.dialog = Dialog::Settings(0)
                 })
                 .child(icon("sliders", 16., LESS).absolute(10., 10.))
-                .child(txt("生成服务", 13., LESS, 37., 9.))
+                .child(txt("生成服务", font::BODY, LESS, 37., 9.))
+                .layer_opacity(opacity)
                 .hover(c(PAPER))
-                .radius(8.)
+                .radius(radius::ELEMENT)
                 .absolute(12., h - 49.),
             );
         }
@@ -157,11 +172,11 @@ fn utilities(s: &Desk, w: f32) -> El {
             hit("home-open", "打开项目", 104., 36., |s| {
                 s.dialog = Dialog::Project
             })
-            .radius(8.)
+            .radius(radius::ELEMENT)
             .border(1., c(EDGE))
             .hover(c(PAPER))
             .child(icon("folder", 17., INK).absolute(12., 9.))
-            .child(txt("打开项目", 13., INK, 38., 8.))
+            .child(txt("打开项目", font::BODY, INK, 38., 8.))
             .absolute(0., 0.),
         );
     }
@@ -170,8 +185,8 @@ fn utilities(s: &Desk, w: f32) -> El {
 pub fn utility_bar(s: &Desk) -> El {
     let mut group = el()
         .size(96., 36.)
-        .radius(8.)
-        .fill(c(0x171718).alpha(0.9))
+        .radius(radius::ELEMENT)
+        .fill(c(PANEL).alpha(0.9))
         .border(1., c(EDGE));
     for (i, (name, ic)) in [
         ("查找项目与素材", "search"),
@@ -244,9 +259,9 @@ fn creative(s: &Desk, w: f32, h: f32) -> (El, f32) {
             INK,
         )));
     let panel = box_at(fx, y, pw, ph)
-        .radius(16.)
-        .clip_rounded(16.)
-        .gradient(c(0x212121), c(BG))
+        .radius(radius::TILE)
+        .clip_rounded(radius::TILE)
+        .gradient(c(HOME_SHEET), c(BG))
         .child(
             s.pics
                 .dots(pw, ph, 19.)
@@ -255,25 +270,25 @@ fn creative(s: &Desk, w: f32, h: f32) -> (El, f32) {
         )
         .child(
             box_at(0., 0., pw, ph)
-                .radius(16.)
-                .border_gradient(1., c(0x39393a), c(BG))
+                .radius(radius::TILE)
+                .border_gradient(1., c(OUTLINE), c(BG))
                 .gradient(Color::TRANSPARENT, c(BG)),
         )
-        .child(rect(13., 13., 5., 5., 2.5, 0x929292))
-        .child(rect(23., 13., 5., 5., 2.5, 0x929292))
-        .child(rect(33., 13., 5., 5., 2.5, 0x929292))
+        .child(rect(13., 13., 5., 5., 2.5, MUTED))
+        .child(rect(23., 13., 5., 5., 2.5, MUTED))
+        .child(rect(33., 13., 5., 5., 2.5, MUTED))
         .child(
             hit("new-board", "新建画布", 136., 52., |s| s.start())
                 .radius(26.)
-                .fill(c(0x242425))
-                .border(1., c(0x373739))
-                .hover(c(0x333337))
+                .fill(c(LAYER))
+                .border(1., c(OUTLINE))
+                .hover(c(HOVER))
                 .child(
                     rect(15., 14., 24., 24., 12., INK)
                         .center()
-                        .child(icon("add", 16., BLACK)),
+                        .child(icon("add", 16., ON_PRIMARY)),
                 )
-                .child(title("新建画布", 16., 49., 14.))
+                .child(title("新建画布", font::SECTION, 49., 14.))
                 .absolute((pw - 136.) / 2., 38. + 38. * scale),
         )
         .child(composer(s, prompt_w).absolute((pw - prompt_w) / 2., ph - 56.));
@@ -289,7 +304,7 @@ fn audio_hint(x: f32, y: f32) -> El {
     for i in 0..41 {
         let a = i as f32;
         let h = (a * 0.39).cos().abs() * (a * 1.31).sin().abs() * 21. + 3.;
-        sound = sound.child(rect(9. + a * 3., 22. - h * 0.5, 1.5, h, 1., 0x75899b))
+        sound = sound.child(rect(9. + a * 3., 22. - h * 0.5, 1.5, h, 1., TIMELINE[1]))
     }
     sound
 }
@@ -297,16 +312,17 @@ fn composer(s: &Desk, w: f32) -> El {
     let ready = !s.home.idea.text.trim().is_empty();
     let mut field = el()
         .size(w, 52.)
-        .fill(c(0x1c1c1d))
+        .fill(c(HOME_INPUT))
+        .elevation(BUTTON_SHADOW)
         .border(
-            1.,
+            space::HAIR,
             c(if s.home.idea.focused {
-                0x525256
+                EDGE_STRONG
             } else {
-                0x2a2a2b
+                EDGE
             }),
         )
-        .radius(16.);
+        .radius(radius::TILE);
     let x = if let Some(pic) = s.home.reference {
         field = field.child(
             hit("remove-idea", "移除参考", 36., 30., |s| {
@@ -348,9 +364,9 @@ fn composer(s: &Desk, w: f32) -> El {
             })
             .center()
             .radius(15.)
-            .fill(c(if ready { INK } else { 0x3c3c3e }))
-            .hover(c(if ready { 0xdddddd } else { 0x414143 }))
-            .child(icon("send", 18., if ready { BLACK } else { 0x767679 }))
+            .fill(c(if ready { INK } else { SELECTED }))
+            .hover(c(if ready { EMPHASIS_HOVER } else { PRESSED }))
+            .child(icon("send", 18., if ready { ON_PRIMARY } else { DIM }))
             .absolute(w - 42., 11.),
         )
 }
@@ -368,7 +384,7 @@ pub fn skill_row(w: f32, y: f32, drama: bool) -> El {
                 s.set_draft(&format!("/ {name}  "))
             })
             .radius(18.)
-            .border(1., c(0x252527))
+            .border(1., c(EDGE_SOFT))
             .fill(c(NAV))
             .hover(c(PAPER))
             .center()
@@ -382,7 +398,7 @@ pub fn skill_row(w: f32, y: f32, drama: bool) -> El {
             s.dialog = Dialog::Skills
         })
         .radius(18.)
-        .border(1., c(0x252527))
+        .border(1., c(EDGE_SOFT))
         .fill(c(NAV))
         .hover(c(PAPER))
         .center()
@@ -395,7 +411,11 @@ fn folder_illustration() -> El {
     for i in (0..3).rev() {
         let path = Shape::new().fill_svg(
             "M7 9Q8 4 12 4H21L26 10H47Q51 10 50 14L44 45Q43 48 40 48H5Q0 48 1 44Z",
-            c(if i == 0 { 0x66bfff } else { 0x80c7ff }),
+            c(if i == 0 {
+                art::FOLDER_DARK
+            } else {
+                art::FOLDER_SHEEN
+            }),
         );
         ill = ill.child(
             canvas(path.view_box(51., 50.))
@@ -406,8 +426,11 @@ fn folder_illustration() -> El {
     }
     ill.child(
         box_at(4., 18., 42., 29.)
-            .gradient(c(0xa6e8ff).alpha(0.08), c(0xd9fbff).alpha(0.77))
-            .radius(5.),
+            .gradient(
+                c(art::FOLDER_SHEEN).alpha(0.08),
+                c(art::FOLDER_LIGHT).alpha(0.77),
+            )
+            .radius(radius::CHIP),
     )
 }
 fn quick_tools(s: &Desk, w: f32, h: f32) -> El {
@@ -416,15 +439,15 @@ fn quick_tools(s: &Desk, w: f32, h: f32) -> El {
     let folder = hit("local-folder", "关联本地文件夹", side, h, |s| {
         s.dialog = Dialog::Folder
     })
-    .gradient(c(BG), c(0x222223))
-    .hover(c(0x212124))
+    .gradient(c(BG), c(MENU))
+    .hover(c(CARD))
     .child(
         s.pics
             .dots(side, h, 15.)
             .absolute(0., 0.)
             .layer_opacity(0.65),
     )
-    .border(1., c(0x292a2b))
+    .border(1., c(EDGE))
     .child(
         center(
             if s.home.folders.is_empty() {
@@ -457,7 +480,7 @@ fn quick_tools(s: &Desk, w: f32, h: f32) -> El {
     strip = strip.child(folder.absolute(0., 0.));
     for x in [0., side] {
         for y in [0., h] {
-            strip = strip.child(rect(x - 1.8, y - 1.8, 3.6, 3.6, 2., 0xababaf));
+            strip = strip.child(rect(x - 1.8, y - 1.8, 3.6, 3.6, 2., LESS));
         }
     }
     let gap = if w < 900. { 12. } else { 20. };
@@ -468,20 +491,19 @@ fn quick_tools(s: &Desk, w: f32, h: f32) -> El {
         let badge_y = (ch * 0.14).clamp(7., 12.);
         let baseline = if ch > 78. { ch - 35. } else { ch - 30. };
         let prefix = 20. + 14. * name.chars().count() as f32;
-        let mut card = hit(format!("work-{i}"), name, cw, ch, move |s| {
-            s.dialog = Dialog::Work(i)
-        })
-        .radius(16.)
-        .fill(c(0x1a1a1b))
-        .hover(c(0x222225))
-        .child(
-            rect(14., badge_y, badge_size, badge_size, 7., 0x242426)
-                .center()
-                .child(icon(ic, 18., 0xc3c3c6)),
-        )
-        .child(caption(name, 14., 555., INK).absolute(14., baseline));
+        let mut card = hit(format!("work-{i}"), name, cw, ch, move |s| s.choose_tool(i))
+            .radius(radius::TILE)
+            .fill(c(HOME_CARD))
+            .elevation(BUTTON_SHADOW)
+            .hover(c(ROW.hover))
+            .child(
+                rect(14., badge_y, badge_size, badge_size, 7., HOME_ICON)
+                    .center()
+                    .child(icon(ic, 18., LESS)),
+            )
+            .child(caption(name, font::CONTROL, 555., INK).absolute(14., baseline));
         if cw >= prefix + hint.chars().count() as f32 * 13. + 10. {
-            card = card.child(txt(hint, 13., 0x868689, prefix, baseline + 1.));
+            card = card.child(txt(hint, font::BODY, SUBTLE, prefix, baseline + 1.));
         }
         strip = strip.child(card.absolute(
             side + gap + (i % 3) as f32 * (cw + 12.),
@@ -519,9 +541,9 @@ pub fn history(s: &Desk, w: f32) -> El {
                 s.shelf(if show == 0 { 1 } else { 4 })
             })
             .center()
-            .radius(8.)
+            .radius(radius::ELEMENT)
             .hover(c(PAPER))
-            .child(label("查看全部", 13., LESS))
+            .child(label("查看全部", font::BODY, LESS))
             .absolute(w - 62., 0.),
         );
     let cols = cards_per_row(w);
@@ -545,7 +567,7 @@ pub fn history(s: &Desk, w: f32) -> El {
             move |s| s.visit(page),
         )
         .radius(9.)
-        .hover(c(0x202023))
+        .hover(c(CARD))
         .child(s.img(pic, 0., 0., cw, ch, 8.))
         .child(
             icon(
