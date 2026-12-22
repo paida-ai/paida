@@ -425,8 +425,14 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
             .border(1., c(0x343a40))
             .child(prompt),
     );
+    let over_limit = provider.is_some_and(|p| r.uploads.len() > p.reference_limit());
     let message = if !r.error.is_empty() {
         r.error.clone()
+    } else if over_limit {
+        format!(
+            "此服务最多支持 {} 张参考图，请取消部分选择或切换服务。",
+            provider.unwrap().reference_limit()
+        )
     } else if let Some(p) = provider {
         let detail = if cap.mask() {
             "尺寸随原图或全景投影".to_string()
@@ -464,7 +470,17 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
             )
             .absolute(26., 441.),
         );
-    if provider.is_some() {
+    if over_limit {
+        dialog = dialog.child(
+            el().key("confirm-disabled")
+                .size(152., 37.)
+                .center()
+                .radius(11.)
+                .fill(c(0x28302f))
+                .child(label("请调整参考图", 14., DIM))
+                .absolute(width - 178., 438.),
+        );
+    } else if provider.is_some() {
         dialog = dialog.child(
             primary(
                 "confirm-generation",

@@ -125,8 +125,17 @@ impl<'a> Wire<'a> {
         let mut url = self.base.clone();
         let base = self.base.path().trim_end_matches('/');
         let mut relative = path.trim_start_matches('/');
-        if base.ends_with("/v1") && relative.starts_with("v1/") {
+        if matches!(self.p.driver, Driver::Openai | Driver::Tela)
+            && base.ends_with("/v1")
+            && relative.starts_with("v1/")
+        {
             relative = &relative[3..];
+        }
+        if self.p.driver == Driver::Comfyui
+            && base.ends_with("/api")
+            && relative.starts_with("api/")
+        {
+            relative = &relative[4..];
         }
         url.set_path(&format!("{base}/{relative}"));
         Ok(url)

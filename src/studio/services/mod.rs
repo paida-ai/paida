@@ -132,7 +132,7 @@ impl Studio {
                 editor.status = "请填写密钥。服务无需鉴权时，选择「无」。".into();
                 return;
             }
-            let default_for = editor.default_for;
+            let default_for = editor.changed_default.then_some(editor.default_for);
             let password = if editor.auth == Auth::Password && !editor.password.is_empty() {
                 Some(
                     editor

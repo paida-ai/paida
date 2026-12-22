@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | OpenAI 兼容 | 文字生成图片用 `POST /v1/images/generations`，编辑用 `POST /v1/images/edits`。视频用 `POST /v1/videos` | 这是接口格式。填写实际供应商提供的模型 ID。基础地址末尾可带 `/v1`。图片编辑和视频请求用 multipart。多张编辑图使用重复的 `image[]`，视频只接收一张首帧。 |
 | 自定义 HTTP | 支持 JSON 和 multipart，支持同步返回媒体、Base64、下载链接或任务号轮询 | 只想改地址和模型名时可先试兼容接口。字段不同再导入下方请求映射。 |
-| ComfyUI | [原生 ComfyUI 路由](https://docs.comfy.org/development/comfyui-server/comms_routes) | 导入受信任的 API 格式工作流。拍嗒上传输入，提交 `/prompt`，查询对应的 `/history/{id}`，通过 `/view` 下载结果。 |
+| ComfyUI | [原生 ComfyUI 路由](https://docs.comfy.org/development/comfyui-server/comms_routes) | 导入受信任的 API 格式工作流。新版服务建议将基础地址填为 `http://127.0.0.1:8188/api` 或远端的对应地址。旧服务可使用无后缀的地址。拍嗒上传输入，提交 `/prompt`，查询对应的 `/history/{id}`，通过 `/view` 下载结果。 |
 | Tela | [sfumato-ai/tela 的 HTTP 服务](https://github.com/sfumato-ai/tela/blob/main/docs/cli.md#persistent-server--tela-serve) | 对接已运行的 `tela serve`。图片与视频使用 JSON。可留空模型 ID。单张编辑图绑定 `image`，单张首帧绑定 `input_reference`，多图使用 `refs`。 |
 
 兼容接口和 Tela 从 `data[0].b64_json` 或 `data[0].url` 接收图片。视频有任务号时查询 `GET /v1/videos/{id}`，完成后读取返回链接或 `/content`。实际模型可用性、计费、分辨率与时长由供应商决定。使用帧数参数时不要再设时长。

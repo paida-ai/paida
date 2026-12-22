@@ -8,6 +8,7 @@ import base64
 import json
 import secrets
 import struct
+import sys
 import tempfile
 import threading
 import time
@@ -467,9 +468,26 @@ def check(command, root, server):
                 prompt=TEXT,
                 strokes=[{"points": [[0.3, 0.4], [0.7, 0.5]], "diameter": 0.15}],
             )
-            expect(client.call("node_get", node_id=result)["inputs"] == [a], "missing edit provenance")
+            current = client.call("node_get", node_id=result)
+            expect(current["inputs"] == [a], "missing edit provenance")
+            expect(
+                current["generation"]["service_id"] == driver
+                and current["generation"]["capability"] == "inpaint"
+                and current["generation"]["references"] == [a],
+                "missing edit service",
+            )
         scene = finish("panorama_create", "tela", node_id=a, method="extend", prompt=TEXT)
+        panorama = client.call("node_get", node_id=scene)
+        expect(
+            panorama["generation"]["service_id"] == "tela"
+            and panorama["generation"]["capability"] == "panorama",
+            "missing scene service",
+        )
         shot = client.task("panorama_capture", node_id=scene, aspect="vertical")["node_id"]
+        expect(
+            client.call("node_get", node_id=shot)["generation"] is None,
+            "offline capture recorded as external",
+        )
         expect(client.call("node_get", node_id=shot)["inputs"] == [scene], "lost capture")
         v = create("video")
         finish("video_generate", "open", node_id=v, prompt=TEXT, seconds=4)
@@ -523,8 +541,57 @@ def check(command, root, server):
             c.call("node_get", node_id=v)["main_take"] == selected, "unable to reopen without provider"
         )
         expect(c.call("node_get", node_id=shot)["image_available"], "missing shot after restart")
+        for node, driver in [(result, "flow-masked"), (scene, "tela")]:
+            expect(
+                c.call("node_get", node_id=node)["generation"]["service_id"] == driver,
+                "lost service provenance after reopen",
+            )
+    # Exercise the normal per-device lookup too. Never open a real user's
+    # settings or credential store in a release smoke test.
+    home = root / "隔离配置"
+    device_env = {
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / "xdg"),
+        "APPDATA": str(home / "appdata"),
+    }
+    default_config = (
+        home / "Library/Application Support"
+        if sys.platform == "darwin"
+        else home / "appdata"
+        if sys.platform == "win32"
+        else home / "xdg"
+    ) / "Paida/generation.json"
+    default_config.parent.mkdir(parents=True, exist_ok=True)
+    credential = home / "fixture-key"
+    credential.write_text(KEY + "\n", encoding="utf-8")
+    single = settings["services"][0].copy()
+    single["credential"] = {"file": str(credential)}
+    default_config.write_text(json.dumps({"version": 1, "services": [single]}), encoding="utf-8")
+    with api.start(command, project, rights, device_env) as c:
+        names = c.initialize()
+        expect(len(names) == (30 if "--mcp-window" in command else 29), "unexpected permission set")
+        listing = c.call("generation_services")
+        expect_private(listing)
+        expect(
+            len(listing["services"]) == 1 and listing["defaults"]["image"] == "open",
+            "device settings lookup",
+        )
+        extra = c.task("image_generate", node_id=a, reference_ids=[], prompt=TEXT, confirm=True)
+        expect(extra["node_id"] != a and extra["service_id"] == "open", "file credential did not work")
+        expect_private(extra)
+        expect_private(c.call("canvas_state"))
+        c.call("project_save")
+        verified.append(["image_generate", "device-profile"])
+    expect(
+        "fixture-key"
+        not in (project / "episodes/ep01/canvases/main.canvas.json").read_text(encoding="utf8"),
+        "credential reference written into project",
+    )
     expect(not server.failures, server.failures)
     return {
+        "tool_count": len(names),
+        "device_profile": True,
+        "file_credential": True,
         "version": 1,
         "fixture": "isolated HTTP doubles, no external generation",
         "calls": verified,
@@ -538,6 +605,7 @@ def check(command, root, server):
         "timeout_no_retry": True,
         "foreign_redirect_blocked": True,
         "multi_reference": True,
+        "masked_task_origin": True,
         "original_preserved": True,
         "selected_preserved": True,
         "reopened_without_services": True,

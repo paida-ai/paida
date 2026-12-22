@@ -131,6 +131,12 @@ bash tools/record.sh
 - `record.sh` 生成 16.5 秒无声交互回放。只操作临时示例项目，检查画面里确实出现了两条候选、放大和选用后的撤销。
 - `tools/check-generation.py` 在临时目录启动隔离的 HTTP 测试服务，验证已编译程序的 MCP 协议、提交、预检、查询、取消、授权和重开。桌面程序加 `--desktop`，带窗口测试加 `--live`。不需要外部账号，不测供应商的出图质量。
 
+验证已运行的 ComfyUI 可以使用下方命令。只在可写入测试文件的独立测试服务上执行，替换成实际地址。脚本使用 ComfyUI 自带的色卡、蒙版、合成与视频保存节点，提交六个任务并核对历史与回片。要求服务支持这些节点及视频编码。测试不加载检查点或个人素材，也不会替用户启动 ComfyUI。
+
+```sh
+python3 tools/check-comfyui.py crates/target/release/paida-service --endpoint http://127.0.0.1:8188/api
+```
+
 验证构建便于复测和评估。正式签名、发行安装体验、实机音视频同步与长期运行需要分别取证。
 
 ### Linux 解码资源检查

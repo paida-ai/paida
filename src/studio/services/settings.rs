@@ -197,6 +197,7 @@ fn basics(f: &Form, w: f32, room: f32, mut panel: El) -> El {
                 |s| {
                     let f = change(s);
                     f.default_for = !f.default_for;
+                    f.changed_default = true;
                 },
             )
             .absolute(114., y),

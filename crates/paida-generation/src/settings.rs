@@ -126,7 +126,7 @@ impl Profile {
             id,
             name: String::new(),
             base_url: match driver {
-                Driver::Comfyui => "http://127.0.0.1:8188",
+                Driver::Comfyui => "http://127.0.0.1:8188/api",
                 Driver::Tela => "http://127.0.0.1:8765",
                 _ => "",
             }
@@ -450,7 +450,7 @@ impl Catalogue {
         &mut self,
         mut profile: Profile,
         new_key: Option<&str>,
-        make_default: bool,
+        make_default: Option<bool>,
     ) -> Result<()> {
         self.writable()?;
         let mut next = self.settings.clone();
@@ -468,8 +468,12 @@ impl Catalogue {
             profile.credential = Some(Credential::create(key)?);
         }
         let updated = profile.credential.clone();
-        next.defaults.retain(|_, v| v != &profile.id);
-        if make_default && profile.enabled {
+        // Editing a name or credential must not downgrade a provider that
+        // is explicitly preferred for just a subset of its capabilities.
+        next.defaults.retain(|cap, v| {
+            v != &profile.id || (profile.supports(*cap) && make_default != Some(false))
+        });
+        if make_default == Some(true) && profile.enabled {
             for cap in &profile.capabilities {
                 next.defaults.insert(*cap, profile.id.clone());
             }

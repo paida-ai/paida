@@ -42,6 +42,7 @@ pub(super) struct Form {
     pub auth: Auth,
     pub tab: usize,
     pub default_for: bool,
+    pub changed_default: bool,
     pub existing: bool,
     pub deleting: bool,
     pub status: String,
@@ -70,6 +71,7 @@ impl Form {
             tab: 0,
             existing,
             default_for,
+            changed_default: false,
             deleting: false,
             status: String::new(),
             profile,
@@ -122,7 +124,9 @@ impl Form {
         }
         let existing = self.existing;
         let tab = self.tab;
+        let changed_default = self.changed_default;
         *self = Self::from(new, existing, self.default_for);
+        self.changed_default = changed_default;
         self.tab = tab;
     }
     pub fn load_mapping(&mut self) {

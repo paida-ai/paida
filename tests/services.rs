@@ -98,12 +98,13 @@ fn switching_service_and_deselecting_references_never_generates_on_click() {
         "ref-1",
         "ref-2",
         "next-provider",
-        "confirm-generation",
+        "confirm-disabled",
     ] {
         visible(&rt, k, size);
     }
     click(&mut rt, "next-provider");
     click(&mut rt, "ref-2");
+    visible(&rt, "confirm-generation", size);
     click(&mut rt, "ref-1");
     click(&mut rt, "review-prompt");
     rt.ime(rune::Ime::Commit("再试一次".into()));

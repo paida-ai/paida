@@ -32,7 +32,7 @@ enum ResultMedia {
     Generated(Box<crate::render::Generated>),
     Video(Clip),
     Still(PathBuf, [f32; 2]),
-    Derived(crate::imagery::Output),
+    Derived(Box<crate::imagery::Output>, Option<crate::render::Origin>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Destination {
@@ -453,10 +453,10 @@ impl Session {
         let kind = match &media {
             ResultMedia::Generated(_) => unreachable!(),
             ResultMedia::Still(..) => Kind::Image,
-            ResultMedia::Derived(_) => Kind::Image,
+            ResultMedia::Derived(..) => Kind::Image,
             ResultMedia::Video(_) => Kind::Video,
         };
-        if let ResultMedia::Derived(data) = media {
+        if let ResultMedia::Derived(data, origin) = media {
             let source = target.node().ok_or("缺少来源")?;
             let n = self
                 .node(source)
@@ -469,6 +469,7 @@ impl Session {
             let mut node = self.node(id)?.clone();
             node.image = Some(data.image);
             node.recipe = Some(data.recipe);
+            node.generation = origin;
             node.size = data.size;
             node.prompt = data.prompt;
             self.board.put(node);
@@ -501,7 +502,7 @@ impl Session {
         };
         let before = self.node(id)?.clone();
         let result = match media {
-            ResultMedia::Derived(_) | ResultMedia::Generated(_) => unreachable!(),
+            ResultMedia::Derived(..) | ResultMedia::Generated(_) => unreachable!(),
             ResultMedia::Still(path, size) => {
                 let mut node = before.clone();
                 node.image = Some(path);
@@ -546,7 +547,7 @@ impl Session {
         let source = &self.board.nodes[&owner];
         let (kind, size, title) = match media {
             ResultMedia::Still(_, size) => (Kind::Image, *size, "参考图"),
-            ResultMedia::Derived(_) | ResultMedia::Generated(_) => unreachable!(),
+            ResultMedia::Derived(..) | ResultMedia::Generated(_) => unreachable!(),
             ResultMedia::Video(v) => {
                 let ratio = v.width as f32 / v.height as f32;
                 let width = 426_f32.min(430. * ratio);
@@ -650,12 +651,22 @@ impl Session {
         }
         let service = profile.as_ref().map(|p| p.id.clone());
         let id = uid();
+        let seed = seed.unwrap_or((id % 2_147_483_647) as u32);
+        let origin = profile
+            .as_ref()
+            .zip(work.service_capability())
+            .map(|(p, capability)| crate::render::Origin {
+                service_id: p.id.clone(),
+                capability,
+                references: vec![source_id],
+                seed: (p.driver != crate::generation::Driver::Openai).then_some(seed),
+            });
         let req = crate::imagery::Request {
             profile,
             source,
             work,
             prompt,
-            seed: seed.unwrap_or((id % 2_147_483_647) as u32),
+            seed,
         };
         let root = self.root.clone();
         let stop = Arc::new(AtomicBool::new(false));
@@ -674,7 +685,8 @@ impl Session {
                         w()
                     }
                 };
-                req.run(&root, &stop, &report).map(ResultMedia::Derived)
+                req.run(&root, &stop, &report)
+                    .map(|data| ResultMedia::Derived(Box::new(data), origin))
             },
         );
         self.jobs.receipts.back_mut().unwrap().service_id = service;
