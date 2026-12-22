@@ -1,0 +1,10 @@
+FROM ubuntu:24.04
+ARG DEBIAN_FRONTEND=noninteractive
+# Desktop and virtual display/audio infrastructure only. No media tools,
+# GStreamer, Rust compiler or developer libraries.
+RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+    fonts-noto-cjk mesa-vulkan-drivers libvulkan1 libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1 \
+    libwayland-client0 libwayland-cursor0 libwayland-egl1 libegl1 libgl1 libasound2t64 libpulse0 \
+    libfontconfig1 libglib2.0-0t64 libx11-6 libxcb1 libxext6 dbus-x11 xauth xvfb x11-utils \
+    sway pipewire-pulse wireplumber pulseaudio-utils python3 && \
+    useradd -m -s /bin/bash tester && mkdir /evidence && chown tester /evidence

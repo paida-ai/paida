@@ -1,14 +1,28 @@
 #!/usr/bin/env bash
-# Build a local, ad-hoc signed validation app. Optional model paths are local-only.
+# Build a relocatable ad-hoc signed app and drag-to-install disk image.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-python3 tools/paida-cargo.py build --locked --release
-mkdir -p dist
-stage="$(mktemp -d "$PWD/dist/stage.XXXXXX")"
+if (($#)); then echo 'Usage: bash tools/package-mac.sh' >&2; exit 2; fi
+dest="${PAIDA_DIST_DIR:-$PWD/dist}"
+mkdir -p "$dest"
+dest="$(cd "$dest" && pwd)"
+version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
+runtime="$PWD/target/media-runtime/macos/media"
+python3 tools/media/build.py --platform macos
+python3 tools/paida-cargo.py build --locked --release --features bundled-media
+stage="$(mktemp -d "$dest/stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Paida.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/Paida.iconset"
 cp target/release/paida "$app/Contents/MacOS/Paida"
+mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources/media"
+for tool in ffmpeg ffprobe; do
+    helper="$app/Contents/Helpers/$tool"
+    install -m 755 "$runtime/bin/$tool" "$helper"
+    otool -L "$helper" | awk 'NR>1 && $1 !~ /^\/(usr\/lib|System\/Library)\// {print "Non-system library", $1; bad=1} END {exit bad}'
+    codesign --force --sign - "$helper"
+done
+cp -R "$runtime"/{licenses,sources,NOTICE.txt,runtime.json} "$app/Contents/Resources/media/"
 cp tools/Rune-LICENSE.txt "$app/Contents/Resources/"
 strip -x "$app/Contents/MacOS/Paida"
 sips -s format png assets/paida.svg --out "$stage/paida.png" >/dev/null
@@ -17,22 +31,26 @@ for n in 16 32 128 256 512; do
     sips -z "$((n*2))" "$((n*2))" "$stage/paida.png" --out "$stage/Paida.iconset/icon_${n}x${n}@2x.png" >/dev/null
 done
 iconutil -c icns "$stage/Paida.iconset" -o "$app/Contents/Resources/Paida.icns"
-python3 - "$app" <<'PY'
-import sys,plistlib,os,pathlib
+python3 - "$app" "$version" <<'PY'
+import sys,plistlib,pathlib
 app=pathlib.Path(sys.argv[1])
 info=dict(CFBundleExecutable="Paida",CFBundleIconFile="Paida.icns",CFBundlePackageType="APPL",
     CFBundleIdentifier="ai.paida.canvas.preview",CFBundleName="Paida",CFBundleDisplayName="拍嗒",
-    CFBundleShortVersionString="0.1.1",CFBundleVersion="2",NSHighResolutionCapable=True,
+    CFBundleShortVersionString=sys.argv[2],CFBundleVersion="3",NSHighResolutionCapable=True,
     NSSupportsAutomaticGraphicsSwitching=True,LSMultipleInstancesProhibited=True)
-env={k:os.environ[k] for k in ["PAIDA_VIDEO_PYTHON","PAIDA_VIDEO_MODELS","PAIDA_FFMPEG_DIR","PAIDA_PROJECT_DIR"] if k in os.environ}
-if env:
-    env["PATH"]="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-    info["LSEnvironment"]=env
 with (app/"Contents"/"Info.plist").open('wb') as fp:plistlib.dump(info,fp)
 PY
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
-codesign --verify --strict --verbose=1 "$app"
-if [[ -d dist/Paida.app ]]; then mv dist/Paida.app "$stage/previous.app"; fi
-mv "$app" dist/Paida.app
-echo "$PWD/dist/Paida.app"
+codesign --verify --deep --strict --verbose=1 "$app"
+mkdir "$stage/volume"
+mv "$app" "$stage/volume/"
+ln -s /Applications "$stage/volume/Applications"
+dmg="Paida-$version-$(uname -m).dmg"
+hdiutil create -quiet -volname "Paida $version" -srcfolder "$stage/volume" -format UDZO "$stage/$dmg"
+hdiutil verify "$stage/$dmg" > /dev/null
+if [[ -d "$dest/Paida.app" ]]; then mv "$dest/Paida.app" "$stage/previous.app"; fi
+mv "$stage/volume/Paida.app" "$dest/Paida.app"
+mv "$stage/$dmg" "$dest/$dmg"
+echo "$dest/Paida.app"
+echo "$dest/$dmg"

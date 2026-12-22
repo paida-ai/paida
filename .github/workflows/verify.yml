@@ -73,9 +73,6 @@ jobs:
           mkdir -p evidence test-build
           cp target/release/paida test-build/Paida
           strip test-build/Paida
-          cp README.md tools/Rune-LICENSE.txt tools/software-preview.sh test-build/
-          chmod +x test-build/software-preview.sh
-          tar -czf evidence/Paida-linux-amd64-cpu.tar.gz -C test-build .
           echo "PAIDA_TEST_EXE=$PWD/test-build/Paida" >> "$GITHUB_ENV"
       - name: Compare Linux live surfaces in X11 and Wayland
         if: runner.os == 'Linux'
@@ -123,16 +120,6 @@ jobs:
             cargo test --release --locked --features software-preview --test color -- --ignored --nocapture 2>&1 | tee "$PAIDA_EVIDENCE/color.log" || status=1
           done
           exit "$status"
-      - name: Package the separate experimental executable
-        shell: pwsh
-        if: "!cancelled() && runner.os == 'Windows'"
-        run: |
-          New-Item -Type Directory -Path test-build -Force | Out-Null
-          Copy-Item target/release/paida.exe test-build/Paida.exe
-          Copy-Item README.md test-build/
-          Copy-Item tools/Rune-LICENSE.txt test-build/
-          Set-Content -Path test-build/Software-preview.cmd -Encoding ascii -Value '@echo off','setlocal','set "PAIDA_CPU_PREVIEW=1"','set "RUNE_VIDEO_DECODE=software"','start "" "%~dp0Paida.exe"'
-          Compress-Archive -Path test-build/* -DestinationPath evidence/Paida-CPU-test.zip
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
@@ -201,24 +188,20 @@ jobs:
           else
             python tools/paida-cargo.py build --release --locked
           fi
-      - name: Package, install and locate the Linux client
-        if: runner.os == 'Linux'
+      # Distribution and clean-machine testing live in packaged-media.yml.
+      # These tests use additional host codecs and must not ship a partial app.
+      - name: Reserve the live desktop executable for regression tests
+        shell: bash
         run: |
-          bash tools/package-linux.sh
-          sudo dpkg -i dist/*.deb
-          mkdir -p evidence
-          cp dist/*.deb evidence/
-          echo "PAIDA_TEST_EXE=$(command -v paida-preview)" >> "$GITHUB_ENV"
-      - name: Package and locate the Windows portable client
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -Type Directory -Path evidence,dist -Force | Out-Null
-          Copy-Item target/release/paida.exe dist/Paida.exe
-          Copy-Item README.md dist/
-          Copy-Item tools/Rune-LICENSE.txt dist/
-          Compress-Archive -Path dist/* -DestinationPath evidence/Paida-win-x64.zip
-          "PAIDA_TEST_EXE=$((Resolve-Path dist/Paida.exe).Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          mkdir -p evidence test-build
+          suffix=
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
+          cp "target/release/paida$suffix" "test-build/Paida$suffix"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            echo "PAIDA_TEST_EXE=$(cygpath -w "$PWD/test-build/Paida.exe")" >> "$GITHUB_ENV"
+          else
+            echo "PAIDA_TEST_EXE=$PWD/test-build/Paida" >> "$GITHUB_ENV"
+          fi
       - name: Prepare the isolated Linux virtual-clock decoder for QA
         if: runner.os == 'Linux'
         run: |

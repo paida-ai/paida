@@ -2,11 +2,23 @@
 
 拍嗒是面向 AI 导演的单人桌面工作台。这个分支验证 Rune 的画布、真实模型回片和节点内的原生视频播放。完整产品约定见[工作仓库](https://github.com/paida-ai/wrokspace)，首版发布要求见[视频节点 V1–V5](https://github.com/paida-ai/wrokspace/blob/main/docs/video-node.md)。
 
-## 0.1.1 视频节点
+## 安装 0.1.2
+
+导入视频、提取封面、生成兼容预览和播放不需要单独安装 FFmpeg、FFprobe 或 GStreamer。包内提供 FFmpeg 8.1.4、FFprobe 8.1.4，Ubuntu 包另带私有 GStreamer 1.28.10 及播放插件。无需修改系统 PATH，也不会自动下载编解码器。已有项目按原来的目录打开。
+
+| 平台 | 安装与启动 |
+| --- | --- |
+| macOS · Apple Silicon | 打开 `Paida-0.1.2-arm64.dmg`，将 Paida 拖到应用程序文件夹。此预览版为本地临时签名。 |
+| Windows x64 | 运行 `Paida-Setup-0.1.2-x64.exe`，从开始菜单打开 Paida。也可以完整解压 `Paida-win-x64.zip`。保留同目录的 `media` 文件夹。播放使用系统 Media Foundation。 |
+| Ubuntu 24.04 · amd64 / arm64 | 按处理器选择并安装 `paida-preview_0.1.2_amd64.deb` 或 `paida-preview_0.1.2_arm64.deb`，在应用菜单中打开拍嗒。可在 X11 和 Wayland 使用。 |
+
+本地 AI 生成还需要独立的模型权重和 Python 推理环境。Mac 会查找用户已配置的 `~/Library/Application Support/Paida/LocalVideo-v1`。安装包不含账户信息、项目内容或开发机专用配置。
+
+## 视频节点
 
 播放前，卡片显示从实际播放文件第 0 帧提取的无损封面。起播时封面留在视频层下方，解码与纹理上传期间不会因撤去封面而露出底色。普通桌面构建在启动时初始化视频渲染后端。能看到画面后再比较起播和片内变化，播放器保留原片本身的明暗变化。
 
-- 新导入与生成的片段使用同目录下的 `*.poster.png`。旧项目首次显示某个片段时，拍嗒会在后台逐个补齐封面，保留 JPEG。缺少 FFmpeg 时沿用原封面。
+- 新导入与生成的片段使用同目录下的 `*.poster.png`。旧项目首次显示某个片段时，拍嗒会在后台逐个补齐封面，保留 JPEG。旧封面升级失败时保留原图。
 - 对全范围 SDR、颜色矩阵与解码器默认值不同的片段，还有需要处理帧顺序或编码的文件，拍嗒会生成本地 `*.preview.mp4`。已有预览也需校正时会另存 `*.display.mp4`。这会增加等待时间和磁盘用量。原片保持不变。
 - 预览采用可跨系统播放的 SDR 色阶。HDR、广色域及外接显示器的色彩校准需另行验证。
 
@@ -38,15 +50,13 @@
 - 在本地记录创作提示词、参考连线和选用版本。没有上传服务，没有后台模型下载，也没有接入通用编程 Agent。请勿将私人项目、凭据或模型文件加入仓库。
 - 模型配置和运行时留在当前设备。换机可重播项目已有片段，重新生成需要在新设备配置模型。验证版不会在重启后自动重新提交任务。
 
-## 运行
+## 构建与运行
 
-使用 Rust stable 和锁定文件，当前验证工具链为 Rust 1.100.1。Rune 的确切提交见 [Cargo.toml](Cargo.toml)。录屏和性能测量工具只在指定构建中启用。
+[手动打包流程](.github/workflows/packaged-media.yml)把编译和干净环境验收放在不同的主机上。构建入口在 [tools/media](tools/media)，锁定下载地址和 SHA-256。第一次构建需要网络，后续可以用本地缓存。每个安装包附带对应的未修改源码、编译脚本与许可文本，详见[组件声明](tools/media/NOTICE.txt)。
 
-| 平台 | 启动和依赖 |
-| --- | --- |
-| macOS | 运行本机生成的 `dist/Paida.app`。开发机可用 `bash tools/package-mac.sh` 生成本地临时签名包。 |
-| Windows x64 | 解压便携包并打开 `Paida.exe`。系统需具备 Media Foundation。导入及生成需在 PATH 或程序旁放置 FFmpeg 和 FFprobe。 |
-| Ubuntu 24.04 amd64 / arm64 | 按 CPU 选择安装包。x64 运行 `sudo apt install ./paida-preview_0.1.1_amd64.deb`，ARM64 选择 `_arm64.deb` 后启动 `paida-preview`。包声明 GStreamer、FFmpeg、桌面与字体依赖。可分别在 Wayland 与 X11 试用。 |
+- Mac 开发机需安装 Rust stable、Xcode 命令行工具及 pkg-config。执行 `bash tools/package-mac.sh` 生成签名应用与 DMG。
+- Linux 构建依赖见 [ci-deps.sh](tools/media/ci-deps.sh)。执行 `python3 tools/media/build.py --platform linux`，再以 `python3 tools/paida-cargo.py build --locked --release --features bundled-media,software-preview` 编译，最后执行 `bash tools/package-linux.sh`。
+- Windows 的 FFmpeg 辅助程序在 Linux x64 用 MinGW-w64 编译。将 `target/media-runtime/windows/media` 原样复制到 Windows 构建机，使用相同功能开关构建客户端，最后用 Python 和 NSIS 运行 `tools/package-windows.py`。
 
 从源码启动时，在本仓库使用下面的构建入口。Windows 可将 `python3` 换成 `python`。脚本把锁定的 Rune 媒体依赖复制到当前项目的 `target` 下，在 Mac 和 Linux 应用[色彩修正](tools/rune-sdr.patch)，保留 Cargo 全局配置与上游缓存。直接启动未配置的 Cargo 会跳过这一步。Linux 的构建及运行依赖可直接核对[手动验证流程](.github/workflows/verify.yml)。
 
@@ -54,7 +64,7 @@
 python3 tools/paida-cargo.py run --locked --release
 ```
 
-FFmpeg 必须包含 libx264 和 AAC 编码器。可用 `PAIDA_FFMPEG_DIR` 指定同时含 FFmpeg、FFprobe 的绝对目录。Mac 的打包脚本把本机提供的模型与工具路径写入包内配置，转发应用前请留意这些本机路径。
+未打包的开发版本允许用 `PAIDA_FFMPEG_DIR` 指定带 libx264 和 AAC 的 FFmpeg 及 FFprobe。带 `bundled-media` 的应用只认包内程序，忽略此变量。
 
 ## 可选的本机回片
 
@@ -76,7 +86,7 @@ python3 tools/paida-cargo.py run --locked --release
 
 ## 复现验证
 
-安装 FFmpeg 和 FFprobe，保持原生测试窗口可见。测试在临时项目中检查纯灰、彩色色卡、不同分辨率和矩阵、全范围输入、带 B 帧的预览、旧 JPEG 升级和真实模型回片。程序读取节点内部的已绘制像素，测试同时校验后半段有运动。指定 `PAIDA_TEST_EXE` 可直接验证已打包的程序。
+验证已安装版本时使用 [verify.py](tools/media/verify.py)，安装包提供所有媒体工具。以下源码回归测试另需开发机提供 FFmpeg 和 FFprobe，用于生成测试输入和独立参考帧。保持原生测试窗口可见。测试在临时项目中检查纯灰、彩色色卡、不同分辨率和矩阵、全范围输入、带 B 帧的预览、旧 JPEG 升级和真实模型回片。程序读取节点内部的已绘制像素，测试同时校验后半段有运动。指定 `PAIDA_TEST_EXE` 可直接验证已打包的程序。
 
 在 Linux 上，启用 `verify` 或 `record` 时，该入口会另外应用[虚拟时钟补丁](tools/linux-virtual.patch)。补丁只处理离屏验证所用的暂停取帧。正常安装包的实时播放使用 GStreamer。Rune 原始代码遵循 [MIT 许可](tools/Rune-LICENSE.txt)。
 
@@ -112,7 +122,7 @@ python3 tools/paida-cargo.py test --release --locked --features verify --test re
 
 ### 无硬件加速时的对照实验
 
-可选特性 `software-preview` 用于比较 Windows WARP 和 Linux llvmpipe 的开销。实验包直接启动 `Paida.exe` 沿用原生表面，运行 `Software-preview.cmd` 则对同一播放器输出的 SDR 字节帧使用 Rune 的 CPU 绘制。实验只处理紧密排列的 NV12、BGRA、BGRX 与 RGBX，遇到 HDR、旋转或 GPU 专用平面时回到原生表面。
+可选特性 `software-preview` 用于比较 Windows WARP 和 Linux llvmpipe 的开销。当前 Windows 便携包直接启动 `Paida.exe` 沿用原生表面，运行 `Software-preview.cmd` 则对同一播放器输出的 SDR 字节帧使用 Rune 的 CPU 绘制。实验只处理紧密排列的 NV12、BGRA、BGRX 与 RGBX，遇到 HDR、旋转或 GPU 专用平面时回到原生表面。
 
 这一实验需要 Rune 锁定版本的内部 `test-hooks` 接口。常规构建不启用。开发验证时可执行 `PAIDA_CPU_PREVIEW=1 python3 tools/paida-cargo.py test --release --locked --features software-preview --test run-demo -- --ignored --nocapture`，要求报告中的每条视频都有实际 CPU 图像。播放、寻帧、声音和时钟仍由同一个 Rune 播放器负责。
 

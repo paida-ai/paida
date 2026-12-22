@@ -1,0 +1,43 @@
+{
+  "ffmpeg": {
+    "name": "ffmpeg-8.1.4.tar.xz",
+    "url": "https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz",
+    "sha256": "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac"
+  },
+  "x264": {
+    "name": "x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.gz",
+    "url": "https://codeload.github.com/mirror/x264/tar.gz/b35605ace3ddf7c1a5d67a2eb553f034aef41d55",
+    "sha256": "cd71a7515b0e9a012e1ac9b1f8415bebcaf6fc97d4db32286642ac4c0fbe24f9"
+  },
+  "zlib": {
+    "name": "zlib-1.4.tar.gz",
+    "url": "https://zlib.net/fossils/zlib-1.4.tar.gz",
+    "mirror": "https://zlib.net/zlib-1.4.tar.gz",
+    "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
+  },
+  "gstreamer": {
+    "name": "gstreamer-1.28.10.tar.xz",
+    "url": "https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.28.10.tar.xz",
+    "sha256": "041320e1889a998af84084546dbc4028d977727c4b9e247e67b6716dc0e597f8"
+  },
+  "gst-plugins-base": {
+    "name": "gst-plugins-base-1.28.10.tar.xz",
+    "url": "https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.10.tar.xz",
+    "sha256": "b8794b37bf24ab961444a32e4584d80718ef46f6172b5894a1cff472703520ab"
+  },
+  "gst-plugins-good": {
+    "name": "gst-plugins-good-1.28.10.tar.xz",
+    "url": "https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.28.10.tar.xz",
+    "sha256": "1d5b4eadb355abebc73007431040802697331f50800b301369dcdbe1435ecd80"
+  },
+  "gst-plugins-bad": {
+    "name": "gst-plugins-bad-1.28.10.tar.xz",
+    "url": "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.10.tar.xz",
+    "sha256": "d1f977b31a955f2e4056bf76e4140aedb6514dd4ac6cf827677053b6778b37ae"
+  },
+  "gst-libav": {
+    "name": "gst-libav-1.28.10.tar.xz",
+    "url": "https://gstreamer.freedesktop.org/src/gst-libav/gst-libav-1.28.10.tar.xz",
+    "sha256": "0a1988dff6fee52a238544187c58a843091d054b2c93bcb559cb505153930153"
+  }
+}

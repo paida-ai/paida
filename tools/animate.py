@@ -5,7 +5,7 @@ import pathlib
 import sys
 import subprocess
 
-def render(base, prompt, seed, out, frames, width, height):
+def render(base, prompt, seed, out, frames, width, height, ffmpeg):
     import torch
     from diffusers import AnimateDiffPipeline, MotionAdapter, EulerDiscreteScheduler
     from safetensors.torch import load_file
@@ -36,7 +36,6 @@ def render(base, prompt, seed, out, frames, width, height):
             guidance_scale=1.0, callback_on_step_end=flush, generator=torch.Generator(device="cpu").manual_seed(seed)).frames[0]
     out.parent.mkdir(parents=True,exist_ok=True)
     temp=out.with_suffix(".part.mp4")
-    ffmpeg=pathlib.Path(os.environ.get("PAIDA_FFMPEG_DIR",""))/("ffmpeg.exe" if os.name=="nt" else "ffmpeg")
     cmd=[str(ffmpeg),"-hide_banner","-y","-v","error","-f","rawvideo","-pix_fmt","rgb24","-s",f"{width}x{height}",
          "-r","8","-i","-","-vf","fps=24","-c:v","libx264","-threads","2","-crf","16","-g","12","-bf","0","-pix_fmt","yuv420p","-movflags","+faststart",str(temp)]
     try:
@@ -50,6 +49,7 @@ if __name__=="__main__":
     if marker:=os.environ.get("PAIDA_RUN_MARKER"):
         pathlib.Path(marker).touch()
     p=argparse.ArgumentParser()
+    p.add_argument("--ffmpeg", type=pathlib.Path, default=pathlib.Path(os.environ.get("PAIDA_FFMPEG_DIR",""))/("ffmpeg.exe" if os.name=="nt" else "ffmpeg"))
     p.add_argument("--models",required=True,type=pathlib.Path)
     p.add_argument("--out",required=True,type=pathlib.Path)
     p.add_argument("--prompt")
@@ -63,4 +63,4 @@ if __name__=="__main__":
     os.environ["HF_HUB_OFFLINE"]="1"
     os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"]="1"
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK","1")
-    render(a.models,a.prompt or sys.stdin.read(),a.seed,a.out,a.frames,a.width,a.height)
+    render(a.models,a.prompt or sys.stdin.read(),a.seed,a.out,a.frames,a.width,a.height,a.ffmpeg)

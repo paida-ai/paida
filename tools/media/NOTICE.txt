@@ -1,0 +1,29 @@
+Paida media components
+
+The bundled ffmpeg and ffprobe are separate FFmpeg 8.1.4 command-line
+executables, built with the GPL version 2 or later configuration and the
+x264 encoder (revision b35605ace3ddf7c1a5d67a2eb553f034aef41d55).
+Windows builds also include zlib 1.4 under the zlib license.
+
+Linux playback uses private GStreamer 1.28.10 shared libraries and selected
+plug-ins, including gst-libav. Their FFmpeg decoder libraries are built
+separately, without x264, --enable-gpl or --enable-nonfree. These components
+are provided under the GNU LGPL 2.1 or later and their respective notices.
+
+Read licenses/ and the notices in each original archive. sources/ includes
+the unmodified corresponding source archives for this platform, the exact
+source manifest and the scripts used to build this runtime. See runtime.json
+for the included components. The project and media source files retain their
+respective authors' copyrights. These tools are provided without warranty.
+
+To rebuild, copy sources/ to a writable directory. From that directory run
+python3 build.py --platform macos --cache . --offline --dest ../rebuilt
+on a Mac with Xcode command-line tools, make and pkg-config. Substitute
+linux on Ubuntu 24.04 with gcc, make, pkg-config, zlib1g-dev, libglib2.0-dev,
+libpulse-dev, bison, flex, meson >= 1.4, ninja, patchelf and nasm on x86.
+Use windows on Ubuntu x86_64 with gcc-mingw-w64-x86-64, make, pkg-config
+and nasm. Linux private shared objects and plug-ins can be replaced in a
+writable copy of the application's media/lib and media/plugins directories.
+
+https://ffmpeg.org/   https://www.videolan.org/developers/x264.html
+https://gstreamer.freedesktop.org/   https://zlib.net/

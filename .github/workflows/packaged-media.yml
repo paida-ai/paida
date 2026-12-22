@@ -1,0 +1,241 @@
+name: Build and verify self-contained media
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Installation to verify
+        type: choice
+        options: [all, macos, windows, linux, linux-arm64]
+        default: all
+permissions:
+  contents: read
+concurrency:
+  group: media-package-${{ github.ref }}-${{ inputs.target }}
+  cancel-in-progress: false
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+  CARGO_BUILD_JOBS: '3'
+  RUST_MIN_STACK: '16777216'
+
+jobs:
+  mac:
+    name: Package Apple Silicon
+    if: inputs.target == 'all' || inputs.target == 'macos'
+    runs-on: macos-15
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+            target/media-sources
+            target/media-runtime
+          key: mac-arm-media-${{ hashFiles('Cargo.lock', 'tools/media/build*', 'tools/media/sources.json', 'tools/*.patch') }}
+          restore-keys: mac-arm-media-
+      - run: |
+          test "$(uname -m)" = arm64
+          rustup update stable --no-self-update
+          rustup default stable
+          command -v pkg-config || brew install pkgconf
+          bash tools/package-mac.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Paida-macOS-arm64
+          path: dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  clean-mac:
+    name: Verify installed Mac image on a fresh host
+    needs: mac
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/media
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: Paida-macOS-arm64
+          path: dist
+      - name: Copy to a new location and disallow Homebrew and networking
+        run: |
+          mkdir -p evidence
+          sw_vers
+          shasum -a 256 dist/*.dmg
+          system_profiler SPDisplaysDataType > "$RUNNER_TEMP/displays.txt"
+          if grep -qE 'Metal (Support|Family): (Metal|Supported)' "$RUNNER_TEMP/displays.txt"; then
+            bash tools/media/test-mac.sh dist/*.dmg evidence/macos.json --window
+          else
+            echo "No Metal device advertised. Check actual AVFoundation frames."
+            bash tools/media/test-mac.sh dist/*.dmg evidence/macos.json --reader-only
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: clean-mac
+          path: evidence/*.json
+          if-no-files-found: error
+          retention-days: 7
+
+  win-tools:
+    name: Cross-build static Windows helper executables
+    if: inputs.target == 'all' || inputs.target == 'windows'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            target/media-runtime
+            target/media-sources
+          key: win-helpers-${{ hashFiles('tools/media/build*', 'tools/media/sources.json') }}
+          restore-keys: win-helpers-
+      - run: |
+          bash tools/media/ci-deps.sh windows
+          python3 tools/media/build.py --platform windows --jobs 4
+          for exe in target/media-runtime/windows/media/bin/*.exe; do
+            x86_64-w64-mingw32-objdump -p "$exe" | grep 'DLL Name:'
+          done
+          tar czf win-helpers.tar.gz -C target/media-runtime/windows media
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: win-helpers
+          path: win-helpers.tar.gz
+          retention-days: 1
+
+  windows:
+    name: Make per-user installer and portable zip
+    needs: win-tools
+    runs-on: windows-2025
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: win-helpers
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+          key: win-app-media-${{ hashFiles('Cargo.lock', 'tools/prepare-media-qa.py') }}
+          restore-keys: |
+            win-app-media-
+            Windows-paida-
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup update stable --no-self-update
+          rustup default stable
+          New-Item -ItemType Directory -Force target/media-runtime/windows | Out-Null
+          tar -xzf win-helpers.tar.gz -C target/media-runtime/windows
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          python tools/paida-cargo.py build --release --locked --features bundled-media,software-preview
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/package-windows.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Paida-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  clean-windows:
+    name: Install and run on a fresh Windows host
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/media
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: Paida-Windows-x64
+          path: dist
+      - shell: pwsh
+        run: |
+          Get-FileHash dist/*
+          ./tools/media/test-windows.ps1
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: clean-windows
+          path: evidence/*.json
+          retention-days: 7
+
+  linux:
+    name: Build Linux desktop and private GStreamer
+    if: inputs.target == 'linux' || inputs.target == 'linux-arm64' || inputs.target == 'all'
+    runs-on: ${{ inputs.target == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+            target/media-sources
+            target/media-runtime
+          key: linux-${{ runner.arch }}-media-${{ hashFiles('Cargo.lock', 'tools/media/build*', 'tools/media/sources.json', 'tools/*.patch') }}
+          restore-keys: linux-${{ runner.arch }}-media-
+      - run: bash tools/media/ci-deps.sh linux
+      - name: Compile tools from verified sources
+        run: python3 tools/media/build.py --platform linux --jobs 4
+      - name: Build package
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          python3 tools/paida-cargo.py build --release --locked --features bundled-media,software-preview
+          bash tools/package-linux.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Paida-Ubuntu-${{ runner.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  clean-linux:
+    name: Install offline in a fresh Ubuntu desktop
+    needs: linux
+    runs-on: ${{ inputs.target == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/media
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: Paida-Ubuntu-${{ runner.arch }}
+          path: dist
+      - run: |
+          sha256sum dist/*
+          bash tools/media/package-ci-linux.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: clean-linux-${{ runner.arch }}
+          path: evidence/
+          retention-days: 7

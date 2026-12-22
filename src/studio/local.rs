@@ -16,6 +16,28 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+/// Keep machine-specific settings out of the signed application bundle.
+pub(super) fn model_paths() -> Result<(OsString, OsString), String> {
+    let python = std::env::var_os("PAIDA_VIDEO_PYTHON");
+    let models = std::env::var_os("PAIDA_VIDEO_MODELS");
+    #[cfg(target_os = "macos")]
+    if python.is_none()
+        && models.is_none()
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        let base = PathBuf::from(home).join("Library/Application Support/Paida/LocalVideo-v1");
+        let interpreter = base.join("venv/bin/python");
+        let weights = base.join("models");
+        if interpreter.is_file() && weights.join("base/model_index.json").is_file() {
+            return Ok((interpreter.into_os_string(), weights.into_os_string()));
+        }
+    }
+    Ok((
+        python.ok_or("尚未配置本地模型 · 可先导入视频")?,
+        models.ok_or("请指定离线模型目录")?,
+    ))
+}
+
 pub(super) struct Request {
     pub root: PathBuf,
     pub python: OsString,
@@ -46,6 +68,8 @@ impl Request {
             .arg("utf8")
             .arg("-c")
             .arg(include_str!("../../tools/animate.py"))
+            .arg("--ffmpeg")
+            .arg(crate::media::binary("ffmpeg"))
             .arg("--models")
             .arg(&self.models)
             .arg("--seed")

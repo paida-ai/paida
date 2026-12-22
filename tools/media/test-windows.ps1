@@ -1,0 +1,38 @@
+$ErrorActionPreference = 'Stop'
+$package = Get-ChildItem "$PSScriptRoot/../../dist/Paida-Setup-*-x64.exe" | Select-Object -First 1
+if (-not $package) { throw "Missing setup executable" }
+if ($env:RUNNER_ENVIRONMENT -ne "github-hosted") { throw "For disposable GitHub-hosted Windows runners only" }
+$exe = Join-Path $env:LOCALAPPDATA "Programs\Paida\Paida.exe"
+if (Test-Path $exe) { throw "Installer target already present" }
+$check = Join-Path $PSScriptRoot 'verify.py'
+$evidence = Join-Path $PSScriptRoot '../../evidence'
+New-Item -Type Directory -Force -Path $evidence | Out-Null
+$python = (Get-Command python.exe -CommandType Application).Source
+$hostTools = @(Get-Command ffmpeg.exe,ffprobe.exe -CommandType Application -ErrorAction SilentlyContinue)
+Write-Host "External tools visible before restricting the environment: $($hostTools.Count)"
+$env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+if (Get-Command ffmpeg.exe,ffprobe.exe -ErrorAction SilentlyContinue) { throw "Media utilities on clean PATH" }
+$install = Start-Process -FilePath $package.FullName -ArgumentList '/S' -Wait -PassThru
+if ($install.ExitCode -ne 0 -or !(Test-Path $exe)) { throw "Installer failed $($install.ExitCode)" }
+$dir = Split-Path $exe
+$before = Get-FileHash "$dir\media\bin\ffmpeg.exe"
+& $python $check $exe "$evidence\windows.json" --window
+if ($LASTEXITCODE) { throw 'Installed media test failed' }
+& $python $check $exe "$evidence\windows-cpu.json" --window --cpu
+if ($LASTEXITCODE) { throw 'Installed CPU media test failed' }
+# An in-place reinstallation should also restore an interrupted tools copy.
+Move-Item "$dir\media\bin\ffprobe.exe" "$env:RUNNER_TEMP\ffprobe-hidden.exe"
+$env:PAIDA_FFMPEG_DIR = "$env:RUNNER_TEMP"
+$repair = Start-Process -FilePath $package.FullName -ArgumentList '/S' -Wait -PassThru
+if ($repair.ExitCode -ne 0 -or !(Test-Path "$dir\media\bin\ffprobe.exe")) { throw 'Repair failed' }
+if ($before.Hash -ne (Get-FileHash "$dir\media\bin\ffmpeg.exe").Hash) { throw 'Unstable install' }
+& $python $check $exe "$evidence\windows-repair.json"
+if ($LASTEXITCODE) { throw 'Repaired media test failed' }
+$uninstall = Start-Process -FilePath "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait
+for ($attempt = 0; ($attempt -lt 40) -and (Test-Path $exe); $attempt++) { Start-Sleep -Milliseconds 250 }
+if ($uninstall.ExitCode -ne 0 -or (Test-Path $exe)) { throw 'Uninstall failed' }
+$portable = Join-Path $env:RUNNER_TEMP "拍嗒 portable"
+Expand-Archive -LiteralPath "$PSScriptRoot/../../dist/Paida-win-x64.zip" -DestinationPath $portable
+& $python $check "$portable\Paida.exe" "$evidence\windows-portable.json"
+if ($LASTEXITCODE) { throw 'Portable media test failed' }
+@{ firstInstall=$true; hiddenHostTools=$hostTools.Count; pathOnlySystem=$true; repair=$true; uninstall=$true; portable=$true } | ConvertTo-Json | Set-Content "$evidence\setup.json" -Encoding utf8

@@ -1,5 +1,6 @@
-#!/usr/bin/env bash
-set -euo pipefail
-cd "$(dirname "$0")"
+#!/bin/sh
+set -eu
+self=$(/usr/bin/readlink -f -- "$0")
 export PAIDA_CPU_PREVIEW=1
-exec ./Paida "$@"
+export RUNE_VIDEO_DECODE=software
+exec "${self%/*}/Paida" "$@"

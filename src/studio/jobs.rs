@@ -154,9 +154,7 @@ impl Studio {
         if prompt.trim().is_empty() {
             return Err("请先描述想拍的画面".into());
         }
-        let python =
-            std::env::var_os("PAIDA_VIDEO_PYTHON").ok_or("尚未配置本地模型 · 可先导入视频")?;
-        let models = std::env::var_os("PAIDA_VIDEO_MODELS").ok_or("请指定离线模型目录")?;
+        let (python, models) = super::local::model_paths()?;
         let prompt = prompt.to_owned();
         let take = uid();
         let root = self.root.clone();

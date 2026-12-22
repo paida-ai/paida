@@ -1,0 +1,13 @@
+#!/bin/sh
+# Scope GStreamer discovery to this process, even if another version is installed.
+set -eu
+self=$(/usr/bin/readlink -f -- "$0")
+base=${self%/*}
+runtime=$base/media
+cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/paida
+/usr/bin/mkdir -p "$cache"
+export GST_PLUGIN_PATH_1_0="$runtime/plugins" GST_PLUGIN_PATH="$runtime/plugins"
+export GST_PLUGIN_SYSTEM_PATH_1_0='' GST_PLUGIN_SYSTEM_PATH=''
+export GST_PLUGIN_SCANNER_1_0="$runtime/bin/gst-plugin-scanner" GST_PLUGIN_SCANNER="$runtime/bin/gst-plugin-scanner"
+export GST_REGISTRY_1_0="$cache/gst-1.28.10-$(/usr/bin/uname -m).bin" GST_REGISTRY="$cache/gst-1.28.10-$(/usr/bin/uname -m).bin"
+exec "$base/paida" "$@"

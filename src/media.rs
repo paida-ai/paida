@@ -1,5 +1,7 @@
 //! Probe files and create bounded-size posters off the render thread. The live
 //! video surface uses Rune's native player on every platform.
+#[cfg(feature = "bundled-media")]
+pub mod diagnostic;
 use crate::video::Clip;
 use std::{
     fs,
@@ -32,8 +34,34 @@ fn capture(command: &mut Command) -> Result<Output, String> {
         ))
     }
 }
-fn binary(name: &str) -> PathBuf {
+/// The application sets this once, before constructing any windows or workers.
+/// Only unpackaged development builds search the developer's PATH.
+static TOOLS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(any(test, feature = "bundled-media"))]
+fn tools_for(executable: &Path, macos: bool) -> Option<PathBuf> {
+    let parent = executable.parent()?;
+    Some(if macos {
+        parent.parent()?.join("Helpers")
+    } else {
+        parent.join("media").join("bin")
+    })
+}
+
+#[cfg(feature = "bundled-media")]
+pub fn use_packaged_tools() -> Result<(), String> {
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    let tools = tools_for(&app, cfg!(target_os = "macos")).ok_or("无法定位应用目录")?;
+    TOOLS.set(tools).map_err(|_| "媒体工具已初始化".to_owned())
+}
+
+pub(crate) fn binary(name: &str) -> PathBuf {
     let exe = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    if let Some(tools) = TOOLS.get() {
+        // Never replace a missing packaged helper with a same-named program
+        // from the working directory, a user environment or a system install.
+        return tools.join(exe);
+    }
     let mut dirs = vec![];
     if let Some(dir) = std::env::var_os("PAIDA_FFMPEG_DIR") {
         dirs.push(PathBuf::from(dir));
@@ -288,4 +316,20 @@ fn existing_preview(source: &Path) -> Option<PathBuf> {
         .into_iter()
         .map(|suffix| source.with_extension(suffix))
         .find(|path| path.symlink_metadata().is_ok_and(|m| m.is_file()))
+}
+
+#[test]
+fn helper_paths_follow_the_moved_app_and_preserve_spaces() {
+    let bundle = Path::new("/应用 程序/拍嗒.app/Contents");
+    assert_eq!(
+        tools_for(&bundle.join("MacOS/Paida"), true),
+        Some(bundle.join("Helpers"))
+    );
+    let dir = Path::new("用户 目录/拍嗒");
+    for app in ["Paida.exe", "paida"] {
+        assert_eq!(
+            tools_for(&dir.join(app), false),
+            Some(dir.join("media/bin"))
+        );
+    }
 }
