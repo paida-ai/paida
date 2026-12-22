@@ -5,7 +5,7 @@ on:
       target:
         description: Installation to verify
         type: choice
-        options: [all, macos, windows, linux, linux-arm64]
+        options: [all, macos, macos-26, windows, linux, linux-arm64]
         default: all
 permissions:
   contents: read
@@ -20,8 +20,8 @@ env:
 jobs:
   mac:
     name: Package Apple Silicon
-    if: inputs.target == 'all' || inputs.target == 'macos'
-    runs-on: macos-15
+    if: inputs.target == 'all' || inputs.target == 'macos' || inputs.target == 'macos-26'
+    runs-on: ${{ inputs.target == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -35,7 +35,7 @@ jobs:
             target/release
             target/media-sources
             target/media-runtime
-          key: mac-arm-media-${{ hashFiles('Cargo.lock', 'tools/media/build*', 'tools/media/sources.json', 'tools/*.patch') }}
+          key: mac-arm-media-${{ inputs.target == 'macos-26' && '26-' || '' }}${{ hashFiles('Cargo.lock', 'tools/media/build*', 'tools/media/sources.json', 'tools/*.patch') }}
           restore-keys: mac-arm-media-
       - run: |
           test "$(uname -m)" = arm64
@@ -56,7 +56,7 @@ jobs:
   clean-mac:
     name: Verify installed Mac image on a fresh host
     needs: mac
-    runs-on: macos-15
+    runs-on: ${{ inputs.target == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09

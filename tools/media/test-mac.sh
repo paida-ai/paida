@@ -15,6 +15,7 @@ mkdir "$scratch/Applications"
 ditto "$mount/Paida.app" "$target"
 hdiutil detach "$mount" -quiet
 codesign --verify --deep --strict --verbose=2 "$target"
+plutil -extract LSMinimumSystemVersion raw -o - "$target/Contents/Info.plist"
 if plutil -extract LSEnvironment json -o - "$target/Contents/Info.plist" >/dev/null 2>&1; then
     echo "Local environment embedded in application" >&2
     exit 1

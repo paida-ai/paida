@@ -32,12 +32,18 @@ for n in 16 32 128 256 512; do
 done
 iconutil -c icns "$stage/Paida.iconset" -o "$app/Contents/Resources/Paida.icns"
 python3 - "$app" "$version" <<'PY'
-import sys,plistlib,pathlib
+import sys,plistlib,pathlib,subprocess,re
 app=pathlib.Path(sys.argv[1])
+programs = [app/"Contents/MacOS/Paida", *sorted((app/"Contents/Helpers").iterdir())]
+def deployment_target(program):
+    headers = subprocess.check_output(["xcrun", "vtool", "-show-build", program], text=True)
+    return re.search(r"^\s*minos\s+([0-9.]+)", headers, re.MULTILINE).group(1)
+minimum = max(map(deployment_target, programs), key=lambda v: tuple(map(int, v.split("."))))
 info=dict(CFBundleExecutable="Paida",CFBundleIconFile="Paida.icns",CFBundlePackageType="APPL",
     CFBundleIdentifier="ai.paida.canvas.preview",CFBundleName="Paida",CFBundleDisplayName="拍嗒",
     CFBundleShortVersionString=sys.argv[2],CFBundleVersion="3",NSHighResolutionCapable=True,
-    NSSupportsAutomaticGraphicsSwitching=True,LSMultipleInstancesProhibited=True)
+    NSSupportsAutomaticGraphicsSwitching=True,LSMultipleInstancesProhibited=True,
+    LSMinimumSystemVersion=minimum)
 with (app/"Contents"/"Info.plist").open('wb') as fp:plistlib.dump(info,fp)
 PY
 plutil -lint "$app/Contents/Info.plist"
