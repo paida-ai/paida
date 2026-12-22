@@ -3,7 +3,7 @@
 set -euo pipefail
 : "${RUNNER_TEMP:?Use a temporary Linux runner}"
 export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/paida-session-XXXXXX")"
-export PAIDA_EVIDENCE="$PWD/evidence"
+export PAIDA_EVIDENCE="${PAIDA_EVIDENCE:-$PWD/evidence}"
 mkdir -p "$PAIDA_EVIDENCE"
 export GST_AUDIO_SINK=pulsesink
 export LIBGL_ALWAYS_SOFTWARE=1

@@ -107,3 +107,5 @@ cargo --config target/linux-qa/paths.toml test --release --locked --features ver
 这一实验需要 Rune 锁定版本的内部 `test-hooks` 接口。常规构建不启用。开发验证时可执行 `PAIDA_CPU_PREVIEW=1 cargo test --release --locked --features software-preview --test run-demo -- --ignored --nocapture`，要求报告中的每条视频都有实际 CPU 图像。播放、寻帧、声音和时钟仍由同一个 Rune 播放器负责。
 
 Windows 独立实验先运行 `python tools/prepare-media-qa.py --windows-software`，编译时使用 `cargo --config target/windows-qa/paths.toml build --release --locked --features software-preview`。实验启动脚本同时设置 `PAIDA_CPU_PREVIEW=1` 和 `RUNE_VIDEO_DECODE=software`。两者同时启用时，跳过等待不会出现的 D3D 呈现设备。默认硬件路径保持不变。
+
+Ubuntu 便携实验包先装常规版需要的运行库。直接运行 `Paida` 使用标准路径，运行同目录的 `software-preview.sh` 使用 CPU 绘制。安装包和两种便携启动方式共用本地项目，请一次只打开一个。
