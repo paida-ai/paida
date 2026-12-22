@@ -7,6 +7,8 @@ mod controls;
 mod jobs;
 mod panel;
 mod probe;
+#[cfg(feature = "software-preview")]
+mod software;
 mod storage;
 mod surface;
 use crate::canvas::{Board, Kind};
@@ -22,6 +24,8 @@ use std::{
 };
 
 pub struct Studio {
+    #[cfg(feature = "software-preview")]
+    software: Option<software::Raster>,
     over: Option<Target>,
     missing: std::collections::HashSet<PathBuf>,
     draft: panel::Draft,
@@ -67,6 +71,12 @@ pub fn launch() {
     });
     #[cfg(feature = "verify")]
     let app = meter::attach(app);
+    #[cfg(feature = "software-preview")]
+    let app = if software::requested() {
+        app.cpu_first(rune::CpuFirst::Only)
+    } else {
+        app
+    };
     app.run();
 }
 impl Studio {
@@ -92,6 +102,8 @@ impl Studio {
         board.connect(actress, video);
         board.connect(environment, video);
         Self {
+            #[cfg(feature = "software-preview")]
+            software: None,
             over: None,
             missing: Default::default(),
             draft: panel::Draft::new(&board, Some(3)),
@@ -304,9 +316,30 @@ impl Studio {
             .as_ref()
             .and_then(|(target, p)| (*target == t).then_some(p))
     }
+    fn video_element(&self, p: &Player, layer: El) -> El {
+        #[cfg(feature = "software-preview")]
+        if let Some(buffer) = self.software.as_ref().filter(|v| v.enabled()) {
+            if let Some(px) = &buffer.pixels {
+                return layer.pixels_fit(px, SurfaceFit::Fit);
+            }
+            return layer;
+        }
+        layer.video(p, SurfaceFit::Fit)
+    }
+    fn software_presentations(&self) -> Option<usize> {
+        #[cfg(feature = "software-preview")]
+        if let Some(buffer) = &self.software {
+            return Some(buffer.rendered);
+        }
+        None
+    }
 }
 
 fn setup(s: &mut Studio, w: Waker) {
+    #[cfg(feature = "software-preview")]
+    {
+        s.software = software::Raster::create(w.clone());
+    }
     s.pictures = ImageCache::new(w.clone());
     s.waker = Some(w.clone());
     s.probe = probe::Probe::start();
@@ -324,6 +357,10 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
         return true;
     }
     let mut media_change = s.collect_media();
+    #[cfg(feature = "software-preview")]
+    if let Some(buffer) = &mut s.software {
+        media_change |= buffer.update(s.player.as_ref().map(|v| &v.1), tx);
+    }
     if s.busy() {
         tx.wake_after(Duration::from_millis(150));
     }

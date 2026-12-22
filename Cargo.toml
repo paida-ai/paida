@@ -7,9 +7,13 @@ publish = false
 [features]
 verify = ["rune/tooling"]
 record = ["verify", "rune/keys-overlay"]
+software-preview = ["dep:rune-media-surface"]
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367" }
+# Optional diagnostic build only. This lets the test compare actual decoder
+# frames on Rune's CPU painter and on a fallback GPU. It is off by default.
+rune-media-surface = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367", optional = true, default-features = false, features = ["test-hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

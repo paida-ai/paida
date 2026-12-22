@@ -18,6 +18,7 @@ pub(super) struct Probe {
     phase: PhaseCheck,
     phase_since: Instant,
     last_progress: Instant,
+    start_count: usize,
 }
 #[derive(Default)]
 enum PhaseCheck {
@@ -46,6 +47,7 @@ impl Probe {
             phase: PhaseCheck::Initial,
             phase_since: Instant::now(),
             last_progress: Instant::now(),
+            start_count: 0,
         })
     }
     fn finish(&mut self, tx: &mut Tx, error: Option<String>) {
@@ -70,6 +72,7 @@ impl Probe {
                 s.compare = Some((3, 0));
             }
             s.play(t);
+            self.start_count = s.software_presentations().unwrap_or(0);
             self.source = Some(t);
             self.began = Instant::now();
             self.last_progress = self.began;
@@ -196,6 +199,7 @@ impl Probe {
         let goal = if hd { 4.5 } else { 1.7 };
         if self.furthest >= goal || matches!(p.state(), PlayerState::Ended) {
             self.shots.push(json!({"take":target.take,"audio":audio,"duration_s":duration,"frames":self.frames,
+                "cpu_pictures":s.software_presentations().map(|n|n.saturating_sub(self.start_count)),
                 "first_s":self.first,"furthest_s":self.furthest,"observed_s":elapsed,"expanded":self.expanded}));
             s.deck.stop();
             s.reconcile();

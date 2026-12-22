@@ -91,3 +91,9 @@ bash tools/record.sh
 - 在配置好权重的设备上，`cargo test --release --locked --features verify --test generation -- --ignored --nocapture` 会真实生成一条候选并另测主动取消。验证不调用付费接口。
 
 验证构建便于复测和评估。正式签名、发行安装体验、实机音视频同步与长期运行需要分别取证。
+
+### 无硬件加速时的对照实验
+
+可选特性 `software-preview` 用于比较 Windows WARP 和 Linux llvmpipe 的开销。实验包直接启动 `Paida.exe` 沿用原生表面，运行 `Software-preview.cmd` 则对同一播放器输出的 SDR 字节帧使用 Rune 的 CPU 绘制。实验只处理紧密排列的 NV12、BGRA、BGRX 与 RGBX，遇到 HDR、旋转或 GPU 专用平面时回到原生表面。
+
+这一实验需要 Rune 锁定版本的内部 `test-hooks` 接口。常规构建不启用。开发验证时可执行 `PAIDA_CPU_PREVIEW=1 cargo test --release --locked --features software-preview --test run-demo -- --ignored --nocapture`，要求报告中的每条视频都有实际 CPU 图像。播放、寻帧、声音和时钟仍由同一个 Rune 播放器负责。

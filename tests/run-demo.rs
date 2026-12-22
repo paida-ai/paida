@@ -116,6 +116,12 @@ fn presented_video_keeps_advancing_in_a_native_window() {
             .all(|shot| shot["expanded"] == true)
     );
     for shot in result["shots"].as_array().unwrap() {
+        if std::env::var("PAIDA_CPU_PREVIEW").is_ok_and(|v| v == "1") {
+            assert!(
+                shot["cpu_pictures"].as_u64().unwrap_or(0) >= 4,
+                "CPU comparison requires actual decoded images"
+            );
+        }
         assert!(
             shot["frames"].as_u64().unwrap() >= 4,
             "at least four actual presentation timestamps"

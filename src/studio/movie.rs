@@ -59,10 +59,12 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
     if !unavailable {
         if let Some(p) = player {
             card = card.child(
-                el().key(format!("footage-{name}"))
-                    .size(w, h)
-                    .absolute(0., 0.)
-                    .video(p, SurfaceFit::Fit),
+                s.video_element(
+                    p,
+                    el().key(format!("footage-{name}"))
+                        .size(w, h)
+                        .absolute(0., 0.),
+                ),
             );
         }
         if player.is_none_or(|p| p.presented_time().is_none()) {

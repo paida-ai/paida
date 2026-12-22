@@ -78,6 +78,7 @@ name = "paida"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "rune-media-surface",
  "serde",
  "serde_json",
 ]
