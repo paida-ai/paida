@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct Transition {
     bounds: Option<[f32; 4]>,
     pending: Option<Instant>,
+    opening_pending: bool,
     cover_attempts: usize,
     cover_paints: u8,
     previewed: bool,
@@ -30,7 +31,7 @@ impl Probe {
             let message = format!(
                 "timed out after {} samples, pending={}, state={:?}, pts={:?}",
                 stage.samples.len(),
-                stage.pending.is_some(),
+                stage.pending.is_some() || stage.opening_pending,
                 s.playback_state(),
                 s.shown_time()
             );
@@ -84,6 +85,14 @@ impl Probe {
                 return true;
             }
         }
+        // The asynchronous readback of a loading paint can arrive *after*
+        // preroll is released on a slow compositor. Give the PTS-zero frame
+        // a separate slot so its request is made on that same presentation.
+        // Retain both responses, and drain all opening samples before finish.
+        if state.opening_pending && !(index == 1 && pts.is_some()) {
+            tx.instant();
+            return true;
+        }
         if index == 1 && s.deck.pending() {
             return false;
         }
@@ -103,7 +112,12 @@ impl Probe {
             .and_then(|(_, p)| p.surface().latest())
             .map(|f| format!("{:?} {:?}", f.format, f.color));
         let requested = Instant::now();
-        state.pending = Some(requested);
+        let preroll = s.preroll.is_some();
+        if intermediate {
+            state.opening_pending = true;
+        } else {
+            state.pending = Some(requested);
+        }
         if index == 0 {
             state.cover_attempts += 1;
         }
@@ -113,10 +127,13 @@ impl Probe {
                 return;
             };
             if !probe.finished
-                && probe
-                    .color
-                    .as_ref()
-                    .is_some_and(|v| v.pending == Some(requested))
+                && probe.color.as_ref().is_some_and(|v| {
+                    if intermediate {
+                        v.opening_pending
+                    } else {
+                        v.pending == Some(requested)
+                    }
+                })
             {
                 match capture {
                     Err(e) => probe.finish(tx, Some(e.to_string())),
@@ -125,14 +142,16 @@ impl Probe {
                         let rgb = swatches(&pixels);
                         let sample = json!({
                             "pts": pts,
+                            "preroll": preroll,
                             "color": color,
                             "rgb": rgb,
                             "size": [pixels.width, pixels.height]
                         });
-                        state.pending = None;
                         if intermediate {
+                            state.opening_pending = false;
                             state.opening.push(sample);
                         } else {
+                            state.pending = None;
                             state.samples.push(sample);
                         }
                         if index == 0 {
