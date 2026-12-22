@@ -11,6 +11,10 @@ on:
         description: "Record native presentation timings in addition to the CPU test"
         type: boolean
         default: false
+      repeat_hd:
+        description: "Repeat the Windows 1080p window probe three times"
+        type: boolean
+        default: false
       generation:
         description: "Also run a local offline AnimateDiff pass (downloads open model weights)"
         required: false
@@ -24,7 +28,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: paida-check-${{ github.ref }}-${{ inputs.platform }}
+  group: paida-check-${{ github.ref }}-${{ inputs.platform }}-${{ inputs.soak }}
   cancel-in-progress: false
 jobs:
   verify:
@@ -140,10 +144,23 @@ jobs:
         run: cargo test --release --features verify --locked --test run-demo -- --ignored --nocapture
       - name: Windows 1080p pause, seek, frame advance and resume
         if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
+        shell: bash
         env:
           PAIDA_EVIDENCE: evidence
           PAIDA_HD_TEST: '1'
-        run: cargo test --release --features verify --locked --test run-demo -- --ignored --nocapture
+          TRIALS: ${{ inputs.repeat_hd && '3' || '1' }}
+        run: |
+          set -o pipefail
+          status=0
+          for ((trial=1; trial<=TRIALS; trial++)); do
+            cargo test --release --features verify --locked --test run-demo -- --ignored --nocapture 2>&1 | tee "evidence/hd-$trial.log" || status=1
+            if test -f evidence/windows-native-1080p.json; then
+              mv evidence/windows-native-1080p.json "evidence/windows-1080p-$trial.json"
+            else
+              status=1
+            fi
+          done
+          exit "$status"
       - name: Windows native canvas timing
         if: "!cancelled() && inputs.timing && runner.os == 'Windows' && steps.built.outcome == 'success'"
         timeout-minutes: 8

@@ -16,6 +16,8 @@ pub(super) struct Probe {
     source: Option<Target>,
     inspection: Value,
     phase: PhaseCheck,
+    phase_since: Instant,
+    last_progress: Instant,
 }
 #[derive(Default)]
 enum PhaseCheck {
@@ -42,10 +44,13 @@ impl Probe {
             source: None,
             inspection: Value::Null,
             phase: PhaseCheck::Initial,
+            phase_since: Instant::now(),
+            last_progress: Instant::now(),
         })
     }
     fn finish(&mut self, tx: &mut Tx, error: Option<String>) {
-        let report = json!({"platform":std::env::consts::OS,"backend":std::env::var("RUNE_UNIX_BACKEND").ok(),"arch":std::env::consts::ARCH,"shots":self.shots,"inspection":self.inspection,"error":error});
+        let report = json!({"platform":std::env::consts::OS,"backend":std::env::var("RUNE_UNIX_BACKEND").ok(),"arch":std::env::consts::ARCH,"shots":self.shots,"inspection":self.inspection,"error":error,
+            "last_progress_s":self.last_progress.elapsed().as_secs_f64(),"last_pts":self.last,"phase":self.phase.name()});
         let _ = writeln!(self.file, "{report}");
         let _ = self.file.sync_all();
         tx.quit();
@@ -67,6 +72,8 @@ impl Probe {
             s.play(t);
             self.source = Some(t);
             self.began = Instant::now();
+            self.last_progress = self.began;
+            self.phase_since = self.began;
             tx.instant();
             return true;
         }
@@ -82,10 +89,6 @@ impl Probe {
         let audio = p.has_sound();
         let duration = p.duration();
         let hd = target.take == 1 && std::env::var_os("PAIDA_HD_TEST").is_some();
-        if hd && elapsed > 50. {
-            self.finish(tx, Some("1080p inspection stalled".into()));
-            return false;
-        }
         if let Some(pts) = p.presented_time()
             && pts > self.last + 0.00001
         {
@@ -93,6 +96,25 @@ impl Probe {
             self.frames += 1;
             self.furthest = self.furthest.max(pts);
             self.last = pts;
+            self.last_progress = Instant::now();
+        }
+        if self.last_progress.elapsed() > Duration::from_secs(32)
+            || (hd
+                && matches!(self.phase, PhaseCheck::Seeking | PhaseCheck::Stepping)
+                && self.phase_since.elapsed() > Duration::from_secs(18))
+        {
+            self.finish(
+                tx,
+                Some(format!(
+                    "{} stalled, state={:?}, pts={:?}, seeking={}, playing={}",
+                    self.phase.name(),
+                    p.state(),
+                    p.presented_time(),
+                    p.is_seeking(),
+                    p.is_playing()
+                )),
+            );
+            return false;
         }
         if hd && self.furthest > 0.25 {
             // Inspect the actual source PTS. Waiting for the current frame
@@ -108,12 +130,14 @@ impl Probe {
                     self.inspection = json!({"source":p.natural_size(),"muted":p.muted()});
                     s.seek_media(target, 3. + 0.2 / 24., false);
                     self.phase = PhaseCheck::Seeking;
+                    self.phase_since = Instant::now();
                     return true;
                 }
                 PhaseCheck::Seeking => {
                     if !p.is_seeking() && index.is_some_and(|i| i >= 71) {
                         self.inspection["seek_frame"] = json!(index);
                         self.inspection["seek_pts"] = json!(p.presented_time());
+                        self.inspection["seek_ms"] = json!(self.phase_since.elapsed().as_millis());
                         self.phase = PhaseCheck::Still(Instant::now());
                         s.deck.enlarge(target);
                         self.expanded = true;
@@ -133,6 +157,7 @@ impl Probe {
                     }
                     s.single_step(target, 1);
                     self.phase = PhaseCheck::Stepping;
+                    self.phase_since = Instant::now();
                     return true;
                 }
                 PhaseCheck::Stepping => {
@@ -144,6 +169,7 @@ impl Probe {
                     }
                     self.inspection["next_frame"] = json!(index);
                     self.inspection["next_pts"] = json!(p.presented_time());
+                    self.inspection["step_ms"] = json!(self.phase_since.elapsed().as_millis());
                     s.deck.collapse();
                     s.deck.silence(target);
                     s.play(target);
@@ -168,12 +194,7 @@ impl Probe {
             return true;
         }
         let goal = if hd { 4.5 } else { 1.7 };
-        if self.furthest >= goal
-            || self
-                .first
-                .map_or(elapsed > 35., |start| elapsed - start > 18.)
-            || matches!(p.state(), PlayerState::Ended)
-        {
+        if self.furthest >= goal || matches!(p.state(), PlayerState::Ended) {
             self.shots.push(json!({"take":target.take,"audio":audio,"duration_s":duration,"frames":self.frames,
                 "first_s":self.first,"furthest_s":self.furthest,"observed_s":elapsed,"expanded":self.expanded}));
             s.deck.stop();
@@ -186,6 +207,7 @@ impl Probe {
             self.last = -1.;
             self.furthest = 0.;
             self.source = None;
+            self.phase = PhaseCheck::Initial;
             self.frames = 0;
             self.first = None;
             self.expanded = false;
@@ -193,5 +215,17 @@ impl Probe {
             return true;
         }
         false
+    }
+}
+
+impl PhaseCheck {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Initial => "start",
+            Self::Seeking => "seek",
+            Self::Still(_) => "pause",
+            Self::Stepping => "step",
+            Self::Resumed => "resume",
+        }
     }
 }

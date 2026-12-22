@@ -147,8 +147,11 @@ fn run_repeated_interaction_sequence() {
             rt.frame(1. / 12.);
         }
         assert!(
-            rt.state.shown_time().is_some(),
-            "first candidate never presented"
+            rt.state.shown_time().is_some_and(|pts| pts > 0.),
+            "first candidate did not advance on loop {loops}: {:?} {:?} {:?}",
+            rt.state.deck.active(),
+            rt.state.playback_state(),
+            rt.state.shown_time()
         );
         hit(&mut rt, "expand-3");
         hit(&mut rt, "collapse");
@@ -157,7 +160,13 @@ fn run_repeated_interaction_sequence() {
         for _ in 0..6 {
             rt.frame(1. / 12.);
         }
-        assert!(rt.state.shown_time().is_some(), "alternate never presented");
+        assert!(
+            rt.state.shown_time().is_some_and(|pts| pts > 0.),
+            "alternate did not advance on loop {loops}: {:?} {:?} {:?}",
+            rt.state.deck.active(),
+            rt.state.playback_state(),
+            rt.state.shown_time()
+        );
         presented += 2;
         hit(&mut rt, "close-history");
         assert_eq!(rt.state.deck.active(), None);

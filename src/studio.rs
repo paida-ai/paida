@@ -296,6 +296,9 @@ impl Studio {
     pub fn shown_time(&self) -> Option<f64> {
         self.player.as_ref()?.1.presented_time()
     }
+    pub fn playback_state(&self) -> Option<PlayerState> {
+        self.player.as_ref().map(|(_, p)| p.state())
+    }
     fn player_for(&self, t: Target) -> Option<&Player> {
         self.player
             .as_ref()
