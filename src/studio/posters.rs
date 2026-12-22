@@ -15,7 +15,7 @@ pub(super) struct Posters {
     fallback: HashSet<PathBuf>,
     // Rune caches weak handles. Preserve only the two visible comparison
     // covers across fullscreen, so returning never restarts their decodes.
-    pinned: RefCell<VecDeque<(PathBuf, rune::Pixels)>>,
+    pinned: RefCell<VecDeque<(PathBuf, rune::Image)>>,
     worker: OnceCell<Upgrade>,
 }
 
@@ -95,6 +95,20 @@ impl Studio {
     }
 
     pub(super) fn video_poster(&self, clip: &Clip) -> Option<rune::Pixels> {
+        let image = self.cover_image(clip, false)?;
+        if self.snapshot {
+            let _ = image.wait();
+        }
+        Some(image.pixels().clone())
+    }
+
+    pub(super) fn warm_candidate(&self, clip: &Clip) {
+        if !self.missing.contains(&clip.file) {
+            let _ = self.cover_image(clip, true);
+        }
+    }
+
+    fn cover_image(&self, clip: &Clip, warm: bool) -> Option<rune::Image> {
         let file = if self.posters.ready.contains(&clip.file) {
             clip.poster()
         } else if self.preparing_preview(clip) {
@@ -104,14 +118,18 @@ impl Studio {
             clip.file.with_extension("jpg")
         };
         let mut cache = self.posters.pinned.borrow_mut();
-        let pixels = cache
-            .iter()
-            .position(|(name, _)| *name == file)
-            .and_then(|index| cache.remove(index))
-            .map_or_else(|| self.poster(&file, 768.), |(_, pixels)| pixels);
-        cache.push_front((file, pixels.clone()));
+        let image = if let Some(index) = cache.iter().position(|(name, _)| *name == file) {
+            cache.remove(index).unwrap().1
+        } else {
+            let image = self.pictures.file(self.root.join(&file), 768., 1.);
+            if warm {
+                image.warm();
+            }
+            image
+        };
+        cache.push_front((file, image.clone()));
         cache.truncate(2);
-        Some(pixels)
+        Some(image)
     }
 }
 

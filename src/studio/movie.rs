@@ -148,6 +148,13 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         return card;
     }
     if !large && !compare && node.roll.len() > 1 {
+        // Only warm the first alternative of the focused card. Its first
+        // paint in the comparison should not race a file read or upload.
+        if (s.over == Some(t) || s.editor.selected.as_slice() == [t.node])
+            && let Some(other) = node.roll.iter().find(|c| c.id != t.take)
+        {
+            s.warm_candidate(other);
+        }
         card = card.child(
             action(
                 format!("open-history-{}", t.node),
