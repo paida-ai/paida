@@ -111,7 +111,7 @@ impl Request {
         }
         let mut clip = inspect_video(&dir, name.clone().into(), self.take)?;
         let rel = PathBuf::from(MEDIA).join(&name);
-        for src in [dir.join(&name), dir.join(&name).with_extension("jpg")] {
+        for src in [dir.join(&name), dir.join(clip.poster())] {
             let dest = self.root.join(MEDIA).join(src.file_name().unwrap());
             let mut source = File::open(&src).map_err(|e| e.to_string())?;
             let mut output = File::create_new(&dest).map_err(|e| e.to_string())?;

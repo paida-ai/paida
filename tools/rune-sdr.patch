@@ -1,0 +1,61 @@
+--- a/src/video/mod.rs
++++ b/src/video/mod.rs
+@@ -50,2 +50,16 @@
+ mod control;
++
++/// Paida's SDR stills and Windows playback use display-referred levels.
++/// Preserve the YUV range, matrix, HDR transfers and wide-gamut primaries.
++#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
++fn display_color(mut color: crate::native_surface::ColorInfo) -> crate::native_surface::ColorInfo {
++    use crate::native_surface::{Matrix, Transfer};
++    if color.transfer == Transfer::Bt709
++        && color.gamut == rune_image::ColorGamut::Srgb
++        && matches!(color.matrix, Matrix::Bt601 | Matrix::Bt709)
++    {
++        color.transfer = Transfer::Srgb;
++    }
++    color
++}
+ #[cfg(all(any(all(target_os = "macos", feature = "macos-media"), all(target_os = "ios", feature = "ios-media")), feature = "ogg-audio"))]
+--- a/src/video/macos/mod.rs
++++ b/src/video/macos/mod.rs
+@@ -52,2 +52,10 @@
+ mod reader;
++
++fn display_buffer(
++    buffer: crate::native_surface::macos::PixelBuffer,
++) -> Result<crate::native_surface::macos::PixelBuffer, String> {
++    let info = buffer.color()?;
++    Ok(buffer.with_color(super::display_color(info)))
++}
++
+ mod stream;
+--- a/src/video/macos/reader.rs
++++ b/src/video/macos/reader.rs
+@@ -357,3 +357,3 @@
+     if cv_buf.iosurface().is_some() {
+-        return PixelBuffer::new(cv_buf).map(ReaderFrame::PixelBuffer);
++        return PixelBuffer::new(cv_buf).and_then(super::display_buffer).map(ReaderFrame::PixelBuffer);
+     }
+--- a/src/video/macos/port.rs
++++ b/src/video/macos/port.rs
+@@ -405,2 +405,3 @@
+                     let pushed = unsafe { PixelBuffer::from_raw(buffer.as_mut_ptr().cast()) }
++                        .and_then(super::display_buffer)
+                         .and_then(|b| surface.push_oriented(b, id, p.orient));
+--- a/src/video/linux/caps.rs
++++ b/src/video/linux/caps.rs
+@@ -347,6 +347,6 @@
+                 Ok(1) => Transfer::Linear,               // GAMMA10
+-                Ok(5 | 11 | 13 | 15) => Transfer::Bt709, // BT709 / BT2020_12 / BT2020_10 / BT601
+-                Ok(6) => Transfer::Srgb,                 // SRGB
++                Ok(5 | 11 | 13 | 16) => Transfer::Bt709, // BT709 / BT2020_12 / BT2020_10 / BT601
++                Ok(7) => Transfer::Srgb,                 // SRGB
+                 Ok(14) => Transfer::Pq,                  // SMPTE2084
+-                Ok(16) => Transfer::Hlg,                 // ARIB_STD_B67
++                Ok(15) => Transfer::Hlg,                 // ARIB_STD_B67
+                 _ => fallback.1.transfer,
+--- a/src/video/linux/ffi.rs
++++ b/src/video/linux/ffi.rs
+@@ -450,0 +451 @@
++    let color = super::super::display_color(color);

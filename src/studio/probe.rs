@@ -4,6 +4,8 @@ use super::*;
 use serde_json::{Value, json};
 use std::io::Write;
 
+mod color;
+
 pub(super) struct Probe {
     file: std::fs::File,
     began: Instant,
@@ -20,6 +22,7 @@ pub(super) struct Probe {
     last_progress: Instant,
     start_count: usize,
     finished: bool,
+    color: Option<color::Transition>,
 }
 #[derive(Default)]
 enum PhaseCheck {
@@ -50,6 +53,7 @@ impl Probe {
             last_progress: Instant::now(),
             start_count: 0,
             finished: false,
+            color: std::env::var_os("PAIDA_COLOR_CHECK").map(|_| color::Transition::default()),
         })
     }
     fn finish(&mut self, tx: &mut Tx, error: Option<String>) {
@@ -69,6 +73,9 @@ impl Probe {
         }
         let elapsed = self.began.elapsed().as_secs_f64();
         tx.wake_after(Duration::from_millis(12));
+        if self.color.is_some() {
+            return self.check_color(s, tx);
+        }
         if self.source.is_none() {
             if elapsed < 0.55 {
                 return false;

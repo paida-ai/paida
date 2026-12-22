@@ -1,6 +1,6 @@
-"""Isolate a pinned media override for one verification environment.
+"""Prepare the pinned media dependency in the project's target directory.
 
-The normal release build is unchanged.
+The desktop configuration only changes SDR presentation, not the source media.
 The patched copy lives under target, not the original checkout or Cargo cache.
 Only the pinned source is accepted. No command writes a global Cargo config.
 """
@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import argparse
+import sys
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
@@ -23,7 +24,8 @@ WIN_SHA="8dbedc6a105e87d1a8fbb663fb5525035539f5d1ff6ed24c6c01f2360c7c9f2d"
 def source(windows):
     metadata=json.loads(subprocess.check_output([
         "cargo","metadata","--locked","--format-version","1",
-        "--filter-platform","x86_64-pc-windows-msvc" if windows else "x86_64-unknown-linux-gnu"
+        "--filter-platform","x86_64-pc-windows-msvc" if windows else
+        "aarch64-apple-darwin" if sys.platform == "darwin" else "x86_64-unknown-linux-gnu"
     ],cwd=ROOT))
     package=next(p for p in metadata["packages"] if p["name"]=="rune-media-av")
     expected=f"git+{UPSTREAM}?rev={REV}#{REV}"
@@ -54,13 +56,19 @@ def standalone_manifest(src):
 
 def prepare():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--windows-software",action="store_true")
-    windows=parser.parse_args().windows_software
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--windows-software",action="store_true")
+    mode.add_argument("--desktop",action="store_true")
+    args=parser.parse_args()
+    windows=args.windows_software
     src=source(windows)
-    target=ROOT/"target"/("windows-qa" if windows else "linux-qa")
+    target=ROOT/"target"/("desktop-media" if args.desktop else "windows-qa" if windows else "linux-qa")
     target.mkdir(parents=True,exist_ok=True)
-    patch=Path(__file__) if windows else HERE/"linux-virtual.patch"
-    override=target/("rune-media-av-"+REV[:9]+"-"+digest(patch)[:12])
+    patches=[] if windows else [HERE/"rune-sdr.patch"]
+    if not args.desktop and not windows:
+        patches.append(HERE/"linux-virtual.patch")
+    key=hashlib.sha256("".join(digest(p) for p in [Path(__file__),*patches]).encode()).hexdigest()
+    override=target/("rune-media-av-"+REV[:9]+"-"+key[:12])
     if not override.is_dir():
         with tempfile.TemporaryDirectory(dir=target) as d:
             stage=Path(d)/"media"
@@ -82,8 +90,8 @@ def prepare():
     }
 '''
                 decoder.write_text(text.replace(marker,gate+marker), encoding="utf-8")
-            else:
-                subprocess.run(["patch","-p1","-i",str(patch)],cwd=stage,check=True)
+            for patch in patches:
+                subprocess.run(["patch","-F","0","-p1","-i",str(patch)],cwd=stage,check=True)
             stage.rename(override)
     config=target/"paths.toml"
     config.write_text("paths = ["+json.dumps(str(override),ensure_ascii=False)+"]\n",encoding="utf-8")

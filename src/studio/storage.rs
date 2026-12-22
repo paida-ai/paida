@@ -76,6 +76,14 @@ impl Studio {
         }
         for node in s.board.nodes.values() {
             for clip in node.roll.iter() {
+                if project
+                    .root
+                    .join(clip.poster())
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file())
+                {
+                    s.current_posters.insert(clip.file.clone());
+                }
                 if !project.root.join(&clip.file).is_file() {
                     s.missing.insert(clip.file.clone());
                 }

@@ -239,6 +239,7 @@ impl Studio {
                                 n.size = [w, w / aspect];
                                 self.board.put(n);
                             }
+                            self.current_posters.insert(clip.file.clone());
                             self.board.receive(id, clip);
                             self.jobs.note(if count == 0 {
                                 "回片已就绪"

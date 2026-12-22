@@ -57,6 +57,11 @@ with wave.open(sys.argv[1],'rb') as w:
     if peak<32:raise SystemExit("Audio track did not reach the virtual output")
 PY
   PAIDA_HD_TEST=1 "${runner[@]}" "${window_test[@]}" 2>&1 | tee "$PAIDA_EVIDENCE/$backend-1080p.log" || status=1
+  if [[ -n "${PAIDA_COLOR_DRIVER:-}" ]]; then
+    "${runner[@]}" "$PAIDA_COLOR_DRIVER" --ignored --nocapture 2>&1 | tee "$PAIDA_EVIDENCE/$backend-color.log" || status=1
+  elif [[ -z "${PAIDA_WINDOW_DRIVER:-}" ]]; then
+    "${runner[@]}" cargo test --release --features verify --locked --test color -- --ignored --nocapture 2>&1 | tee "$PAIDA_EVIDENCE/$backend-color.log" || status=1
+  fi
   if [[ "${PAIDA_TIMING:-no}" == yes ]]; then
     RUNE_CPU_FIRST=off "${runner[@]}" python3 tools/native-trace.py --passive 2>&1 | tee "$PAIDA_EVIDENCE/$backend-timing.log" || status=1
   fi

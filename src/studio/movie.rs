@@ -68,7 +68,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             );
         }
         if player.is_none_or(|p| p.presented_time().is_none()) {
-            let cover = s.poster(&clip.file.with_extension("jpg"), 768.);
+            let cover = s.video_poster(clip);
             card = card.child(
                 el().size(w, h)
                     .absolute(0., 0.)

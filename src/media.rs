@@ -122,9 +122,52 @@ pub fn inspect_video(root: &Path, rel: PathBuf, id: u64) -> Result<Clip, String>
         }
         fs::rename(tmp, preview).map_err(|e| e.to_string())?;
     }
-    let poster = video.with_extension("jpg");
-    let temp = video.with_extension(format!("{id}.part.jpg"));
-    capture(
+    let clip = Clip::new(id, rel, [w, h], duration);
+    make_poster(root, &clip)?;
+    Ok(clip)
+}
+
+/// Both the still and the player must sample the same file. FFmpeg would
+/// otherwise assume a JPEG/SD matrix even on untagged HD pictures.
+pub(crate) fn make_poster(root: &Path, clip: &Clip) -> Result<(), String> {
+    let input = playback_path(root, clip);
+    let info = capture(
+        Command::new(binary("ffprobe"))
+            .args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=color_space,height",
+                "-of",
+                "json",
+            ])
+            .arg(&input),
+    )?;
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&info.stdout).map_err(|e| e.to_string())?;
+    let stream = &metadata["streams"][0];
+    let matrix = match stream["color_space"].as_str() {
+        Some("bt709") => "bt709",
+        Some("smpte170m" | "bt470bg") => "bt601",
+        None | Some("unknown") => {
+            if stream["height"].as_u64().unwrap_or(0) > 576 {
+                "bt709"
+            } else {
+                "bt601"
+            }
+        }
+        _ => "auto",
+    };
+    let poster = root.join(clip.poster());
+    let tmp = poster.with_extension(format!("{}.part.png", crate::project::uid()));
+    let filter = format!(
+        "scale=768:768:force_original_aspect_ratio=decrease:in_color_matrix={matrix}:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24"
+    );
+    let result = capture(
         Command::new(binary("ffmpeg"))
             .args([
                 "-nostdin",
@@ -134,20 +177,25 @@ pub fn inspect_video(root: &Path, rel: PathBuf, id: u64) -> Result<Clip, String>
                 "file",
                 "-i",
             ])
-            .arg(&video)
+            .arg(&input)
             .args([
+                "-map",
+                "0:v:0",
                 "-frames:v",
                 "1",
                 "-vf",
-                "scale=768:768:force_original_aspect_ratio=decrease",
-                "-q:v",
-                "2",
-                "-y",
+                &filter,
+                "-update",
+                "1",
+                "-n",
             ])
-            .arg(&temp),
-    )?;
-    fs::rename(&temp, &poster).map_err(|e| e.to_string())?;
-    Ok(Clip::new(id, rel, [w, h], duration))
+            .arg(&tmp),
+    )
+    .and_then(|_| fs::rename(&tmp, &poster).map_err(|e| e.to_string()));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
 }
 
 /// A portable, disposable companion. Never follow a preview symlink out of

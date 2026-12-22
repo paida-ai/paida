@@ -14,6 +14,9 @@ pub struct Clip {
     pub prompt: Option<String>,
 }
 impl Clip {
+    pub fn poster(&self) -> PathBuf {
+        self.file.with_extension("poster.png")
+    }
     pub fn new(id: u64, file: PathBuf, [width, height]: [u32; 2], duration: f64) -> Self {
         Self {
             id,

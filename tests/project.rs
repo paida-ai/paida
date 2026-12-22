@@ -67,13 +67,7 @@ fn materialised_return_is_probed_and_has_its_own_offline_poster() {
         .unwrap();
     assert!(probe.status.success());
     assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "0");
-    assert!(
-        dir.join(clip.file.with_extension("jpg"))
-            .metadata()
-            .unwrap()
-            .len()
-            > 200
-    );
+    assert!(dir.join(clip.poster()).metadata().unwrap().len() > 200);
     drop(p);
     fs::remove_dir_all(dir).unwrap();
 }

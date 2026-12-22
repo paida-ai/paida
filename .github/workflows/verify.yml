@@ -64,9 +64,12 @@ jobs:
           bash tools/linux-deps.sh
           rustup update stable --no-self-update
           cargo clean -p paida --release --locked
+          python3 tools/prepare-media-qa.py --desktop
+          mkdir -p .cargo
+          cp target/desktop-media/paths.toml .cargo/config.toml
           cargo test --release --locked --features software-preview --lib
-          cargo test --release --locked --features software-preview --test run-demo --no-run --message-format=json |
-            jq -r 'select(.executable and .profile.test and .target.name=="run-demo") | "PAIDA_WINDOW_DRIVER=" + .executable' >> "$GITHUB_ENV"
+          cargo test --release --locked --features software-preview --test run-demo --test color --no-run --message-format=json |
+            jq -r 'select(.executable and .profile.test) | if .target.name=="run-demo" then "PAIDA_WINDOW_DRIVER=" + .executable elif .target.name=="color" then "PAIDA_COLOR_DRIVER=" + .executable else empty end' >> "$GITHUB_ENV"
           mkdir -p evidence test-build
           cp target/release/paida test-build/Paida
           strip test-build/Paida
@@ -78,6 +81,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           test -x "$PAIDA_WINDOW_DRIVER"
+          test -x "$PAIDA_COLOR_DRIVER"
           status=0
           for mode in 1 0; do
             export PAIDA_CPU_PREVIEW="$mode" PAIDA_EVIDENCE="$PWD/evidence/compositor-$mode"
@@ -114,6 +118,9 @@ jobs:
               if [[ "$clip" == hd ]]; then export PAIDA_HD_TEST=1; else unset PAIDA_HD_TEST; fi
               cargo test --release --locked --features software-preview --test run-demo -- --ignored --nocapture 2>&1 | tee "$PAIDA_EVIDENCE/window.log" || status=1
             done
+            unset PAIDA_HD_TEST
+            export PAIDA_EVIDENCE="evidence/compositor-$mode"
+            cargo test --release --locked --features software-preview --test color -- --ignored --nocapture 2>&1 | tee "$PAIDA_EVIDENCE/color.log" || status=1
           done
           exit "$status"
       - name: Package the separate experimental executable
@@ -187,7 +194,14 @@ jobs:
           df -h "$RUNNER_TEMP"
       - name: Build desktop client
         id: desktop
-        run: cargo build --release --locked
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            python3 tools/prepare-media-qa.py --desktop
+            cargo --config target/desktop-media/paths.toml build --release --locked
+          else
+            cargo build --release --locked
+          fi
       - name: Package, install and locate the Linux client
         if: runner.os == 'Linux'
         run: |
@@ -242,6 +256,18 @@ jobs:
         run: |
           cargo build --release --locked --features verify
           python tools/capture-states.py
+      - name: Check all rendered gray frames from cover through playback
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        run: python tools/check-playback-color.py
+      - name: Check rendered swatches in the Windows desktop build
+        if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
+        timeout-minutes: 15
+        env:
+          PAIDA_EVIDENCE: evidence
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release --features verify --locked --test color -- --ignored --nocapture 2>&1 | tee evidence/windows-color.log
       - name: Windows media playback
         if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
         env:

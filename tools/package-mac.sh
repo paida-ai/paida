@@ -2,7 +2,8 @@
 # Build a local, ad-hoc signed validation app. Optional model paths are local-only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --locked --release
+python3 tools/prepare-media-qa.py --desktop
+cargo --config target/desktop-media/paths.toml build --locked --release
 mkdir -p dist
 stage="$(mktemp -d "$PWD/dist/stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT

@@ -27,6 +27,7 @@ pub struct Studio {
     #[cfg(feature = "software-preview")]
     software: Option<software::Raster>,
     over: Option<Target>,
+    current_posters: std::collections::HashSet<PathBuf>,
     missing: std::collections::HashSet<PathBuf>,
     draft: panel::Draft,
     jobs: jobs::Jobs,
@@ -105,6 +106,7 @@ impl Studio {
             #[cfg(feature = "software-preview")]
             software: None,
             over: None,
+            current_posters: Default::default(),
             missing: Default::default(),
             draft: panel::Draft::new(&board, Some(3)),
             board,
@@ -140,6 +142,14 @@ impl Studio {
         }
         img.pixels().clone()
     }
+    fn video_poster(&self, clip: &Clip) -> rune::Pixels {
+        let name = if self.current_posters.contains(&clip.file) {
+            clip.poster()
+        } else {
+            clip.file.with_extension("jpg")
+        };
+        self.poster(&name, 768.)
+    }
     fn now(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
     }
@@ -171,11 +181,14 @@ impl Studio {
             self.preroll = None;
             if let Some(waker) = self.waker.clone() {
                 player.set_waker(waker);
-                // Present the first paused picture before advancing the
-                // audio clock. On a cold software GPU, the first texture
-                // upload and pipeline creation can outlast a short clip.
-                self.preroll = Some(Instant::now());
-                player.preload();
+                // On macOS preload() shows a second, ColorSync-converted
+                // AVAssetImageGenerator poster. Keep our cover until the
+                // actual video output arrives. Other hosts need preroll
+                // while a cold software GPU builds its first pipeline.
+                if !cfg!(target_os = "macos") {
+                    self.preroll = Some(Instant::now());
+                    player.preload();
+                }
             }
             self.player = Some((target, player));
             self.scrub = None;
