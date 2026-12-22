@@ -7,7 +7,9 @@ if (Test-Path $exe) { throw "Installer target already present" }
 $check = Join-Path $PSScriptRoot 'verify.py'
 $evidence = Join-Path $PSScriptRoot '../../evidence'
 New-Item -Type Directory -Force -Path $evidence | Out-Null
-$python = (Get-Command python.exe -CommandType Application).Source
+# Resolve the test driver once. WindowsApps may also advertise an alias.
+$python = Get-Command python.exe -CommandType Application | Select-Object -First 1 -ExpandProperty Source
+if (!$python -or !(Test-Path -LiteralPath $python)) { throw "Missing test driver" }
 $hostTools = @(Get-Command ffmpeg.exe,ffprobe.exe -CommandType Application -ErrorAction SilentlyContinue)
 Write-Host "External tools visible before restricting the environment: $($hostTools.Count)"
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
@@ -21,18 +23,38 @@ if ($LASTEXITCODE) { throw 'Installed media test failed' }
 & $python $check $exe "$evidence\windows-cpu.json" --window --cpu
 if ($LASTEXITCODE) { throw 'Installed CPU media test failed' }
 # An in-place reinstallation should also restore an interrupted tools copy.
-Move-Item "$dir\media\bin\ffprobe.exe" "$env:RUNNER_TEMP\ffprobe-hidden.exe"
-$env:PAIDA_FFMPEG_DIR = "$env:RUNNER_TEMP"
+$other = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\outside helpers"
+Move-Item "$dir\media\bin\ffprobe.exe" "$other\ffprobe.exe"
+$env:PAIDA_FFMPEG_DIR = $other.FullName
+$missing = Join-Path $env:RUNNER_TEMP 'missing.json'
+$negative = Start-Process -FilePath $exe -ArgumentList '--check-media', ('"' + $missing + '"') -Wait -PassThru
+if ($negative.ExitCode -ne 1 -or (Get-Content -Raw $missing | ConvertFrom-Json).error -ne '缺少内置 ffprobe') {
+    throw 'Missing helper was not diagnosed correctly'
+}
 $repair = Start-Process -FilePath $package.FullName -ArgumentList '/S' -Wait -PassThru
 if ($repair.ExitCode -ne 0 -or !(Test-Path "$dir\media\bin\ffprobe.exe")) { throw 'Repair failed' }
 if ($before.Hash -ne (Get-FileHash "$dir\media\bin\ffmpeg.exe").Hash) { throw 'Unstable install' }
 & $python $check $exe "$evidence\windows-repair.json"
 if ($LASTEXITCODE) { throw 'Repaired media test failed' }
+# An unrelated file inside the install folder must survive the uninstall.
+$userFile = Join-Path $dir '我的素材.txt'
+Set-Content -LiteralPath $userFile -Value 'keep me'
 $uninstall = Start-Process -FilePath "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait
 for ($attempt = 0; ($attempt -lt 40) -and (Test-Path $exe); $attempt++) { Start-Sleep -Milliseconds 250 }
 if ($uninstall.ExitCode -ne 0 -or (Test-Path $exe)) { throw 'Uninstall failed' }
+if ((Get-Content -LiteralPath $userFile) -ne 'keep me') { throw 'Uninstall removed user data' }
+if (Test-Path "$dir\media\bin\ffmpeg.exe") { throw 'Helper left behind' }
 $portable = Join-Path $env:RUNNER_TEMP "拍嗒 portable"
 Expand-Archive -LiteralPath "$PSScriptRoot/../../dist/Paida-win-x64.zip" -DestinationPath $portable
 & $python $check "$portable\Paida.exe" "$evidence\windows-portable.json"
 if ($LASTEXITCODE) { throw 'Portable media test failed' }
-@{ firstInstall=$true; hiddenHostTools=$hostTools.Count; pathOnlySystem=$true; repair=$true; uninstall=$true; portable=$true } | ConvertTo-Json | Set-Content "$evidence\setup.json" -Encoding utf8
+@{
+    firstInstall=$true
+    hiddenHostTools=$hostTools.Count
+    pathOnlySystem=$true
+    missingHelperDetected=$true
+    repair=$true
+    uninstall=$true
+    userFilesKept=$true
+    portable=$true
+} | ConvertTo-Json | Set-Content "$evidence\setup.json" -Encoding utf8
