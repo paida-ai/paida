@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -68,6 +69,8 @@ def package_check(exe, tools, media, env):
             lines = subprocess.check_output(["/usr/bin/otool", "-L", binary], text=True)
             for row in lines.splitlines()[1:]:
                 require(row.strip().startswith(("/System/Library/", "/usr/lib/")), row)
+    if sys.platform.startswith("linux"):
+        programs.append(exe.parent / "paida")
     return {p.name: digest(p) for p in [exe, *programs]}
 
 
@@ -160,6 +163,18 @@ def check(args):
         if sys.platform == "darwin":
             require(len(info["reader_pts"]) == 3, "Missing Apple decoder results")
         require(not (tmp / "unused").exists(), "Opened a default project")
+        # Exercise the same raw RGB pipe and encoder options as local model
+        # output, without installing a model or Python modules on this host.
+        encode = runpy.run_path(str(Path(__file__).resolve().parents[1] / "animate.py"))["encode_rgb"]
+        suffix = ".exe" if os.name == "nt" else ""
+        out = tmp / "model output.mp4"
+        data = b"".join(bytes([i * 12, 20, 192]) * (128 * 96) for i in range(16))
+        encode(tools / ("ffmpeg" + suffix), out, 128, 96, data)
+        result = subprocess.check_output([tools / ("ffprobe" + suffix), "-v", "error",
+            "-show_entries", "stream=codec_name,nb_frames,width,height", "-of", "json", out], env=env)
+        shot = json.loads(result)["streams"][0]
+        require(shot["codec_name"] == "h264" and int(shot["nb_frames"]) == 48, "Raw input failed")
+        checks["model_encoder"] = shot
         if args.window:
             root = tmp / "test.project"
             shutil.copytree(root, tmp / "color.project")

@@ -34,13 +34,23 @@ def render(base, prompt, seed, out, frames, width, height, ffmpeg):
     with torch.inference_mode():
         images=pipe(prompt=prompt, width=width, height=height, num_frames=frames, num_inference_steps=4,
             guidance_scale=1.0, callback_on_step_end=flush, generator=torch.Generator(device="cpu").manual_seed(seed)).frames[0]
+    encode_rgb(ffmpeg, out, width, height,
+               b"".join(frame.convert("RGB").tobytes() for frame in images))
+
+
+def encode_rgb(ffmpeg, out, width, height, data):
+    """The generator and the clean-install test use this same encoder."""
     out.parent.mkdir(parents=True,exist_ok=True)
     temp=out.with_suffix(".part.mp4")
     cmd=[str(ffmpeg),"-hide_banner","-y","-v","error","-f","rawvideo","-pix_fmt","rgb24","-s",f"{width}x{height}",
-         "-r","8","-i","-","-vf","fps=24","-c:v","libx264","-threads","2","-crf","16","-g","12","-bf","0","-pix_fmt","yuv420p","-movflags","+faststart",str(temp)]
+         "-r","8","-i","pipe:0","-vf","fps=24","-c:v","libx264","-threads","2","-crf","16","-g","12","-bf","0","-pix_fmt","yuv420p","-movflags","+faststart",str(temp)]
     try:
-        subprocess.run(cmd,input=b"".join(frame.convert("RGB").tobytes() for frame in images),check=True,
-                       creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
+        result=subprocess.run(cmd,input=data,stderr=subprocess.PIPE,
+                              creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
+        if result.returncode:
+            lines = result.stderr.decode("utf-8", "replace").strip().splitlines()
+            detail = lines[0][:115] if lines else f"exit {result.returncode}"
+            raise RuntimeError(f"FFmpeg 编码失败 · {detail}")
         temp.replace(out)
     finally:
         temp.unlink(missing_ok=True)

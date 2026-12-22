@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 docker build --tag paida-ubuntu-clean --file tools/media/Dockerfile.clean tools/media
 mkdir -p evidence
 docker run --rm --network none --shm-size 1g \
-  -v "$PWD/dist:/packages:ro" -v "$PWD/tools/media:/test/tools/media:ro" \
+  -v "$PWD/dist:/packages:ro" -v "$PWD/tools:/test/tools:ro" \
   -v "$PWD/evidence:/evidence" paida-ubuntu-clean bash -euc '
     chown tester /evidence
     dpkg -i /packages/*.deb
