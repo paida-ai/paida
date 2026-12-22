@@ -74,6 +74,7 @@ impl Studio {
                     if edit
                         && (self.lab.expanded
                             || self.moving_nodes()
+                            || self.lab.navigating()
                             || self.editor.wire.is_some()
                             || self.draft.input.focused)
                     {

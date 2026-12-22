@@ -216,3 +216,56 @@ fn hiding_the_player_preserves_the_take_and_user_pause() {
     assert_eq!(run.rt.state.deck.active(), active);
     assert_eq!(run.rt.state.deck.mode(), Mode::Paused);
 }
+
+#[test]
+fn selecting_a_cold_scene_and_dragging_never_loses_release() {
+    use paida_core::imagery::{Lens, Method, Work};
+    let mut demo = Run::new((1360., 850.));
+    demo.rt
+        .state
+        .derive_image(
+            2,
+            Work::Scene {
+                method: Method::Frame,
+                placement: Lens::default(),
+            },
+            String::new(),
+            None,
+        )
+        .unwrap();
+    demo.finish();
+    let mut scene = demo.rt.state.node(4).unwrap().clone();
+    scene.pos = [560., 527.];
+    demo.rt.state.board.put(scene);
+    demo.rt.invalidate();
+    demo.update();
+    let (x, y) = demo.rt.find("node-body-4").unwrap();
+    // Start a second gesture before the asynchronous first projection can
+    // complete. Defer the loader until after release or retain the camera.
+    demo.rt.pointer_down(x, y);
+    demo.rt.pointer_up(x, y);
+    demo.update();
+    demo.rt.pointer_down(x, y);
+    for step in 1..=16 {
+        sleep(Duration::from_millis(7));
+        demo.rt.pointer_move(x + step as f32 * 4., y + 5.);
+        demo.update();
+    }
+    demo.rt.pointer_up(x + 64., y + 5.);
+    demo.update();
+    demo.wait_for("orbit-open");
+    let eye = demo.rt.state.board.view;
+    let pos = demo.rt.state.node(4).unwrap().pos;
+    let before = demo.rt.state.node(4).unwrap().camera().unwrap();
+    sleep(Duration::from_millis(90));
+    demo.update();
+    demo.drag("node-body-4", -73., 12.);
+    assert_ne!(
+        demo.rt.state.node(4).unwrap().camera().unwrap().yaw,
+        before.yaw
+    );
+    assert_eq!(demo.rt.state.node(4).unwrap().pos, pos);
+    assert_eq!(eye, demo.rt.state.board.view);
+    demo.click("orbit-open");
+    demo.wait_for("panorama-view");
+}

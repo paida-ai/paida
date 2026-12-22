@@ -8,6 +8,7 @@ use crate::canvas::{Id, Point};
 use paida_core::imagery::{self, Aspect, Edit, Lens, Method, Operation, RgbaImage, Work, panorama};
 use rune::{Drag, Pixels, PointerButton, TextEdit, row, text_input};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+mod covers;
 mod paint;
 mod stage;
 mod ui;
@@ -87,6 +88,7 @@ struct Load {
 }
 #[derive(Default)]
 pub(super) struct Lab {
+    covers: covers::Covers,
     sheet: Option<Sheet>,
     loading: Option<Load>,
     failed: Option<Id>,
@@ -99,6 +101,11 @@ pub(super) struct Lab {
 impl Lab {
     pub fn has_status(&self) -> bool {
         self.result.is_some() || self.task.is_some()
+    }
+    pub fn navigating(&self) -> bool {
+        self.sheet
+            .as_ref()
+            .is_some_and(|s| matches!(&s.view,Stage::Sphere(p)if p.dragging))
     }
     pub fn owns_keys(&self) -> bool {
         self.expanded
@@ -128,6 +135,18 @@ impl Lab {
 }
 
 impl Studio {
+    pub(super) fn still_card(&self, id: Id, path: &std::path::Path, max: f32) -> Pixels {
+        if let Some(lens) = self.session.board.get(id).and_then(|n| n.camera())
+            && let Some(px) = self
+                .lab
+                .covers
+                .get(self.root.join(path), lens, self.waker.clone())
+        {
+            return px;
+        }
+        // When all the projection slots are busy show a small fallback.
+        self.poster(path, max)
+    }
     pub(super) fn open_sheet(&mut self, id: Id, entry: Entry, expand: bool) {
         if self.lab.in_card(id) && entry == Entry::Viewer {
             self.lab.expanded = expand;
@@ -342,7 +361,7 @@ impl Studio {
     /// Also used by deterministic input tests which drive the view without
     /// the native application's poll hook.
     pub fn refresh_pictures(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.lab.covers.poll();
         if let Some((task, _)) = &self.lab.task
             && let Some(r) = self.session.jobs.receipt(*task)
             && matches!(r.status, "completed" | "failed" | "cancelled")
@@ -374,7 +393,11 @@ impl Studio {
             self.lab.clear();
             changed = true;
         }
-        if let Some(load) = self.lab.loading.take() {
+        // Don't swap a node drag handler for the camera while the pointer
+        // is still captured by the ordinary image card.
+        if !self.moving_nodes()
+            && let Some(load) = self.lab.loading.take()
+        {
             match load.rx.try_recv() {
                 Ok(decoded) => {
                     self.complete_sheet(load, decoded);

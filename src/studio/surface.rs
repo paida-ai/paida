@@ -434,7 +434,11 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .radius(11.)
                 .clip_rounded(11.)
                 .key(format!("node-body-{id}"))
-                .pixels_fit(&s.poster(path, n.size[0].max(360.)), SurfaceFit::Fill)
+                .fill(c(0x192124))
+                .pixels_fit(
+                    &s.still_card(id, path, n.size[0].max(360.)),
+                    SurfaceFit::Fill,
+                )
                 .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
         } else {
             el().key(format!("node-body-{id}"))

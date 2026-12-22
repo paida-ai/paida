@@ -493,15 +493,18 @@ pub(in crate::studio) fn card(s: &Studio, id: Id, w: f32, h: f32) -> Option<El> 
     let Stage::Sphere(p) = &s.lab.sheet.as_ref()?.view else {
         return None;
     };
-    if p.pixels.size().0 == 0 {
-        return None;
-    }
+    // Once selected, keep the orbit gesture even before the first frame.
+    let px = if p.pixels.size().0 == 0 {
+        s.still_card(id, s.session.board.get(id)?.image.as_deref()?, 384.)
+    } else {
+        p.pixels.clone()
+    };
     Some(scene_input(
         el().size(w, h)
             .radius(11.)
             .clip_rounded(11.)
             .key(format!("node-body-{id}"))
-            .pixels_fit(&p.pixels, SurfaceFit::Fill),
+            .pixels_fit(&px, SurfaceFit::Fill),
     ))
 }
 fn paint_stage(p: &Paint, w: f32, h: f32, mut area: El) -> El {
