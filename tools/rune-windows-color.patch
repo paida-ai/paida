@@ -1,0 +1,19 @@
+--- a/src/video/windows/mf.rs
++++ b/src/video/windows/mf.rs
+@@ -377,3 +377,15 @@
+                     cap_decoder_threads(&reader, index);
+-                    (Some(index), Some(picture(&reader.GetCurrentMediaType(index).map_err(mf_message)?)?))
++                    // Some decoders drop the encoded YUV matrix from the negotiated NV12 type.
++                    // Prefer explicit source tags to the decoded type's size-based defaults.
++                    let decoded = reader.GetCurrentMediaType(index).map_err(mf_message)?;
++                    let mut pic = picture(&decoded)?;
++                    let encoded = reader.GetNativeMediaType(index, 0).ok();
++                    let source_matrix = encoded.as_ref().and_then(|t| t.GetUINT32(&MF_MT_YUV_MATRIX).ok());
++                    let decoded_matrix = decoded.GetUINT32(&MF_MT_YUV_MATRIX).ok();
++                    let matrix = source_matrix.filter(|&m| matches!(m, 1 | 2)).or(decoded_matrix);
++                    if std::env::var_os("PAIDA_COLOR_CHECK").is_some() {
++                        eprintln!("MF matrix source={source_matrix:?}, decoded={decoded_matrix:?}");
++                    }
++                    pic.color = super::machine::mf_picture_color(None, matrix.map(|m| m as i32), pic.crop.3).1;
++                    (Some(index), Some(pic))
+                 }

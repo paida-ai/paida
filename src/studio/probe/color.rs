@@ -11,7 +11,16 @@ pub(super) struct Transition {
 impl Probe {
     pub(super) fn check_color(&mut self, s: &mut Studio, tx: &mut Tx) -> bool {
         if self.began.elapsed() > Duration::from_secs(75) {
-            self.finish(tx, Some("timed out waiting for card pixels".into()));
+            let stage = self.color.as_ref().unwrap();
+            let message = format!(
+                "timed out after {} samples, pending={}, state={:?}, pts={:?}",
+                stage.samples.len(),
+                stage.pending,
+                s.playback_state(),
+                s.shown_time()
+            );
+            self.inspection = json!({"samples": stage.samples});
+            self.finish(tx, Some(message));
             return false;
         }
         if let Some(PlayerState::Failed(message)) = s.playback_state() {
@@ -39,29 +48,38 @@ impl Probe {
         let [x, y] = s.location(3);
         let [w, h] = s.board.nodes[&3].size;
         let z = s.board.view.zoom;
-        tx.capture_frame_rect([x,y,w*z,h*z],
-            move |s:&mut Studio, capture, tx| {
-                let Some(mut probe)=s.probe.take() else {return};
-                if !probe.finished {
-                    match capture {
-                        Err(e)=>probe.finish(tx,Some(e.to_string())),
-                        Ok(pixels)=>{
-                            let state=probe.color.as_mut().unwrap();
-                            let rgb=swatches(&pixels);
-                            state.samples.push(json!({"pts":pts,"color":color,"rgb":rgb,"size":[pixels.width,pixels.height]}));
-                            state.pending=false;
-                            if index==0 {
-                                s.play(Target{node:3,take:1});
-                            } else if index==2 {
-                                probe.inspection=json!({"samples":state.samples,"cpu_pictures":s.software_presentations()});
-                                probe.finish(tx,None);
-                            }
+        tx.capture_frame_rect([x, y, w * z, h * z], move |s: &mut Studio, capture, tx| {
+            let Some(mut probe) = s.probe.take() else {
+                return;
+            };
+            if !probe.finished {
+                match capture {
+                    Err(e) => probe.finish(tx, Some(e.to_string())),
+                    Ok(pixels) => {
+                        let state = probe.color.as_mut().unwrap();
+                        let rgb = swatches(&pixels);
+                        state.samples.push(json!({
+                            "pts": pts,
+                            "color": color,
+                            "rgb": rgb,
+                            "size": [pixels.width, pixels.height]
+                        }));
+                        state.pending = false;
+                        if index == 0 {
+                            s.play(Target { node: 3, take: 1 });
+                        } else if index == 2 {
+                            probe.inspection = json!({
+                                "samples": state.samples,
+                                "cpu_pictures": s.software_presentations()
+                            });
+                            probe.finish(tx, None);
                         }
                     }
                 }
-                s.probe=Some(probe);
-                tx.instant();
-            });
+            }
+            s.probe = Some(probe);
+            tx.instant();
+        });
         true
     }
 }

@@ -6,6 +6,7 @@ Only the pinned source is accepted. No command writes a global Cargo config.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -60,11 +61,11 @@ def prepare():
     mode.add_argument("--windows-software",action="store_true")
     mode.add_argument("--desktop",action="store_true")
     args=parser.parse_args()
-    windows=args.windows_software
+    windows=args.windows_software or sys.platform == "win32"
     src=source(windows)
     target=ROOT/"target"/("desktop-media" if args.desktop else "windows-qa" if windows else "linux-qa")
     target.mkdir(parents=True,exist_ok=True)
-    patches=[] if windows else [HERE/"rune-sdr.patch"]
+    patches=[HERE/("rune-windows-color.patch" if windows else "rune-sdr.patch")]
     if not args.desktop and not windows:
         patches.append(HERE/"linux-virtual.patch")
     key=hashlib.sha256("".join(digest(p) for p in [Path(__file__),*patches]).encode()).hexdigest()
@@ -75,7 +76,7 @@ def prepare():
             shutil.copytree(src,stage)
             shutil.copyfile(src.parents[1]/"LICENSE",stage/"LICENSE")
             (stage/"Cargo.toml").write_text(standalone_manifest(src),encoding="utf-8")
-            if windows:
+            if args.windows_software:
                 decoder=stage/"src/video/windows/decoder.rs"
                 text=decoder.read_text(encoding="utf-8")
                 marker="    let deadline = rune_core::time::now() + GPU_WAIT;"
@@ -91,7 +92,12 @@ def prepare():
 '''
                 decoder.write_text(text.replace(marker,gate+marker), encoding="utf-8")
             for patch in patches:
-                subprocess.run(["patch","-F","0","-p1","-i",str(patch)],cwd=stage,check=True)
+                # Git ships on all development hosts. Keep the temporary copy
+                # outside its enclosing worktree for git apply's path rules.
+                subprocess.run(
+                    ["git", "apply", "--unidiff-zero", "--ignore-space-change", str(patch)],
+                    cwd=stage, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(stage.parent)},
+                    check=True)
             stage.rename(override)
     config=target/"paths.toml"
     config.write_text("paths = ["+json.dumps(str(override),ensure_ascii=False)+"]\n",encoding="utf-8")

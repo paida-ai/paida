@@ -57,6 +57,16 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
     });
     let unavailable = missing || failure.is_some();
     if !unavailable {
+        // Keep the same opaque backing while the compositor uploads a new
+        // surface. The decoder can publish a PTS one paint before its texture
+        // is drawable, particularly on Windows when the pipeline is cold.
+        let cover = s.video_poster(clip);
+        card = card.child(
+            el().key(format!("cover-{name}"))
+                .size(w, h)
+                .absolute(0., 0.)
+                .pixels_fit(&cover, SurfaceFit::Fit),
+        );
         if let Some(p) = player {
             card = card.child(
                 s.video_element(
@@ -65,14 +75,6 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
                         .size(w, h)
                         .absolute(0., 0.),
                 ),
-            );
-        }
-        if player.is_none_or(|p| p.presented_time().is_none()) {
-            let cover = s.video_poster(clip);
-            card = card.child(
-                el().size(w, h)
-                    .absolute(0., 0.)
-                    .pixels_fit(&cover, SurfaceFit::Fit),
             );
         }
         let surface = el()
