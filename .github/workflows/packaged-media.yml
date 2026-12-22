@@ -7,6 +7,10 @@ on:
         type: choice
         options: [all, macos, macos-26, windows, linux, linux-arm64]
         default: all
+      linux_package_run:
+        description: Optional prior successful run ID to retest the same Linux package on this branch
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -185,7 +189,7 @@ jobs:
 
   linux:
     name: Build Linux desktop and private GStreamer
-    if: inputs.target == 'linux' || inputs.target == 'linux-arm64' || inputs.target == 'all'
+    if: inputs.linux_package_run == '' && (inputs.target == 'linux' || inputs.target == 'linux-arm64' || inputs.target == 'all')
     runs-on: ${{ inputs.target == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 100
     steps:
@@ -221,6 +225,12 @@ jobs:
   clean-linux:
     name: Install offline in a fresh Ubuntu desktop
     needs: linux
+    if: >-
+      !cancelled() && (needs.linux.result == 'success' ||
+      (inputs.linux_package_run != '' && (inputs.target == 'linux' || inputs.target == 'linux-arm64' || inputs.target == 'all')))
+    permissions:
+      actions: read
+      contents: read
     runs-on: ${{ inputs.target == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 35
     steps:
@@ -228,10 +238,25 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: tools
+      - name: Check origin before reusing an installation package
+        if: inputs.linux_package_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.linux_package_run }}
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e '
+            .head_repository.full_name == env.GITHUB_REPOSITORY and
+            .head_branch == env.GITHUB_REF_NAME and
+            .event == "workflow_dispatch" and
+            .path == ".github/workflows/packaged-media.yml" and
+            .conclusion == "success"'
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
           name: Paida-Ubuntu-${{ runner.arch }}
           path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.linux_package_run || github.run_id }}
       - run: |
           sha256sum dist/*
           bash tools/media/package-ci-linux.sh

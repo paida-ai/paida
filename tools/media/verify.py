@@ -42,6 +42,12 @@ def isolated_env(tmp):
         env["PATH"] = os.pathsep.join(map(str, (root / "System32", root)))
     else:
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+    # test-linux.sh selects one display server per run. Keep that selection
+    # while still discarding arbitrary renderer overrides from the host.
+    if sys.platform.startswith("linux"):
+        backend = os.environ.get("RUNE_UNIX_BACKEND")
+        if backend in ("wayland", "x11"):
+            env["RUNE_UNIX_BACKEND"] = backend
     for name in ("ffmpeg", "ffprobe", "gst-inspect-1.0"):
         require(shutil.which(name, path=env["PATH"]) is None, f"Unexpected system program: {name}")
     return env
@@ -130,6 +136,11 @@ def run_window(command, report, env, media, color):
     data = json.loads(report.read_bytes())
     require(data["error"] is None, str(data["error"]))
     if sys.platform.startswith("linux"):
+        backend = env.get("RUNE_UNIX_BACKEND")
+        if backend:
+            require(data["backend"] == backend, f"Expected a {backend} window")
+            display = "WAYLAND_DISPLAY" if backend == "wayland" else "DISPLAY"
+            require(env.get(display), f"No {display} for {backend}")
         for library in ("libgstreamer-1.0.so.", "libgstapp-1.0.so.", "libgstlibav.so", "libavcodec.so."):
             require(any(name.startswith(library) for name in loaded), f"Not loaded: {library}")
         data["private_libraries"] = sorted(loaded)
