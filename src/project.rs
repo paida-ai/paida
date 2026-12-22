@@ -67,8 +67,16 @@ fn local_disk(root: PathBuf) -> io::Result<PathBuf> {
 }
 pub struct Project {
     pub root: PathBuf,
-    _guard: File,
+    guard: File,
 }
+impl Drop for Project {
+    fn drop(&mut self) {
+        // A concurrent FFmpeg launch can briefly inherit the same open file
+        // description. Unlock while the last project owner still has it.
+        let _ = self.guard.unlock();
+    }
+}
+
 pub fn uid() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST: AtomicU64 = AtomicU64::new(0);
@@ -102,10 +110,7 @@ impl Project {
             .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "此项目已打开"))?;
         fs::create_dir_all(root.join(BOARD).parent().unwrap())?;
         fs::create_dir_all(root.join(MEDIA))?;
-        Ok(Self {
-            root,
-            _guard: guard,
-        })
+        Ok(Self { root, guard })
     }
     pub fn import(&self, path: &Path) -> io::Result<PathBuf> {
         import_file(&self.root, path)
@@ -180,4 +185,21 @@ pub fn import_file(root: &Path, path: &Path) -> io::Result<PathBuf> {
     io::copy(&mut from, &mut dest)?;
     dest.sync_all()?;
     Ok(rel)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn closing_a_project_releases_the_lock_even_if_a_child_inherited_the_descriptor() {
+    let dir = std::env::temp_dir().join(format!("paida-descriptor-{}", uid()));
+    let book = Project::open(dir.clone()).unwrap();
+    // A duplicate models the interval between a media worker's fork and exec.
+    let inherited = book.guard.try_clone().unwrap();
+    assert!(Project::open(dir.clone()).is_err());
+    drop(book);
+    let next = Project::open(dir.clone());
+    drop(inherited);
+    let opened = next.is_ok();
+    drop(next);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(opened, "a closed project remained locked");
 }

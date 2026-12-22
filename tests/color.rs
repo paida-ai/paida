@@ -188,7 +188,10 @@ fn readback(case: &str) -> Value {
     let mut app = Command::new(
         std::env::var_os("PAIDA_TEST_EXE").unwrap_or_else(|| env!("CARGO_BIN_EXE_paida").into()),
     )
-    .env("PAIDA_COLOR_CHECK", "1")
+    .env(
+        "PAIDA_COLOR_CHECK",
+        if case == "hover" { "hover" } else { "1" },
+    )
     .env("PAIDA_SMOKE_REPORT", &report)
     .spawn()
     .unwrap();
@@ -232,6 +235,7 @@ fn poster_first_video_frame_and_running_video_agree() {
     let mut failures = vec![];
     for case in [
         "gray",
+        "hover",
         "color",
         "bt709",
         "srgb",
@@ -245,6 +249,11 @@ fn poster_first_video_frame_and_running_video_agree() {
     ] {
         let result = readback(case);
         assert!(result["error"].is_null(), "{case}: {}", result["error"]);
+        assert_eq!(
+            result["inspection"]["previewed"],
+            case == "hover",
+            "{case}: playback mode"
+        );
         let rows = result["inspection"]["samples"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
         let rgb = |r: usize, i: usize, j: usize| rows[r]["rgb"][i][j].as_u64().unwrap() as i32;

@@ -186,6 +186,13 @@ impl Studio {
             if let Some((_, p)) = self.player.take() {
                 p.pause();
             }
+            // A rapid hover on an old take must not open its original file
+            // while the matching color-converted preview is being prepared.
+            if self.preparing_preview(c) {
+                self.preroll = None;
+                self.last_state = None;
+                return;
+            }
             let player = Player::file(crate::media::playback_path(&self.root, c));
             self.last_fast_seek = None;
             self.waiting_for_draw = false;
@@ -381,7 +388,12 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
         return true;
     }
     let mut media_change = s.collect_media();
-    media_change |= s.posters.collect();
+    if s.posters.collect() {
+        if s.player.is_none() && s.deck.active().is_some() {
+            s.reconcile();
+        }
+        media_change = true;
+    }
     #[cfg(feature = "software-preview")]
     if let Some(buffer) = &mut s.software {
         media_change |= buffer.update(s.player.as_ref().map(|v| &v.1), tx);

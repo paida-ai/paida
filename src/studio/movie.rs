@@ -74,6 +74,12 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
                     .absolute(0., 0.)
                     .pixels_fit(&cover, SurfaceFit::Fit),
             );
+        } else if w >= 135. && h >= 84. {
+            card = card.child(el().size(w, h).absolute(0., 0.).center().child(label(
+                "正在准备预览",
+                13.,
+                0xa6adb6,
+            )));
         }
         if let Some(p) = player {
             card = card.child(
@@ -112,6 +118,10 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         }
         if !large {
             card = card.on_hover_change(move |s: &mut Studio, inside, tx| {
+                // Only the isolated color probe drives its own hover and click.
+                if s.probe.as_ref().is_some_and(probe::Probe::measuring) {
+                    return;
+                }
                 if inside {
                     s.over = Some(t);
                     if !s.moving_nodes() {

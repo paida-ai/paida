@@ -68,29 +68,74 @@ impl Posters {
 }
 
 impl Studio {
-    pub(super) fn video_poster(&self, clip: &Clip) -> Option<rune::Pixels> {
+    pub(super) fn preparing_preview(&self, clip: &Clip) -> bool {
         let posters = &self.posters;
-        if posters.ready.contains(&clip.file) {
-            return Some(self.poster(&clip.poster(), 768.));
-        }
-        if !self.snapshot
+        if !posters.ready.contains(&clip.file)
+            && !self.snapshot
             && !self.missing.contains(&clip.file)
             && !posters.fallback.contains(&clip.file)
             && let (Some(project), Some(wake)) = (&self.storage.project, &self.waker)
         {
             let mut requested = posters.requested.borrow_mut();
             if requested.contains(&clip.file) {
-                return None;
+                return true;
             }
             let worker = posters
                 .worker
                 .get_or_init(|| Upgrade::start(project, wake.clone()));
             if worker.request.send(clip.clone()).is_ok() {
                 requested.insert(clip.file.clone());
-                return None;
+                return true;
             }
+        }
+        false
+    }
+
+    pub(super) fn video_poster(&self, clip: &Clip) -> Option<rune::Pixels> {
+        if self.posters.ready.contains(&clip.file) {
+            return Some(self.poster(&clip.poster(), 768.));
+        }
+        if self.preparing_preview(clip) {
+            return None;
         }
         // Missing FFmpeg or a read-only volume must leave old projects usable.
         Some(self.poster(&clip.file.with_extension("jpg"), 768.))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_a_legacy_take_before_its_preview_is_ready_cancels_the_hover() {
+        let root = std::env::temp_dir().join(format!("paida-legacy-{}", crate::project::uid()));
+        let mut studio = Studio::open_project(root.clone()).unwrap();
+        let source = PathBuf::from("samples/window.mp4");
+        let poster = root.join(source.with_extension("poster.png"));
+        std::fs::remove_file(&poster).unwrap();
+        studio.posters.ready.remove(&source);
+        studio.waker = Some(Arc::new(|| {}));
+
+        let t = Target { node: 3, take: 1 };
+        studio.deck.hover(t, 0);
+        studio.deck.clock(200);
+        studio.reconcile();
+        assert_eq!(studio.deck.mode(), Mode::Preview);
+        assert!(studio.player.is_none());
+        studio.deck.leave(t);
+        studio.reconcile();
+
+        let start = Instant::now();
+        while !studio.posters.collect() {
+            assert!(start.elapsed() < Duration::from_secs(15));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(studio.deck.active(), None);
+        assert!(studio.player.is_none());
+        assert!(poster.is_file());
+        assert!(root.join("samples/window.jpg").is_file());
+        drop(studio);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

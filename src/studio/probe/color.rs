@@ -7,6 +7,8 @@ pub(super) struct Transition {
     bounds: Option<[f32; 4]>,
     pending: Option<Instant>,
     cover_attempts: usize,
+    cover_paints: u8,
+    previewed: bool,
     opening: Vec<Value>,
     samples: Vec<Value>,
 }
@@ -58,6 +60,21 @@ impl Probe {
             {
                 return false;
             }
+            // Decoding completion can precede GPU upload. Establish a visible
+            // still before measuring its transition, especially on a first
+            // project open. No such gate applies after the play request.
+            if state.cover_paints < 2 {
+                tx.after_presented(|s: &mut Studio, result, tx| {
+                    if result.is_presented()
+                        && let Some(state) = s.probe.as_mut().and_then(|p| p.color.as_mut())
+                    {
+                        state.cover_paints = state.cover_paints.saturating_add(1);
+                    }
+                    tx.instant();
+                });
+                tx.instant();
+                return true;
+            }
         }
         if let Some(at) = state.pending {
             // An occluded macOS window can miss its first readback. Reissue
@@ -66,6 +83,9 @@ impl Probe {
                 tx.instant();
                 return true;
             }
+        }
+        if index == 1 && s.deck.pending() {
+            return false;
         }
         // Sample through the hand-off, including paints without a PTS and
         // the first few decoded textures. Bound readbacks on slow hosts.
@@ -116,12 +136,22 @@ impl Probe {
                             state.samples.push(sample);
                         }
                         if index == 0 {
+                            let target = Target { node: 3, take: 1 };
+                            if std::env::var_os("PAIDA_COLOR_CHECK").is_some_and(|v| v == "hover") {
+                                s.deck.hover(target, s.now());
+                            } else {
+                                s.play(target);
+                            }
+                        } else if index == 1 && !intermediate && s.deck.mode() == Mode::Preview {
+                            state.previewed = s.deck.muted();
                             s.play(Target { node: 3, take: 1 });
                         } else if index == 2 && !intermediate {
                             probe.inspection = json!({
+                                "previewed": state.previewed,
                                 "opening": state.opening,
                                 "bounds": bounds,
                                 "cover_attempts": state.cover_attempts,
+                                "cover_paints": state.cover_paints,
                                 "samples": state.samples,
                                 "cpu_pictures": s.software_presentations()
                             });
