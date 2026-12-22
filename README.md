@@ -8,11 +8,13 @@
 
 | 平台 | 安装与启动 |
 | --- | --- |
-| macOS · Apple Silicon | 打开 `Paida-0.1.2-arm64.dmg`，将 Paida 拖到应用程序文件夹。此预览版为本地临时签名。 |
-| Windows x64 | 运行 `Paida-Setup-0.1.2-x64.exe`，从开始菜单打开 Paida。也可以完整解压 `Paida-win-x64.zip`。保留同目录的 `media` 文件夹。播放使用系统 Media Foundation。 |
+| macOS · Apple Silicon | 打开 `Paida-0.1.2-arm64.dmg`，将 Paida 拖到应用程序文件夹。内置工具最低要求 macOS 13。预览版为临时签名，尚未公证。 |
+| Windows x64 | 运行 `Paida-Setup-0.1.2-x64.exe`，从开始菜单打开 Paida。也可以完整解压 `Paida-win-x64.zip`。保留同目录的 `media` 文件夹。播放使用系统 Media Foundation。预览版安装包暂无发行商签名。 |
 | Ubuntu 24.04 · amd64 / arm64 | 按处理器选择并安装 `paida-preview_0.1.2_amd64.deb` 或 `paida-preview_0.1.2_arm64.deb`，在应用菜单中打开拍嗒。可在 X11 和 Wayland 使用。 |
 
-本地 AI 生成还需要独立的模型权重和 Python 推理环境。Mac 会查找用户已配置的 `~/Library/Application Support/Paida/LocalVideo-v1`。安装包不含账户信息、项目内容或开发机专用配置。
+若提示内置工具缺失，重新运行安装程序或将便携包完整解压到新目录。升级前请退出旧窗口。项目默认保存在用户目录的 `Documents/Paida`。详见[安装与播放测试记录](https://github.com/paida-ai/wrokspace/blob/main/docs/installed-media.md)。
+
+本地 AI 生成还需要独立的模型权重和 Python 推理环境。Mac 会查找用户已配置的 `~/Library/Application Support/Paida/LocalVideo-v1`。安装包不含账户信息、用户项目或开发机专用配置。
 
 ## 视频节点
 
@@ -128,4 +130,4 @@ python3 tools/paida-cargo.py test --release --locked --features verify --test re
 
 Windows 独立实验先运行 `python tools/prepare-media-qa.py --windows-software`，编译时使用 `cargo --config target/windows-qa/paths.toml build --release --locked --features software-preview`。实验启动脚本同时设置 `PAIDA_CPU_PREVIEW=1` 和 `RUNE_VIDEO_DECODE=software`。两者同时启用时，跳过等待不会出现的 D3D 呈现设备。默认硬件路径保持不变。
 
-Ubuntu 便携实验包先装常规版需要的运行库。直接运行 `Paida` 使用标准路径，运行同目录的 `software-preview.sh` 使用 CPU 绘制。安装包和两种便携启动方式共用本地项目，请一次只打开一个。
+Ubuntu 24.04 桌面用户可完整解压便携包。直接运行大写开头的 `Paida` 使用标准路径，运行同目录的 `software-preview.sh` 使用 CPU 绘制。DEB 安装版也可以通过 `paida-preview-cpu` 启动。两种启动方式共用本地项目，请一次只打开一个。
