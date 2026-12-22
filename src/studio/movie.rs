@@ -181,7 +181,11 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
                 e.contains("plugin") || e.contains("gstreamer") || e.contains("decoder")
             })
         {
-            "请检查 GStreamer 解码插件"
+            if cfg!(feature = "bundled-media") {
+                "内置解码组件异常，请重新安装拍嗒"
+            } else {
+                "请检查 GStreamer 解码插件"
+            }
         } else {
             "视频解码失败"
         };

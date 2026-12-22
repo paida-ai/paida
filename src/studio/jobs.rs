@@ -132,6 +132,9 @@ impl Studio {
         }
         self.jobs.note("正在导入素材");
         self.jobs.start(target, self.waker.clone(), move || {
+            if !img {
+                crate::media::check_helpers()?;
+            }
             let rel = import_file(&root, &file).map_err(|e| e.to_string())?;
             if img {
                 Ok(ResultMedia::Still(rel))

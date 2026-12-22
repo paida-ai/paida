@@ -15,10 +15,19 @@ fn capture(command: &mut Command) -> Result<Output, String> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let program = command.get_program().to_string_lossy().into_owned();
-    let out = command
-        .output()
-        .map_err(|e| format!("无法打开 {program}，请检查 FFmpeg 配置（{e}）"))?;
+    let path = Path::new(command.get_program());
+    let program = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let out = command.output().map_err(|e| {
+        if TOOLS.get().is_some() {
+            format!("内置 {program} 无法启动，请重新安装拍嗒（{e}）")
+        } else {
+            format!("无法打开 {program}，请检查 FFmpeg 配置（{e}）")
+        }
+    })?;
     if out.status.success() {
         Ok(out)
     } else {
@@ -37,6 +46,35 @@ fn capture(command: &mut Command) -> Result<Output, String> {
 /// The application sets this once, before constructing any windows or workers.
 /// Only unpackaged development builds search the developer's PATH.
 static TOOLS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+// Called by the worker, before copying source footage or starting inference.
+// Still images, existing previews and the rest of the editor remain usable.
+pub(crate) fn check_helpers() -> Result<(), String> {
+    if let Some(dir) = TOOLS.get() {
+        check_folder(dir)?;
+    }
+    Ok(())
+}
+
+fn check_folder(dir: &Path) -> Result<(), String> {
+    for name in ["ffmpeg", "ffprobe"] {
+        let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let ready = path.symlink_metadata().is_ok_and(|m| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if m.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            m.is_file() && m.len() > 0
+        });
+        if !ready {
+            return Err(format!("内置 {name} 缺失或损坏，请重新安装拍嗒"));
+        }
+    }
+    Ok(())
+}
 
 #[cfg(any(test, feature = "bundled-media"))]
 fn tools_for(executable: &Path, macos: bool) -> Option<PathBuf> {
@@ -332,4 +370,26 @@ fn helper_paths_follow_the_moved_app_and_preserve_spaces() {
             Some(dir.join("media/bin"))
         );
     }
+}
+
+#[test]
+fn incomplete_package_points_to_repair_before_work_starts() {
+    let temp = std::env::temp_dir().join(format!("paida helpers {}", crate::project::uid()));
+    fs::create_dir(&temp).unwrap();
+    for name in ["ffmpeg", "ffprobe"] {
+        let path = temp.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&path, []).unwrap();
+        let error = check_folder(&temp).unwrap_err();
+        assert!(error.contains(name) && error.contains("重新安装拍嗒"));
+        fs::write(&path, b"stub").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(check_folder(&temp).unwrap_err().contains(name));
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    assert!(check_folder(&temp).is_ok());
+    fs::remove_dir_all(temp).unwrap();
 }

@@ -74,6 +74,29 @@ def package_check(exe, tools, media, env):
     return {p.name: digest(p) for p in [exe, *programs]}
 
 
+def check_codecs(tools, env, tmp):
+    """Require actual decoded video and audio in the compatibility copies."""
+    suffix = ".exe" if os.name == "nt" else ""
+    fixtures = Path(__file__).resolve().parent / "fixtures"
+    counts = {}
+    for filename in ("av1.mp4", "hevc.mov", "prores.mov", "vp9.webm", "ffv1.mkv"):
+        out = tmp / (filename + ".preview.mp4")
+        subprocess.run([tools / ("ffmpeg" + suffix), "-nostdin", "-v", "error",
+            "-protocol_whitelist", "file", "-i", fixtures / filename, "-map", "0:v:0",
+            "-map", "0:a:0?", "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p",
+            "-bf", "0", "-c:a", "aac", "-n", out], env=env, check=True, timeout=45)
+        raw = subprocess.check_output([tools / ("ffprobe" + suffix), "-v", "error",
+            "-count_frames", "-show_entries", "stream=codec_name,nb_read_frames,has_b_frames",
+            "-of", "json", out], env=env, timeout=30)
+        streams = json.loads(raw)["streams"]
+        counts[filename] = {s["codec_name"]: int(s["nb_read_frames"]) for s in streams}
+        require(counts[filename].get("h264") == 12 and streams[0]["has_b_frames"] == 0,
+                f"Missing video from {filename}")
+        if filename == "vp9.webm":
+            require(counts[filename].get("aac", 0) > 0, "Opus audio conversion failed")
+    return counts
+
+
 def run_window(command, report, env, media, color):
     per_window = dict(env, PAIDA_SMOKE_REPORT=str(report))
     if color:
@@ -175,12 +198,7 @@ def check(args):
         shot = json.loads(result)["streams"][0]
         require(shot["codec_name"] == "h264" and int(shot["nb_frames"]) == 48, "Raw input failed")
         checks["model_encoder"] = shot
-        av1 = Path(__file__).resolve().parent / "fixtures" / "av1.mp4"
-        raw = subprocess.check_output([tools / ("ffmpeg" + suffix), "-nostdin", "-v", "error",
-            "-protocol_whitelist", "file", "-i", av1, "-pix_fmt", "yuv420p",
-            "-f", "rawvideo", "pipe:1"], env=env)
-        require(len(raw) == 128 * 72 * 3 // 2 * 12, "AV1 software decoder missing")
-        checks["av1_frames"] = 12
+        checks["conversions"] = check_codecs(tools, env, tmp)
         if args.window:
             root = tmp / "test.project"
             shutil.copytree(root, tmp / "color.project")

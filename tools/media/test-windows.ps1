@@ -28,7 +28,7 @@ Move-Item "$dir\media\bin\ffprobe.exe" "$other\ffprobe.exe"
 $env:PAIDA_FFMPEG_DIR = $other.FullName
 $missing = Join-Path $env:RUNNER_TEMP 'missing.json'
 $negative = Start-Process -FilePath $exe -ArgumentList '--check-media', ('"' + $missing + '"') -Wait -PassThru
-if ($negative.ExitCode -ne 1 -or (Get-Content -Raw $missing | ConvertFrom-Json).error -ne '缺少内置 ffprobe') {
+if ($negative.ExitCode -ne 1 -or (Get-Content -Raw $missing | ConvertFrom-Json).error -ne '内置 ffprobe 缺失或损坏，请重新安装拍嗒') {
     throw 'Missing helper was not diagnosed correctly'
 }
 $repair = Start-Process -FilePath $package.FullName -ArgumentList '/S' -Wait -PassThru

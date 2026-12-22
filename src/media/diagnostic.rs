@@ -20,8 +20,8 @@ pub fn check(report: &Path) -> Result<(), String> {
 
 fn version(name: &str) -> Result<String, String> {
     let program = binary(name);
-    if !program.is_absolute() || !program.symlink_metadata().is_ok_and(|m| m.is_file()) {
-        return Err(format!("缺少内置 {name}"));
+    if !program.is_absolute() {
+        return Err("无法定位应用目录".into());
     }
     let data = capture(Command::new(&program).arg("-version"))?;
     Ok(String::from_utf8_lossy(&data.stdout)
@@ -32,6 +32,7 @@ fn version(name: &str) -> Result<String, String> {
 }
 
 fn exercise(project: &Path) -> Result<Value, String> {
+    check_helpers()?;
     let ffmpeg = version("ffmpeg")?;
     let ffprobe = version("ffprobe")?;
     // A new directory is mandatory. Never open or overwrite a real project.

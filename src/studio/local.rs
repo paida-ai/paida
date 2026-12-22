@@ -48,6 +48,7 @@ pub(super) struct Request {
 }
 impl Request {
     pub fn run(self) -> Result<Clip, String> {
+        crate::media::check_helpers()?;
         let dir =
             std::env::temp_dir().join(format!("paida-clip-{}-{}", std::process::id(), self.take));
         let mut create = fs::DirBuilder::new();
