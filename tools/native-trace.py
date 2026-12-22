@@ -122,6 +122,8 @@ def run():
     parser = argparse.ArgumentParser()
     parser.add_argument("--frames", type=int, default=500)
     parser.add_argument("--passive", action="store_true")
+    parser.add_argument("--pan-only",action="store_true",
+        help="use app-driven camera movement to compare rendering paths without input dispatch")
     parser.add_argument("--seconds",type=int,default=7)
     parser.add_argument("--trials", type=int, default=3)
     parser.add_argument("--sizes", type=int, nargs="+", default=[100, 500, 1000])
@@ -129,9 +131,14 @@ def run():
     parser.add_argument("--evidence", type=Path, default=ROOT/"evidence")
     parser.add_argument("--exe", type=Path, default=ROOT/"target/release"/("paida.exe" if os.name == "nt" else "paida"))
     args = parser.parse_args()
+    if args.pan_only:
+        args.passive=True
     args.evidence.mkdir(parents=True, exist_ok=True)
     tag = os.getenv("RUNE_UNIX_BACKEND", platform.system().lower())
-    output = args.evidence / f"{'passive' if args.passive else 'native'}-{tag}.jsonl"
+    mode = "passive" if args.passive else "native"
+    if args.pan_only:
+        mode="pan-"+os.getenv("RUNE_CPU_FIRST","auto")
+    output = args.evidence / f"{mode}-{tag}.jsonl"
     with tempfile.TemporaryDirectory(prefix="paida-native-") as tmp, output.open("w",encoding="utf-8") as dest:
         project = Path(tmp)
         shutil.copytree(ROOT/"samples", project/"samples")
@@ -143,9 +150,13 @@ def run():
             for size in args.sizes:
                 data = board(size)
                 canvas.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-                trace = (args.evidence if args.keep_traces else project)/f"{tag}-{size}-{trial}.jsonl"
+                trace = (args.evidence if args.keep_traces else project)/f"{tag}-{mode}-{size}-{trial}.jsonl"
                 env = {**os.environ, "PAIDA_PROJECT_DIR": str(project)}
-                cmd = [str(args.exe), "--window-script", str(fixture)]
+                cmd = [str(args.exe)]
+                if args.pan_only:
+                    env["PAIDA_CAMERA_BENCH"]="1"
+                else:
+                    cmd.extend(["--window-script",str(fixture)])
                 if args.passive:
                     env.update(PAIDA_FRAME_EVIDENCE=str(trace.resolve()),PAIDA_FRAME_SECONDS=str(args.seconds))
                 else:
@@ -153,6 +164,7 @@ def run():
                 subprocess.run(cmd, env=env, timeout=(args.seconds + 35 if args.passive else 145), check=True)
                 result = (passive_measure if args.passive else measure)(trace, size, trial, len(data["links"]))
                 result["cpu_first"]=env.get("RUNE_CPU_FIRST","auto")
+                result["clock"]=mode
                 line = json.dumps(result)
                 print("NATIVE",line,flush=True)
                 print(line, file=dest, flush=True)

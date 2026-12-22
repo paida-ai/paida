@@ -319,6 +319,10 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
     if meter::complete(tx) {
         return false;
     }
+    #[cfg(feature = "verify")]
+    if meter::pan(s, tx) {
+        return true;
+    }
     let mut media_change = s.collect_media();
     if s.busy() {
         tx.wake_after(Duration::from_millis(150));

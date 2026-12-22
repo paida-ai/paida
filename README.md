@@ -86,6 +86,7 @@ bash tools/record.sh
 - `load` 测输入与 CPU 布局，`soak` 连续拖动、平移、切换候选并用原生解码器读帧。两者都不能代替物理屏幕反馈。
 - `run-demo` 会在独立临时项目上打开客户端窗口。1080p 样片由真实生成素材升采样，专门测暂停、静音、定位、进一帧和返回。没有硬件时应标明软件渲染。
 - `native-trace.py --passive` 使用 Rune 自带的窗口脚本和实际提交、呈现回调。平台未提供呈现时钟时，该栏为 `null`。省略 `--passive` 将改用强制逐帧追踪，用于诊断。
+- `native-trace.py --pan-only --sizes 500` 用程序驱动同一路径平移画布，单独对比静态素材的绘制开销。可分别设置 `RUNE_CPU_FIRST=only` 和 `RUNE_CPU_FIRST=off`。此项不含鼠标输入与视频播放，不能作为用户操作延迟。
 - `record.sh` 生成 16.5 秒无声交互回放。只操作临时示例项目，检查画面里确实出现了两条候选、放大和选用后的撤销。
 - 在配置好权重的设备上，`cargo test --release --locked --features verify --test generation -- --ignored --nocapture` 会真实生成一条候选并另测主动取消。验证不调用付费接口。
 

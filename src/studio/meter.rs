@@ -1,5 +1,5 @@
-//! Opt-in passive measurements on a real desktop window. No forced redraw
-//! loop or trace-tree serialization. Unsupported scanout clocks stay absent.
+//! Record real window frames without serializing the trace tree. The default
+//! watches gesture input. A separate opt-in camera path isolates painting.
 use super::Studio;
 use rune::{App, FrameOutcome, Tx};
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ struct Meter {
     origin: Instant,
     motion_start: Option<Instant>,
     duration: Duration,
+    camera_only: bool,
 }
 
 impl Meter {
@@ -44,6 +45,7 @@ pub(super) fn attach(app: App<Studio>) -> App<Studio> {
             origin: Instant::now(),
             motion_start: None,
             duration: Duration::from_secs(duration),
+            camera_only: std::env::var_os("PAIDA_CAMERA_BENCH").is_some(),
         })
     });
     app.on_frame_encoded(|f|{
@@ -68,6 +70,35 @@ pub(super) fn attach(app: App<Studio>) -> App<Studio> {
                 "nodes":panel.board.nodes.len(),"pan":panel.board.view.offset,
                 "anchor":panel.board.get(2).map(|_|panel.location(2))}));
         })
+    })
+}
+
+/// Exercise the same board in CPU and GPU modes independently of Rune's
+/// GPU-only window script hook. The clock, bounds and samples are synthetic
+/// input and are labelled separately. No move, edit or save is committed.
+pub(super) fn pan(s: &mut Studio, tx: &mut Tx) -> bool {
+    LOG.with(|log| {
+        let mut guard = log.borrow_mut();
+        let Some(m) = guard.as_mut().filter(|m| m.camera_only) else {
+            return false;
+        };
+        let now = Instant::now();
+        tx.wake_after(Duration::from_millis(8));
+        if now.saturating_duration_since(m.origin) < Duration::from_millis(700) {
+            return false;
+        }
+        if m.motion_start.is_none() {
+            m.motion_start = Some(now);
+            m.line(json!({"gesture":"camera","at":m.ms(now)}));
+        }
+        let cycle = now
+            .saturating_duration_since(m.motion_start.unwrap())
+            .as_secs_f32()
+            / 2.5;
+        let u = (1. - (cycle * std::f32::consts::TAU).cos()) * 0.5;
+        s.board.view.offset = [48. * u, 17. * u];
+        tx.instant();
+        true
     })
 }
 

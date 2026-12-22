@@ -15,6 +15,10 @@ on:
         description: "Repeat the Windows 1080p window probe three times"
         type: boolean
         default: false
+      pan_comparison:
+        description: "Compare a fixed viewport path with CPU painting and WARP"
+        type: boolean
+        default: false
       generation:
         description: "Also run a local offline AnimateDiff pass (downloads open model weights)"
         required: false
@@ -167,6 +171,17 @@ jobs:
         env:
           RUNE_CPU_FIRST: 'off'
         run: python tools/native-trace.py --passive --seconds 14 --keep-traces
+      - name: Compare CPU and fallback GPU rendering with identical camera movement
+        if: "!cancelled() && inputs.pan_comparison && runner.os == 'Windows' && steps.built.outcome == 'success'"
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -o pipefail
+          status=0
+          for mode in only off; do
+            RUNE_CPU_FIRST="$mode" python tools/native-trace.py --pan-only --seconds 10 --sizes 500 --trials 3 --keep-traces 2>&1 | tee "evidence/pan-$mode.log" || status=1
+          done
+          exit "$status"
       - name: X11 and Wayland video with audio loopback
         timeout-minutes: 14
         if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"
