@@ -29,6 +29,7 @@ enum Origin {
     Stream(crate::transfer::Upload),
 }
 enum ResultMedia {
+    Generated(Box<crate::render::Generated>),
     Video(Clip),
     Still(PathBuf, [f32; 2]),
     Derived(crate::imagery::Output),
@@ -56,13 +57,16 @@ pub struct Receipt {
     pub node_id: Option<Id>,
     pub take_id: Option<Id>,
     pub message: String,
+    pub service_id: Option<String>,
+    pub external_id: Option<String>,
+    pub percent: Option<u8>,
 }
 struct Done {
     id: Id,
     target: Destination,
     response: Result<ResultMedia, String>,
 }
-type Milestone = (Id, &'static str);
+type Milestone = (Id, crate::generation::Progress);
 pub struct Jobs {
     sender: Sender<Done>,
     receiver: Receiver<Done>,
@@ -70,12 +74,25 @@ pub struct Jobs {
     waiting: BTreeMap<Id, (Destination, Arc<AtomicBool>)>,
     receipts: VecDeque<Receipt>,
     pub ready_posters: Vec<PathBuf>,
-    pub generation: Option<(Id, Arc<AtomicBool>)>,
     workers: BTreeMap<Id, thread::JoinHandle<()>>,
     pub message: String,
     pub changed: Instant,
 }
 impl Jobs {
+    pub fn generating(&self, id: Id) -> Option<Id> {
+        self.waiting.iter().find_map(|(&task, (dest, _))| {
+            matches!(dest,Destination::Generate(target)if *target==id).then_some(task)
+        })
+    }
+    fn admission(&self, id: Id) -> Result<(), String> {
+        if self.waiting(id) {
+            return Err("此节点已有任务，未重复提交".into());
+        }
+        if self.waiting.len() >= 8 {
+            return Err("已有 8 个任务在执行，请稍后再试".into());
+        }
+        Ok(())
+    }
     pub fn picture_task(&self) -> Option<(Id, Id)> {
         self.waiting
             .iter()
@@ -93,7 +110,6 @@ impl Jobs {
             waiting: BTreeMap::new(),
             receipts: VecDeque::new(),
             ready_posters: vec![],
-            generation: None,
             workers: BTreeMap::new(),
             message: String::new(),
             changed: Instant::now(),
@@ -149,6 +165,9 @@ impl Jobs {
             node_id: target.node(),
             take_id: None,
             message: String::new(),
+            service_id: None,
+            external_id: None,
+            percent: None,
         });
         let worker = thread::spawn(move || {
             let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
@@ -186,9 +205,9 @@ impl Session {
         if !self
             .board
             .get(input_for)
-            .is_some_and(|n| n.kind == Kind::Video)
+            .is_some_and(|n| matches!(n.kind, Kind::Video | Kind::Image))
         {
-            return Err("请先选择目标视频节点".into());
+            return Err("请先选择目标图片或视频节点".into());
         }
         self.import_to(Destination::ReferenceFor(input_for), path, None)
             .map(drop)
@@ -314,48 +333,44 @@ impl Session {
         );
         Ok(task)
     }
-    pub fn generate(&mut self, id: Id, prompt: &str) -> Result<Id, String> {
-        if self.storage.project.is_none() {
-            return Err("示例项目只读".into());
-        }
-        if !self.board.get(id).is_some_and(|n| n.kind == Kind::Video) {
-            return Err("先选择视频节点".into());
-        }
-        if self.busy() {
-            return Err("本地任务正在执行".into());
-        }
-        if prompt.trim().is_empty() {
-            return Err("请先描述想拍的画面".into());
-        }
-        let (python, models) = crate::model::model_paths()?;
-        let prompt = prompt.to_owned();
-        let take = uid();
+    pub fn generate(
+        &mut self,
+        id: Id,
+        kind: Kind,
+        prompt: &str,
+        options: crate::render::Options,
+    ) -> Result<Id, String> {
+        self.jobs.admission(id)?;
+        let plan = self.plan(id, kind, prompt, options)?;
+        let service_id = plan.profile.id.clone();
+        let task = uid();
         let root = self.root.clone();
-        self.jobs.note("本机生成中 · 完成后自动加入该节点");
         let stop = Arc::new(AtomicBool::new(false));
-        self.jobs.generation = Some((id, stop.clone()));
-        let req = crate::model::Request {
-            root,
-            python,
-            models,
-            take,
-            prompt,
-            stop: stop.clone(),
-        };
+        let progress = self.jobs.milestones.0.clone();
+        self.jobs.note(format!("已送往 {}", plan.profile.name));
+        let wake = self.wake.clone();
         self.jobs.start(
-            take,
-            stop,
+            task,
+            stop.clone(),
             Destination::Generate(id),
-            self.wake.clone(),
-            move || req.run().map(ResultMedia::Video),
+            wake.clone(),
+            move || {
+                let update = |item| {
+                    let _ = progress.send((task, item));
+                    if let Some(w) = &wake {
+                        w();
+                    }
+                };
+                plan.run(&root, task, &stop, &update)
+                    .map(|out| ResultMedia::Generated(Box::new(out)))
+            },
         );
-        Ok(take)
+        self.jobs.receipts.back_mut().unwrap().service_id = Some(service_id);
+        Ok(task)
     }
-    pub fn stop_generation(&mut self) -> bool {
-        if let Some((_, cancel)) = &self.jobs.generation {
-            cancel.store(true, Ordering::Relaxed);
-            self.jobs.note("正在停止本机生成");
-            true
+    pub fn stop_generation(&mut self, node: Id) -> bool {
+        if let Some(task) = self.jobs.generating(node) {
+            self.jobs.cancel(task)
         } else {
             false
         }
@@ -370,8 +385,14 @@ impl Session {
                 .iter_mut()
                 .find(|r| r.task_id == id && r.status == "running")
             {
-                entry.message = stage.into();
-                self.jobs.note(stage);
+                entry.message = stage.stage.into();
+                if stage.external_id.is_some() {
+                    entry.external_id = stage.external_id;
+                }
+                if let Some(p) = stage.percent {
+                    entry.percent = Some(p);
+                }
+                self.jobs.note(stage.stage);
                 changed = true;
             }
         }
@@ -381,12 +402,18 @@ impl Session {
                 continue;
             };
             self.jobs.workers.remove(&done.id);
-            if matches!(done.target, Destination::Generate(_)) {
-                self.jobs.generation = None;
-            }
             let cancelled = stop.load(Ordering::Acquire);
             let result = if cancelled {
-                Err("任务已停止，原节点保留".into())
+                Err(if self
+                    .jobs
+                    .receipt(done.id)
+                    .is_some_and(|r| r.service_id.is_some())
+                {
+                    "已停止接收，外部任务状态请向服务核对"
+                } else {
+                    "任务已停止，原节点保留"
+                }
+                .into())
             } else {
                 done.response
                     .and_then(|media| self.attach(done.target, media))
@@ -400,6 +427,7 @@ impl Session {
             match result {
                 Ok((id, take, msg)) => {
                     entry.status = "completed";
+                    entry.percent = Some(100);
                     entry.node_id = Some(id);
                     entry.take_id = take;
                     entry.message = msg.into();
@@ -419,7 +447,11 @@ impl Session {
         target: Destination,
         media: ResultMedia,
     ) -> Result<(Id, Option<Id>, &'static str), String> {
+        if let ResultMedia::Generated(data) = media {
+            return self.publish_generation(*data);
+        }
         let kind = match &media {
+            ResultMedia::Generated(_) => unreachable!(),
             ResultMedia::Still(..) => Kind::Image,
             ResultMedia::Derived(_) => Kind::Image,
             ResultMedia::Video(_) => Kind::Video,
@@ -469,11 +501,12 @@ impl Session {
         };
         let before = self.node(id)?.clone();
         let result = match media {
-            ResultMedia::Derived(_) => unreachable!(),
+            ResultMedia::Derived(_) | ResultMedia::Generated(_) => unreachable!(),
             ResultMedia::Still(path, size) => {
                 let mut node = before.clone();
                 node.image = Some(path);
                 node.recipe = None;
+                node.generation = None;
                 node.size = size;
                 self.board.put(node);
                 (id, None, "图片已导入")
@@ -513,7 +546,7 @@ impl Session {
         let source = &self.board.nodes[&owner];
         let (kind, size, title) = match media {
             ResultMedia::Still(_, size) => (Kind::Image, *size, "参考图"),
-            ResultMedia::Derived(_) => unreachable!(),
+            ResultMedia::Derived(_) | ResultMedia::Generated(_) => unreachable!(),
             ResultMedia::Video(v) => {
                 let ratio = v.width as f32 / v.height as f32;
                 let width = 426_f32.min(430. * ratio);
@@ -546,13 +579,21 @@ impl Session {
         prompt: String,
         seed: Option<u32>,
     ) -> Result<Id, String> {
+        self.derive_with(source_id, work, prompt, seed, None)
+    }
+    pub fn derive_with(
+        &mut self,
+        source_id: Id,
+        work: crate::imagery::Work,
+        prompt: String,
+        seed: Option<u32>,
+        service_id: Option<&str>,
+    ) -> Result<Id, String> {
         use crate::imagery::{Edit, Work, mask};
         if self.storage.project.is_none() {
             return Err("请先打开可写项目".into());
         }
-        if self.jobs.picture_task().is_some() || self.jobs.generation.is_some() {
-            return Err("已有任务在处理，请等待或先停止任务".into());
-        }
+        self.jobs.admission(source_id)?;
         if prompt.len() > 8192 {
             return Err("修改要求过长".into());
         }
@@ -597,11 +638,20 @@ impl Session {
                 mask::validate(strokes)?;
             }
         }
-        if work.needs_model() {
-            crate::model::model_paths()?;
+        let profile = work
+            .service_capability()
+            .map(|cap| {
+                self.picture_plan(source_id, cap, &prompt, service_id)?;
+                self.services.resolve(cap, service_id).cloned()
+            })
+            .transpose()?;
+        if service_id.is_some() && profile.is_none() {
+            return Err("离线操作不需要生成服务".into());
         }
+        let service = profile.as_ref().map(|p| p.id.clone());
         let id = uid();
         let req = crate::imagery::Request {
+            profile,
             source,
             work,
             prompt,
@@ -627,6 +677,7 @@ impl Session {
                 req.run(&root, &stop, &report).map(ResultMedia::Derived)
             },
         );
+        self.jobs.receipts.back_mut().unwrap().service_id = service;
         Ok(id)
     }
     pub fn set_camera(&mut self, id: Id, view: crate::imagery::Lens) -> Result<(), String> {

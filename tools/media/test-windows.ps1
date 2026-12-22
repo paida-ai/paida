@@ -22,6 +22,11 @@ $client = Join-Path $PSScriptRoot '../check-service.py'
 if ($LASTEXITCODE) { throw 'Packaged MCP process failed' }
 & $python $client $exe --live --media --evidence "$evidence/mcp-windows-live.json"
 if ($LASTEXITCODE) { throw 'Live MCP commands failed' }
+$contract = Join-Path $PSScriptRoot '../check-generation.py'
+& $python $contract $exe --desktop --evidence "$evidence/generation-windows.json"
+if ($LASTEXITCODE) { throw 'Installed generation service contract failed' }
+& $python $contract $exe --live --evidence "$evidence/generation-windows-live.json"
+if ($LASTEXITCODE) { throw 'Live generation service contract failed' }
 $before = Get-FileHash "$dir\media\bin\ffmpeg.exe"
 & $python $check $exe "$evidence\windows.json" --window
 if ($LASTEXITCODE) { throw 'Installed media test failed' }

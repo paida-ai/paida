@@ -477,9 +477,11 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
             let generating = s
                 .session
                 .jobs
-                .generation
-                .as_ref()
-                .is_some_and(|(n, _)| *n == id);
+                .generating(id)
+                .and_then(|task| s.session.jobs.receipt(task));
+            let progress = generating
+                .and_then(|r| r.percent)
+                .map(|n| format!("生成中 {n}%"));
             page = page.child(
                 rune::row()
                     .key(format!("working-{id}"))
@@ -497,8 +499,8 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                             .is_some_and(|(_, source)| id == source)
                         {
                             "正在制作"
-                        } else if generating {
-                            "本机生成中"
+                        } else if generating.is_some() {
+                            progress.as_deref().unwrap_or("正在生成")
                         } else {
                             "正在导入"
                         },

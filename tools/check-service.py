@@ -76,8 +76,9 @@ class Wire:
         raise RuntimeError(f"{name} did not complete")
 
 @contextlib.contextmanager
-def start(command,project,flags):
+def start(command,project,flags,extra_env=None):
     env={k:v for k,v in os.environ.items() if not k.startswith("PAIDA_")}
+    if extra_env:env.update(extra_env)
     p=subprocess.Popen([*command,"--project",str(project),*flags],cwd=project.parent,env=env,
                        text=True,encoding="utf-8",stdin=subprocess.PIPE,stdout=subprocess.PIPE)
     try:

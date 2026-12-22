@@ -1,0 +1,262 @@
+{
+  "version": 1,
+  "services": [
+    {
+      "id": "studio-image",
+      "name": "图片接口",
+      "driver": "openai",
+      "base_url": "https://images.example.com/v1",
+      "capabilities": [
+        "image",
+        "edit",
+        "inpaint"
+      ],
+      "model": "replace-image-model",
+      "credential": {
+        "env": "STUDIO_IMAGE_KEY"
+      }
+    },
+    {
+      "id": "studio-video",
+      "name": "视频接口",
+      "driver": "openai",
+      "base_url": "https://video.example.com/v1",
+      "capabilities": [
+        "video",
+        "image_to_video"
+      ],
+      "model": "replace-video-model",
+      "credential": {
+        "env": "STUDIO_VIDEO_KEY"
+      },
+      "seconds": 4
+    },
+    {
+      "id": "photo",
+      "name": "自定义图片服务",
+      "driver": "custom",
+      "base_url": "https://api.example.com",
+      "capabilities": [
+        "image",
+        "edit"
+      ],
+      "model": "replace-model",
+      "credential": {
+        "env": "CUSTOM_KEY"
+      },
+      "auth_header": "X-API-Key",
+      "size": {
+        "width": 1024,
+        "height": 1024
+      },
+      "max_references": 4,
+      "http": {
+        "submit_path": "/v1/create-image",
+        "check_path": "/health",
+        "body": {
+          "model": "{{model}}",
+          "input": {
+            "text": "{{prompt}}",
+            "references": "{{images}}",
+            "width": "{{width}}",
+            "height": "{{height}}",
+            "seed": "{{seed}}"
+          }
+        },
+        "result_base64": "/result/image_base64",
+        "result_url": "/result/url"
+      }
+    },
+    {
+      "id": "motion",
+      "name": "自定义图生视频",
+      "driver": "custom",
+      "base_url": "https://jobs.example.com",
+      "capabilities": [
+        "image_to_video"
+      ],
+      "model": "replace-model",
+      "credential": {
+        "env": "CUSTOM_KEY"
+      },
+      "seconds": 5,
+      "download_origins": [
+        "https://cdn.example.com"
+      ],
+      "http": {
+        "submit_path": "/api/jobs",
+        "encoding": "multipart",
+        "body": {
+          "model_id": "{{model}}",
+          "description": "{{prompt}}",
+          "start_frame": "{{image}}",
+          "duration": "{{seconds}}"
+        },
+        "id": "/data/task_id",
+        "poll_path": "/api/jobs/{id}",
+        "status": "/data/state",
+        "progress": "/data/percent",
+        "completed": [
+          "ready"
+        ],
+        "failed": [
+          "failed",
+          "cancelled"
+        ],
+        "result_url": "/data/video",
+        "cancel_path": "/api/jobs/{id}/cancel"
+      }
+    },
+    {
+      "id": "comfy",
+      "name": "工作流服务",
+      "driver": "comfyui",
+      "base_url": "http://127.0.0.1:8188",
+      "capabilities": [
+        "image"
+      ],
+      "model": "replace-with-checkpoint-on-server",
+      "size": {
+        "width": 768,
+        "height": 512
+      },
+      "workflow": {
+        "graph": {
+          "3": {
+            "class_type": "KSampler",
+            "inputs": {
+              "seed": 1,
+              "steps": 20,
+              "cfg": 7,
+              "sampler_name": "euler",
+              "scheduler": "normal",
+              "denoise": 1,
+              "model": [
+                "4",
+                0
+              ],
+              "positive": [
+                "6",
+                0
+              ],
+              "negative": [
+                "7",
+                0
+              ],
+              "latent_image": [
+                "5",
+                0
+              ]
+            }
+          },
+          "4": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {
+              "ckpt_name": "{{model}}"
+            }
+          },
+          "5": {
+            "class_type": "EmptyLatentImage",
+            "inputs": {
+              "width": 768,
+              "height": 512,
+              "batch_size": 1
+            }
+          },
+          "6": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {
+              "text": "",
+              "clip": [
+                "4",
+                1
+              ]
+            }
+          },
+          "7": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {
+              "text": "",
+              "clip": [
+                "4",
+                1
+              ]
+            }
+          },
+          "8": {
+            "class_type": "VAEDecode",
+            "inputs": {
+              "samples": [
+                "3",
+                0
+              ],
+              "vae": [
+                "4",
+                2
+              ]
+            }
+          },
+          "9": {
+            "class_type": "SaveImage",
+            "inputs": {
+              "images": [
+                "8",
+                0
+              ],
+              "filename_prefix": "Paida"
+            }
+          }
+        },
+        "bindings": {
+          "prompt": [
+            "6.text"
+          ],
+          "width": [
+            "5.width"
+          ],
+          "height": [
+            "5.height"
+          ],
+          "seed": [
+            "3.seed"
+          ]
+        },
+        "output_node": "9"
+      }
+    },
+    {
+      "id": "tela",
+      "name": "Tela 图像与视频",
+      "driver": "tela",
+      "base_url": "http://127.0.0.1:8765",
+      "capabilities": [
+        "video",
+        "image_to_video",
+        "image",
+        "edit",
+        "inpaint"
+      ]
+    },
+    {
+      "id": "tela-panorama",
+      "name": "Tela 全景扩展",
+      "driver": "tela",
+      "base_url": "http://127.0.0.1:8765",
+      "capabilities": [
+        "panorama"
+      ],
+      "size": {
+        "width": 2048,
+        "height": 1024
+      }
+    }
+  ],
+  "defaults": {
+    "image": "studio-image",
+    "edit": "studio-image",
+    "inpaint": "studio-image",
+    "panorama": "tela-panorama",
+    "video": "studio-video",
+    "image_to_video": "studio-video"
+  }
+}

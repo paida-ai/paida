@@ -72,7 +72,8 @@ impl Studio {
                         Permission::Read | Permission::Media
                     );
                     if edit
-                        && (self.lab.expanded
+                        && (self.gen_ui.visible()
+                            || self.lab.expanded
                             || self.moving_nodes()
                             || self.lab.navigating()
                             || self.editor.wire.is_some()
@@ -256,27 +257,49 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
     use rune::row;
     let live = s.bridge.inbox.is_some();
     let accent = if live { surface::MINT } else { 0xadb3bb };
-    let mut root = root.child(
-        row()
-            .key("mcp-menu")
-            .label("MCP 本机连接")
-            .role("button")
-            .absolute(w - 235., 21.)
-            .size(82., 32.)
-            .center()
-            .gap(7.)
-            .fill(if live { c(0x203b35) } else { c(0x1b1d21) })
-            .border(1., if live { c(0x39695d) } else { c(0x35383c) })
-            .hover(c(0x32413b))
-            .radius(16.)
-            .cursor(Cursor::Pointer)
-            .child(glyph("link", 16., accent))
-            .child(label("MCP", 12., accent))
-            .on_press(|s: &mut Studio, tx: &mut Tx| {
-                s.bridge.menu = !s.bridge.menu;
-                tx.instant();
-            }),
-    );
+    let mut root = root
+        .child(
+            row()
+                .key("service-settings")
+                .label("生成服务")
+                .role("button")
+                .absolute(w - 350., 21.)
+                .size(105., 32.)
+                .gap(6.)
+                .center()
+                .fill(c(0x1b1d21))
+                .border(1., c(0x35383c))
+                .hover(c(0x32413b))
+                .radius(16.)
+                .cursor(Cursor::Pointer)
+                .child(glyph("star", 15., surface::MINT))
+                .child(label("生成服务", 13., 0xe0e4e6))
+                .on_press(|s: &mut Studio, tx: &mut Tx| {
+                    s.configure();
+                    tx.instant();
+                }),
+        )
+        .child(
+            row()
+                .key("mcp-menu")
+                .label("MCP 本机连接")
+                .role("button")
+                .absolute(w - 235., 21.)
+                .size(82., 32.)
+                .center()
+                .gap(7.)
+                .fill(if live { c(0x203b35) } else { c(0x1b1d21) })
+                .border(1., if live { c(0x39695d) } else { c(0x35383c) })
+                .hover(c(0x32413b))
+                .radius(16.)
+                .cursor(Cursor::Pointer)
+                .child(glyph("link", 16., accent))
+                .child(label("MCP", 12., accent))
+                .on_press(|s: &mut Studio, tx: &mut Tx| {
+                    s.bridge.menu = !s.bridge.menu;
+                    tx.instant();
+                }),
+        );
     if !s.bridge.menu {
         return root;
     }
@@ -317,7 +340,7 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
     for (i, (name, on)) in [
         ("允许修改画布", access.write),
         ("允许读取素材", access.read_media),
-        ("允许调用本机模型", access.allow_models),
+        ("允许外部生成与传图", access.allow_generation),
     ]
     .into_iter()
     .enumerate()
@@ -354,11 +377,11 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
                         0 => {
                             flags.write = !flags.write;
                             if !flags.write {
-                                flags.allow_models = false;
+                                flags.allow_generation = false;
                             }
                         }
                         1 => flags.read_media = !flags.read_media,
-                        _ => flags.allow_models = !flags.allow_models,
+                        _ => flags.allow_generation = !flags.allow_generation,
                     }
                     tx.instant();
                 },

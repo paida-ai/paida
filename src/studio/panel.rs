@@ -143,7 +143,7 @@ fn act(key: &str, cap: &str, ico: &str, f: impl Fn(&mut Studio, &mut Tx) + 'stat
             f(s, tx);
         })
 }
-fn tools(n: &Node) -> El {
+fn tools(n: &Node, pending: bool) -> El {
     let id = n.id;
     let mut bar = row()
         .items_center()
@@ -172,6 +172,16 @@ fn tools(n: &Node) -> El {
                 .child(act("image-edit", "局部修改", "brush", move |s, _| {
                     s.open_sheet(id, lab::Entry::Edit, true)
                 }))
+                .child(act(
+                    "image-generate",
+                    if pending {
+                        "停止生成"
+                    } else {
+                        "生成新图"
+                    },
+                    if pending { "close" } else { "star" },
+                    move |s, _| s.open_generation(id),
+                ))
                 .child(act("image-scene", "3D 场景", "pano", move |s, _| {
                     s.open_sheet(id, lab::Entry::Scene, true)
                 }))
@@ -253,7 +263,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     let tools_width = if n.camera().is_some() {
         286.
     } else if n.image.is_some() {
-        368.
+        463.
     } else if n.kind == Kind::Text {
         150.
     } else if n.roll.is_empty() && n.image.is_none() {
@@ -269,12 +279,12 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     } else {
         (bar_left.max(321.).min(w - tools_width - 12.), 14.)
     };
-    stage = stage.child(tools(n).absolute(bar_x, bar_y));
+    stage = stage.child(tools(n, s.session.jobs.generating(id).is_some()).absolute(bar_x, bar_y));
     if n.kind == Kind::Image && n.image.is_some() {
         return stage;
     }
     let pw = nw.clamp(372., 640.).min(w - 110.);
-    let ph = if n.kind == Kind::Video { 164. } else { 81. };
+    let ph = if n.kind != Kind::Text { 164. } else { 81. };
     let py = y + nh + 18.;
     let px = (cx - pw * 0.5).clamp(79., w - pw - 18.);
     if py > h - 42. {
@@ -285,7 +295,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
         .size(pw, ph)
         .absolute(px, py)
         .hit();
-    if n.kind == Kind::Video {
+    if n.kind != Kind::Text {
         let mut refs = row().gap(8.).items_center().absolute(15., 13.);
         for from in s.session.board.inputs(id).into_iter().take(5) {
             let Some(r) = s.session.board.get(from) else {
@@ -327,7 +337,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                     move |_, tx| {
                         tx.open_files(
                             FileDialogOptions {
-                                title: "添加参考素材并连接到视频".into(),
+                                title: "添加参考素材并连接到节点".into(),
                                 ..Default::default()
                             },
                             move |s: &mut Studio, result, tx| {
@@ -351,70 +361,9 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                 .fill(c(0x313439)),
             ),
         );
-        let pending = s
-            .session
-            .jobs
-            .generation
-            .as_ref()
-            .is_some_and(|(n, _)| *n == id);
-        panel = panel
-            .child(
-                row()
-                    .items_center()
-                    .gap(8.)
-                    .absolute(16., ph - 42.)
-                    .child(glyph("star", 16., MINT))
-                    .child(label("AnimateDiff", 13., 0xe0e4e6))
-                    .child(label("·  本机文生视频", 12., 0x9fa5ad)),
-            )
-            .child(
-                row()
-                    .key("generate")
-                    .role("button")
-                    .label(if pending {
-                        "停止本机生成"
-                    } else {
-                        "本机生成候选"
-                    })
-                    .absolute(pw - 129., ph - 50.)
-                    .size(115., 36.)
-                    .gap(7.)
-                    .radius(18.)
-                    .center()
-                    .fill(c(if pending { 0x39433f } else { MINT }))
-                    .hover(c(0x78d8bc))
-                    .cursor(Cursor::Pointer)
-                    .child(label(
-                        if pending {
-                            "停止生成"
-                        } else if n.roll.is_empty() {
-                            "生成视频"
-                        } else {
-                            "再试一版"
-                        },
-                        14.,
-                        if pending { MINT } else { 0x0c2921 },
-                    ))
-                    .child(glyph(
-                        if pending { "close" } else { "send" },
-                        16.,
-                        if pending { MINT } else { 0x0c2921 },
-                    ))
-                    .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                        s.sync_text();
-                        if pending {
-                            s.stop_generation();
-                            return;
-                        }
-                        let prompt = s.session.board.nodes[&id].prompt.clone();
-                        if let Err(e) = s.generate(id, &prompt) {
-                            s.session.jobs.note(e);
-                        }
-                        tx.wake_after(Duration::from_millis(80));
-                    }),
-            );
+        panel = services::generate_control(s, n, pw, ph, panel);
     }
-    let y = if n.kind == Kind::Video { 62. } else { 15. };
+    let y = if n.kind != Kind::Text { 62. } else { 15. };
     panel = panel.child(
         text_input(&s.draft.input, TextStyle::new(15., 400.))
             .on_edit(|s: &mut Studio| &mut s.draft.input)

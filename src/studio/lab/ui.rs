@@ -206,13 +206,13 @@ fn paint_tools(sheet: &Sheet, p: &Paint, h: f32, mut panel: El) -> El {
             .child(prompt(sheet, 285., "描述选区内的新内容…"))
             .child(
                 label(
-                    if sheet.has_model {
-                        "DreamShaper 8  ·  本机推理，建议英文"
+                    if sheet.has_service {
+                        "发送原图和蒙版前需确认"
                     } else {
-                        "需配置本机模型，可先导出蒙版"
+                        "请先连接重绘服务，可先导出蒙版"
                     },
                     12.,
-                    if sheet.has_model { SUB } else { 0xffc08d },
+                    if sheet.has_service { SUB } else { 0xffc08d },
                 )
                 .absolute(X, 352.),
             );
@@ -262,8 +262,8 @@ fn paint_tools(sheet: &Sheet, p: &Paint, h: f32, mut panel: El) -> El {
                 .absolute(X, 330.),
             );
     }
-    let allowed =
-        !p.active().is_empty() && (!ai || sheet.has_model && !sheet.prompt.text.trim().is_empty());
+    let allowed = !p.active().is_empty()
+        && (!ai || sheet.has_service && !sheet.prompt.text.trim().is_empty());
     panel
         .child(
             choice(
@@ -292,13 +292,13 @@ fn scene_tools(sheet: &Sheet, p: &Projector, h: f32, mut panel: El) -> El {
         let choices = [
             ("已有全景", "直接环视 2∶1 全景图", Method::Existing, "pano"),
             ("快速构图", "未拍范围以网格标示", Method::Frame, "grid"),
-            ("AI 扩景", "本机生成周围环境并修缝", Method::Extend, "star"),
+            ("AI 扩景", "发送给扩景服务并修缝", Method::Extend, "star"),
         ];
         panel = panel.child(label("建立场景", 15., PAPER).absolute(X, 18.));
         for (i, (text, detail, pick, icon)) in choices.into_iter().enumerate() {
             let can = match pick {
                 Method::Existing => sheet.dims[0] == sheet.dims[1] * 2,
-                Method::Extend => sheet.has_model,
+                Method::Extend => sheet.has_service,
                 _ => true,
             };
             let chosen = method == pick;
@@ -329,7 +329,7 @@ fn scene_tools(sheet: &Sheet, p: &Projector, h: f32, mut panel: El) -> El {
                 .child(
                     label(
                         match pick {
-                            Method::Extend if !can => "请先配置本机模型",
+                            Method::Extend if !can => "请先配置扩景服务",
                             Method::Existing if !can => "当前原图不是 2∶1 全景图",
                             _ => detail,
                         },
@@ -645,9 +645,10 @@ pub(in crate::studio) fn view(s: &Studio, w: f32, h: f32) -> El {
         )
         .child(el().size(1., 18.).absolute(137., 23.).fill(c(0x42454a)))
         .child(label(title, 16., PAPER).absolute(154., 20.))
+        .child(button("lab-services", "生成服务", 98., Studio::configure).absolute(w - 340., 14.))
         .child(
             label(&sheet.title, 13., SUB)
-                .size((w - 570.).clamp(105., 440.), 24.)
+                .size((w - 670.).clamp(105., 440.), 24.)
                 .truncate()
                 .absolute(302., 22.),
         )

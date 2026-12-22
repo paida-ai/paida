@@ -4,7 +4,7 @@ use paida_core::{
     Session,
     canvas::{Id, Kind},
     imagery::{self, Work},
-    media, model,
+    media,
 };
 use serde_json::{Value, json};
 use std::io::{Read as _, Seek, SeekFrom};
@@ -30,18 +30,19 @@ impl Request {
         if !access.permits(operation.permission()) {
             return Err("当前连接未获此操作权限".into());
         }
-        if matches!(
-            &operation,
-            Operation::Retouch(Retouch {
-                mode: imagery::Edit::Inpaint,
-                ..
-            }) | Operation::Scene(Scene {
-                method: imagery::Method::Extend,
-                ..
-            })
-        ) && !access.allow_models
-        {
-            return Err("当前连接未授权调用模型".into());
+        let consent = match &operation {
+            Operation::Generate(a) | Operation::ImageGenerate(a) => Some(a.confirm),
+            Operation::Retouch(a) if a.mode == imagery::Edit::Inpaint => Some(a.confirm),
+            Operation::Scene(a) if a.method == imagery::Method::Extend => Some(a.confirm),
+            _ => None,
+        };
+        if let Some(approved) = consent {
+            if !access.permits(Permission::Generation) {
+                return Err("未授权外部生成，请由用户在拍嗒中开启".into());
+            }
+            if !approved {
+                return Err("未提交。请先确认素材外发和潜在费用，再显式传入 confirm=true".into());
+            }
         }
         Ok(Self {
             operation,
@@ -58,7 +59,7 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         .iter()
         .map(|t| {
             json!({"take_id":t.id,"duration":t.duration,"width":t.width,"height":t.height,
-        "available":session.root.join(&t.file).is_file(),"prompt":t.prompt})
+        "available":session.root.join(&t.file).is_file(),"prompt":t.prompt,"generation":t.generation})
         })
         .collect();
     let recipe = n.recipe.as_ref().map(|r| &r.operation);
@@ -72,7 +73,7 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         "title":n.title,"position":n.pos,"size":n.size,"prompt":n.prompt,"inputs":session.board.inputs(id),
         "outputs":session.board.outputs(id),"main_take":n.roll.main().map(|t|t.id),"takes":clips,
         "has_image":n.image.is_some(),"image_available":n.image.as_ref().is_some_and(|f|session.root.join(f).is_file()),
-        "recipe":detail,"busy":session.jobs.waiting(id)}),
+        "recipe":detail,"generation":n.generation,"busy":session.jobs.waiting(id)}),
     )
 }
 fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
@@ -92,7 +93,7 @@ fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
         "nodes":nodes,"links":s.board.link_count(),"undo":s.can_undo(),"redo":s.can_redo(),
         "tasks":s.jobs.receipts().map(task).collect::<Vec<_>>(),
         "capabilities":{"write":access.write,"desktop":access.desktop,"read_media":access.read_media,
-        "local_models":access.allow_models&&model::model_paths().is_ok()}}),
+        "generation":access.permits(Permission::Generation),"generation_ready":access.permits(Permission::Generation)&&s.services.profiles().iter().any(|p|p.enabled)}}),
     )
 }
 fn task(r: &paida_core::jobs::Receipt) -> Value {
@@ -334,7 +335,7 @@ pub fn execute(s: &mut Session, request: Request) -> Result<Value> {
             } else {
                 None
             };
-            queued(s.derive_image(
+            queued(s.derive_with(
                 a.node_id,
                 Work::Retouch {
                     mode: a.mode,
@@ -345,9 +346,10 @@ pub fn execute(s: &mut Session, request: Request) -> Result<Value> {
                 },
                 a.prompt.unwrap_or_default(),
                 a.seed,
+                a.service_id.as_deref(),
             )?)
         }
-        Op::Scene(a) => queued(s.derive_image(
+        Op::Scene(a) => queued(s.derive_with(
             a.node_id,
             Work::Scene {
                 method: a.method,
@@ -355,6 +357,7 @@ pub fn execute(s: &mut Session, request: Request) -> Result<Value> {
             },
             a.prompt.unwrap_or_default(),
             a.seed,
+            a.service_id.as_deref(),
         )?),
         Op::SetCamera(a) => {
             s.set_camera(a.node_id, a.camera)?;
@@ -381,7 +384,39 @@ pub fn execute(s: &mut Session, request: Request) -> Result<Value> {
             }
             node(s, a.node_id)?
         }
-        Op::Generate(a) => queued(s.generate(a.node_id, &a.prompt)?),
+        Op::Services(_) => {
+            json!({"services":s.services.summaries(),"defaults":s.services.default_ids(),
+            "ready":s.services.issue.is_none()&&!s.services.default_ids().is_empty(),"confirmation_required":true})
+        }
+        Op::Plan(a) => {
+            let plan = if let Some(cap) = a.capability
+                && cap.mask()
+            {
+                if a.reference_ids.is_some() || a.size.is_some() || a.seconds.is_some() {
+                    return Err("蒙版操作只发送原图或投影图，尺寸由原图或全景配置决定".into());
+                }
+                s.picture_plan(a.node_id, cap, &a.prompt, a.service_id.as_deref())?
+            } else {
+                let opts = paida_core::render::Options {
+                    service_id: a.service_id,
+                    references: a.reference_ids,
+                    size: a.size,
+                    seconds: a.seconds,
+                    seed: a.seed,
+                };
+                let plan =
+                    s.generation_plan(a.node_id, s.node(a.node_id)?.kind, &a.prompt, opts)?;
+                if a.capability.is_some_and(|cap| plan.capability != cap) {
+                    return Err("指定能力与节点类型或所选参考图不符".into());
+                }
+                plan
+            };
+            json!(plan)
+        }
+        Op::ImageGenerate(a) => {
+            queued(s.generate(a.node_id, Kind::Image, &a.prompt, a.options())?)
+        }
+        Op::Generate(a) => queued(s.generate(a.node_id, Kind::Video, &a.prompt, a.options())?),
         Op::Task(a) => task(s.jobs.receipt(a.task_id).ok_or("找不到本次会话的任务")?),
         Op::Cancel(a) => json!({"stopping":s.jobs.cancel(a.task_id)}),
         Op::Player(_) => return Err("未连接桌面播放器".into()),

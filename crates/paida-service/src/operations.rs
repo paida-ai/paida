@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 pub struct Access {
     pub write: bool,
     pub read_media: bool,
-    pub allow_models: bool,
+    pub allow_generation: bool,
     pub desktop: bool,
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub enum Permission {
     Read,
     Write,
     Media,
-    Model,
+    Generation,
     Display,
 }
 impl Access {
@@ -31,7 +31,7 @@ impl Access {
             Permission::Read => true,
             Permission::Write => self.write,
             Permission::Media => self.read_media,
-            Permission::Model => self.write && self.allow_models,
+            Permission::Generation => self.write && self.allow_generation,
             Permission::Display => self.write && self.desktop,
         }
     }
@@ -89,7 +89,43 @@ args!(Viewport{
     pub fit:bool,
 });
 args!(Choose{pub node_id:Id,pub take_id:Id,});
-args!(Generate{pub node_id:Id,pub prompt:String,});
+args!(Plan{
+    pub node_id:Id,
+    /// Omit for text/image/video generation inferred from the node. Use inpaint or panorama for a masked operation.
+    pub capability:Option<paida_core::generation::Capability>,
+    #[serde(default)]
+    pub prompt:String,
+    pub service_id:Option<String>,
+    pub reference_ids:Option<Vec<Id>>,
+    pub size:Option<paida_core::generation::Dimensions>,
+    pub seconds:Option<u32>,
+    pub seed:Option<u32>,
+});
+args!(Generate{
+    pub node_id:Id,
+    pub prompt:String,
+    /// An existing service ID from generation_services. Omit for the default.
+    pub service_id:Option<String>,
+    /// Keep ordering. Omit to use linked images. Send [] for text only.
+    pub reference_ids:Option<Vec<Id>>,
+    pub size:Option<paida_core::generation::Dimensions>,
+    pub seconds:Option<u32>,
+    pub seed:Option<u32>,
+    /// Set true only after the user approves sending the inputs and possible charges.
+    #[serde(default)]
+    pub confirm:bool,
+});
+impl Generate {
+    pub fn options(&self) -> paida_core::render::Options {
+        paida_core::render::Options {
+            service_id: self.service_id.clone(),
+            references: self.reference_ids.clone(),
+            size: self.size,
+            seconds: self.seconds,
+            seed: self.seed,
+        }
+    }
+}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransferStep {
@@ -141,9 +177,13 @@ args!(Read{
     pub count:Option<usize>,
 });
 args!(Retouch{
+    pub service_id:Option<String>,
+    /// Required for operations that send an image to a generation service.
+    #[serde(default)]
+    pub confirm:bool,
     pub node_id:Id,
     /// tint and blur are offline. mask exports a black and white PNG.
-    /// inpaint invokes the configured local diffusion model.
+    /// inpaint uses an authorized external service.
     pub mode:Edit,
     #[serde(default)]
     pub strokes:Vec<Stroke>,
@@ -155,9 +195,13 @@ args!(Retouch{
     pub seed:Option<u32>,
 });
 args!(Scene{
+    pub service_id:Option<String>,
+    /// Required for operations that send an image to a generation service.
+    #[serde(default)]
+    pub confirm:bool,
     pub node_id:Id,
     /// existing accepts a complete 2:1 map, frame shows unobserved space as a grid,
-    /// extend synthesizes missing views with an approved local model.
+    /// extend sends the projected reference and selection to an external service.
     pub method:Method,
     pub placement:Option<Lens>,pub prompt:Option<String>,pub seed:Option<u32>,
 });
@@ -240,10 +284,13 @@ operations! {
     Import(Import) "media_import" Write "导入项目媒体，返回可轮询的任务编号。禁止传宿主机路径。";
     Read(Read) "media_read" Media "读取已登记节点的原片、封面、预览、蒙版或来源图片，按块返回 base64。";
     Retouch(Retouch) "image_retouch" Write "用原图归一化笔划或蒙版做调色、柔焦、蒙版导出或 AI 重绘。输出独立图片节点。";
-    Scene(Scene) "panorama_create" Write "从当前图片创建可环视的 360 度场景。可载入已有全景、快速构图或本机 AI 扩景。";
+    Scene(Scene) "panorama_create" Write "从当前图片创建可环视的 360 度场景。可载入已有全景、快速构图或外部 AI 扩景。";
     SetCamera(SetCamera) "panorama_view" Write "指定全景朝向、俯仰及水平视野角度。";
     Capture(Capture) "panorama_capture" Write "将指定相机视角拍成新的图片节点，可选横屏、竖屏或方形。";
-    Generate(Generate) "video_generate" Model "用本机模型试拍并追加候选，保留当前选用的版本。";
+    Services(Empty) "generation_services" Generation "列出已授权的生成服务、支持能力和默认服务，不含地址、密钥和工作流。";
+    Plan(Plan) "generation_plan" Generation "预览选用的服务、参考节点和画幅，不向服务发送请求。";
+    ImageGenerate(Generate) "image_generate" Generation "提交文生图或带参考的图片编辑，返回任务号。已有原图会保留。";
+    Generate(Generate) "video_generate" Generation "提交文生视频或图生视频，追加候选，保留原选片。";
     Choose(Choose) "video_choose" Write "选用已有视频候选，不会生成新片。";
     Task(Task) "task_get" Read "查询任务进度、输出节点与候选编号。";
     Cancel(Task) "task_cancel" Write "请求停止仍在处理的任务。";

@@ -1,6 +1,6 @@
 [package]
 name = "paida"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 publish = false
 
@@ -12,6 +12,7 @@ record = ["verify", "rune/keys-overlay"]
 software-preview = ["dep:rune-media-surface"]
 
 [dependencies]
+paida-generation = { path = "crates/paida-generation", features = ["desktop-keys"] }
 paida-core = { path = "crates/paida-core" }
 paida-service = { path = "crates/paida-service" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367" }

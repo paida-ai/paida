@@ -1,0 +1,23 @@
+{
+  "submit_path": "/api/jobs",
+  "encoding": "multipart",
+  "body": {
+    "model_id": "{{model}}",
+    "description": "{{prompt}}",
+    "start_frame": "{{image}}",
+    "duration": "{{seconds}}"
+  },
+  "id": "/data/task_id",
+  "poll_path": "/api/jobs/{id}",
+  "status": "/data/state",
+  "progress": "/data/percent",
+  "completed": [
+    "ready"
+  ],
+  "failed": [
+    "failed",
+    "cancelled"
+  ],
+  "result_url": "/data/video",
+  "cancel_path": "/api/jobs/{id}/cancel"
+}

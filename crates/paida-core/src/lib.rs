@@ -2,8 +2,9 @@
 pub mod canvas;
 pub mod jobs;
 pub mod media;
-pub mod model;
+pub use paida_generation as generation;
 pub mod project;
+pub mod render;
 pub mod session;
 pub mod storage;
 pub mod video;

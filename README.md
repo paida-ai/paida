@@ -2,37 +2,46 @@
 
 拍嗒是面向 AI 导演的单人桌面工作台。这个分支验证可替换的 Rune 界面、局部修改、全景场景、原生视频和独立项目服务。完整产品约定见[工作仓库](https://github.com/paida-ai/wrokspace)，首版发布要求见[视频节点 V1–V5](https://github.com/paida-ai/wrokspace/blob/main/docs/video-node.md)。
 
-## 安装 0.1.3
+## 安装 0.1.4
 
 导入视频、提取封面、生成兼容预览和播放不需要单独安装 FFmpeg、FFprobe 或 GStreamer。包内提供 FFmpeg 8.1.4、FFprobe 8.1.4 和 dav1d 1.5.5 软件解码器，Ubuntu 包另带私有 GStreamer 1.28.10 及播放插件。无需修改系统 PATH，也不会自动下载编解码器。已有项目按原来的目录打开。
 
 | 平台 | 安装与启动 |
 | --- | --- |
-| macOS · Apple Silicon | 打开 `Paida-0.1.3-arm64.dmg`，将 Paida 拖到应用程序文件夹。内置工具最低要求 macOS 13。预览版为临时签名，尚未公证。 |
-| Windows x64 | 运行 `Paida-Setup-0.1.3-x64.exe`，从开始菜单打开 Paida。也可以完整解压 `Paida-win-x64.zip`。保留同目录的 `media` 文件夹。播放使用系统 Media Foundation。预览版安装包暂无发行商签名。 |
-| Ubuntu 24.04 · amd64 / arm64 | 按处理器选择并安装 `paida-preview_0.1.3_amd64.deb` 或 `paida-preview_0.1.3_arm64.deb`，在应用菜单中打开拍嗒。可在 X11 和 Wayland 使用。 |
+| macOS · Apple Silicon | 打开 `Paida-0.1.4-arm64.dmg`，将 Paida 拖到应用程序文件夹。内置工具最低要求 macOS 13。预览版为临时签名，尚未公证。 |
+| Windows x64 | 运行 `Paida-Setup-0.1.4-x64.exe`，从开始菜单打开 Paida。也可以完整解压 `Paida-win-x64.zip`。保留同目录的 `media` 文件夹。播放使用系统 Media Foundation。预览版安装包暂无发行商签名。 |
+| Ubuntu 24.04 · amd64 / arm64 | 按处理器选择并安装 `paida-preview_0.1.4_amd64.deb` 或 `paida-preview_0.1.4_arm64.deb`，在应用菜单中打开拍嗒。可在 X11 和 Wayland 使用。 |
 
 若提示内置工具缺失，重新运行安装程序或将便携包完整解压到新目录。升级前请退出旧窗口。项目默认保存在用户目录的 `Documents/Paida`。详见[安装与播放测试记录](https://github.com/paida-ai/wrokspace/blob/main/docs/installed-media.md)。
 
-本地 AI 生成还需要独立的模型权重和 Python 推理环境。Mac 会查找用户已配置的 `~/Library/Application Support/Paida/LocalVideo-v1`。安装包不含账户信息、用户项目或开发机专用配置。
+拍嗒只提供创作工具。生成由用户接入的服务处理。安装包不带模型、推理环境或用户凭据，启动时不会下载权重、启动 ComfyUI 或运行 Tela。没有可用服务时，已有项目仍然可以打开、编辑和播放。
+
+## 第一次接入生成服务
+
+1. 打开画布右上角「生成服务」，选择「新建服务」。可接入 OpenAI 兼容的图片或视频接口、自定义 HTTP、ComfyUI 和 Tela。输入服务名、基础地址和对应的模型 ID。只勾选该接口实际支持的能力。
+2. 按需选择系统凭据、环境变量、密钥文件或无鉴权。配置保存在当前设备。使用自定义 HTTP 可在「接口映射」填写请求与返回字段，ComfyUI 请导入 API 格式工作流。先「测试连接」，再「保存服务」。连接测试不会提交生成。
+3. 新建图片或视频节点，写提示词，按需连入图片。打开生成确认页，查看所用服务和发送的图片，点缩略图取消或重新加入参考。全部取消即可改用纯文字。确认可能产生的费用后点「确认发送」。
+4. 空白图片节点直接接收图片。在已有图上点「生成新图」会得到独立节点。视频回到原节点的候选区，保留已选版本。停止接收结果后应到原服务核对执行和计费状态。
+
+另见[服务接入说明、配置示例与 MCP 参数](examples/generation/README.md)。每次切换服务都不会自动提交。
 
 ## 图片节点与全景场景
 
 点击左上角的文件夹图标或按 Command / Ctrl + Shift + O 打开项目。解压配套示例后，选择含 `episodes` 的「雨夜电车」目录。项目由一个进程持有，切换前需要关闭当前 MCP 连接。
 
-- 选中图片 → 局部修改。涂抹蒙版，右键擦除，空格拖动平移，滚轮缩放。可导出黑白蒙版，或选择调色、柔焦、本机 AI 重绘。新结果与来源相连。选区外保留原始像素。
+- 选中图片 → 局部修改。涂抹蒙版，右键擦除，空格拖动平移，滚轮缩放。可导出黑白蒙版，或选择调色、柔焦、AI 重绘。新结果与来源相连。选区外保留原始像素。
 - 选中图片 → 3D 场景。可直接载入 2∶1 全景，也可用普通照片试构图。在快速构图模式中，未拍到的方向以网格标示。AI 扩景可以补画并修缝。全景从固定观察点取景，不能推断真实距离。
 - 选中场景卡片后拖动环视，滚轮调视野，拖标题移动整张卡片。点「取景」可精调相机和切换横、竖、方形画幅。「拍照到画布」新建独立 PNG，不改变原图。
 
-调色、柔焦、已有全景、构图和拍照可以离线使用。AI 重绘与扩景复用下方的本机图像模型，建议使用英文提示词。完整过程见[图片工具图解](https://github.com/paida-ai/wrokspace/blob/main/docs/picture-tools.md)。
+调色、柔焦、已有全景、构图和拍照可以离线使用。重绘需接入支持蒙版的编辑服务，会发送原图与蒙版。扩景需支持 2∶1 输出，会发送投影图与补全区域蒙版。完整过程见[图片工具图解](https://github.com/paida-ai/wrokspace/blob/main/docs/picture-tools.md)。
 
 ## 外部助手和独立部署
 
-右上角的 MCP 开关默认关闭。打开后将地址和令牌分别配置到可信客户端，使用 Streamable HTTP。勾选的写入、素材读取及模型调用权限只针对当前项目。关闭连接后令牌失效。
+右上角的 MCP 开关默认关闭。打开后将地址和令牌分别配置到可信客户端，使用 Streamable HTTP。勾选的写入、素材读取及外部生成权限只针对当前项目。关闭连接后令牌失效。
 
 - `--mcp --project <目录>` 启动无窗口标准输入输出服务。`--mcp-window` 使用同一个桌面窗口接收命令。
-- 默认只读。可单独开启 `--write` 与 `--read-media`，需要模型时再显式加 `--allow-models`。桌面 MCP 开关可直接连接已经打开的项目，不要在另一个进程重复打开同一个目录。
-- [共享 Rust 工作区](crates)中的 `paida-core` 管理画布、文件、任务和编辑，`paida-service` 提供操作清单、MCP 和 HTTP。两者不依赖 Rune。独立部署见[服务仓库](https://github.com/paida-ai/server/tree/codex/cloud-service)和[接口用法](https://github.com/paida-ai/wrokspace/blob/main/docs/project-service.md)。
+- 默认只读。可单独开启 `--write` 与 `--read-media`，允许生成时使用 `--write --allow-generation`，每次发起生成需再传 `confirm: true`。桌面 MCP 开关可直接连接已经打开的项目，不要在另一个进程重复打开同一个目录。
+- [共享 Rust 工作区](crates)中的 `paida-core` 管理画布、文件、任务和编辑，`paida-generation` 负责接入外部生成服务，`paida-service` 提供操作清单、MCP 和 HTTP。三个模块都不依赖 Rune。独立部署见[服务仓库](https://github.com/paida-ai/server/tree/codex/cloud-service)和[接口用法](https://github.com/paida-ai/wrokspace/blob/main/docs/project-service.md)。
 
 开发时可单独编译无窗口服务并在临时项目中验证操作。以下验证视频导入的命令在开发环境寻找 FFmpeg 和 FFprobe。客户端和服务镜像自带对应工具。
 
@@ -40,6 +49,7 @@
 cargo test --release --locked --manifest-path crates/Cargo.toml
 cargo build --release --locked --manifest-path crates/Cargo.toml -p paida-service
 python3 tools/check-service.py crates/target/release/paida-service --media
+python3 tools/check-generation.py crates/target/release/paida-service
 python3 tools/check-http.py --binary crates/target/release/paida-service
 ```
 
@@ -59,7 +69,7 @@ python3 tools/check-http.py --binary crates/target/release/paida-service
 2. 短暂停留在视频上会静音试看。单击进入持续播放。拖最下方的进度条，松手停在目标帧。放大、返回后继续检查同一镜头。
 3. 点右上角数量，分别试看主视频和候选。点「设为主视频」才改变选用结果。撤销后仍可重新选择。
 4. 拖入本地文件，或从节点上方「导入候选」加入自己的回片。输入框上方的加号会添加一份参考并连回该节点。从右侧连接点拖到另一张卡片能增删引用。
-5. 如果已经配置离线模型，在视频节点下输入画面描述并生成一版。等待时可继续操作，结果会回到原来的卡片。停止生成、移动视野和改选其他卡片都不会替换已选版本。
+5. 如果已经接入视频服务，在视频节点下输入画面描述并生成一版。等待时可继续操作，结果会回到原来的卡片。停止生成、移动视野和改选其他卡片都不会替换已选版本。
 
 | 操作 | 快捷键 |
 | --- | --- |
@@ -76,8 +86,8 @@ python3 tools/check-http.py --binary crates/target/release/paida-service
 
 - 剧集画布在 `episodes/ep01/canvases/main.canvas.json`，本机导入和生成文件在 `episodes/ep01/assets`。保留项目里的 `samples` 文件夹。
 - 每条原片都有自己的封面。含 B 帧或需要兼容处理的文件会另建短 GOP 的 H.264 预览，导出只取原片。磁盘不足或解码失败时保留已有候选。
-- 在本地记录创作提示词、参考连线和选用版本。没有上传服务，没有后台模型下载，也没有接入通用编程 Agent。请勿将私人项目、凭据或模型文件加入仓库。
-- 模型配置和运行时留在当前设备。换机可重播项目已有片段，重新生成需要在新设备配置模型。验证版不会在重启后自动重新提交任务。
+- 项目记录创作提示词、参考连线、来源服务 ID 和选用版本。提交生成会向指定服务发送确认的内容。模型地址、工作流和凭据留在运行服务的设备上。请勿将私人项目或密钥加入仓库。
+- 换机无需配置服务即可重播已有片段。重新生成需要在新设备接入服务。执行中的任务保存在进程内，退出后不会重发。不要在多个实例中同时编辑服务设置。
 
 ## 构建与运行
 
@@ -95,27 +105,9 @@ python3 tools/paida-cargo.py run --locked --release
 
 未打包的开发版本允许用 `PAIDA_FFMPEG_DIR` 指定带 libx264 和 AAC 的 FFmpeg 及 FFprobe。带 `bundled-media` 的应用只认包内程序，忽略此变量。
 
-## 可选的本机回片
-
-本次接通了 DreamShaper 8 和 AnimateDiff-Lightning 四步文生视频，支持 MPS、CUDA 或 CPU。参考图用于画布组织，现有视频试拍模型仅接收文字，建议用英文试拍。这个验证路径用于确认生成、入库和播放。首版的自填接口、ComfyUI 和多参考条件生成另行接入。
-
-单独准备 Python 3.11 虚拟环境。首次下载公开权重约 3.4 GiB，另需 Python 运行空间。下列命令适用于 macOS 和 Linux。Windows 可用 Python 3.11 创建同样的虚拟环境，解释器在 `venv/Scripts/python.exe`。
-
-```sh
-runtime="$HOME/PaidaRuntime"
-python3.11 -m venv "$runtime/venv"
-export PAIDA_VIDEO_PYTHON="$runtime/venv/bin/python"
-export PAIDA_VIDEO_MODELS="$runtime/models"
-"$PAIDA_VIDEO_PYTHON" -m pip install -r tools/requirements-generation.txt
-"$PAIDA_VIDEO_PYTHON" tools/fetch-model.py "$PAIDA_VIDEO_MODELS"
-python3 tools/paida-cargo.py run --locked --release
-```
-
-权重来自 [DreamShaper 8](https://huggingface.co/Lykon/dreamshaper-8) 和 [AnimateDiff-Lightning](https://huggingface.co/ByteDance/AnimateDiff-Lightning)。下载脚本固定了模型修订号。使用和分发前请核对各模型的许可。模型推理进程只读本地权重。
-
 ## 复现验证
 
-验证已安装版本时使用 [verify.py](tools/media/verify.py)，安装包提供所有媒体工具。以下源码回归测试另需开发机提供 FFmpeg 和 FFprobe，用于生成测试输入和独立参考帧。保持原生测试窗口可见。测试在临时项目中检查纯灰、彩色色卡、不同分辨率和矩阵、全范围输入、带 B 帧的预览、旧 JPEG 升级和真实模型回片。程序读取节点内部的已绘制像素，测试同时校验后半段有运动。指定 `PAIDA_TEST_EXE` 可直接验证已打包的程序。
+验证已安装版本时使用 [verify.py](tools/media/verify.py)，安装包提供所有媒体工具。以下源码回归测试另需开发机提供 FFmpeg 和 FFprobe，用于生成测试输入和独立参考帧。保持原生测试窗口可见。测试在临时项目中检查纯灰、彩色色卡、不同分辨率和矩阵、全范围输入、带 B 帧的预览、旧 JPEG 升级和已归档的真实回片。程序读取节点内部的已绘制像素，测试同时校验后半段有运动。指定 `PAIDA_TEST_EXE` 可直接验证已打包的程序。
 
 在 Linux 上，启用 `verify` 或 `record` 时，该入口会另外应用[虚拟时钟补丁](tools/linux-virtual.patch)。补丁只处理离屏验证所用的暂停取帧。正常安装包的实时播放使用 GStreamer。Rune 原始代码遵循 [MIT 许可](tools/Rune-LICENSE.txt)。
 
@@ -137,7 +129,7 @@ bash tools/record.sh
 - `native-trace.py --passive` 使用 Rune 自带的窗口脚本和实际提交、呈现回调。平台未提供呈现时钟时，该栏为 `null`。省略 `--passive` 将改用强制逐帧追踪，用于诊断。
 - `native-trace.py --pan-only --sizes 500` 用程序驱动同一路径平移画布，单独对比静态素材的绘制开销。可分别设置 `RUNE_CPU_FIRST=only` 和 `RUNE_CPU_FIRST=off`。此项不含鼠标输入与视频播放，不能作为用户操作延迟。
 - `record.sh` 生成 16.5 秒无声交互回放。只操作临时示例项目，检查画面里确实出现了两条候选、放大和选用后的撤销。
-- 在配置好权重的设备上，`python3 tools/paida-cargo.py test --release --locked --features verify --test generation -- --ignored --nocapture` 会真实生成一条候选并另测主动取消。验证不调用付费接口。
+- `tools/check-generation.py` 在临时目录启动隔离的 HTTP 测试服务，验证已编译程序的 MCP 协议、提交、预检、查询、取消、授权和重开。桌面程序加 `--desktop`，带窗口测试加 `--live`。不需要外部账号，不测供应商的出图质量。
 
 验证构建便于复测和评估。正式签名、发行安装体验、实机音视频同步与长期运行需要分别取证。
 

@@ -34,7 +34,7 @@ struct Sheet {
     dims: [u32; 2],
     prompt: TextEdit,
     view: Stage,
-    has_model: bool,
+    has_service: bool,
 }
 enum Stage {
     Edit(Box<Paint>),
@@ -225,13 +225,24 @@ impl Studio {
                 return;
             }
         };
-        let has_model = paida_core::model::model_paths().is_ok();
+        let has_service = self
+            .session
+            .services
+            .resolve(
+                if load.entry == Entry::Edit {
+                    paida_generation::Capability::Inpaint
+                } else {
+                    paida_generation::Capability::Panorama
+                },
+                None,
+            )
+            .is_ok();
         let view = match load.entry {
             Entry::Edit => Stage::Edit(Box::new(Paint::new(image, dims))),
             Entry::Scene => {
                 let method = if dims[0] == dims[1] * 2 {
                     Method::Existing
-                } else if has_model {
+                } else if has_service {
                     Method::Extend
                 } else {
                     Method::Frame
@@ -279,7 +290,7 @@ impl Studio {
             dims,
             prompt: TextEdit::new(""),
             view,
-            has_model,
+            has_service,
         });
     }
     fn commit_camera(&mut self) {
@@ -303,36 +314,59 @@ impl Studio {
             self.lab.clear();
         }
     }
+    pub(super) fn refresh_capabilities(&mut self) {
+        for s in [&mut self.lab.sheet, &mut self.lab.retry]
+            .into_iter()
+            .flatten()
+        {
+            let cap = if matches!(&s.view, Stage::Edit(_)) {
+                paida_generation::Capability::Inpaint
+            } else {
+                paida_generation::Capability::Panorama
+            };
+            s.has_service = self.session.services.resolve(cap, None).is_ok();
+        }
+    }
     pub(super) fn submit_picture(&mut self, export: bool) {
+        if !export
+            && let Some(sheet) = self.lab.sheet.as_ref()
+            && let Some(cap) = sheet.work(false).service_capability()
+        {
+            self.review_picture(sheet.id, cap, sheet.prompt.text.clone());
+            return;
+        }
+        if let Err(message) = self.submit_picture_via(export, None) {
+            self.session.jobs.note(message)
+        }
+    }
+    pub(super) fn submit_picture_via(
+        &mut self,
+        export: bool,
+        service: Option<&str>,
+    ) -> Result<(), String> {
         self.commit_camera();
-        let Some(sheet) = self.lab.sheet.as_ref() else {
-            return;
-        };
+        let sheet = self.lab.sheet.as_ref().ok_or("请重新打开原图")?;
         if !Lab::valid(sheet, &self.session) {
-            self.lab.clear();
-            self.session.jobs.note("图片已经更换，请重新选择");
-            return;
+            return Err("图片已经更换，请重新选择".into());
         }
         if let Stage::Edit(p) = &sheet.view
             && p.mask.as_raw().iter().all(|v| *v == 0)
         {
-            self.session.jobs.note("请先在图片上涂抹需要修改的区域");
-            return;
+            return Err("请先在图片上涂抹需要修改的区域".into());
         }
         let op = sheet.work(export);
         let prompt = sheet.prompt.text.clone();
-        match self.session.derive_image(sheet.id, op, prompt, None) {
-            Ok(task) => {
-                let mut sheet = self.lab.sheet.take().unwrap();
-                sheet.prompt.focused = false;
-                self.lab.task = Some((task, sheet));
-                self.lab.retry = None;
-                self.lab.result = None;
-                self.lab.clear();
-                self.session.jobs.note("正在准备新节点");
-            }
-            Err(e) => self.session.jobs.note(e),
-        }
+        let task = self
+            .session
+            .derive_with(sheet.id, op, prompt, None, service)?;
+        let mut sheet = self.lab.sheet.take().unwrap();
+        sheet.prompt.focused = false;
+        self.lab.task = Some((task, sheet));
+        self.lab.retry = None;
+        self.lab.result = None;
+        self.lab.clear();
+        self.session.jobs.note("正在准备新节点");
+        Ok(())
     }
     fn center_result(&mut self, id: Id) {
         let [w, h] = self.editor.viewport.get();
@@ -362,6 +396,18 @@ impl Studio {
     /// the native application's poll hook.
     pub fn refresh_pictures(&mut self) -> bool {
         let mut changed = self.lab.covers.poll();
+        if let Some(id) = self.gen_ui.last_result
+            && let Some(r) = self.session.jobs.receipt(id)
+            && matches!(r.status, "completed" | "failed" | "cancelled")
+        {
+            if r.status == "completed"
+                && let Some(n) = r.node_id
+            {
+                self.lab.result = Some((n, Instant::now()));
+            }
+            self.gen_ui.last_result = None;
+            changed = true;
+        }
         if let Some((task, _)) = &self.lab.task
             && let Some(r) = self.session.jobs.receipt(*task)
             && matches!(r.status, "completed" | "failed" | "cancelled")

@@ -12,6 +12,8 @@ pub struct Clip {
     pub duration: f64,
     #[serde(default)]
     pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<crate::render::Origin>,
 }
 impl Clip {
     pub fn poster(&self) -> PathBuf {
@@ -25,6 +27,7 @@ impl Clip {
             height,
             duration,
             prompt: None,
+            generation: None,
         }
     }
 }

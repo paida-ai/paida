@@ -1,7 +1,7 @@
 //! Run with a real desktop display. The defocused gray/color regions must
 //! stay fixed while a black patch turns white to prove the video is live.
-#[path = "support/model_reference.rs"]
-mod model_reference;
+#[path = "support/pixel_reference.rs"]
+mod pixel_reference;
 use paida::{
     project::{self, MEDIA},
     studio::Studio,
@@ -212,7 +212,7 @@ fn readback(case: &str) -> Value {
         result["master"] = serde_json::json!(master_swatches(&input, case));
     } else if result["error"].is_null() {
         let video = root.join("samples/window.preview.mp4");
-        let measured = model_reference::measure(&video, &result["inspection"]);
+        let measured = pixel_reference::measure(&video, &result["inspection"]);
         result["source_frames"] = serde_json::json!(measured);
     }
     if let Some(folder) = std::env::var_os("PAIDA_EVIDENCE") {

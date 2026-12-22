@@ -1,5 +1,5 @@
 //! Image tools consume project assets and publish new immutable PNGs.
-mod inference;
+use crate::generation::{Capability, Observer, Profile, Progress};
 pub mod mask;
 pub mod panorama;
 use crate::{
@@ -131,17 +131,18 @@ pub enum Work {
     },
 }
 impl Work {
-    pub fn needs_model(&self) -> bool {
-        matches!(
-            self,
+    pub fn service_capability(&self) -> Option<Capability> {
+        match self {
             Self::Retouch {
                 mode: Edit::Inpaint,
                 ..
-            } | Self::Scene {
+            } => Some(Capability::Inpaint),
+            Self::Scene {
                 method: Method::Extend,
                 ..
-            }
-        )
+            } => Some(Capability::Panorama),
+            _ => None,
+        }
     }
     pub fn title(&self) -> &'static str {
         match self {
@@ -232,14 +233,16 @@ pub struct Request {
     pub prompt: String,
     pub seed: u32,
     pub work: Work,
+    pub profile: Option<Profile>,
 }
 impl Request {
-    pub fn run(
-        self,
-        root: &Path,
-        stop: &AtomicBool,
-        progress: &dyn Fn(&'static str),
-    ) -> Result<Output> {
+    pub fn run(self, root: &Path, stop: &AtomicBool, observer: &Observer<'_>) -> Result<Output> {
+        let progress = |stage| {
+            observer(Progress {
+                stage,
+                ..Progress::default()
+            })
+        };
         check(stop)?;
         let mut src = load(&root.join(&self.source))?;
         let (w, h) = src.dimensions();
@@ -302,10 +305,17 @@ impl Request {
                             }
                             Edit::Inpaint => {
                                 progress("正在局部重绘");
-                                let (patch, x, y) =
-                                    inference::retouch(&src, &mask, &self.prompt, seed, stop)?;
+                                let patch = crate::render::remote_edit(
+                                    self.profile.as_ref().ok_or("请先配置局部重绘服务")?,
+                                    (&src, &mask),
+                                    Capability::Inpaint,
+                                    &self.prompt,
+                                    seed,
+                                    stop,
+                                    observer,
+                                )?;
                                 let soft = mask::feather(&mask);
-                                mask::composite(&mut src, &soft, &patch, x, y, amount);
+                                mask::composite(&mut src, &soft, &patch, 0, 0, amount);
                             }
                             Edit::Mask => unreachable!(),
                         }
@@ -354,8 +364,29 @@ impl Request {
                         (DynamicImage::ImageRgba8(frame), op)
                     }
                     Method::Extend => {
-                        let texture =
-                            inference::extend(&src, placement, &self.prompt, seed, stop, progress)?;
+                        let service = self.profile.as_ref().ok_or("请先配置全景扩展服务")?;
+                        let width = service.size.map_or(2048, |s| s.width);
+                        if !(256..=8192).contains(&width)
+                            || !width.is_multiple_of(2)
+                            || service.size.is_some_and(|v| v.height != width / 2)
+                        {
+                            return Err("全景服务需要 2∶1 画幅，宽度 256 到 8192 像素".into());
+                        }
+                        progress("准备全景选区");
+                        let (seed_image, unknown) = panorama::place(&src, placement, width, false);
+                        let prompt = panorama_prompt(&self.prompt);
+                        let mut texture = crate::render::remote_edit(
+                            service,
+                            (&seed_image, &unknown),
+                            Capability::Panorama,
+                            &prompt,
+                            seed,
+                            stop,
+                            observer,
+                        )?;
+                        check(stop)?;
+                        panorama::blend_original(&mut texture, &src, placement);
+                        panorama::finish(&mut texture);
                         (DynamicImage::ImageRgba8(texture), op)
                     }
                 }
@@ -408,6 +439,12 @@ impl Request {
             prompt: self.prompt,
         })
     }
+}
+
+pub(crate) fn panorama_prompt(extra: &str) -> String {
+    format!(
+        "Create a seamless 360 degree equirectangular panorama. Extend the visible environment into the masked area, preserving the unmasked region and matching the left and right edges. {extra}"
+    )
 }
 
 pub fn small(src: &RgbaImage, max: u32) -> RgbaImage {

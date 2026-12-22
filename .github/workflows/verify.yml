@@ -19,11 +19,6 @@ on:
         description: "Compare a fixed viewport path with CPU painting and WARP"
         type: boolean
         default: false
-      generation:
-        description: "Also run a local offline AnimateDiff pass (downloads open model weights)"
-        required: false
-        type: boolean
-        default: false
       soak:
         description: "Run the 31 minute interaction and playback exercise"
         required: false
@@ -323,50 +318,6 @@ jobs:
             evidence/*.log
             evidence/*.jsonl
           retention-days: 1
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        if: "!cancelled() && inputs.generation && steps.built.outcome == 'success'"
-        with:
-          python-version: '3.11'
-      - name: Keep just the executables needed after compilation on the Linux runner
-        if: "!cancelled() && inputs.generation && runner.os == 'Linux' && runner.environment == 'github-hosted' && steps.built.outcome == 'success'"
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/qa"
-          cargo test --no-run --release --features verify --locked --test generation --test soak --message-format=json |
-            jq -r 'select(.executable and .profile.test and (.target.name == "generation" or .target.name == "soak")) | [.target.name,.executable] | @tsv' |
-            while read -r name path; do mv "$path" "$RUNNER_TEMP/qa/$name"; done
-          mv target/release/paida "$RUNNER_TEMP/qa/paida"
-          test -x "$RUNNER_TEMP/qa/generation" && test -x "$RUNNER_TEMP/qa/soak"
-          cargo clean --release --locked
-          strip --strip-debug "$RUNNER_TEMP"/qa/*
-          echo "PAIDA_GENERATION_TEST=$RUNNER_TEMP/qa/generation" >> "$GITHUB_ENV"
-          echo "PAIDA_CAPTURE_EXE=$RUNNER_TEMP/qa/paida" >> "$GITHUB_ENV"
-          echo "PAIDA_SOAK_TEST=$RUNNER_TEMP/qa/soak" >> "$GITHUB_ENV"
-          df -h "$RUNNER_TEMP"
-      - name: Give the CPU inference pass enough temporary memory on small hosted Linux runners
-        if: "!cancelled() && inputs.generation && runner.os == 'Linux' && runner.environment == 'github-hosted' && steps.built.outcome == 'success'"
-        run: |
-          free -h
-          df -h "$RUNNER_TEMP"
-          # Duplicating the UNet during CPU initialization peaked above 11 GiB.
-          # Use only this disposable runner's scratch space, with room for the weights.
-          ram=$(awk '/^MemTotal:|^SwapTotal:/{s+=$2}END{print int(s/1024)}' /proc/meminfo)
-          need=$((14336-ram))
-          free_mb=$(df -Pm "$RUNNER_TEMP" | awk 'END {print $4}')
-          if (( need>0 && free_mb>need+6000 )); then
-            scratch=$(mktemp "$RUNNER_TEMP/paida-memory.XXXXXX")
-            fallocate -l "${need}M" "$scratch"
-            chmod 600 "$scratch"
-            sudo mkswap "$scratch" >/dev/null
-            sudo swapon "$scratch"
-            free -h
-          fi
-      - name: Submit a local model job and reopen its result
-        if: "!cancelled() && inputs.generation && steps.built.outcome == 'success'"
-        timeout-minutes: 25
-        run: |
-          python tools/generation-smoke.py
-          python tools/capture-return.py evidence/model-project evidence
       - name: Repeated 500-node interaction and playback
         if: "!cancelled() && steps.built.outcome == 'success'"
         timeout-minutes: 37
@@ -375,11 +326,7 @@ jobs:
           PAIDA_SOAK_SECONDS: ${{ inputs.soak && '1860' || '9' }}
         shell: bash
         run: |
-          if [[ -n "${PAIDA_SOAK_TEST:-}" ]]; then
-            "$PAIDA_SOAK_TEST" --ignored --nocapture
-          else
-            cargo test --release --features verify --locked --test soak -- --ignored --nocapture
-          fi
+          cargo test --release --features verify --locked --test soak -- --ignored --nocapture
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:

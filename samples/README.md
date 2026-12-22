@@ -1,6 +1,6 @@
 # Playback fixtures
 
-The two featured 512×288 shots use local AnimateDiff-Lightning (four steps, 16 frames at 8 fps, delivered at 24 fps) with DreamShaper 8. The performers and scenery are fictional. The chime is synthesized for audio-path verification.
+These media files are existing playback fixtures, not a runtime dependency. The two featured 512×288 shots were rendered before version 0.1.4 using AnimateDiff-Lightning (four steps, 16 frames at 8 fps, delivered at 24 fps) with DreamShaper 8. The performers and scenery are fictional. The chime is synthesized for audio-path verification.
 
 | File | Purpose | Source |
 | --- | --- | --- |

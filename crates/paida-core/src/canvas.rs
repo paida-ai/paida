@@ -71,6 +71,8 @@ pub struct Node {
     pub image: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<crate::imagery::Recipe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<crate::render::Origin>,
     pub prompt: String,
 }
 
@@ -182,6 +184,7 @@ impl Board {
             prompt: String::new(),
             image: None,
             recipe: None,
+            generation: None,
             roll: Roll::default(),
             size: match kind {
                 Kind::Text => [252., 138.],

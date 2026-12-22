@@ -238,23 +238,3 @@ fn late_output_cannot_replace_or_attach_to_another_image() {
     assert_eq!(s.jobs.receipt(task).unwrap().status, "failed");
     assert!(s.board.nodes.is_empty());
 }
-#[test]
-#[ignore = "uses already installed offline weights and PAIDA_STILL_TEST_DIR"]
-fn actual_model_retouch_and_panorama() {
-    let path = PathBuf::from(std::env::var_os("PAIDA_STILL_TEST_DIR").unwrap());
-    fs::create_dir(&path).unwrap();
-    let (mut s, source) = project(&path);
-    let pano = scene(&mut s, source, Method::Extend);
-    let camera = Lens {
-        yaw: 36.,
-        pitch: 1.,
-        fov: 82.,
-    };
-    capture(&mut s, pano, camera);
-    s.flush().unwrap();
-    let _edit = patch(&mut s, source, Edit::Inpaint);
-    s.flush().unwrap();
-    drop(s);
-    let s = Session::open(path).unwrap();
-    assert_eq!(s.node(pano).unwrap().camera(), Some(camera));
-}

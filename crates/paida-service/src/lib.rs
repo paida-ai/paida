@@ -96,16 +96,16 @@ impl Options {
                 Some("--project")=>project=args.next().map(PathBuf::from),
                 Some("--write")=>access.write=true,
                 Some("--read-media")=>access.read_media=true,
-                Some("--allow-models")=>access.allow_models=true,
+                Some("--allow-generation")=>access.allow_generation=true,
                 Some("--http")=>{
                     let addr=args.next().ok_or("缺少 HTTP 地址")?;
                     http=Some(addr.to_str().ok_or("地址格式错误")?.parse::<std::net::SocketAddr>().map_err(|_|"HTTP 地址需为 IP 和端口")?);
                 }
-                _=>return Err("用法  --project <项目目录> [--write] [--read-media] [--allow-models] [--http <IP:端口>]".into()),
+                _=>return Err("用法  --project <项目目录> [--write] [--read-media] [--allow-generation] [--http <IP:端口>]".into()),
             }
         }
-        if access.allow_models && !access.write {
-            return Err("调用模型必须同时授权写入项目".into());
+        if access.allow_generation && !access.write {
+            return Err("外部生成必须同时授权项目写入".into());
         }
         let project = project.ok_or("需要显式指定 --project <项目目录>")?;
         if project.as_os_str().is_empty() {
@@ -149,6 +149,11 @@ pub fn serve(endpoint: Endpoint, http: Option<std::net::SocketAddr>) -> Result<(
 /// this thread only. No render loop is needed to finish or save a task.
 pub fn run(options: Options) -> Result<(), String> {
     let mut session = Session::open(options.project).map_err(|e| format!("打开项目失败 · {e}"))?;
+    if options.access.allow_generation
+        && let Some(e) = &session.services.issue
+    {
+        return Err(e.clone());
+    }
     let (endpoint, inbox) = Endpoint::new(options.access, None);
     let handle = std::thread::Builder::new()
         .name("paida-transport".into())

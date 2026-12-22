@@ -49,8 +49,10 @@ for backend in x11 wayland; do
     fi
     if [[ "$backend" = x11 ]]; then
         python3 tools/check-service.py "$app" --desktop --media --evidence "$out/mcp-linux.json"
+        python3 tools/check-generation.py "$app" --desktop --evidence "$out/generation-linux.json"
     fi
     "${opts[@]}" python3 tools/check-service.py "$app" --live --media --evidence "$out/mcp-$backend.json"
+    "${opts[@]}" python3 tools/check-generation.py "$app" --live --evidence "$out/generation-$backend.json"
     record="$XDG_RUNTIME_DIR/$backend.pcm"
     parec -d paida_sample.monitor --format=s16le --rate=48000 --channels=1 >"$record" 2>"$out/$backend-audio.log" &
     pid=$!

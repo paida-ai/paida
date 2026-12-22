@@ -1,0 +1,16 @@
+{
+  "submit_path": "/v1/create-image",
+  "check_path": "/health",
+  "body": {
+    "model": "{{model}}",
+    "input": {
+      "text": "{{prompt}}",
+      "references": "{{images}}",
+      "width": "{{width}}",
+      "height": "{{height}}",
+      "seed": "{{seed}}"
+    }
+  },
+  "result_base64": "/result/image_base64",
+  "result_url": "/result/url"
+}

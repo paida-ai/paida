@@ -10,6 +10,7 @@ mod lab;
 mod panel;
 mod posters;
 mod probe;
+mod services;
 #[cfg(feature = "software-preview")]
 mod software;
 mod storage;
@@ -35,6 +36,7 @@ pub struct Studio {
     draft: panel::Draft,
     pub session: Session,
     bridge: bridge::Bridge,
+    gen_ui: services::Services,
     lab: lab::Lab,
     covered: Option<Instant>,
     probe: Option<probe::Probe>,
@@ -166,6 +168,7 @@ impl Studio {
             probe: None,
             editor: surface::Editor::new(),
             bridge: Default::default(),
+            gen_ui: Default::default(),
             lab: Default::default(),
             covered: None,
             deck: Deck::default(),
@@ -465,6 +468,7 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
     }
     s.session.viewport = s.editor.viewport.get();
     let mut media_change = s.collect_media();
+    media_change |= s.services_tick(tx);
     media_change |= s.drain_bridge(tx);
     media_change |= s.picture_tick(tx);
     if s.posters.collect() {
@@ -564,6 +568,14 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
     changed || test_change || storage_change
 }
 fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.gen_ui.visible() {
+        if e.key == Key::Escape {
+            s.close_service_dialog();
+            tx.instant();
+            return true;
+        }
+        return false;
+    }
     if s.lab.owns_keys() {
         return s.picture_key(e, tx);
     }
@@ -682,6 +694,12 @@ fn button(key: impl Into<String>, name: &str, w: f32, act: impl Fn(&mut Studio) 
 }
 pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
     let (w, h) = cx.window_size();
+    if s.gen_ui.settings() {
+        return services::settings_view(s, w, h);
+    }
+    if s.gen_ui.review.is_some() {
+        return services::confirmation_view(s, w, h);
+    }
     if s.lab.expanded {
         return lab::view(s, w, h);
     }

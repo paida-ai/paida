@@ -14,7 +14,7 @@ fn access() -> Access {
     Access {
         write: true,
         read_media: true,
-        allow_models: true,
+        allow_generation: true,
         desktop: true,
     }
 }
