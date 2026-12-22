@@ -22,7 +22,17 @@ env:
   RUST_MIN_STACK: '16777216'
 
 jobs:
+  source-limit:
+    name: Enforce the 1000-line source file limit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - run: python3 tools/check-lines.py --staged
   mac:
+    needs: source-limit
     name: Package Apple Silicon
     if: inputs.target == 'all' || inputs.target == 'macos' || inputs.target == 'macos-26'
     runs-on: ${{ inputs.target == 'macos-26' && 'macos-26' || 'macos-15' }}
@@ -93,6 +103,7 @@ jobs:
           retention-days: 7
 
   win-tools:
+    needs: source-limit
     name: Cross-build static Windows helper executables
     if: inputs.target == 'all' || inputs.target == 'windows'
     runs-on: ubuntu-24.04
@@ -192,6 +203,7 @@ jobs:
           retention-days: 7
 
   linux:
+    needs: source-limit
     name: Build Linux desktop and private GStreamer
     if: inputs.linux_package_run == '' && (inputs.target == 'linux' || inputs.target == 'linux-arm64' || inputs.target == 'all')
     runs-on: ${{ inputs.target == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
@@ -228,9 +240,9 @@ jobs:
 
   clean-linux:
     name: Install offline in a fresh Ubuntu desktop
-    needs: linux
+    needs: [source-limit, linux]
     if: >-
-      !cancelled() && (needs.linux.result == 'success' ||
+      !cancelled() && needs.source-limit.result == 'success' && (needs.linux.result == 'success' ||
       (inputs.linux_package_run != '' && (inputs.target == 'linux' || inputs.target == 'linux-arm64' || inputs.target == 'all')))
     permissions:
       actions: read

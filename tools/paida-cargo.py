@@ -9,6 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main(args):
+    if args and args[0] in ("build", "check", "run", "test", "clippy"):
+        status = subprocess.call([sys.executable, ROOT / "tools/check-lines.py"], cwd=ROOT, stdout=sys.stderr)
+        if status:
+            return status
     flags = " ".join(args).split(" -- ", 1)[0]
     profile, prepare = "desktop-media", ["--desktop"]
     if sys.platform.startswith("linux") and any(

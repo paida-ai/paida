@@ -158,3 +158,7 @@ python3 tools/paida-cargo.py test --release --locked --features verify --test re
 Windows 独立实验先运行 `python tools/prepare-media-qa.py --windows-software`，编译时使用 `cargo --config target/windows-qa/paths.toml build --release --locked --features software-preview`。实验启动脚本同时设置 `PAIDA_CPU_PREVIEW=1` 和 `RUNE_VIDEO_DECODE=software`。两者同时启用时，跳过等待不会出现的 D3D 呈现设备。默认硬件路径保持不变。
 
 Ubuntu 24.04 桌面用户可完整解压便携包。直接运行大写开头的 `Paida` 使用标准路径，运行同目录的 `software-preview.sh` 使用 CPU 绘制。DEB 安装版也可以通过 `paida-preview-cpu` 启动。两种启动方式共用本地项目，请一次只打开一个。
+
+## 开发规范
+
+[每个代码文件最多 1000 行](AGENTS.md)，包括注释和空行。工作区检查使用 `python3 tools/check-lines.py`，提交前检查暂存版本。
