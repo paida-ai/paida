@@ -4,7 +4,7 @@ use super::*;
 use crate::project::Project;
 use std::{
     cell::{OnceCell, RefCell},
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     sync::mpsc::{self, Receiver, Sender},
 };
 
@@ -13,6 +13,9 @@ pub(super) struct Posters {
     pub ready: HashSet<PathBuf>,
     requested: RefCell<HashSet<PathBuf>>,
     fallback: HashSet<PathBuf>,
+    // Rune caches weak handles. Preserve only the two visible comparison
+    // covers across fullscreen, so returning never restarts their decodes.
+    pinned: RefCell<VecDeque<(PathBuf, rune::Pixels)>>,
     worker: OnceCell<Upgrade>,
 }
 
@@ -92,14 +95,23 @@ impl Studio {
     }
 
     pub(super) fn video_poster(&self, clip: &Clip) -> Option<rune::Pixels> {
-        if self.posters.ready.contains(&clip.file) {
-            return Some(self.poster(&clip.poster(), 768.));
-        }
-        if self.preparing_preview(clip) {
+        let file = if self.posters.ready.contains(&clip.file) {
+            clip.poster()
+        } else if self.preparing_preview(clip) {
             return None;
-        }
-        // Missing FFmpeg or a read-only volume must leave old projects usable.
-        Some(self.poster(&clip.file.with_extension("jpg"), 768.))
+        } else {
+            // Missing FFmpeg or a read-only volume must leave old projects usable.
+            clip.file.with_extension("jpg")
+        };
+        let mut cache = self.posters.pinned.borrow_mut();
+        let pixels = cache
+            .iter()
+            .position(|(name, _)| *name == file)
+            .and_then(|index| cache.remove(index))
+            .map_or_else(|| self.poster(&file, 768.), |(_, pixels)| pixels);
+        cache.push_front((file, pixels.clone()));
+        cache.truncate(2);
+        Some(pixels)
     }
 }
 

@@ -142,6 +142,7 @@ impl Probe {
                         let rgb = swatches(&pixels);
                         let sample = json!({
                             "pts": pts,
+                            "readback_pts": s.shown_time(),
                             "preroll": preroll,
                             "color": color,
                             "rgb": rgb,

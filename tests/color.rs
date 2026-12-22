@@ -1,5 +1,7 @@
 //! Run with a real desktop display. The defocused gray/color regions must
 //! stay fixed while a black patch turns white to prove the video is live.
+#[path = "support/model_reference.rs"]
+mod model_reference;
 use paida::{
     project::{self, MEDIA},
     studio::Studio,
@@ -208,6 +210,10 @@ fn readback(case: &str) -> Value {
     let mut result: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
     if case != "generated" {
         result["master"] = serde_json::json!(master_swatches(&input, case));
+    } else if result["error"].is_null() {
+        let video = root.join("samples/window.preview.mp4");
+        let measured = model_reference::measure(&video, &result["inspection"]);
+        result["source_frames"] = serde_json::json!(measured);
     }
     if let Some(folder) = std::env::var_os("PAIDA_EVIDENCE") {
         let name =
@@ -263,10 +269,12 @@ fn poster_first_video_frame_and_running_video_agree() {
         let mut sum = 0;
         let mut count = 0;
         let mut motion = 0;
-        for sample in rows[1..].iter().chain(opening) {
-            // A request samples the next paint. Use time zero and pre-roll only:
-            // a request at 2/24 s can already see the next 8 fps model frame.
-            let moving = generated && sample["pts"].as_f64().is_some_and(|pts| pts > 0.0);
+        let references = result["source_frames"].as_array();
+        for (index, sample) in rows[1..].iter().chain(opening).enumerate() {
+            // Every model sample is checked. The poster and the first real
+            // picture must match frame 0. Check later motion against the
+            // corresponding source pictures instead of a stationary poster.
+            let moving = references.is_some_and(|frames| frames[index + 1]["frame"] != 0);
             if !moving {
                 count += 1;
             }
@@ -291,7 +299,18 @@ fn poster_first_video_frame_and_running_video_agree() {
             rows[2]["color"]
         );
         if generated {
-            if peak > 12
+            let frames = references.unwrap();
+            assert_eq!(frames.len(), 3 + opening.len());
+            assert_eq!(frames[0]["frame"], 0);
+            assert_eq!(frames[1]["frame"], 0);
+            let bad_source = frames
+                .iter()
+                .any(|row| row["max"].as_u64().unwrap() > 12 || row["mean"].as_f64().unwrap() > 2.);
+            if bad_source {
+                println!("SOURCE {frames:?}");
+            }
+            if bad_source
+                || peak > 12
                 || mean > 2.
                 || motion < 12
                 || rows[1]["pts"].as_f64().is_none_or(|pts| pts > 0.0)
