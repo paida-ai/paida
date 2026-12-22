@@ -1,6 +1,6 @@
-"""Prepare one project-local Cargo path override for Rune's virtual Linux clock.
+"""Isolate a pinned media override for one verification environment.
 
-The real-time player and the normal release build are intentionally unchanged.
+The normal release build is unchanged.
 The patched copy lives under target, not the original checkout or Cargo cache.
 Only the pinned source is accepted. No command writes a global Cargo config.
 """
@@ -11,29 +11,32 @@ import re
 import shutil
 import subprocess
 import tempfile
+import argparse
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
 REV="31baa59c14d3279d92e98e4a49e8f3d8e5410367"
 UPSTREAM="https://github.com/anomalyco/rune"
 STILL_SHA="9d0e99c95be3a5d5251be8cea53ef391279d05b9a2f21c780578d0e42cdb195f"
+WIN_SHA="8dbedc6a105e87d1a8fbb663fb5525035539f5d1ff6ed24c6c01f2360c7c9f2d"
 
-def source():
+def source(windows):
     metadata=json.loads(subprocess.check_output([
         "cargo","metadata","--locked","--format-version","1",
-        "--filter-platform","x86_64-unknown-linux-gnu"
+        "--filter-platform","x86_64-pc-windows-msvc" if windows else "x86_64-unknown-linux-gnu"
     ],cwd=ROOT))
     package=next(p for p in metadata["packages"] if p["name"]=="rune-media-av")
     expected=f"git+{UPSTREAM}?rev={REV}#{REV}"
     if package["source"]!=expected:
-        raise SystemExit("Review the Linux virtual decoder patch before changing the pinned Rune version")
+        raise SystemExit("Review the media override before changing the pinned Rune version")
     src=Path(package["manifest_path"]).parent
-    if digest(src/"src/video/linux/still.rs")!=STILL_SHA:
+    path="src/video/windows/decoder.rs" if windows else "src/video/linux/still.rs"
+    if digest(src/path)!=(WIN_SHA if windows else STILL_SHA):
         raise SystemExit("Unknown Rune virtual decoder version")
     return src
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n",b"\n")).hexdigest()
 
 def standalone_manifest(src):
     # Keep the same features and Git source IDs for all sibling Rune crates.
@@ -50,10 +53,13 @@ def standalone_manifest(src):
     return "\n".join(lines)+"\n"
 
 def prepare():
-    src=source()
-    target=ROOT/"target"/"linux-qa"
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--windows-software",action="store_true")
+    windows=parser.parse_args().windows_software
+    src=source(windows)
+    target=ROOT/"target"/("windows-qa" if windows else "linux-qa")
     target.mkdir(parents=True,exist_ok=True)
-    patch=HERE/"linux-virtual.patch"
+    patch=Path(__file__) if windows else HERE/"linux-virtual.patch"
     override=target/("rune-media-av-"+REV[:9]+"-"+digest(patch)[:12])
     if not override.is_dir():
         with tempfile.TemporaryDirectory(dir=target) as d:
@@ -61,7 +67,23 @@ def prepare():
             shutil.copytree(src,stage)
             shutil.copyfile(src.parents[1]/"LICENSE",stage/"LICENSE")
             (stage/"Cargo.toml").write_text(standalone_manifest(src),encoding="utf-8")
-            subprocess.run(["patch","-p1","-i",str(patch)],cwd=stage,check=True)
+            if windows:
+                decoder=stage/"src/video/windows/decoder.rs"
+                text=decoder.read_text(encoding="utf-8")
+                marker="    let deadline = rune_core::time::now() + GPU_WAIT;"
+                assert text.count(marker)==1
+                # The software experiment never provides a D3D presentation
+                # device. Do not spend three seconds waiting for it on each
+                # open, seek and frame step. Leave normal hardware use intact.
+                gate='''    if force_software_decode()
+        && std::env::var_os("PAIDA_CPU_PREVIEW").is_some_and(|v| v == "1")
+    {
+        return None;
+    }
+'''
+                decoder.write_text(text.replace(marker,gate+marker), encoding="utf-8")
+            else:
+                subprocess.run(["patch","-p1","-i",str(patch)],cwd=stage,check=True)
             stage.rename(override)
     config=target/"paths.toml"
     config.write_text("paths = ["+json.dumps(str(override),ensure_ascii=False)+"]\n",encoding="utf-8")

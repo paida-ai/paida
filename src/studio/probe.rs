@@ -19,6 +19,7 @@ pub(super) struct Probe {
     phase_since: Instant,
     last_progress: Instant,
     start_count: usize,
+    finished: bool,
 }
 #[derive(Default)]
 enum PhaseCheck {
@@ -48,9 +49,11 @@ impl Probe {
             phase_since: Instant::now(),
             last_progress: Instant::now(),
             start_count: 0,
+            finished: false,
         })
     }
     fn finish(&mut self, tx: &mut Tx, error: Option<String>) {
+        self.finished = true;
         let report = json!({"platform":std::env::consts::OS,"backend":std::env::var("RUNE_UNIX_BACKEND").ok(),"arch":std::env::consts::ARCH,"shots":self.shots,"inspection":self.inspection,"error":error,
             "last_progress_s":self.last_progress.elapsed().as_secs_f64(),"last_pts":self.last,"phase":self.phase.name()});
         let _ = writeln!(self.file, "{report}");
@@ -58,6 +61,12 @@ impl Probe {
         tx.quit();
     }
     pub(super) fn tick(&mut self, s: &mut Studio, tx: &mut Tx) -> bool {
+        // A last display callback can arrive before an asynchronous quit.
+        // Leave the original success or failure report intact.
+        if self.finished {
+            tx.quit();
+            return false;
+        }
         let elapsed = self.began.elapsed().as_secs_f64();
         tx.wake_after(Duration::from_millis(12));
         if self.source.is_none() {

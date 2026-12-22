@@ -65,6 +65,10 @@ jobs:
             choco install ffmpeg -y --no-progress
           }
           rustup update stable --no-self-update
+          python tools/prepare-media-qa.py --windows-software
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -Type Directory -Path .cargo -Force | Out-Null
+          Copy-Item target/windows-qa/paths.toml .cargo/config.toml
           cargo test --release --locked --features software-preview --lib
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --release --locked --features software-preview --test run-demo --no-run
@@ -75,6 +79,7 @@ jobs:
           status=0
           for mode in 1 0; do
             export PAIDA_CPU_PREVIEW="$mode"
+            if [[ "$mode" == 1 ]]; then export RUNE_VIDEO_DECODE=software; else unset RUNE_VIDEO_DECODE; fi
             for clip in short hd; do
               export PAIDA_EVIDENCE="evidence/compositor-$mode/$clip"
               mkdir -p "$PAIDA_EVIDENCE"
@@ -90,7 +95,8 @@ jobs:
           New-Item -Type Directory -Path test-build -Force | Out-Null
           Copy-Item target/release/paida.exe test-build/Paida.exe
           Copy-Item README.md test-build/
-          Set-Content -Path test-build/Software-preview.cmd -Encoding ascii -Value '@echo off','setlocal','set "PAIDA_CPU_PREVIEW=1"','start "" "%~dp0Paida.exe"'
+          Copy-Item tools/Rune-LICENSE.txt test-build/
+          Set-Content -Path test-build/Software-preview.cmd -Encoding ascii -Value '@echo off','setlocal','set "PAIDA_CPU_PREVIEW=1"','set "RUNE_VIDEO_DECODE=software"','start "" "%~dp0Paida.exe"'
           Compress-Archive -Path test-build/* -DestinationPath evidence/Paida-CPU-test.zip
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
@@ -173,12 +179,13 @@ jobs:
           New-Item -Type Directory -Path evidence,dist -Force | Out-Null
           Copy-Item target/release/paida.exe dist/Paida.exe
           Copy-Item README.md dist/
+          Copy-Item tools/Rune-LICENSE.txt dist/
           Compress-Archive -Path dist/* -DestinationPath evidence/Paida-win-x64.zip
           "PAIDA_TEST_EXE=$((Resolve-Path dist/Paida.exe).Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Prepare the isolated Linux virtual-clock decoder for QA
         if: runner.os == 'Linux'
         run: |
-          python3 tools/prepare-linux-qa.py
+          python3 tools/prepare-media-qa.py
           mkdir -p .cargo
           test ! -f .cargo/config.toml
           cp target/linux-qa/paths.toml .cargo/config.toml

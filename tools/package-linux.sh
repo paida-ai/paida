@@ -13,6 +13,7 @@ mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications" "$stag
 install -m 755 target/release/paida "$stage/usr/bin/paida-preview"
 strip "$stage/usr/bin/paida-preview"
 install -m 644 assets/paida.svg "$stage/usr/share/icons/hicolor/scalable/apps/paida-preview.svg"
+install -Dm 644 tools/Rune-LICENSE.txt "$stage/usr/share/doc/paida-preview/copyright"
 cat > "$stage/DEBIAN/control" <<EOF
 Package: paida-preview
 Version: 0.1.0

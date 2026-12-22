@@ -9,6 +9,7 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/Paida.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/Paida.iconset"
 cp target/release/paida "$app/Contents/MacOS/Paida"
+cp tools/Rune-LICENSE.txt "$app/Contents/Resources/"
 strip -x "$app/Contents/MacOS/Paida"
 sips -s format png assets/paida.svg --out "$stage/paida.png" >/dev/null
 for n in 16 32 128 256 512; do

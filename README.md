@@ -68,7 +68,7 @@ cargo run --locked --release
 
 ## 复现验证
 
-Linux 的 Rune 离屏解码路径会在状态切换时偶发卡住。开发者可先运行 `python3 tools/prepare-linux-qa.py`，再将下方 Linux 验证命令中的 `cargo` 替换为 `cargo --config target/linux-qa/paths.toml`。该脚本从锁定版本复制媒体依赖到本项目的构建目录，验证源文件指纹并应用[虚拟时钟补丁](tools/linux-virtual.patch)。只在暂停态按时间取真实帧。补丁的原始代码遵循 [Rune 的 MIT 许可](tools/Rune-LICENSE.txt)。构建和试用正式桌面窗口不需要这个补丁。
+Linux 的 Rune 离屏解码路径会在状态切换时偶发卡住。开发者可先运行 `python3 tools/prepare-media-qa.py`，再将下方 Linux 验证命令中的 `cargo` 替换为 `cargo --config target/linux-qa/paths.toml`。该脚本从锁定版本复制媒体依赖到本项目的构建目录，验证源文件指纹并应用[虚拟时钟补丁](tools/linux-virtual.patch)。只在暂停态按时间取真实帧。补丁的原始代码遵循 [Rune 的 MIT 许可](tools/Rune-LICENSE.txt)。构建和试用正式桌面窗口不需要这个补丁。
 
 软件显卡上采集窗口脚本时加 `RUNE_CPU_FIRST=off`，确保 Rune 能收到首个 GPU 绘制回调。发布程序保留默认启动策略。
 
@@ -92,8 +92,18 @@ bash tools/record.sh
 
 验证构建便于复测和评估。正式签名、发行安装体验、实机音视频同步与长期运行需要分别取证。
 
+### Linux 解码资源检查
+
+在准备好前述 Linux 验证副本后，分别以 `idle`、`decoder`、`pair` 设置环境变量 `PAIDA_RESOURCE_MODE`，运行下方命令。三种条件依次为空白绘制、反复新建播放器、交替使用两个播放器。每次单独启动进程，循环 1200 次，记录常驻内存、匿名内存、线程及文件描述符。该测试使用离屏虚拟时钟，单独保留两个播放器仅用于查明内存变化的来源。
+
+```sh
+cargo --config target/linux-qa/paths.toml test --release --locked --features verify --test resource_use -- --ignored --nocapture
+```
+
 ### 无硬件加速时的对照实验
 
 可选特性 `software-preview` 用于比较 Windows WARP 和 Linux llvmpipe 的开销。实验包直接启动 `Paida.exe` 沿用原生表面，运行 `Software-preview.cmd` 则对同一播放器输出的 SDR 字节帧使用 Rune 的 CPU 绘制。实验只处理紧密排列的 NV12、BGRA、BGRX 与 RGBX，遇到 HDR、旋转或 GPU 专用平面时回到原生表面。
 
 这一实验需要 Rune 锁定版本的内部 `test-hooks` 接口。常规构建不启用。开发验证时可执行 `PAIDA_CPU_PREVIEW=1 cargo test --release --locked --features software-preview --test run-demo -- --ignored --nocapture`，要求报告中的每条视频都有实际 CPU 图像。播放、寻帧、声音和时钟仍由同一个 Rune 播放器负责。
+
+Windows 独立实验先运行 `python tools/prepare-media-qa.py --windows-software`，编译时使用 `cargo --config target/windows-qa/paths.toml build --release --locked --features software-preview`。实验启动脚本同时设置 `PAIDA_CPU_PREVIEW=1` 和 `RUNE_VIDEO_DECODE=software`。两者同时启用时，跳过等待不会出现的 D3D 呈现设备。默认硬件路径保持不变。
