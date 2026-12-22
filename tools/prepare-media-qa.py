@@ -65,7 +65,7 @@ def prepare():
     src=source(windows)
     target=ROOT/"target"/("desktop-media" if args.desktop else "windows-qa" if windows else "linux-qa")
     target.mkdir(parents=True,exist_ok=True)
-    patches=[HERE/("rune-windows-color.patch" if windows else "rune-sdr.patch")]
+    patches=[] if windows else [HERE/"rune-sdr.patch"]
     if not args.desktop and not windows:
         patches.append(HERE/"linux-virtual.patch")
     key=hashlib.sha256("".join(digest(p) for p in [Path(__file__),*patches]).encode()).hexdigest()

@@ -57,5 +57,11 @@
                  _ => fallback.1.transfer,
 --- a/src/video/linux/ffi.rs
 +++ b/src/video/linux/ffi.rs
-@@ -450,0 +451 @@
-+    let color = super::super::display_color(color);
+@@ -450,0 +451,7 @@
++    // Untagged SD uses the same default as our cover and native decoders.
++    let mut color = super::super::display_color(color);
++    if colorimetry.is_none() && h <= 576 &&
++        matches!(format, GstPixelFormat::Nv12 | GstPixelFormat::P010)
++    {
++        color.matrix = crate::native_surface::Matrix::Bt601;
++    }

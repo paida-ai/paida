@@ -4,22 +4,36 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Transition {
-    pending: bool,
+    bounds: Option<[f32; 4]>,
+    pending: Option<Instant>,
+    cover_attempts: usize,
+    opening: Vec<Value>,
     samples: Vec<Value>,
 }
 
 impl Probe {
+    pub(in crate::studio) fn measuring(&self) -> bool {
+        self.color.is_some()
+    }
+
+    pub(in crate::studio) fn card_bounds(&mut self, rect: [f32; 4]) {
+        if let Some(state) = self.color.as_mut() {
+            state.bounds = Some(rect);
+        }
+    }
+
     pub(super) fn check_color(&mut self, s: &mut Studio, tx: &mut Tx) -> bool {
         if self.began.elapsed() > Duration::from_secs(75) {
             let stage = self.color.as_ref().unwrap();
             let message = format!(
                 "timed out after {} samples, pending={}, state={:?}, pts={:?}",
                 stage.samples.len(),
-                stage.pending,
+                stage.pending.is_some(),
                 s.playback_state(),
                 s.shown_time()
             );
-            self.inspection = json!({"samples": stage.samples});
+            self.inspection =
+                json!({"samples": stage.samples, "opening": stage.opening, "bounds": stage.bounds});
             self.finish(tx, Some(message));
             return false;
         }
@@ -30,45 +44,84 @@ impl Probe {
         let state = self.color.as_mut().unwrap();
         let index = state.samples.len();
         let pts = s.shown_time();
-        if state.pending {
+        let Some(bounds) = state.bounds else {
             return false;
+        };
+        if index == 0 {
+            let clip = s.board.nodes[&3].roll.clip(1).unwrap();
+            if self.began.elapsed() < Duration::from_millis(600)
+                || !s.posters.ready.contains(&clip.file)
+                || !s
+                    .pictures
+                    .file(s.root.join(clip.poster()), 768., 1.)
+                    .is_ready()
+            {
+                return false;
+            }
         }
-        match index {
-            0 if self.began.elapsed() < Duration::from_millis(600) => return false,
-            1 if pts.is_none() => return false,
-            2 if pts.is_none_or(|v| v < 0.8) => return false,
-            _ => (),
+        if let Some(at) = state.pending {
+            // An occluded macOS window can miss its first readback. Reissue
+            // only a still request, before playback has been started.
+            if index > 0 || at.elapsed() < Duration::from_secs(2) {
+                tx.instant();
+                return true;
+            }
+        }
+        // Sample through the hand-off, including paints without a PTS and
+        // the first few decoded textures. Bound readbacks on slow hosts.
+        let intermediate = match index {
+            1 => pts.is_none(),
+            2 => pts.is_none_or(|v| v < 0.8),
+            _ => false,
+        };
+        if intermediate && state.opening.len() >= if index == 1 { 5 } else { 24 } {
+            return false;
         }
         let color = s
             .player
             .as_ref()
             .and_then(|(_, p)| p.surface().latest())
             .map(|f| format!("{:?} {:?}", f.format, f.color));
-        state.pending = true;
-        let [x, y] = s.location(3);
-        let [w, h] = s.board.nodes[&3].size;
-        let z = s.board.view.zoom;
-        tx.capture_frame_rect([x, y, w * z, h * z], move |s: &mut Studio, capture, tx| {
+        let requested = Instant::now();
+        state.pending = Some(requested);
+        if index == 0 {
+            state.cover_attempts += 1;
+        }
+        tx.instant();
+        tx.capture_frame_rect(bounds, move |s: &mut Studio, capture, tx| {
             let Some(mut probe) = s.probe.take() else {
                 return;
             };
-            if !probe.finished {
+            if !probe.finished
+                && probe
+                    .color
+                    .as_ref()
+                    .is_some_and(|v| v.pending == Some(requested))
+            {
                 match capture {
                     Err(e) => probe.finish(tx, Some(e.to_string())),
                     Ok(pixels) => {
                         let state = probe.color.as_mut().unwrap();
                         let rgb = swatches(&pixels);
-                        state.samples.push(json!({
+                        let sample = json!({
                             "pts": pts,
                             "color": color,
                             "rgb": rgb,
                             "size": [pixels.width, pixels.height]
-                        }));
-                        state.pending = false;
+                        });
+                        state.pending = None;
+                        if intermediate {
+                            state.opening.push(sample);
+                        } else {
+                            state.samples.push(sample);
+                        }
                         if index == 0 {
                             s.play(Target { node: 3, take: 1 });
-                        } else if index == 2 {
+                        } else if index == 2 && !intermediate {
                             probe.inspection = json!({
+                                "opening": state.opening,
+                                "bounds": bounds,
+                                "cover_attempts": state.cover_attempts,
                                 "samples": state.samples,
                                 "cpu_pictures": s.software_presentations()
                             });

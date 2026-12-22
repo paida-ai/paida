@@ -47,6 +47,13 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         .fill(c(0x17191c))
         .clip_rounded(r)
         .radius(r);
+    if t.node == 3 && t.take == 1 && s.probe.as_ref().is_some_and(probe::Probe::measuring) {
+        card = card.on_layout(|s: &mut Studio, rect| {
+            if let Some(probe) = &mut s.probe {
+                probe.card_bounds(rect);
+            }
+        });
+    }
     let missing = s.missing.contains(&clip.file);
     let failure = player.and_then(|p| {
         if let PlayerState::Failed(e) = p.state() {
@@ -60,13 +67,14 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         // Keep the same opaque backing while the compositor uploads a new
         // surface. The decoder can publish a PTS one paint before its texture
         // is drawable, particularly on Windows when the pipeline is cold.
-        let cover = s.video_poster(clip);
-        card = card.child(
-            el().key(format!("cover-{name}"))
-                .size(w, h)
-                .absolute(0., 0.)
-                .pixels_fit(&cover, SurfaceFit::Fit),
-        );
+        if let Some(cover) = s.video_poster(clip) {
+            card = card.child(
+                el().key(format!("cover-{name}"))
+                    .size(w, h)
+                    .absolute(0., 0.)
+                    .pixels_fit(&cover, SurfaceFit::Fit),
+            );
+        }
         if let Some(p) = player {
             card = card.child(
                 s.video_element(

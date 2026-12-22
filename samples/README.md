@@ -14,3 +14,17 @@ The two featured 512×288 shots use local AnimateDiff-Lightning (four steps, 16 
 Each poster is a frame from its accompanying video. The example canvas illustrates how to organize references. These samples were generated from prompts, without reference conditioning.
 
 The `*.preview.mp4` companions were encoded from the two originals with FFmpeg, H.264, no B-frames, and at most 12 frames per GOP. They avoid a GStreamer PTS offset seen while seeking. Original exports use the unchanged input files.
+
+
+The two `*.poster.png` files are lossless RGB stills of frame zero from the
+corresponding `*.preview.mp4` file. The original JPEGs remain available to
+check older project layouts. To extract the built-in stills with FFmpeg, run
+the following from this directory.
+
+```sh
+for shot in window turn; do
+  ffmpeg -nostdin -i "$shot.preview.mp4" -map 0:v:0 -frames:v 1 \
+    -vf "scale=768:768:force_original_aspect_ratio=decrease:in_color_matrix=bt601:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24" \
+    -update 1 -n "$shot.poster.png"
+done
+```

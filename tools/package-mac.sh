@@ -2,8 +2,7 @@
 # Build a local, ad-hoc signed validation app. Optional model paths are local-only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-python3 tools/prepare-media-qa.py --desktop
-cargo --config target/desktop-media/paths.toml build --locked --release
+python3 tools/paida-cargo.py build --locked --release
 mkdir -p dist
 stage="$(mktemp -d "$PWD/dist/stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
@@ -23,7 +22,7 @@ import sys,plistlib,os,pathlib
 app=pathlib.Path(sys.argv[1])
 info=dict(CFBundleExecutable="Paida",CFBundleIconFile="Paida.icns",CFBundlePackageType="APPL",
     CFBundleIdentifier="ai.paida.canvas.preview",CFBundleName="Paida",CFBundleDisplayName="拍嗒",
-    CFBundleShortVersionString="0.1.0",CFBundleVersion="1",NSHighResolutionCapable=True,
+    CFBundleShortVersionString="0.1.1",CFBundleVersion="2",NSHighResolutionCapable=True,
     NSSupportsAutomaticGraphicsSwitching=True,LSMultipleInstancesProhibited=True)
 env={k:os.environ[k] for k in ["PAIDA_VIDEO_PYTHON","PAIDA_VIDEO_MODELS","PAIDA_FFMPEG_DIR","PAIDA_PROJECT_DIR"] if k in os.environ}
 if env:

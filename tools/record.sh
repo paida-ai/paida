@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -z "${PAIDA_RECORD_EXE:-}" ]]; then
-  cargo build --locked --release --features record
+  python3 tools/paida-cargo.py build --locked --release --features record
   PAIDA_RECORD_EXE=target/release/paida
 fi
 mkdir -p evidence

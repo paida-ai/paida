@@ -1,6 +1,6 @@
 """Run the optional end-to-end generation check inside a temporary Python environment."""
 from pathlib import Path
-import os, subprocess, tempfile, venv
+import os, subprocess, sys, tempfile, venv
 
 def run(*parts):
     print("Running",parts[1:],flush=True)
@@ -21,4 +21,4 @@ with tempfile.TemporaryDirectory(prefix="paida-video-") as directory:
     if test:=os.environ.get("PAIDA_GENERATION_TEST"):
         run(test,"--ignored","--nocapture")
     else:
-        run("cargo","test","--release","--features","verify","--locked","--test","generation","--","--ignored","--nocapture")
+        run(sys.executable, "tools/paida-cargo.py", "test","--release","--features","verify","--locked","--test","generation","--","--ignored","--nocapture")

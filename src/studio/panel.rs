@@ -247,7 +247,9 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
             if let Some(path) = r.image.as_ref() {
                 thumb = thumb.pixels_fit(&s.poster(path, 360.), SurfaceFit::Fill);
             } else if let Some(clip) = r.roll.main() {
-                thumb = thumb.pixels_fit(&s.video_poster(clip), SurfaceFit::Fill);
+                if let Some(image) = s.video_poster(clip) {
+                    thumb = thumb.pixels_fit(&image, SurfaceFit::Fill);
+                }
             } else {
                 thumb = thumb.child(glyph("text", 17., 0xe0e2e5));
             }

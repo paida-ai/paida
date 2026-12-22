@@ -6,6 +6,7 @@ use movie::movie;
 mod controls;
 mod jobs;
 mod panel;
+mod posters;
 mod probe;
 #[cfg(feature = "software-preview")]
 mod software;
@@ -27,7 +28,7 @@ pub struct Studio {
     #[cfg(feature = "software-preview")]
     software: Option<software::Raster>,
     over: Option<Target>,
-    current_posters: std::collections::HashSet<PathBuf>,
+    posters: posters::Posters,
     missing: std::collections::HashSet<PathBuf>,
     draft: panel::Draft,
     jobs: jobs::Jobs,
@@ -70,6 +71,24 @@ pub fn launch() {
         on_key: Some(on_key),
         ..AppSpec::new("拍嗒 · Paida", (1360., 850.), Studio::startup, view)
     });
+    // CPU-to-GPU handover while the first video is attached can drop the
+    // entire card for one paint. Start the normal desktop on its video
+    // backend. The software comparison can still use the CPU throughout.
+    let app = app.cpu_first(rune::CpuFirst::Off);
+    let app = if std::env::var_os("PAIDA_SMOKE_REPORT").is_some() {
+        app.on_window_event(|s, event, _| {
+            if let rune::WindowEvent::Occluded(covered) = event {
+                eprintln!(
+                    "Window covered={covered} at {}ms, pts={:?}",
+                    s.now(),
+                    s.shown_time()
+                );
+            }
+            false
+        })
+    } else {
+        app
+    };
     #[cfg(feature = "verify")]
     let app = meter::attach(app);
     #[cfg(feature = "software-preview")]
@@ -106,7 +125,7 @@ impl Studio {
             #[cfg(feature = "software-preview")]
             software: None,
             over: None,
-            current_posters: Default::default(),
+            posters: Default::default(),
             missing: Default::default(),
             draft: panel::Draft::new(&board, Some(3)),
             board,
@@ -141,14 +160,6 @@ impl Studio {
             let _ = img.wait();
         }
         img.pixels().clone()
-    }
-    fn video_poster(&self, clip: &Clip) -> rune::Pixels {
-        let name = if self.current_posters.contains(&clip.file) {
-            clip.poster()
-        } else {
-            clip.file.with_extension("jpg")
-        };
-        self.poster(&name, 768.)
     }
     fn now(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
@@ -370,6 +381,7 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
         return true;
     }
     let mut media_change = s.collect_media();
+    media_change |= s.posters.collect();
     #[cfg(feature = "software-preview")]
     if let Some(buffer) = &mut s.software {
         media_change |= buffer.update(s.player.as_ref().map(|v| &v.1), tx);

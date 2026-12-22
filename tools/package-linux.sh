@@ -16,7 +16,7 @@ install -m 644 assets/paida.svg "$stage/usr/share/icons/hicolor/scalable/apps/pa
 install -Dm 644 tools/Rune-LICENSE.txt "$stage/usr/share/doc/paida-preview/copyright"
 cat > "$stage/DEBIAN/control" <<EOF
 Package: paida-preview
-Version: 0.1.0
+Version: 0.1.1
 Section: video
 Priority: optional
 Architecture: $architecture
@@ -36,4 +36,4 @@ Icon=paida-preview
 Categories=AudioVideo;Video;
 Terminal=false
 EOF
-dpkg-deb --root-owner-group -Zxz -z3 --build "$stage" "dist/paida-preview_0.1.0_$architecture.deb"
+dpkg-deb --root-owner-group -Zxz -z3 --build "$stage" "dist/paida-preview_0.1.1_$architecture.deb"

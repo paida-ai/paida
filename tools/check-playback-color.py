@@ -1,6 +1,6 @@
 """Compare actual window-node pixels before and after a play request.
 
-Build with cargo build --locked --release --features verify first. Test inputs
+Build with python3 tools/paida-cargo.py build --locked --release --features verify first. Test inputs
 are generated in a disposable project and never use the user's current board.
 """
 import argparse
@@ -28,6 +28,8 @@ def check(exe, tmp):
            "-c:v", "libx264", "-crf", "16", "-bf", "0", "-g", "12", "-pix_fmt", "yuv420p", video)
     shutil.copyfile(video, video.with_suffix(".preview.mp4"))
     ffmpeg("-i", video, "-frames:v", "1", "-q:v", "2", video.with_suffix(".jpg"))
+    ffmpeg("-i", video, "-frames:v", "1", "-vf", "format=rgb24", "-update", "1",
+           video.with_suffix(".poster.png"))
     script = tmp / "input.json"
     script.write_text(json.dumps({"events": [{"t": 0.25, "key": "play-3", "hold": 0.04}]}))
     frames = tmp / "frames"

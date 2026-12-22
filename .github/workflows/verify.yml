@@ -197,15 +197,9 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            python3 tools/prepare-media-qa.py --desktop
+            python3 tools/paida-cargo.py build --release --locked
           else
-            python tools/prepare-media-qa.py --desktop
-          fi
-          cargo --config target/desktop-media/paths.toml build --release --locked
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            mkdir -p .cargo
-            test ! -f .cargo/config.toml
-            cp target/desktop-media/paths.toml .cargo/config.toml
+            python tools/paida-cargo.py build --release --locked
           fi
       - name: Package, install and locate the Linux client
         if: runner.os == 'Linux'

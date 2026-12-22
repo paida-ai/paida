@@ -66,6 +66,24 @@ impl Studio {
         } else {
             let media = project.root.join("samples");
             std::fs::create_dir_all(&media)?;
+            for (stem, poster) in [
+                (
+                    "window",
+                    include_bytes!("../../samples/window.poster.png").as_slice(),
+                ),
+                (
+                    "turn",
+                    include_bytes!("../../samples/turn.poster.png").as_slice(),
+                ),
+            ] {
+                let path = media.join(format!("{stem}.poster.png"));
+                if !media.join(format!("{stem}.mp4")).exists()
+                    && !media.join(format!("{stem}.preview.mp4")).exists()
+                    && !path.exists()
+                {
+                    std::fs::write(path, poster)?;
+                }
+            }
             for (name, blob) in DEMO {
                 let out = media.join(name);
                 if !out.exists() {
@@ -82,7 +100,7 @@ impl Studio {
                     .symlink_metadata()
                     .is_ok_and(|m| m.is_file())
                 {
-                    s.current_posters.insert(clip.file.clone());
+                    s.posters.ready.insert(clip.file.clone());
                 }
                 if !project.root.join(&clip.file).is_file() {
                     s.missing.insert(clip.file.clone());

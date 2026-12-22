@@ -57,7 +57,8 @@ fn binary(name: &str) -> PathBuf {
 }
 
 pub fn inspect_video(root: &Path, rel: PathBuf, id: u64) -> Result<Clip, String> {
-    let video = root.join(&rel);
+    let source = root.join(&rel);
+    let video = existing_preview(&source).unwrap_or_else(|| source.clone());
     let probe = capture(
         Command::new(binary("ffprobe"))
             .args([
@@ -66,7 +67,7 @@ pub fn inspect_video(root: &Path, rel: PathBuf, id: u64) -> Result<Clip, String>
                 "-protocol_whitelist",
                 "file",
                 "-show_entries",
-                "stream=codec_type,codec_name,has_b_frames,pix_fmt,width,height:stream_side_data=rotation:format=duration",
+                "stream=codec_type,codec_name,has_b_frames,pix_fmt,width,height,color_range,color_space,color_transfer,color_primaries:stream_side_data=rotation:format=duration",
                 "-of",
                 "json",
             ])
@@ -88,81 +89,158 @@ pub fn inspect_video(root: &Path, rel: PathBuf, id: u64) -> Result<Clip, String>
     if w == 0 || h == 0 || !duration.is_finite() || duration <= 0. {
         return Err("没有可播放的视频轨".into());
     }
-    if stream["side_data_list"][0]["rotation"]
+    let rotation = stream["side_data_list"][0]["rotation"]
         .as_i64()
-        .is_some_and(|r| r.rem_euclid(180) == 90)
-    {
+        .unwrap_or(0);
+    if rotation.rem_euclid(180) == 90 {
         std::mem::swap(&mut w, &mut h);
     }
-    // Some GStreamer pipelines expose raw reordered PTS (up to several
-    // frames away from the source time). Make a seekable preview without
-    // modifying the imported master or waiting on the UI thread.
-    if stream["has_b_frames"].as_i64().unwrap_or(0) > 0
+    let clip = Clip::new(id, rel, [w, h], duration);
+    let color = PictureColor::from_stream(stream);
+    // Media Foundation may return no matrix even for a tagged video. The
+    // Linux MP4 decoder can lose the full-range flag. Standardize just
+    // incompatible previews to match the portable fallback on all hosts.
+    let output_h = if w.max(h) <= 1920 {
+        h
+    } else {
+        ((f64::from(h) * 1920. / f64::from(w.max(h))).round() as u32) & !1
+    };
+    let target = if output_h >= 720 { "bt709" } else { "bt601" };
+    let convert = color.matrix != "auto" && (color.full || color.matrix != target);
+    let rebuild = convert
+        || stream["has_b_frames"].as_i64().unwrap_or(0) > 0
         || stream["codec_name"] != "h264"
         || stream["pix_fmt"] != "yuv420p"
         || streams
             .iter()
             .any(|s| s["codec_type"] == "audio" && s["codec_name"] != "aac")
         || w.max(h) > 1920
-        || !rel.extension().is_some_and(|e| e == "mp4")
-    {
-        let preview = video.with_extension("preview.mp4");
-        let tmp = video.with_extension(format!("{id}.part.mp4"));
-        let result=capture(Command::new(binary("ffmpeg")).args([
-            "-nostdin","-v","error","-protocol_whitelist","file","-i"
-        ]).arg(&video).args([
-            "-map","0:v:0","-map","0:a:0?","-vf",
-            "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-            "-c:v","libx264","-threads","2","-pix_fmt","yuv420p","-bf","0",
-            "-g","12","-crf","16","-preset","fast","-c:a","aac","-movflags","+faststart","-y"
-        ]).arg(&tmp));
-        if let Err(err) = result {
-            let _ = fs::remove_file(tmp);
-            return Err(format!("无法制作兼容预览，原片保留 · {err}"));
+        || !video.extension().is_some_and(|e| e == "mp4");
+    if rebuild {
+        // Keep an older project's existing preview intact during migration.
+        let suffix = if source == video {
+            "preview.mp4"
+        } else {
+            "display.mp4"
+        };
+        let out = source.with_extension(suffix);
+        if out.symlink_metadata().is_ok() {
+            return Err("兼容预览路径被占用，已保留原文件".into());
         }
-        fs::rename(tmp, preview).map_err(|e| e.to_string())?;
+        write_preview(&video, &out, &color, target)?;
+        let matrix = if color.matrix == "auto" {
+            "auto"
+        } else {
+            target
+        };
+        write_poster(&out, &root.join(clip.poster()), matrix)?;
+    } else {
+        write_poster(&video, &root.join(clip.poster()), color.matrix)?;
     }
-    let clip = Clip::new(id, rel, [w, h], duration);
-    make_poster(root, &clip)?;
     Ok(clip)
 }
 
-/// Both the still and the player must sample the same file. FFmpeg would
-/// otherwise assume a JPEG/SD matrix even on untagged HD pictures.
+struct PictureColor {
+    matrix: &'static str,
+    full: bool,
+}
+
+impl PictureColor {
+    fn from_stream(stream: &serde_json::Value) -> Self {
+        let wide = matches!(
+            stream["color_transfer"].as_str(),
+            Some("arib-std-b67" | "smpte2084")
+        ) || matches!(
+            stream["color_primaries"].as_str(),
+            Some("bt2020" | "smpte431" | "smpte432")
+        );
+        let matrix = match stream["color_space"].as_str() {
+            _ if wide => "auto",
+            Some("bt709") => "bt709",
+            Some("smpte170m" | "bt470bg") => "bt601",
+            None | Some("unknown") if stream["height"].as_u64().unwrap_or(0) <= 576 => "bt601",
+            None | Some("unknown") => "bt709",
+            _ => "auto",
+        };
+        let full = stream["color_range"] == "pc" || stream["pix_fmt"] == "yuvj420p";
+        Self { matrix, full }
+    }
+}
+
+fn write_preview(
+    input: &Path,
+    out: &Path,
+    color: &PictureColor,
+    target: &str,
+) -> Result<(), String> {
+    let tmp = out.with_extension(format!("{}.part.mp4", crate::project::uid()));
+    let mut filter = String::from(
+        "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic+accurate_rnd+full_chroma_int",
+    );
+    let mut cmd = Command::new(binary("ffmpeg"));
+    cmd.args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+    ])
+    .arg(input)
+    .args(["-map", "0:v:0", "-map", "0:a:0?"]);
+    if color.matrix != "auto" {
+        let matrix = if target == "bt709" {
+            "bt709"
+        } else {
+            "smpte170m"
+        };
+        let range = if color.full { "pc" } else { "tv" };
+        // Convert the pixels as well as the tags. Never relabel unconverted YUV.
+        filter.push_str(&format!(
+            ":in_color_matrix={}:out_color_matrix={target}:in_range={range}:out_range=tv",
+            color.matrix
+        ));
+        cmd.args(["-colorspace", matrix, "-color_range", "tv"]);
+    }
+    let result = capture(
+        cmd.args([
+            "-vf",
+            &filter,
+            "-c:v",
+            "libx264",
+            "-threads",
+            "2",
+            "-pix_fmt",
+            "yuv420p",
+            "-bf",
+            "0",
+            "-g",
+            "12",
+            "-crf",
+            "16",
+            "-preset",
+            "fast",
+            "-c:a",
+            "aac",
+            "-movflags",
+            "+faststart",
+            "-n",
+        ])
+        .arg(&tmp),
+    )
+    .and_then(|_| fs::rename(&tmp, out).map_err(|e| e.to_string()));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result.map_err(|e| format!("无法制作兼容预览，原片保留 · {e}"))
+}
+
 pub(crate) fn make_poster(root: &Path, clip: &Clip) -> Result<(), String> {
-    let input = playback_path(root, clip);
-    let info = capture(
-        Command::new(binary("ffprobe"))
-            .args([
-                "-v",
-                "error",
-                "-protocol_whitelist",
-                "file",
-                "-select_streams",
-                "v:0",
-                "-show_entries",
-                "stream=color_space,height",
-                "-of",
-                "json",
-            ])
-            .arg(&input),
-    )?;
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&info.stdout).map_err(|e| e.to_string())?;
-    let stream = &metadata["streams"][0];
-    let matrix = match stream["color_space"].as_str() {
-        Some("bt709") => "bt709",
-        Some("smpte170m" | "bt470bg") => "bt601",
-        None | Some("unknown") => {
-            if stream["height"].as_u64().unwrap_or(0) > 576 {
-                "bt709"
-            } else {
-                "bt601"
-            }
-        }
-        _ => "auto",
-    };
-    let poster = root.join(clip.poster());
+    inspect_video(root, clip.file.clone(), clip.id).map(|_| ())
+}
+
+/// Decode the very same file and YUV matrix the player will use.
+fn write_poster(input: &Path, poster: &Path, matrix: &str) -> Result<(), String> {
     let tmp = poster.with_extension(format!("{}.part.png", crate::project::uid()));
     let filter = format!(
         "scale=768:768:force_original_aspect_ratio=decrease:in_color_matrix={matrix}:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24"
@@ -177,7 +255,7 @@ pub(crate) fn make_poster(root: &Path, clip: &Clip) -> Result<(), String> {
                 "file",
                 "-i",
             ])
-            .arg(&input)
+            .arg(input)
             .args([
                 "-map",
                 "0:v:0",
@@ -191,7 +269,7 @@ pub(crate) fn make_poster(root: &Path, clip: &Clip) -> Result<(), String> {
             ])
             .arg(&tmp),
     )
-    .and_then(|_| fs::rename(&tmp, &poster).map_err(|e| e.to_string()));
+    .and_then(|_| fs::rename(&tmp, poster).map_err(|e| e.to_string()));
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }
@@ -202,10 +280,12 @@ pub(crate) fn make_poster(root: &Path, clip: &Clip) -> Result<(), String> {
 /// the project. Export always uses Clip::file and never this path.
 pub fn playback_path(root: &Path, clip: &Clip) -> PathBuf {
     let source = root.join(&clip.file);
-    let preview = source.with_extension("preview.mp4");
-    if preview.symlink_metadata().is_ok_and(|m| m.is_file()) {
-        preview
-    } else {
-        source
-    }
+    existing_preview(&source).unwrap_or(source)
+}
+
+fn existing_preview(source: &Path) -> Option<PathBuf> {
+    ["display.mp4", "preview.mp4"]
+        .into_iter()
+        .map(|suffix| source.with_extension(suffix))
+        .find(|path| path.symlink_metadata().is_ok_and(|m| m.is_file()))
 }
