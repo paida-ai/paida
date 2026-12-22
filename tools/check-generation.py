@@ -590,6 +590,8 @@ def check(command, root, server):
     expect(not server.failures, server.failures)
     return {
         "tool_count": len(names),
+        "available_tools":sorted(names),
+        "successful_tools":sorted(client.successful),
         "device_profile": True,
         "file_credential": True,
         "version": 1,

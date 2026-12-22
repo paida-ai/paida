@@ -11,6 +11,10 @@ on:
         description: Optional prior successful run ID to retest the same Linux package on this branch
         type: string
         required: false
+      windows_package_run:
+        description: Optional prior successful run ID to retest the Windows installer and portable package
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -105,7 +109,7 @@ jobs:
   win-tools:
     needs: source-limit
     name: Cross-build static Windows helper executables
-    if: inputs.target == 'all' || inputs.target == 'windows'
+    if: inputs.windows_package_run == '' && (inputs.target == 'all' || inputs.target == 'windows')
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -177,7 +181,13 @@ jobs:
 
   clean-windows:
     name: Install and run on a fresh Windows host
-    needs: windows
+    needs: [source-limit, windows]
+    if: >-
+      !cancelled() && needs.source-limit.result == 'success' && (needs.windows.result == 'success' ||
+      (inputs.windows_package_run != '' && (inputs.target == 'windows' || inputs.target == 'all')))
+    permissions:
+      actions: read
+      contents: read
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
@@ -187,10 +197,26 @@ jobs:
           sparse-checkout: |
             tools
             samples
+      - name: Check origin before reusing an installation package
+        shell: bash
+        if: inputs.windows_package_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.windows_package_run }}
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e '
+            .head_repository.full_name == env.GITHUB_REPOSITORY and
+            .head_branch == env.GITHUB_REF_NAME and
+            .event == "workflow_dispatch" and
+            .path == ".github/workflows/packaged-media.yml" and
+            .conclusion == "success"'
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
           name: Paida-Windows-x64
           path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.windows_package_run || github.run_id }}
       - shell: pwsh
         run: |
           Get-FileHash dist/*

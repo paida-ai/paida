@@ -31,6 +31,7 @@ def read_stream(stream):
 class Wire:
     def __init__(self,proc):
         self.p=proc
+        self.successful=set()
         self.lines=read_stream(proc.stdout)
         self.seq=0
 
@@ -59,6 +60,7 @@ class Wire:
     def call(self,name,**args):
         r=self.send("tools/call",{"name":name,"arguments":args})
         expect(not r.get("isError"),r["content"])
+        self.successful.add(name)
         return r["structuredContent"]
 
     def denied(self,name,**args):
@@ -112,6 +114,19 @@ def exercise(command,project,live,media):
         expect(original["title"]=="画面想法" and original["position"]==[-20,0],"undo")
         c.call("canvas_redo")
         expect(c.call("node_get",node_id=x)["position"]==[-15,7],"redo")
+        # Exercise each tool directly as well as the atomic batch entry point.
+        duplicate=c.call("node_duplicate",node_id=x)["node_id"]
+        c.call("node_update",node_id=duplicate,title="另一个提案",prompt="不改原节点")
+        c.call("nodes_move",node_ids=[duplicate],delta=[12,-6])
+        copy=c.call("node_get",node_id=duplicate)
+        expect(copy["title"]=="另一个提案" and copy["prompt"]=="不改原节点","copy update lost")
+        expect(c.call("node_get",node_id=x)["title"]=="霓虹","duplicate mutated original")
+        c.call("nodes_connect",**{"from":x,"to":duplicate})
+        expect(c.call("node_get",node_id=duplicate)["inputs"]==[x],"connect lost")
+        c.call("nodes_disconnect",**{"from":x,"to":duplicate})
+        expect(c.call("node_get",node_id=duplicate)["inputs"]==[],"disconnect lost")
+        c.call("nodes_delete",node_ids=[duplicate])
+        c.denied("node_get",node_id=duplicate)
         raw=(ROOT/"samples/tram.jpg").read_bytes()
         c.task("media_import",node_id=y,extension="jpg",data_base64=base64.b64encode(raw).decode())
         c.denied("panorama_create",node_id=y,method="extend",prompt="night")
@@ -150,6 +165,7 @@ def exercise(command,project,live,media):
                 c.denied("media_upload",transfer=args)
             info=c.task("media_upload",transfer=dict(step="finish",upload_id=upload))
             video=info['node_id']
+            expect(not c.call("task_cancel",task_id=info["task_id"])["stopping"],"completed task cancelled")
             c.denied("media_upload",transfer=dict(step="finish",upload_id=upload))
             expect(base64.b64decode(c.call("media_read",node_id=video)['data_base64'])==audio,"corrupt video")
             c.call("video_choose",node_id=video,take_id=info["take_id"])
@@ -159,7 +175,9 @@ def exercise(command,project,live,media):
                 c.call("video_player",action="stop")
         c.call("project_save")
         expect(c.call("canvas_state")["total"]==base+5+int(media),"wrong node count")
-    return {"tools":len(tools),"scene_id":scene,"lens":lens,"shot_id":shot,"video":media}
+        if media:
+            expect(tools==c.successful,"missing successful calls: "+str(sorted(tools-c.successful)))
+    return {"tools":len(tools),"successful_tools":sorted(c.successful),"scene_id":scene,"lens":lens,"shot_id":shot,"video":media}
 
 def reopen(command,project,result):
     with start(command,project,[]) as c:
