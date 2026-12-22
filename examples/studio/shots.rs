@@ -60,6 +60,9 @@ impl Desk {
     }
     pub fn put_shot(&mut self, art: usize, append: bool) {
         self.dialog = Dialog::None;
+        if matches!(self.tabs.active, Page::Canvas(_)) {
+            self.join_drama();
+        }
         if !matches!(self.tabs.active, Page::Drama(_)) {
             self.visit(Page::Drama(0))
         }

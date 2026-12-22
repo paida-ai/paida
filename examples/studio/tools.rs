@@ -1,7 +1,6 @@
 //! Node inspection, version picking, framing and mask drafts. Edits never leave the review session.
 use super::*;
 use Dialog as D;
-use overlay::option;
 use transport::Source;
 
 impl Desk {
@@ -37,8 +36,6 @@ impl Desk {
 }
 pub fn draw(s: &Desk, w: f32, h: f32) -> El {
     match s.dialog {
-        D::Node => node_menu(s, w, h),
-        D::Add => add(w, h),
         D::Compare => compare(s, w, h),
         D::Asset(a) => asset(s, w, h, a),
         D::Mask => mask(s, w, h),
@@ -46,94 +43,6 @@ pub fn draw(s: &Desk, w: f32, h: f32) -> El {
         D::Work(i) => quick(s, w, h, i),
         _ => el().size(w, h),
     }
-}
-fn node_menu(s: &Desk, w: f32, h: f32) -> El {
-    let mut menu = el().size(w, h);
-    let Some(i) = s.state().selected else {
-        return menu;
-    };
-    let Some(n) = s.chosen_node() else {
-        return menu;
-    };
-    let art = n.art;
-    menu = menu.child(s.img(art, 3., 0., 78., 45., 5.)).child(title(
-        trim(&n.name, 14),
-        14.,
-        101.,
-        11.,
-    ));
-    let alt = n.versions.len() > 1;
-    for (j, (ic, name)) in [
-        ("at", "添加到对话"),
-        ("expand", "放大查看"),
-        ("board", "作为分镜候选"),
-        ("link", "连接到其他节点"),
-        (
-            if alt { "compare" } else { "brush" },
-            if alt { "比较候选" } else { "局部修改" },
-        ),
-        ("sparkle", "试拍新版本"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        menu = menu.child(
-            option(name, ic, w, move |s| match j {
-                0 => s.node_ref(i),
-                1 => s.dialog = D::Zoom,
-                2 if !matches!(art, graph::NOTE | graph::EMPTY) => s.put_shot(art, false),
-                2 => s.alert("请先为节点添加图片或视频"),
-                3 => {
-                    s.dismiss();
-                    let k = s.board_id();
-                    s.boards[k].from = Some(i);
-                }
-                4 if alt => {
-                    s.stop_media();
-                    s.dialog = D::Compare
-                }
-                4 => s.open_mask(),
-                _ => s.dialog = D::Plan(s.current_target()),
-            })
-            .absolute(0., 57. + 41. * j as f32),
-        );
-    }
-    menu
-}
-fn add(w: f32, h: f32) -> El {
-    let mut pane = el().size(w, h);
-    for (i, (ic, name)) in [
-        ("text", "文字节点"),
-        ("image", "图片节点"),
-        ("video", "视频节点"),
-        ("folder", "从资产库选择"),
-        ("cube", "全景取景"),
-        ("link", "关联文件夹"),
-        ("sparkle", "与 AI 对话"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        pane = pane.child(
-            option(name, ic, w, move |s| match i {
-                0 => {
-                    s.paper = TextEdit::new("");
-                    s.dialog = D::Note
-                }
-                1 | 2 => s.add_node(graph::EMPTY, name),
-                3 => s.dialog = D::Reference,
-                4 => s.dialog = D::Panorama,
-                5 => s.dialog = D::Folder,
-                _ => {
-                    s.dismiss();
-                    s.active().agent = true;
-                    s.active().drawer = true
-                }
-            })
-            .absolute(0., 44. * i as f32),
-        );
-    }
-    pane
 }
 fn quick(s: &Desk, w: f32, h: f32, tool: usize) -> El {
     let preview = [13, 18, 7, 4, 14, 12][tool];
@@ -163,19 +72,22 @@ fn quick(s: &Desk, w: f32, h: f32, tool: usize) -> El {
             .absolute(0., h - 40.),
         )
         .child(
-            btn("use-tool", label, 142., 36., true, move |s| match tool {
-                0 | 1 | 3 => {
-                    s.visit(Page::Canvas(0));
-                    s.fit();
-                    s.active().selected = Some(if tool == 1 { 11 } else { 0 });
-                    if tool == 3 {
-                        s.open_mask()
-                    } else if tool == 1 {
-                        s.dialog = D::Compare
-                    } else {
-                        s.node_ref(0);
-                        s.set_draft("保留人物特征，试两种不同的灯光。")
-                    }
+            action("use-tool", label, 142., 36., move |s, tx| match tool {
+                0 | 1 => {
+                    s.start();
+                    s.make_node(
+                        if tool == 0 {
+                            graph::Kind::Image
+                        } else {
+                            graph::Kind::Video
+                        },
+                        tx,
+                    );
+                }
+                3 => {
+                    s.start();
+                    s.add_node(4, "人物参考");
+                    s.open_mask();
                 }
                 2 => {
                     s.visit(Page::Drama(0));
@@ -190,6 +102,11 @@ fn quick(s: &Desk, w: f32, h: f32, tool: usize) -> El {
                     s.open_shot(2)
                 }
             })
+            .fill(c(INK))
+            .radius(8.)
+            .hover(c(0xe0e0e2))
+            .center()
+            .child(caption(label, 13., 550., BLACK))
             .absolute(w - 142., h - 40.),
         )
 }
@@ -257,7 +174,7 @@ fn compare(s: &Desk, w: f32, h: f32) -> El {
     };
     let mut root = el().size(w, h).child(label_wrap(
         if graph {
-            "只改变这个节点的主视频。已选用的分镜版本保持不变。"
+            "只改变这个节点的主版本。已选用的分镜版本保持不变。"
         } else {
             "点缩略图预览，回到分镜后可以选用。"
         },

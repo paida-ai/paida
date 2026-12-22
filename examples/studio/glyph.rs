@@ -153,7 +153,7 @@ pub fn icon(name: &str, size: f32, tone: u32) -> El {
         "filmstrip" => "M6 4h12q3 0 3 3v10q0 3-3 3H6q-3 0-3-3V7q0-3 3-3ZM3 9h18M8 4v5m5-5v5m5-5v5",
         _ => "M5 12h.2M12 12h.2M19 12h.2",
     };
-    let path = if matches!(name, "homeOn" | "play") {
+    let path = if matches!(name, "homeOn" | "play" | "stars") {
         Shape::new().fill_svg(d, c(tone))
     } else {
         Shape::new().stroke_svg(

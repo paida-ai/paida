@@ -52,6 +52,9 @@ pub fn action(
         .label(name.into())
         .on_press(move |app: &mut Desk, tx: &mut Tx| {
             tx.instant();
+            // AXPress may activate a control directly, without sending pointer motion.
+            // A toolbar or player action must not leave a previous tab highlighted.
+            app.tabs.over = None;
             app.toast = None;
             run(app, tx)
         })
@@ -152,12 +155,6 @@ pub fn mark(d: f32) -> El {
         .stroke_svg("M10 3L14 8M20 2L23 7", 2.2, LineCap::Round, c(NAV));
     canvas(shape.view_box(33., 31.)).size(d, d * 0.94)
 }
-pub fn avatar(d: f32) -> El {
-    el().size(d, d).radius(d / 2.).linear_gradient(
-        2.22,
-        [(0., c(0xffe8ad)), (0.48, c(0x93dadf)), (1., c(0x8577ec))],
-    )
-}
 pub fn trim(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_owned()
@@ -173,11 +170,13 @@ pub struct Pictures {
     pub cache: rune::ImageCache,
     pub local: Vec<local::Photo>,
     pub grid: Pixels,
+    pub glow: Pixels,
+    pub pointer: Pixels,
 }
 impl Pictures {
     pub fn new() -> Self {
         let images = rune::ImageCache::new(Arc::new(|| {}));
-        let bytes: [&'static [u8]; 7] = [
+        let bytes: [&'static [u8]; 8] = [
             include_bytes!("art/frames.png"),
             include_bytes!("art/devkit.png"),
             include_bytes!("../../samples/window.poster.png"),
@@ -185,6 +184,7 @@ impl Pictures {
             include_bytes!("../../samples/rain.jpg"),
             include_bytes!("../../samples/portrait.jpg"),
             include_bytes!("art/panorama.png"),
+            include_bytes!("art/character.png"),
         ];
         // Schedule all decodes before waiting so the worker pool can overlap them.
         let batch = bytes.map(|source| images.load(source));
@@ -229,6 +229,8 @@ impl Pictures {
             cache: images,
             local: vec![],
             grid: Pixels::from_rgba(40, 40, px),
+            glow: start::dot_field(),
+            pointer: start::pointer(),
         }
     }
     pub fn photo(&self, i: usize, w: f32, h: f32, r: f32) -> El {

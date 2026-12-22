@@ -1,5 +1,5 @@
 use super::*;
-use std::time::Instant;
+
 fn suite() -> Desk {
     let mut s = Desk::new();
     s.visit(Page::Canvas(0));
@@ -22,13 +22,13 @@ fn director_can_move_a_shot_while_two_takes_arrive_out_of_order() {
     s.shift_clip(-1);
     assert_ne!(s.shot().id, old);
     assert_eq!(s.sequence().shots[3].id, old);
-    s.jobs[1].due = Instant::now();
-    assert!(s.tick_jobs());
+    assert!(!s.tick_jobs(40.));
+    assert!(!s.tick_jobs(41.6));
+    assert!(s.tick_jobs(41.8));
     assert_eq!(s.shot().choices.len(), 1);
     assert_eq!(s.sequence().shots[3].choices.len(), 4);
     s.visit(Page::Home);
-    s.jobs[0].due = Instant::now();
-    assert!(s.tick_jobs());
+    assert!(s.tick_jobs(43.4));
     assert_eq!(s.tabs.active, Page::Home);
     s.find_job(0);
     assert_eq!(s.shot().id, old);
@@ -138,4 +138,84 @@ fn local_folder_is_only_a_shortcut_and_unsupported_files_are_skipped() {
     assert!(s.pics.local.is_empty());
     assert_eq!(before, s.board().nodes.len());
     assert_eq!(s.dialog, Dialog::None);
+}
+#[test]
+fn a_standalone_board_never_becomes_the_demo_drama_by_accident() {
+    let mut s = Desk::new();
+    s.start();
+    let i = s.board_id();
+    let original = s.projects[0].board;
+    s.add_node(3, "我的场景");
+    s.join_drama();
+    assert_ne!(s.book_id(), 0);
+    assert_eq!(s.board_id(), i);
+    assert_eq!(s.projects[0].board, original);
+    assert!(s.sequence().shots.is_empty());
+    assert!(s.book().assets.contains(&3));
+    let film = s.book_id();
+    s.visit(Page::Home);
+    s.start();
+    let other = s.board_id();
+    s.add_node(18, "另一个项目");
+    s.put_shot(18, false);
+    assert_eq!(s.board_id(), other);
+    assert_ne!(s.book_id(), film);
+    assert_eq!(s.sequence().shots.len(), 1);
+    assert_eq!(s.projects[0].episodes[0].shots.len(), 7);
+    s.visit(Page::Canvas(i));
+    s.join_drama();
+    assert_eq!(s.book_id(), film);
+}
+#[test]
+fn new_nodes_do_not_refit_an_existing_viewport() {
+    let mut s = Desk::new();
+    s.start();
+    s.zoom(1.4, 100., 60.);
+    let before = (s.state().zoom, s.state().pan);
+    s.add_node(4, "人物");
+    assert_eq!((s.state().zoom, s.state().pan), before);
+    s.add_node(7, "场景");
+    assert_eq!((s.state().zoom, s.state().pan), before);
+}
+#[test]
+fn undoing_reference_after_a_trial_keeps_every_result_and_new_prompt() {
+    let mut s = Desk::new();
+    s.start();
+    let i = s.insert(s.draft(graph::Kind::Video, "车窗".into()));
+    s.attach_ref(i, 4);
+    s.board_mut().nodes[i].prompt = TextEdit::new("保留雨声");
+    s.queue(&[Target::Node(s.board_id(), i)]);
+    assert!(!s.tick_jobs(1.));
+    assert!(s.tick_jobs(4.3));
+    let results = s.board().nodes[i].versions.clone();
+    assert_eq!(results.len(), 2);
+    s.undo_board(false);
+    let node = &s.board().nodes[i];
+    assert!(node.refs.is_empty());
+    assert_eq!(node.versions, results);
+    assert_eq!(node.prompt.text, "保留雨声");
+    s.undo_board(true);
+    assert_eq!(s.board().nodes[i].refs, vec![4]);
+    assert_eq!(s.board().nodes[i].versions, results);
+}
+#[test]
+fn completing_a_hidden_node_keeps_it_hidden_until_undo_and_never_steals_focus() {
+    let mut s = Desk::new();
+    s.start();
+    let i = s.insert(s.draft(graph::Kind::Video, "车窗".into()));
+    let b = s.board_id();
+    s.queue(&[Target::Node(b, i)]);
+    s.delete_nodes();
+    s.start();
+    let active = s.tabs.active;
+    assert!(!s.tick_jobs(1.));
+    assert!(s.tick_jobs(4.3));
+    assert_eq!(s.tabs.active, active);
+    assert!(s.board().is_empty());
+    assert!(!s.boards[b].alive(i));
+    s.visit(Page::Canvas(b));
+    s.undo_board(false);
+    assert!(s.boards[b].alive(i));
+    assert_eq!(s.boards[b].nodes[i].versions.len(), 2);
+    assert!(s.jobs.iter().all(|job| job.candidate.is_some()));
 }

@@ -80,6 +80,23 @@ impl Desk {
         }
     }
 }
+pub fn editing(tx: &Tx) -> bool {
+    tx.focused().is_some_and(|v| {
+        [
+            "idea",
+            "ask",
+            "filter",
+            "drama-idea",
+            "scene-text",
+            "brief-",
+            "edit-text-",
+            "node-prompt-",
+            "editing-title",
+        ]
+        .iter()
+        .any(|kind| v.contains(kind))
+    })
+}
 pub fn key(s: &mut Desk, e: &KeyEvent, tx: &mut Tx) -> bool {
     tx.instant();
     if s.dialog != Dialog::None {
@@ -92,6 +109,9 @@ pub fn key(s: &mut Desk, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    if s.is_canvas() && s.popup_key(e, tx) {
+        return true;
     }
     if e.mods.ctrl && e.key == Key::Tab {
         s.visit(s.tabs.cycle(if e.mods.shift { -1 } else { 1 }));
@@ -130,24 +150,43 @@ pub fn key(s: &mut Desk, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.dialog = Dialog::Settings(0);
         return true;
     }
-    if tx.focused().is_some_and(|key| {
-        [
-            "idea",
-            "ask",
-            "filter",
-            "drama-idea",
-            "scene-text",
-            "brief-",
-        ]
-        .iter()
-        .any(|kind| key.contains(kind))
-    }) {
+    if editing(tx) {
+        if e.key == Key::Escape && s.is_canvas() && s.stage_ui().focus_name.is_some() {
+            s.edit_ui().focus_name = None;
+            return true;
+        }
         return false;
     }
     let board = matches!(s.tabs.active, Page::Canvas(_)) || s.stage() == Stage::Graph;
     if board && e.is_command('z') {
-        let b = s.board_id();
-        s.boards[b].undo_drag();
+        s.undo_board(e.mods.shift);
+        return true;
+    }
+    if board && e.is_command('c') {
+        s.copy_nodes();
+        return true;
+    }
+    if board && e.is_command('v') && s.paste.is_some() {
+        s.paste_nodes();
+        return true;
+    }
+    if board && e.is_command('d') {
+        if !s.selected_nodes().is_empty() {
+            s.copy_nodes();
+            s.paste_nodes()
+        }
+        return true;
+    }
+    if board && e.is_command('a') {
+        s.set_selection(
+            (0..s.board().nodes.len())
+                .filter(|i| s.board().alive(*i))
+                .collect(),
+        );
+        return true;
+    }
+    if board && e.is_command('y') {
+        s.undo_board(true);
         return true;
     }
     if e.mods.cmd || e.mods.ctrl {
@@ -155,22 +194,30 @@ pub fn key(s: &mut Desk, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match &e.key {
         Key::Escape if board => {
-            let b = s.board_id();
-            s.boards[b].from = None;
-            s.active().selected = None;
-            s.stop_media();
+            if s.stage_ui().source.is_some() || s.stage_ui().target.is_some() || s.stage_ui().drag {
+                s.cancel_board_action();
+            } else {
+                s.clear_selection();
+                s.stop_media();
+            }
         }
         Key::Escape if s.stage() == Stage::Shot => s.change_stage(Stage::Board),
-        Key::Text(k) if k == " " && (board || s.playing_view()) => s.play_key(),
+        Key::Text(k) if k == " " && (board || s.playing_view()) => {
+            if !s.space {
+                s.play_key()
+            }
+        }
         Key::Text(k) if k == "m" && (board || s.playing_view()) => s.tv.silence(),
         Key::Text(k) if k == "f" && board => s.fit(),
         Key::Text(k) if k == "f" && s.playing_view() => s.dialog = Dialog::Zoom,
-        Key::Text(k) if k == "t" && board => {
-            s.paper = TextEdit::new("");
-            s.dialog = Dialog::Note
-        }
-        Key::Text(k) if k == "i" && board => s.add_node(graph::EMPTY, "图片节点"),
-        Key::Text(k) if k == "n" && board => s.add_node(graph::EMPTY, "视频节点"),
+        Key::Text(k) if k == "t" && board => s.make_node(graph::Kind::Text, tx),
+        Key::Text(k) if k == "i" && board => s.make_node(graph::Kind::Image, tx),
+        Key::Text(k) if k == "n" && board => s.make_node(graph::Kind::Video, tx),
+        Key::Text(k) if k == "h" && board => s.edit_ui().hand = true,
+        Key::Text(k) if k == "v" && board => s.edit_ui().hand = false,
+        Key::Text(k) if k == "-" && board => s.zoom(1. / 1.2, 0., 0.),
+        Key::Text(k) if (k == "=" || k == "+") && board => s.zoom(1.2, 0., 0.),
+        Key::Backspace | Key::Delete if board => s.delete_nodes(),
         Key::Left | Key::Right if s.playing_view() => {
             let (now, total) = s.time_display();
             s.locate_time(

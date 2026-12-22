@@ -273,10 +273,22 @@ pub fn code(t: f64) -> String {
     let f = (t.max(0.) * 24.).round() as usize;
     format!("{:02}:{:02}:{:02}", f / 1440, (f / 24) % 60, f % 24)
 }
-pub fn poll(s: &mut Desk, _dt: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut Desk, clock: f64, tx: &mut Tx) -> bool {
     let mut dirty = s.tick_video(tx);
-    if let Some((born, _)) = &s.toast {
-        if born.elapsed() > Duration::from_secs(3) {
+    if s.intro > 0.
+        && s.intro < 1.32
+        && s.is_canvas()
+        && s.board().is_empty()
+        && s.dialog == Dialog::None
+    {
+        s.intro = s.cue.elapsed(clock) + 0.01;
+        tx.wake_after(Duration::from_millis(16));
+        dirty = true;
+    } else {
+        s.intro = 0.;
+    }
+    if let Some((born, _)) = &mut s.toast {
+        if born.elapsed(clock) > 3. {
             s.toast = None;
             dirty = true
         } else {
@@ -284,7 +296,7 @@ pub fn poll(s: &mut Desk, _dt: f64, tx: &mut Tx) -> bool {
         }
     }
     if s.jobs.iter().any(|job| !job.finished) {
-        dirty |= s.tick_jobs();
+        dirty |= s.tick_jobs(clock);
         tx.wake_after(Duration::from_millis(100));
     }
     dirty

@@ -333,6 +333,7 @@ impl Desk {
     pub fn open_story(&mut self) {
         if self.home.writing == 2 {
             self.start();
+            self.join_drama();
             return;
         }
         let src = self.home.script.text.trim().to_owned();
@@ -354,6 +355,7 @@ impl Desk {
         let b = self.boards.len();
         self.boards
             .push(graph::Board::empty(format!("{title} · 资产")));
+        self.boards[b].owner = Some(i);
         let art = self.home.reference.take();
         self.projects.push(Drama {
             memory: TextEdit::new(""),
@@ -642,7 +644,7 @@ pub fn browser(s: &Desk, w: f32, h: f32) -> (El, f32) {
                         continue;
                     }
                     let caption = match tab {
-                        Page::Canvas(k) => format!("{} 个节点", s.boards[k].nodes.len()),
+                        Page::Canvas(k) => format!("{} 个节点", s.boards[k].count()),
                         Page::Drama(k) => format!("{} 集", s.projects[k].episodes.len()),
                         _ => "当前设备".into(),
                     };

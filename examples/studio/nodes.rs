@@ -1,206 +1,302 @@
-//! Controls for direct and embedded canvas views.
+//! Zoomable cards. All interactivity outside these bounds uses screen coordinates.
 use super::*;
-use graph::{EMPTY, Eye, NOTE, Node};
+use graph::{EMPTY, Eye, Node};
 use rune::Phase;
 use transport::Source;
+
 pub fn card(s: &Desk, eye: Eye, i: usize, n: &Node, light: bool, selected: bool) -> El {
     let [x, y] = eye.map(n.pos);
     let w = n.width * eye.z;
-    let h = w * 0.5625;
-    let fg = if light { 0x272728 } else { 0xcacace };
+    let h = n.height() * eye.z;
+    let ui = s.stage_ui();
+    let hover = ui.hovered == Some(i);
+    let fg = if light { 0x242426 } else { 0xbebec2 };
     let play = TAKES.contains(&n.art);
     let active = s.tv.place == Some(Source::Node(i));
-    let controls = (active || s.tv.hovered == Some(i) || selected) && w > 120.;
-    let mut node = box_at(x, y, w, h).key(format!("node-{}", i));
-    if selected {
+    let controls = active || hover || selected;
+    let mut node = box_at(x, y, w, h).key(format!("node-{i}")).on_hover_change(
+        move |s: &mut Desk, over, tx| {
+            if over {
+                s.edit_ui().hovered = Some(i)
+            } else if s.stage_ui().hovered == Some(i) {
+                s.edit_ui().hovered = None
+            }
+            if play {
+                s.node_hover(i, over, tx)
+            }
+            tx.instant();
+        },
+    );
+    if selected || hover {
+        let tone = if selected {
+            BLUE
+        } else if light {
+            0x898992
+        } else {
+            0x636368
+        };
         node = node.child(
-            box_at(-3., -3., w + 6., h + 6.)
-                .border(1.65, c(BLUE))
+            box_at(-2., -2., w + 4., h + 4.)
+                .border(if selected { 1.6 } else { 1. }, c(tone))
                 .radius(11.),
         );
     }
-    if w >= 122. {
-        let ic = if play {
-            "video"
-        } else if n.art == NOTE {
-            "text"
+    if w >= 105. {
+        let naming = ui.focus_name == Some(i);
+        let size = (w * 0.062).clamp(10., 13.);
+        if naming {
+            let field = edit(
+                "editing-title",
+                &ui.rename,
+                |s| &mut s.edit_ui().rename,
+                "节点名称",
+                w - 18.,
+                25.,
+                13.,
+            )
+            .single_line()
+            .on_submit(|s: &mut Desk, _| s.end_name())
+            .absolute(8., 3.);
+            node = node.child(
+                rect(0., -35., w, 29., 6., PAPER)
+                    .border(1., c(BLUE))
+                    .child(field),
+            )
         } else {
-            "image"
-        };
-        let room = (w / 10.) as usize;
-        node = node.child(icon(ic, 11., fg).absolute(1., -17.)).child(txt(
-            trim(&n.name, room),
-            10.,
-            fg,
-            16.,
-            -19.,
-        ));
+            let label = n.serial_name();
+            let title = el()
+                .key(format!("title-{i}"))
+                .size(w.min(260.), 22.)
+                .role("button")
+                .label(format!("重命名 · {label}"))
+                .cursor(Cursor::Grab)
+                .help("点击重命名，拖动标题移动节点")
+                .on_drag(move |s: &mut Desk, d, tx| {
+                    let tap = d.phase == Phase::Up
+                        && !d.cancelled()
+                        && d.dx.hypot(d.dy) < 4.
+                        && !s.stage_ui().drag;
+                    s.graph_drag(eye, i, false, d, tx);
+                    if tap && !s.space && !tx.mods().shift {
+                        s.node_name(i, tx)
+                    }
+                })
+                .child(icon(n.kind.glyph(), size + 1., fg).absolute(1., (21. - size) / 2.))
+                .child(txt(
+                    trim(&label, ((w.min(260.) - 29.) / size) as usize),
+                    size,
+                    fg,
+                    size + 6.,
+                    (21. - size * 1.35) * 0.5,
+                ));
+            node = node.child(title.absolute(0., -24.));
+        }
     }
-    if n.art == NOTE {
+    let writing = n.kind.text()
+        && ui.editing == Some(i)
+        && selected
+        && !ui.drag
+        && ui.additional.is_empty()
+        && ui.source.is_none()
+        && !ui.hand
+        && !s.space;
+    if n.kind.text() {
+        let tint = if n.kind == graph::Kind::Note {
+            0x43391d
+        } else if light {
+            0xffffff
+        } else {
+            0x1b1b1d
+        };
+        let content = if writing {
+            text_input(
+                &n.prompt,
+                TextStyle::new((eye.z * 15.).clamp(11., 32.), 400.),
+            )
+            .key(format!("edit-text-{i}"))
+            .label("文本内容")
+            .color(c(fg))
+            .wrap()
+            .return_inserts_newline(true)
+            .caret(c(BLUE), c(0x275370))
+            .placeholder(n.kind.hint(), c(MUTED))
+            .on_edit(move |s: &mut Desk| &mut s.board_mut().nodes[i].prompt)
+        } else {
+            label(
+                if n.prompt.text.is_empty() {
+                    n.kind.hint()
+                } else {
+                    &n.prompt.text
+                },
+                (eye.z * 15.).clamp(9., 32.),
+                fg,
+            )
+            .wrap()
+        };
+        let margin = (13. * eye.z).min(w / 6.);
         node = node.child(
-            rect(0., 0., w, h, 8., 0x292727).child(
-                label(trim(&n.name, 80), 14., INK)
-                    .wrap()
-                    .w((w - 28.).max(1.))
-                    .absolute(14., 14.),
+            rect(0., 0., w, h, 9., tint)
+                .clip_rounded(9.)
+                .border(1., c(EDGE))
+                .child(
+                    content
+                        .size((w - 2. * margin).max(1.), (h - 2. * margin).max(1.))
+                        .absolute(margin, margin),
+                ),
+        )
+    } else if n.art == EMPTY {
+        let mut shell = rect(0., 0., w, h, 10., if light { 0xffffff } else { 0x1c1c1e })
+            .border(1., c(if light { 0xdcdce0 } else { 0x303034 }))
+            .clip_rounded(10.);
+        let symbol = (h * 0.175).clamp(13., 37.);
+        shell = shell.child(
+            icon(
+                n.kind.glyph(),
+                symbol,
+                if light { 0xb4b5bb } else { 0x56565b },
+            )
+            .absolute(
+                (w - symbol) / 2.,
+                (h - symbol) / 2. - if h > 100. { 13. } else { 0. },
             ),
         );
-    } else if n.art == EMPTY {
-        node = node.child(
-            rune::col()
-                .size(w, h)
-                .radius(8.)
-                .absolute(0., 0.)
-                .fill(c(if light { 0xffffff } else { SURF }))
-                .center()
-                .gap(8.)
-                .child(icon("add", 24., fg))
-                .child(label("添加素材", 12., fg)),
-        );
+        if h > 100. && w > 150. {
+            let empty_msg = match n.kind {
+                graph::Kind::Actor => "描述角色或添加参考图",
+                graph::Kind::Place => "描述场景或添加参考图",
+                graph::Kind::Audio => "输入对白或声音描述",
+                graph::Kind::Video => "输入提示词或连接参考图",
+                _ => "输入提示词或添加图片",
+            };
+            shell = shell.child(center(empty_msg, 12., MUTED, w, 24.).absolute(0., h / 2. + 12.));
+        }
+        node = node.child(shell);
     } else {
-        node = node.child(transport::screen(s, Source::Node(i), n.art, w, h, 7.).absolute(0., 0.));
+        node = node.child(transport::screen(s, Source::Node(i), n.art, w, h, 8.).absolute(0., 0.));
     }
     let mut layer = box_at(0., 0., w, h)
         .role("button")
         .label(n.name.clone())
         .key(format!("node-pick-{i}"))
-        .cursor(Cursor::Pointer)
-        .on_drag(move |s: &mut Desk, d, tx| {
-            if d.phase == Phase::Down {
-                s.tv.pending = None;
-            }
-            let choose = d.phase == Phase::Up && !d.cancelled() && d.dx.hypot(d.dy) < 3.;
-            s.graph_drag(eye, i, false, d, tx);
-            if choose && s.board().nodes[i].art == EMPTY {
-                s.dialog = Dialog::Reference
-            }
+        .cursor(if s.space || ui.hand {
+            Cursor::Grab
+        } else {
+            Cursor::Pointer
         })
-        .on_secondary_press(move |s: &mut Desk, _, tx| {
-            s.active().selected = Some(i);
-            s.dialog = Dialog::Node;
+        .on_drag(move |s: &mut Desk, d, tx| s.graph_drag(eye, i, false, d, tx))
+        .on_secondary_press(move |s: &mut Desk, p, tx| {
+            let at = eye.point([p.x, p.y], matches!(s.tabs.active, Page::Canvas(_)));
+            if !s.selected_nodes().contains(&i) {
+                s.focus_node(i)
+            }
+            s.popup(popover::Panel::Node, at);
             tx.instant();
         });
-    if play {
-        node = node.on_hover_change(move |s: &mut Desk, over, tx| s.node_hover(i, over, tx));
-        if !active {
-            layer = layer.child(
-                box_at(w * 0.5 - 14., h * 0.5 - 14., 28., 28.)
-                    .radius(14.)
-                    .fill(c(0x0b0b0c).alpha(0.43))
-                    .center()
-                    .child(icon("play", 14., INK)),
-            );
-        }
+    if play && !active && w > 82. {
+        layer = layer.child(
+            box_at(w / 2. - 14., h / 2. - 14., 28., 28.)
+                .radius(14.)
+                .fill(c(BLACK).alpha(0.49))
+                .center()
+                .child(icon("play", 15., INK)),
+        )
     }
-    node = node.child(layer);
-    if play && controls {
+    if !writing {
+        node = node.child(layer)
+    } else {
+        node = node.child(
+            box_at(0., 0., w, 11.)
+                .key(format!("text-grip-{i}"))
+                .cursor(Cursor::Grab)
+                .on_drag(move |s: &mut Desk, d, tx| s.graph_drag(eye, i, false, d, tx)),
+        );
+    }
+    if play && controls && w > 120. {
         node = node.child(movie_bar(s, i, w, h, active).absolute(0., h - 37.));
     }
-    if n.versions.len() > 1 && w > 135. {
+    if n.versions.len() > 1 && w > 100. {
         let badge = hit(
             format!("compare-node-{i}"),
             "查看候选",
-            42.,
+            43.,
             23.,
             move |s| {
                 s.stop_media();
-                s.active().selected = Some(i);
+                s.focus_node(i);
+                s.compare_offset = 0;
                 s.dialog = Dialog::Compare
             },
         )
-        .fill(c(BLACK).alpha(0.66))
+        .fill(c(BLACK).alpha(0.7))
         .hover(c(BLACK))
         .radius(7.)
         .child(txt(n.versions.len().to_string(), 12., INK, 8., 3.))
-        .child(icon("drop", 13., INK).absolute(22., 5.));
+        .child(icon("drop", 13., INK).absolute(24., 5.));
         node = node.child(badge.absolute(w - 51., 8.));
     }
-    if selected || s.board().from.is_some() {
-        let b = s.board_id();
-        node = node.child(
-            hit(
-                format!("out-{i}"),
-                "从这个节点连出参考",
-                18.,
-                18.,
+    if (selected || hover || ui.source.is_some()) && !ui.drag && eye.z >= 0.16 {
+        let dot = if light { 0xededee } else { 0x303033 };
+        if ui.source.is_none() || ui.source == Some(i) {
+            let out = el()
+                .size(22., 22.)
+                .key(format!("out-{i}"))
+                .role("button")
+                .label("拖出连线，或点击创建下游节点")
+                .cursor(Cursor::Pointer)
+                .radius(11.)
+                .fill(c(dot))
+                .center()
+                .hover(c(0x4185a8))
+                .child(icon("add", 15., fg))
+                .on_drag(move |s: &mut Desk, d, tx| s.wire_drag(eye, i, d, tx));
+            node = node.child(out.absolute(w + 1., h / 2. - 11.));
+        }
+        if ui.source != Some(i) {
+            let target = ui
+                .wire
+                .is_some_and(|p| eye.hit(s.board(), p, ui.source.unwrap_or(usize::MAX)) == Some(i));
+            let input = hit(
+                format!("in-{i}"),
+                "连接或选择输入参考",
+                21.,
+                21.,
                 move |s| {
-                    s.boards[b].from = if s.boards[b].from == Some(i) {
-                        None
+                    if let Some(from) = s.stage_ui().source {
+                        s.link(from, i)
                     } else {
-                        Some(i)
+                        s.focus_node(i);
+                        s.choose_reference(i)
                     }
                 },
             )
-            .radius(9.)
-            .fill(c(0x323237))
-            .hover(c(0x568293))
+            .radius(11.)
             .center()
-            .child(icon("add", 13., INK))
-            .absolute(w + 4., h * 0.5 - 9.),
-        );
-        if s.board().from.is_some() {
-            node = node.child(
-                hit(format!("in-{i}"), "接收参考", 18., 18., move |s| {
-                    s.pick_node(i)
-                })
-                .radius(9.)
-                .fill(c(BLUE))
-                .center()
-                .child(icon("add", 12., BLACK))
-                .absolute(-22., h * 0.5 - 9.),
-            );
+            .fill(c(if target || ui.source.is_some() {
+                BLUE
+            } else {
+                dot
+            }))
+            .hover(c(0x5688a6))
+            .child(icon(
+                "add",
+                14.,
+                if ui.source.is_some() { BLACK } else { fg },
+            ));
+            node = node.child(input.absolute(-22., h / 2. - 10.5));
         }
     }
-    if selected {
-        let mut tray = rect(
-            w / 2. - 79.,
-            -68.,
-            158.,
-            36.,
-            11.,
-            if light { INK } else { SURF },
-        )
-        .border(1., c(if light { 0xe2e2e3 } else { 0x313136 }))
-        .shadow(3., 12., Color::BLACK.alpha(0.2));
-        let commands = [
-            (
-                if play { "compare" } else { "brush" },
-                if play { "比较候选" } else { "局部修改" },
-            ),
-            ("at", "添加到对话"),
-            ("sparkle", "试拍新版本"),
-            ("expand", "放大"),
-            ("more", "节点操作"),
-        ];
-        for (k, (ic, name)) in commands.into_iter().enumerate() {
-            let target = Target::Node(s.board_id(), i);
-            tray = tray.child(
-                hit(
-                    format!("node-action-{k}"),
-                    name,
-                    29.,
-                    29.,
-                    move |s| match k {
-                        0 if play => {
-                            s.stop_media();
-                            s.dialog = Dialog::Compare
-                        }
-                        0 => s.open_mask(),
-                        1 => s.node_ref(i),
-                        2 => s.dialog = Dialog::Plan(target),
-                        3 => s.dialog = Dialog::Zoom,
-                        _ => s.dialog = Dialog::Node,
-                    },
-                )
-                .help(name)
+    if s.jobs
+        .iter()
+        .any(|j| !j.finished && j.target == Target::Node(s.board_id(), i))
+        && w > 118.
+    {
+        node = node.child(
+            box_at(0., 0., w, h)
+                .radius(9.)
+                .fill(c(BLACK).alpha(0.53))
                 .center()
-                .radius(5.)
-                .hover(c(MUTED).alpha(0.20))
-                .child(icon(ic, 16., fg))
-                .absolute(4. + 30. * k as f32, 3.5),
-            );
-        }
-        node = node.child(tray);
+                .child(label("正在试拍…", 13., INK)),
+        );
     }
     node
 }
@@ -278,162 +374,4 @@ fn movie_bar(s: &Desk, i: usize, w: f32, _h: f32, active: bool) -> El {
                     tx.instant();
                 }),
         )
-}
-pub fn tools(s: &Desk, mut frame: El, w: f32, h: f32, direct: bool, light: bool, z: f32) -> El {
-    let shade = if light { 0xfafafa } else { 0x1e1e20 };
-    let edge = if light { 0xe0e0e0 } else { 0x303034 };
-    let fg = if light { BLACK } else { INK };
-    let tools = [
-        ("text", "文字"),
-        ("image", "图片"),
-        ("video", "视频"),
-        ("sound", "声音"),
-        ("clip", "分镜"),
-        ("person", "角色"),
-        ("cube", "全景取景"),
-        ("toolkit", "创作工具"),
-        ("canvas", "画布"),
-        ("folder", "资产库"),
-        ("export", "导入本机图片"),
-    ];
-    let n = if direct { tools.len() } else { 8 };
-    let step = if direct {
-        ((h - 148.) / n as f32).clamp(30., 42.)
-    } else {
-        36.
-    };
-    let extent = step * n as f32 + 12.;
-    let (tw, th, x, y) = if direct {
-        (48., extent, 12., (h - extent) / 2.)
-    } else {
-        (extent, 46., ((w - extent) / 2.).max(200.), h - 56.)
-    };
-    let mut tray = rect(x, y, tw, th, 12., shade)
-        .key("node-palette")
-        .border(1., c(edge))
-        .shadow(2., 12., c(0x040405).alpha(0.1));
-    for j in 0..n {
-        let k = if direct {
-            j
-        } else {
-            [11, 0, 1, 2, 3, 9, 7, 10][j]
-        };
-        let (ic, name) = if k == 11 {
-            ("add", "添加节点")
-        } else {
-            tools[k]
-        };
-        let len = (step - 2.).min(34.);
-        let at = 6. + j as f32 * step + (step - len) * 0.5;
-        tray = tray.child(
-            action(
-                format!("canvas-{k}"),
-                name,
-                len,
-                len,
-                move |s, tx| match k {
-                    0 => {
-                        s.paper = TextEdit::new("");
-                        s.dialog = Dialog::Note
-                    }
-                    1 => s.add_node(EMPTY, "图片节点"),
-                    2 => s.add_node(EMPTY, "视频节点"),
-                    3 => s.dialog = Dialog::Work(2),
-                    4 => s.change_stage(Stage::Episodes),
-                    5 => s.dialog = Dialog::Reference,
-                    6 => s.dialog = Dialog::Panorama,
-                    7 => s.dialog = Dialog::Add,
-                    8 => s.dialog = Dialog::BoardList,
-                    9 => s.dialog = Dialog::Reference,
-                    10 => local::choose(tx, s.home.folders.last().cloned()),
-                    _ => s.dialog = Dialog::Add,
-                },
-            )
-            .help(name)
-            .fill(if k == 11 { c(INK) } else { Color::TRANSPARENT })
-            .radius(7.)
-            .hover(c(MUTED).alpha(0.4))
-            .center()
-            .child(icon(
-                ic,
-                if direct { 19. } else { 17. },
-                if k == 11 { BLACK } else { fg },
-            ))
-            .absolute(
-                if direct { (tw - len) / 2. } else { at },
-                if direct { at } else { (th - len) / 2. },
-            ),
-        );
-    }
-    frame = frame.child(tray);
-    let mut bar = rect(12., h - 48., 180., 36., 9., shade)
-        .key("zoom-palette")
-        .border(1., c(edge));
-    for (k, (ic, label)) in [
-        ("fit", "适应视野"),
-        ("undo", "撤销移动"),
-        ("minus", "缩小"),
-        ("add", "放大"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        bar = bar.child(
-            hit(
-                format!("canvas-view-{k}"),
-                label,
-                27.,
-                27.,
-                move |s| match k {
-                    0 => s.fit(),
-                    1 => {
-                        let b = s.board_id();
-                        s.boards[b].undo_drag()
-                    }
-                    2 => s.zoom(0.82, 0., 0.),
-                    _ => s.zoom(1.2, 0., 0.),
-                },
-            )
-            .help(label)
-            .center()
-            .hover(c(MUTED).alpha(0.3))
-            .radius(6.)
-            .child(icon(ic, 15., fg))
-            .absolute([5., 36., 70., 149.][k], 4.),
-        );
-    }
-    frame = frame
-        .child(bar.child(center(format!("{:.0}%", z * 100.), 11., fg, 47., 34.).absolute(99., 1.)));
-    if direct {
-        frame = frame.child(
-            hit("tone", "切换画布背景", 36., 36., |s| {
-                s.light_canvas = !s.light_canvas
-            })
-            .help("切换画布背景")
-            .fill(c(shade))
-            .border(1., c(edge))
-            .hover(c(MUTED).alpha(0.25))
-            .radius(9.)
-            .center()
-            .child(icon("palette", 17., fg))
-            .absolute(199., h - 48.),
-        );
-    }
-    if s.board().from.is_some() {
-        frame = frame.child(
-            btn(
-                "cancel-link",
-                "点击目标节点完成连线，或取消",
-                240.,
-                32.,
-                false,
-                |s| {
-                    let i = s.board_id();
-                    s.boards[i].from = None
-                },
-            )
-            .absolute(w / 2. - 120., 64.),
-        );
-    }
-    frame
 }

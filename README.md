@@ -2,7 +2,7 @@
 
 拍嗒是面向 AI 导演的单人桌面工作台。这个分支验证可替换的 Rune 界面、局部修改、全景场景、原生视频和独立项目服务。完整产品约定见[工作仓库](https://github.com/paida-ai/wrokspace)，首版发布要求见[视频节点 V1–V5](https://github.com/paida-ai/wrokspace/blob/main/docs/video-node.md)。
 
-[桌面外壳评审样板](examples/studio/README.md)使用独立的 Rune 窗口，可试用多标签首页、素材画布、短剧、分镜和剪辑流程。样板与 0.1.4 分开发行，演示操作只在本次运行期间保留。
+[桌面外壳评审样板 04](examples/studio/README.md)使用独立的 Rune 窗口，可从空画布双击创建节点、拉线添加视频、配置试拍、切换标签和比较回片，再进入短剧、分镜和剪辑。样板与 0.1.4 分开发行，演示操作只在本次运行期间保留。
 
 ## 安装 0.1.4
 

@@ -1,6 +1,5 @@
 //! Deterministic preview jobs. No providers or authorization endpoints are contacted.
 use super::*;
-use std::time::{Duration, Instant};
 
 impl Desk {
     fn shot_at(&self, p: usize, e: usize, id: usize) -> Option<(usize, &Shot)> {
@@ -24,6 +23,9 @@ impl Desk {
             }
             Target::Node(b, i) => {
                 let n = self.boards.get(b)?.nodes.get(i)?;
+                if n.hidden {
+                    return None;
+                }
                 Some((
                     format!("{}  /  {}", self.boards[b].title, trim(&n.name, 18)),
                     n.art,
@@ -33,21 +35,25 @@ impl Desk {
         }
     }
     pub fn queue(&mut self, requests: &[Target]) {
-        let now = Instant::now();
         let mut made = 0;
         for (j, &target) in requests.iter().enumerate() {
-            let Some((label, pic)) = self.target_info(target) else {
+            let Some((label, _)) = self.target_info(target) else {
                 continue;
             };
-            let pair = if let Target::Node(b, k) = target
-                && !TAKES.contains(&pic)
-                && !self.boards[b].nodes[k].name.starts_with("视频")
-            {
-                [4, 21]
+            let (pair, amount) = if let Target::Node(b, k) = target {
+                let n = &self.boards[b].nodes[k];
+                let pair = match n.kind {
+                    graph::Kind::Video => [18, 19],
+                    graph::Kind::Place => [0, 8],
+                    graph::Kind::Actor => [13, 4],
+                    graph::Kind::Image => [4, 21],
+                    _ => continue,
+                };
+                (pair, n.amount)
             } else {
-                [19, 20]
+                ([19, 20], 2)
             };
-            for (k, media) in pair.into_iter().enumerate() {
+            for (k, media) in pair.into_iter().take(amount).enumerate() {
                 self.jobs.push(Job {
                     source: self.tabs.active,
                     target,
@@ -55,25 +61,25 @@ impl Desk {
                     result: media,
                     finished: false,
                     candidate: None,
-                    due: now
-                        + Duration::from_millis(
-                            1650 + 300 * j as u64 + if k == 0 { 1570 } else { 0 },
-                        ),
+                    timer: Timer::default(),
+                    delay: 1.65 + 0.3 * j as f64 + if k == 0 && amount > 1 { 1.57 } else { 0. },
                 });
                 made += 1;
             }
         }
         self.dialog = Dialog::None;
+        self.job_scroll = 0.;
         if made > 0 {
             self.alert(format!("正在准备 {made} 份示例候选，可继续编辑"))
         } else {
             self.alert("先选择要试拍的片段或节点")
         }
     }
-    pub fn tick_jobs(&mut self) -> bool {
+    pub fn tick_jobs(&mut self, clock: f64) -> bool {
         let mut updated = 0;
+        let mut touched = vec![];
         for job in &mut self.jobs {
-            if job.finished || Instant::now() < job.due {
+            if job.finished || job.timer.elapsed(clock) < job.delay {
                 continue;
             }
             job.finished = true;
@@ -92,8 +98,12 @@ impl Desk {
                     let Some(n) = self.boards[b].nodes.get_mut(k) else {
                         continue;
                     };
+                    // Soft deletion only affects visibility. Keep results on the same
+                    // stable slot, without putting the node back or changing focus.
+                    if !n.hidden {
+                        touched.push(b);
+                    }
                     if n.art == graph::EMPTY {
-                        n.versions.clear();
                         n.art = job.result;
                         n.main = 0;
                     }
@@ -104,6 +114,9 @@ impl Desk {
             }
             updated += 1;
         }
+        for b in touched {
+            self.sync_assets(b);
+        }
         if updated > 0 {
             self.alert("候选已返回原处，打开任务中心查看");
         }
@@ -112,8 +125,17 @@ impl Desk {
     pub fn find_job(&mut self, index: usize) {
         let job = &self.jobs[index];
         let Some(candidate) = job.candidate else {
-            return self.alert("示例尚未完成");
+            return self.alert(if job.finished {
+                "来源已移除，原有项目未改动"
+            } else {
+                "示例尚未完成"
+            });
         };
+        if let Target::Node(board, id) = job.target
+            && !self.boards[board].alive(id)
+        {
+            return self.alert("原节点已移除，撤销移除后可继续查看");
+        }
         let source = job.source;
         let target = job.target;
         self.visit(source);
@@ -128,11 +150,11 @@ impl Desk {
             }
             Target::Node(board, id) => {
                 if let Page::Drama(k) = source {
-                    self.projects[k].board = board;
-                    self.change_stage(Stage::Graph);
+                    self.show_board(k, board);
                 }
-                self.active().selected = Some(id);
-                self.fit();
+                self.focus_node(id);
+                self.compare_offset = candidate.saturating_sub(2);
+                self.reveal(id);
                 self.dialog = Dialog::Compare;
             }
             Target::Chat => {}
@@ -192,15 +214,41 @@ pub fn controls(s: &Desk, target: Target, w: f32, h: f32) -> El {
     let Some((name, pic)) = s.target_info(target) else {
         return el().size(w, h).child(label("请先选择试拍目标", 14., INK));
     };
+    let (provider, brief, scope) = if let Target::Node(b, k) = target {
+        let n = &s.boards[b].nodes[k];
+        let refs = s.boards[b].input_ids(k).len() + n.refs.len();
+        let spec = if n.kind == graph::Kind::Video {
+            format!(" · {}", shots::MOVE[n.motion])
+        } else {
+            String::new()
+        };
+        (
+            n.provider,
+            format!(
+                "{} · {} · {} 个候选{}",
+                composer::RATIO[n.ratio],
+                composer::resolution(n),
+                n.amount,
+                spec
+            ),
+            format!("当前节点  ·  {refs} 份参考"),
+        )
+    } else {
+        (
+            if s.service == 0 { 1 } else { s.service },
+            "保留已选画面，新增两份候选".into(),
+            "原片段和所引用的素材".into(),
+        )
+    };
     let mut body = el()
         .size(w, h)
         .child(s.img(pic, 0., 0., 96., 55., 8.))
         .child(title(trim(&name, 22), 14., 110., 4.))
-        .child(txt("保留已选画面，新增两份候选", 12., MUTED, 110., 31.));
+        .child(txt(brief, 12., MUTED, 110., 31.));
     for (i, (a, b)) in [
-        ("生成服务", panels::PROVIDERS[s.service].0),
+        ("生成服务", panels::PROVIDERS[provider].0),
         ("费用预估", "设计演示，不调用服务、不扣费"),
-        ("提交范围", "当前目标和所引用的素材"),
+        ("提交范围", scope.as_str()),
     ]
     .into_iter()
     .enumerate()
@@ -212,8 +260,8 @@ pub fn controls(s: &Desk, target: Target, w: f32, h: f32) -> El {
             .child(txt(b, 13., INK, 120., y + 3.));
     }
     body.child(
-        btn("trial-service", "切换服务", 100., 36., false, |s| {
-            s.dialog = Dialog::Settings(0)
+        btn("trial-service", "返回调整", 100., 36., false, |s| {
+            s.dismiss()
         })
         .absolute(0., h - 40.),
     )

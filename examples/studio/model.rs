@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Instant;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Dialog {
     ChatReference,
@@ -20,9 +20,9 @@ pub enum Dialog {
     Reference,
     Asset(usize),
     BoardList,
+    BoardName,
+    Templates,
     Work(usize),
-    Add,
-    Node,
     Compare,
     Plan(Target),
     Delivery,
@@ -33,7 +33,6 @@ pub enum Dialog {
     Shot,
     Dialogue,
     Zoom,
-    Note,
     Mask,
     Panorama,
     Memory,
@@ -74,6 +73,12 @@ impl Default for Home {
     }
 }
 pub struct Desk {
+    pub window: std::cell::Cell<[f32; 2]>,
+    pub paste: Option<editing::CopySet>,
+    pub space: bool,
+    pub tap_media: bool,
+    pub intro: f64,
+    pub cue: Timer,
     pub pics: Pictures,
     pub tv: transport::PlayerView,
     pub tabs: tabs::Tabs,
@@ -97,7 +102,7 @@ pub struct Desk {
     pub drawing: Vec<Vec<[f32; 2]>>,
     pub yaw: f32,
     pub compare_offset: usize,
-    pub toast: Option<(Instant, String)>,
+    pub toast: Option<(Timer, String)>,
 }
 impl Desk {
     pub fn new() -> Self {
@@ -105,6 +110,12 @@ impl Desk {
         work.insert(Page::Home, ViewState::new(Page::Home));
         Self {
             pics: Pictures::new(),
+            window: std::cell::Cell::new([1370., 900.]),
+            paste: None,
+            space: false,
+            tap_media: false,
+            intro: 0.,
+            cue: Timer::default(),
             tv: Default::default(),
             tabs: tabs::Tabs::default(),
             home: Home::default(),
@@ -140,6 +151,7 @@ impl Desk {
         self.toast = None;
         self.dialog = Dialog::None;
         if key != self.tabs.active {
+            self.cancel_board_action();
             self.stop_media();
             self.settings[2..5].fill(false);
         }
@@ -147,10 +159,11 @@ impl Desk {
         self.tabs.visit(key);
     }
     pub fn alert(&mut self, msg: impl Into<String>) {
-        self.toast = Some((Instant::now(), msg.into()))
+        self.toast = Some((Timer::default(), msg.into()))
     }
     pub fn close_page(&mut self, key: Page) {
         if key == self.tabs.active {
+            self.cancel_board_action();
             self.stop_media();
             self.settings[2..5].fill(false);
         }
@@ -160,12 +173,12 @@ impl Desk {
     pub fn tab_name(&self, key: Page) -> String {
         match key {
             Page::Home => "首页".into(),
-            Page::Drama(i) => format!("{} · 短剧", self.projects[i].title),
+            Page::Drama(i) => format!("{} - 拍嗒短剧", self.projects[i].title),
             Page::Canvas(i) => self.boards[i].title.clone(),
-            Page::Chat(i) => {
+            Page::Chat(_) => {
                 let t = &self.work[&key].thread.sent;
                 if t.is_empty() {
-                    format!("对话创作 {}", i + 1)
+                    "未命名对话".to_owned()
                 } else {
                     trim(t, 18)
                 }
@@ -211,12 +224,16 @@ impl Desk {
         &self.boards[self.board_id()]
     }
     pub fn change_stage(&mut self, stage: Stage) {
+        if matches!(self.tabs.active, Page::Canvas(_)) {
+            self.join_drama();
+        }
         self.toast = None;
         if !matches!(self.tabs.active, Page::Drama(_)) {
             self.visit(Page::Drama(0))
         }
         self.dialog = Dialog::None;
         self.stop_media();
+        self.cancel_board_action();
         let page = self.active();
         page.drawer = false;
         page.stage = stage;
@@ -238,13 +255,6 @@ impl Desk {
         self.home.shelf = n;
         self.home.filter = TextEdit::new("");
         self.home.class = 0;
-    }
-    pub fn start(&mut self) {
-        self.boards.push(graph::Board::empty(format!(
-            "未命名画布 {}",
-            self.boards.len() + 1
-        )));
-        self.visit(Page::Canvas(self.boards.len() - 1));
     }
     pub fn new_chat(&mut self, draft: &str) {
         let id = self.chat_no;

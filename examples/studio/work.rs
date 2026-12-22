@@ -2,12 +2,7 @@ use super::*;
 pub const RAIL: f32 = 56.;
 pub const HEAD: f32 = 64.;
 
-pub fn view(s: &Desk, w: f32, h: f32) -> El {
-    let screen = s.tabs.active;
-    let plain = matches!(screen, Page::Canvas(_));
-    if matches!(screen, Page::Chat(_)) {
-        return agent::chat(s, w, h).absolute(0., BAR);
-    }
+pub fn widths(s: &Desk, w: f32, plain: bool) -> (f32, f32, bool) {
     let narrow = w < 1110.;
     let left = if plain { 0. } else { RAIL };
     let state = s.state();
@@ -22,6 +17,18 @@ pub fn view(s: &Desk, w: f32, h: f32) -> El {
     } else {
         w - left
     };
+    (inner, sidebar, assist)
+}
+pub fn view(s: &Desk, w: f32, h: f32) -> El {
+    let screen = s.tabs.active;
+    let plain = matches!(screen, Page::Canvas(_));
+    if matches!(screen, Page::Chat(_)) {
+        return agent::chat(s, w, h).absolute(0., BAR);
+    }
+    let (inner, sidebar, assist) = widths(s, w, plain);
+    let narrow = w < 1110.;
+    let left = if plain { 0. } else { RAIL };
+    let state = s.state();
     let mut screen = rect(0., BAR, w, h, 0., BG);
     if !plain {
         screen = screen.child(rail(s, h).key("production-rail"))
@@ -76,8 +83,16 @@ pub fn view(s: &Desk, w: f32, h: f32) -> El {
                 8.,
             ))
             .absolute(
-                if plain { w - 141. } else { w - 282. },
-                if plain { h - 52. } else { 13. },
+                if plain || s.stage() == Stage::Graph {
+                    w - 137.
+                } else {
+                    w - 245.
+                },
+                if plain || s.stage() == Stage::Graph {
+                    h - 52.
+                } else {
+                    13.
+                },
             ),
         );
     }
@@ -150,6 +165,9 @@ fn header(s: &Desk, w: f32, plain: bool, assist: bool) -> El {
     let board = s.stage() == Stage::Graph || plain;
     let light = s.light_canvas && plain;
     let fg = if light { BLACK } else { INK };
+    if plain {
+        return stage_ui::header(s, w);
+    }
     let mut header = el().size(w, HEAD);
     let shown = if plain {
         &s.board().title
@@ -159,16 +177,7 @@ fn header(s: &Desk, w: f32, plain: bool, assist: bool) -> El {
     let offset = if plain { 60. } else { 14. };
     let label = trim(shown, if w < 780. { 6 } else { 11 });
     let wide = (label.chars().count() as f32 * 13.5 + 34.).min(182.);
-    if plain {
-        header = header.child(
-            hit("back-home", "返回首页", 42., 42., |s| {
-                s.visit(Page::Home)
-            })
-            .center()
-            .child(mark(26.))
-            .absolute(10., 10.),
-        );
-    } else if !board {
+    if !board {
         header = header.fill(c(BG));
     }
     header = header.child(
@@ -186,36 +195,7 @@ fn header(s: &Desk, w: f32, plain: bool, assist: bool) -> El {
         .absolute(offset, 14.),
     );
     let next = offset + wide + 6.;
-    if plain {
-        header = header.child(border(next, 26., 1., 11.)).child(
-            hit("open-assets", "资产管理", 97., 34., |s| s.shelf(1))
-                .radius(8.)
-                .hover(c(if light { 0xe6e6e6 } else { PAPER }))
-                .child(icon("list", 17., fg).absolute(8., 8.))
-                .child(txt("资产管理", 13., fg, 31., 7.))
-                .absolute(next + 8., 14.),
-        );
-        if w > 846. {
-            header = header
-                .child(txt(
-                    format!("节点 {}    |    预览中", s.board().nodes.len()),
-                    11.,
-                    MUTED,
-                    next + 117.,
-                    23.,
-                ))
-                .child(
-                    hit("linked-folder", "画布本地文件夹", 133., 31., |s| {
-                        s.dialog = Dialog::Folder
-                    })
-                    .radius(7.)
-                    .hover(c(0x333335).alpha(0.5))
-                    .child(icon("folder", 14., MUTED).absolute(7., 8.))
-                    .child(txt("本地文件夹", 11.5, MUTED, 28., 7.))
-                    .absolute(next + 238., 16.),
-                );
-        }
-    } else if board || s.stage() == Stage::Assets {
+    if board || s.stage() == Stage::Assets {
         let mut switch =
             rect(next, 14., 232., 36., 9., if board { 0x1b1b1c } else { BG }).border(1., c(EDGE));
         for (i, (name, ic, stage)) in [
@@ -258,20 +238,7 @@ fn header(s: &Desk, w: f32, plain: bool, assist: bool) -> El {
     } else if w > 630. && assist {
         header = header.child(txt("电影写实    |    16:9", 12., LESS, w - 293., 23.));
     }
-    if plain && w >= 650. {
-        header = header.child(
-            btn(
-                "join-screen",
-                "进入短剧工作室",
-                122.,
-                36.,
-                false,
-                |s| s.join_drama(),
-            )
-            .absolute(w - 278., 13.),
-        );
-    }
-    header.child(lobby::utility_bar(s).absolute(w - 148., 13.))
+    header.child(lobby::utility_bar(s).absolute(w - 110., 13.))
 }
 fn manuscript(s: &Desk, w: f32, h: f32) -> El {
     let active = &s.book().episodes[s.book().episode];
@@ -586,24 +553,4 @@ fn assets(s: &Desk, w: f32, h: f32) -> El {
             );
     }
     root.child(gallery)
-}
-
-impl Desk {
-    pub fn join_drama(&mut self) {
-        let board = self.board_id();
-        let idx = self
-            .projects
-            .iter()
-            .position(|p| p.board == board)
-            .unwrap_or(0);
-        let switched = self.projects[idx].board != board;
-        self.projects[idx].board = board;
-        self.visit(Page::Drama(idx));
-        if switched {
-            self.fit();
-            self.active().selected = None;
-        }
-        self.change_stage(Stage::Graph);
-        self.active().agent = true;
-    }
 }

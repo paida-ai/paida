@@ -295,6 +295,7 @@ impl Conversation {
     }
 }
 pub struct ViewState {
+    pub canvas: editing::Interaction,
     pub stage: Stage,
     pub agent: bool,
     pub drawer: bool,
@@ -313,6 +314,7 @@ pub struct ViewState {
 impl ViewState {
     pub fn new(key: Page) -> Self {
         Self {
+            canvas: Default::default(),
             stage: Stage::Script,
             agent: matches!(key, Page::Drama(_)),
             drawer: false,
@@ -330,6 +332,16 @@ impl ViewState {
         }
     }
 }
+/// Rune passes absolute scene time into poll. Start counting on the first draw,
+/// regardless of how long the window was idle before a gesture.
+#[derive(Default)]
+pub struct Timer(Option<f64>);
+impl Timer {
+    pub fn elapsed(&mut self, clock: f64) -> f64 {
+        (clock - *self.0.get_or_insert(clock)).max(0.)
+    }
+}
+
 pub struct Job {
     pub source: Page,
     pub title: String,
@@ -337,7 +349,8 @@ pub struct Job {
     pub result: usize,
     pub finished: bool,
     pub candidate: Option<usize>,
-    pub due: std::time::Instant,
+    pub timer: Timer,
+    pub delay: f64,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {

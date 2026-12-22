@@ -80,13 +80,33 @@ pub fn view(s: &Desk, w: f32, h: f32) -> El {
                         .absolute(w - 98., h - 41.),
                 );
         }
-        D::Note | D::Scene => {
-            let note = s.dialog == D::Note;
-            let hint = if note {
-                "输入提示词或画布备注"
-            } else {
-                "剧集名称"
-            };
+        D::BoardName => {
+            return pane
+                .child(
+                    rect(0., 0., w, 43., 9., BG).child(
+                        edit(
+                            "board-name",
+                            &s.paper,
+                            |s| &mut s.paper,
+                            "项目名称",
+                            w - 26.,
+                            27.,
+                            14.,
+                        )
+                        .single_line()
+                        .on_submit(|s: &mut Desk, _| s.commit_board_name())
+                        .absolute(13., 11.),
+                    ),
+                )
+                .child(
+                    btn("rename-confirm", "确定", 96., 34., true, |s| {
+                        s.commit_board_name()
+                    })
+                    .absolute(w - 96., h - 40.),
+                );
+        }
+        D::Scene => {
+            let hint = "剧集名称";
             pane = pane
                 .child(
                     rect(0., 2., w, h - 66., 10., BG).child(
@@ -99,7 +119,7 @@ pub fn view(s: &Desk, w: f32, h: f32) -> El {
                             h - 89.,
                             14.,
                         )
-                        .return_inserts_newline(note)
+                        .single_line()
                         .on_submit(|s: &mut Desk, _| s.finish_note())
                         .absolute(12., 12.),
                     ),
@@ -120,9 +140,7 @@ impl Desk {
             return self.alert("请先填写内容");
         }
         self.paper = TextEdit::new("");
-        if self.dialog == D::Note {
-            self.add_node(graph::NOTE, &value)
-        } else {
+        {
             let id = self.book_id();
             let n = self.projects[id].episodes.len();
             self.projects[id].episodes.push(Sequence::empty(&value, ""));
@@ -133,8 +151,15 @@ impl Desk {
         if self.dialog == D::ChatReference {
             return self.quote(art);
         }
+        if self.is_canvas()
+            && let Some(i) = self.edit_ui().pending_ref.take()
+        {
+            self.dismiss();
+            self.attach_ref(i, art);
+            return;
+        }
         let adding = self.dialog == D::AddShot;
-        self.dismiss();
+        self.dialog = D::None;
         if adding {
             return self.put_shot(art, true);
         }
@@ -168,13 +193,18 @@ impl Desk {
     pub fn place_art(&mut self, art: usize) {
         let title = self.display_name(art).to_owned();
         let b = self.board_id();
-        if let Some(i) = self.state().selected
-            && let Some(n) = self.boards[b].nodes.get_mut(i)
-            && n.art == graph::EMPTY
+        if self.stage_ui().placement.is_none()
+            && self.stage_ui().source.is_none()
+            && let Some(i) = self.state().selected
+            && self.boards[b].alive(i)
+            && self.boards[b].nodes[i].art == graph::EMPTY
         {
-            n.art = art;
-            n.versions = vec![art];
-            n.name = title;
+            if self.boards[b].nodes[i].kind != graph::Kind::media(art) {
+                self.attach_ref(i, art);
+            } else {
+                self.boards[b].fill_empty(i, art, title);
+                self.sync_assets(b);
+            }
         } else {
             self.add_node(art, &title);
         }
@@ -364,6 +394,12 @@ fn jump(s: &Desk, w: f32, h: f32) -> El {
         {
             continue;
         }
+        if canvas
+            && let (Page::Drama(owner), Page::Canvas(board)) = (s.tabs.active, page)
+            && s.boards[board].owner != Some(owner)
+        {
+            continue;
+        }
         let tag = match page {
             Page::Drama(_) => "短剧",
             _ => "画布",
@@ -374,10 +410,7 @@ fn jump(s: &Desk, w: f32, h: f32) -> El {
                     && let Page::Canvas(b) = page
                     && let Page::Drama(p) = s.tabs.active
                 {
-                    s.projects[p].board = b;
-                    s.active().selected = None;
-                    s.fit();
-                    s.change_stage(Stage::Graph);
+                    s.show_board(p, b);
                 } else {
                     s.visit(page)
                 }
@@ -410,7 +443,7 @@ fn jump(s: &Desk, w: f32, h: f32) -> El {
     }
     body.child(
         btn("make-canvas", "新建画布", 110., 35., true, |s| {
-            s.start()
+            s.start_in_project()
         })
         .absolute(w - 110., h - 41.),
     )
@@ -441,7 +474,7 @@ fn picker(s: &Desk, w: f32, h: f32) -> El {
     }
     body.child(
         action("source-local", "选择本机图片", 130., 34., |s, tx| {
-            local::choose(tx, s.home.folders.last().cloned())
+            local::choose(tx, s.linked_folder().cloned())
         })
         .center()
         .radius(7.)
@@ -486,7 +519,12 @@ fn folder(s: &Desk, w: f32, h: f32) -> El {
                     31.,
                     31.,
                     move |s| {
-                        s.home.folders.remove(i);
+                        let path = s.home.folders.remove(i);
+                        for board in &mut s.boards {
+                            if board.folder.as_ref() == Some(&path) {
+                                board.folder = None;
+                            }
+                        }
                     },
                 )
                 .absolute(w - 37., 75. + n as f32 * 51.),
@@ -505,7 +543,7 @@ fn folder(s: &Desk, w: f32, h: f32) -> El {
         );
     }
     let pick = action("local-image-import", "选择图片", 120., 36., |s, tx| {
-        local::choose(tx, s.home.folders.last().cloned())
+        local::choose(tx, s.linked_folder().cloned())
     })
     .center()
     .fill(c(PAPER))
@@ -513,20 +551,8 @@ fn folder(s: &Desk, w: f32, h: f32) -> El {
     .radius(8.)
     .child(label("选择图片", 13., INK));
     body = body.child(pick.absolute(0., h - 41.));
-    let button = action("link-folder", "选择文件夹", 126., 36., |_, tx| {
-        tx.open_folder(
-            rune::FileDialogOptions {
-                title: "选择素材所在的文件夹".into(),
-                ..Default::default()
-            },
-            |s: &mut Desk, value, tx| {
-                if let Ok(Some(p)) = value {
-                    s.home.folders.retain(|v| v != &p);
-                    s.home.folders.push(p);
-                }
-                tx.instant();
-            },
-        )
+    let button = action("link-folder", "选择文件夹", 126., 36., |s, tx| {
+        s.connect_folder(tx)
     })
     .center()
     .fill(c(INK))

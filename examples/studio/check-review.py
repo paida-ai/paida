@@ -119,6 +119,61 @@ def words(page):
     return "\n".join(e.get("text", "") for e in page)
 
 
+def check_canvas(exe, folder, video):
+    points = [
+        (0.5, "new-board"),
+        (1.9, "double-click-cue"),
+        (3.5, "pick-新建画布项目"),
+        (4.5, "close-Canvas(4)"),
+        (5.5, "board-space-4"),
+        (6.5, "start-1"),
+        (7.5, "use-template-0"),
+        (8.5, "empty-canvas"),
+        (9.5, "menu-item-9"),
+        (10.5, "pick-media-0"),
+        (11.5, "out-0"),
+        (12.5, "wires"),
+        (13.5, "menu-item-2"),
+        (14.7, "node-prompt-1"),
+        (15.5, "choose-3-1"),
+        (17.41, "trial-preflight"),
+        (18.5, "trial-confirm"),
+        (19.5, "generator-1"),
+        (20.5, "empty-canvas"),
+        (21.5, "board-space-5"),
+        (23.5, "pick-media-0"),
+        (24.5, "remove-input-0-0"),
+        (26.5, "compare-node-1"),
+        (27.5, "use-take-1"),
+        (29.5, "play-1"),
+        (30.5, "native-video-Node(1)-18"),
+        (32.6, "play-1"),
+    ]
+    times = [t for t, _ in points]
+    pages = replay(exe, folder, HERE / "canvas-walkthrough.json", times, 816, video)
+    by_time = dict(zip(times, pages, strict=True))
+    for t, key in points:
+        widget(by_time[t], key)
+    assert "100%" in words(by_time[1.9])
+    assert "2 个候选 · 缓慢前推" in words(by_time[18.5])
+    assert "正在试拍" in words(by_time[19.5])
+    for t in (20.5, 21.5, 23.5, 24.5):
+        widget(by_time[t], "board-space-5")
+        assert not any(e.get("key") == "node-pick-1" for e in by_time[t])
+    assert "深蓝色外套" in words(by_time[24.5])
+    for t in (14.7, 26.5, 30.5):
+        widget(by_time[t], "remove-input-1-0")
+        assert "镜头缓慢推向车窗" in words(by_time[t])
+        for node in ("node-pick-0", "node-pick-1"):
+            assert (
+                widget(by_time[t], node)["rect"] == widget(by_time[14.7], node)["rect"]
+            )
+    assert "已切换画布主视频" in words(by_time[29.5])
+    print(
+        f"Passed {len(points)} new-canvas checkpoints, including background results and playback"
+    )
+
+
 def check_film(exe, folder, video):
     pages = replay(exe, folder, HERE / "walkthrough.json", TIMES, 756, video)
     for t, page, key in zip(TIMES, pages, CHECKS, strict=True):
@@ -210,11 +265,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--executable", type=Path, default=DEFAULT)
     parser.add_argument("--video", type=Path)
+    parser.add_argument("--canvas-video", type=Path)
     args = parser.parse_args()
-    if args.video and args.video.exists():
-        parser.error("Choose a new output path for the capture.")
+    outputs = [p.resolve() for p in (args.video, args.canvas_video) if p is not None]
+    if any(p.exists() for p in outputs) or len(set(outputs)) != len(outputs):
+        parser.error("Choose separate, new output paths for each capture.")
     with tempfile.TemporaryDirectory(prefix="paida-review-") as name:
         folder = Path(name)
+        check_canvas(
+            args.executable.resolve(),
+            folder,
+            args.canvas_video.resolve() if args.canvas_video else None,
+        )
         check_film(
             args.executable.resolve(),
             folder,

@@ -1,8 +1,17 @@
-# 拍嗒桌面外壳 · Rune 评审样板
+# 拍嗒桌面外壳 · Rune 评审样板 04
 
 这是单独的 Rust 示例。窗口、菜单、输入、拖放和视频由 Rune 绘制或交给系统处理。首页、多个画布、短剧和单独对话共用同一标题栏。示例与 0.1.4 使用不同的应用标识，不会打开或迁移正式项目。
 
-## 先试一分钟
+## 从空画布到试拍
+
+1. 首页新建画布，从标题栏的加号再建一张。把鼠标移到第一张。悬停底板比选中标签矮 6 点，关闭按钮随指针离开而收起。拖动可调整顺序。`⌘0` 返回首页，`⌘W` 关闭标签，`⌘⇧T` 恢复。
+2. 切回第一张。双击空白处选择「从资产库选择」，插入林岚。也可以用「从模板开始」一次放入一组，或从「创建角色」起步。右键另有画布与节点菜单。按 Esc 取消。
+3. 从图片右侧的加号拉到空白处，选择视频。输入镜头要求，点画幅和清晰度调节候选数及运镜。确认试拍后去第二张新建角色，随后回到第一张。点候选数量，设第二版为主版本，可在同一张卡片里播放。
+4. 拖动工具可预览放置点。`V` 选择，`H` 抓手，空格拖动画布。框选多个节点或按 Shift 调整选择，同组移动只记一步。输入时按字母或空格不会执行画布快捷键。
+
+## 继续检查短剧交接
+
+新项目第一次进入工作室时会创建自己的第一集。检查已有分镜可打开示例作品。
 
 1. 从「最近项目」打开「全剧素材」。拖动人物组名，然后选右边的「车窗回眸」。用播放键查看样片，点击右上角的版本数比较候选。
 2. 进入短剧工作室。顶栏保留独立画布，鼠标可拖动标签。点左侧「分镜」，进入《末班电车》，切换平铺，点第三段。
@@ -19,16 +28,17 @@ python3 tools/paida-cargo.py test --locked --example studio --features verify
 python3 tools/paida-cargo.py clippy --locked --example studio --features verify -- -D warnings
 ```
 
-在 macOS 上运行 `bash examples/studio/package-mac.sh` 生成独立的 `dist/PaidaStudio.app` 和对应架构的压缩包。该脚本只为 Apple Silicon 版做过实机验证。它不会安装、替换或启动正式应用。需要系统原生播放能力，视频是已随包带入的示例，未接入正式版的任意视频转换流程。
+在 macOS 上运行 `bash examples/studio/package-mac.sh` 生成独立的 `dist/Paida-Studio-04/PaidaStudio.app` 和对应架构的压缩包。该脚本只为 Apple Silicon 版做过实机验证。它不会安装、替换或启动正式应用。需要系统原生播放能力，视频是已随包带入的示例，未接入正式版的任意视频转换流程。
 
 用下面的命令在独立输入脚本下检查组拖动、视频放大、版本选用、剪辑、文件投放和导出。脚本使用 Python 3.10 或更新版本，回放只操作本示例的离屏窗口，导出写入临时目录。录制视频时构建机需要可用的 FFmpeg。
 
 ```sh
 python3 tools/paida-cargo.py build --release --locked --example studio --features record
-python3 examples/studio/check-review.py --video target/studio-walkthrough.mp4
+python3 examples/studio/check-canvas.py
+python3 examples/studio/check-review.py --canvas-video target/studio-new.mp4 --video target/studio-walkthrough.mp4
 ```
 
-`check-review.py` 不传 `--video` 时只复核检查点，不生成录屏。传入已经存在的文件名会中止，避免覆盖自己的回放。可以用 `--executable` 指定已构建的示例。窗口图由同一二进制的 `--snap` 生成，示例场景见 `--list-scenes`。
+`check-canvas.py` 检查首次打开、标签、双击、文字编辑、连线、模板、框选、拖放和项目隔离，支持把可执行文件路径作为第一个参数。`check-review.py` 回放完整的画布试拍、短剧和临时文件流程，覆盖 64 个检查点。省略两项视频参数可跳过录屏，也可用 `--executable` 指定已构建的示例。已有的视频文件不会被覆盖。截图场景见 `--list-scenes`。
 
 ## 边界
 
@@ -43,10 +53,12 @@ python3 examples/studio/check-review.py --video target/studio-walkthrough.mp4
 | --- | --- |
 | 入口、窗口、键盘 | `main.rs`、`tabs.rs`、`keys.rs` |
 | 首页、项目与本机图片 | `lobby.rs`、`catalog.rs`、`local.rs` |
-| 项目内导航与画布 | `work.rs`、`graph.rs`、`nodes.rs`、`tools.rs` |
+| 项目归属、导航与空白状态 | `ownership.rs`、`work.rs`、`start.rs`、`stage_ui.rs` |
+| 画布视野、放置与编辑 | `graph.rs`、`surface.rs`、`gestures.rs`、`editing.rs` |
+| 节点、提示词与选片 | `nodes.rs`、`composer.rs`、`popover.rs`、`tools.rs` |
 | 助手、任务与临时数据 | `agent.rs`、`jobs.rs`、`model.rs`、`fixture.rs` |
 | 分镜、监看、交付 | `shots.rs`、`monitor.rs`、`transport.rs`、`delivery.rs` |
 | 视觉控件、弹窗与偏好 | `paint.rs`、`glyph.rs`、`overlay.rs`、`panels.rs` |
-| 回归样例 | `tests.rs`、`walkthrough.json`、`check-review.py` |
+| 回归样例 | `tests.rs`、`walkthrough.json`、`canvas-walkthrough.json`、`check-canvas.py`、`check-review.py` |
 
-图片图集由内置 ImageGen 生成，人物为虚构。测试视频和全景来自本仓库已有样例，见[样片说明](../../samples/README.md)。不含即梦的素材、账号信息或网页代码。
+图片图集和角色入口头像由内置 ImageGen 生成，人物为虚构。测试视频和全景来自本仓库已有样例，见[样片说明](../../samples/README.md)。不含即梦的素材、账号信息或网页代码。

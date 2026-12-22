@@ -8,7 +8,7 @@ pub fn chat(s: &Desk, w: f32, h: f32) -> El {
     let thread = &s.state().thread;
     let mut body = el()
         .size(w, h)
-        .fill(c(BG))
+        .fill(c(0x0f0f0f))
         .child(
             hit("back-home", "返回首页", 43., 43., |s| {
                 s.visit(Page::Home)
@@ -30,7 +30,7 @@ pub fn chat(s: &Desk, w: f32, h: f32) -> El {
             })
             .absolute(w - 203., 13.),
         )
-        .child(lobby::utility_bar(s).absolute(w - 154., 13.));
+        .child(lobby::utility_bar(s).absolute(w - 116., 13.));
     if thread.response {
         body = body
             .child(reply(s, ww, 330.).absolute(x, (h - 520.).max(72.) * 0.55 + 36.))

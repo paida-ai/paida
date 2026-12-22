@@ -24,8 +24,14 @@ pub fn choose(tx: &mut Tx, directory: Option<PathBuf>) {
         |s: &mut Desk, selected, tx| {
             match selected {
                 Ok(Some(paths)) => s.attach(&paths),
-                Err(_) => s.alert("无法打开图片选择器"),
-                _ => {}
+                _ => {
+                    if s.is_canvas() {
+                        s.cancel_board_action()
+                    }
+                    if selected.is_err() {
+                        s.alert("无法打开图片选择器")
+                    }
+                }
             }
             tx.instant()
         },
@@ -78,8 +84,19 @@ impl Desk {
             return self.alert("请选取 JPG、PNG 或 WebP 图片");
         }
         let first = photos[0].0;
-        self.dismiss();
-        if origin == Dialog::ChatReference || matches!(destination, Page::Chat(_)) {
+        let dest = if self.is_canvas() {
+            self.edit_ui().pending_ref.take()
+        } else {
+            None
+        };
+        // Consuming a selection is distinct from dismissing the picker. The insert
+        // command still needs the original drop point and, possibly, the source port.
+        self.dialog = Dialog::None;
+        if let Some(i) = dest {
+            for (pic, _) in &photos {
+                self.attach_ref(i, *pic)
+            }
+        } else if origin == Dialog::ChatReference || matches!(destination, Page::Chat(_)) {
             self.quote(first);
         } else if origin == Dialog::AddShot {
             for (art, _) in photos {
@@ -91,9 +108,6 @@ impl Desk {
                     if matches!(destination, Page::Canvas(_)) || self.stage() == Stage::Graph =>
                 {
                     for (art, _) in photos {
-                        if let Page::Drama(p) = destination {
-                            self.projects[p].assets.push(art);
-                        }
                         self.place_art(art)
                     }
                 }
@@ -114,7 +128,7 @@ impl Desk {
                 Page::Drama(_) => self.quote(first),
                 Page::Home if self.home.section == Section::Shelf => self.shelf(5),
                 Page::Home if origin == Dialog::Folder => {
-                    self.visit(Page::Canvas(self.board_id()));
+                    self.start();
                     for (art, name) in photos {
                         self.add_node(art, &name);
                     }
@@ -147,6 +161,13 @@ mod tests {
         assert_eq!(s.board().nodes.len(), 1);
         s.node_ref(0);
         assert_eq!(s.state().thread.quoted, Some(START));
+        s.put_shot(START, false);
+        // The new project starts without a film. Its first shot must never modify the bundled demo.
+        assert_eq!(s.shot().sample(), START);
+        assert_eq!(s.shot().picture(), START);
+        assert_eq!(s.sequence().shots.len(), 1);
+        assert_eq!(s.projects[0].episodes[0].shots[2].picture(), 18);
+        s.visit(Page::Drama(0));
         s.put_shot(START, false);
         assert_eq!(s.shot().sample(), START);
         assert_eq!(s.shot().picture(), 18);

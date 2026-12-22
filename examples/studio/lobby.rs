@@ -78,25 +78,7 @@ fn nav(s: &Desk, w: f32, h: f32, small: bool) -> El {
             if small { 67. } else { 22. },
         ),
     );
-    if !small {
-        rail = rail.child(
-            hit("personal", "个人空间", w - 24., 32., |s| {
-                s.dialog = Dialog::Project
-            })
-            .radius(8.)
-            .border(1., c(0x2e2e30))
-            .hover(c(0x232325))
-            .child(
-                rect(10., 6., 20., 20., 5., 0x7356f6)
-                    .gradient(c(0xa592fd), c(0x6548eb))
-                    .center()
-                    .child(label("我", 11., INK)),
-            )
-            .child(txt("个人空间", 13.5, INK, 40., 6.))
-            .child(icon("swap", 15., MUTED).absolute(w - 51., 9.))
-            .absolute(12., 70.),
-        );
-    }
+    let shift = if small { 0. } else { 42. };
     let links = [
         ("home", "创作", Section::Create, 112.),
         ("compass", "探索", Section::Explore, 148.),
@@ -123,10 +105,10 @@ fn nav(s: &Desk, w: f32, h: f32, small: bool) -> El {
                 caption(name, 13.5, if active { 610. } else { 475. }, INK).absolute(40., 6.),
             );
         }
-        rail = rail.child(entry.absolute(12., y));
+        rail = rail.child(entry.absolute(12., y - shift));
     }
     for y in [262., 351.] {
-        rail = rail.child(border(20., y, w - 40., 1.));
+        rail = rail.child(border(20., y - shift, w - 40., 1.));
     }
     for (k, ic, name) in [(0, "image", "图片生成"), (1, "sound", "视频生成")] {
         let mut cell = hit(format!("quick-{k}"), name, w - 24., 32., move |s| {
@@ -142,7 +124,7 @@ fn nav(s: &Desk, w: f32, h: f32, small: bool) -> El {
         } else {
             cell = cell.help(name)
         }
-        rail = rail.child(cell.absolute(12., 273. + 36. * k as f32));
+        rail = rail.child(cell.absolute(12., 273. - shift + 36. * k as f32));
     }
     if h > 520. {
         rail = rail.child(
@@ -168,7 +150,7 @@ fn nav(s: &Desk, w: f32, h: f32, small: bool) -> El {
 }
 fn utilities(s: &Desk, w: f32) -> El {
     let short = s.home.section == Section::Shelf || w < 850.;
-    let width = if short { 134. } else { 249. };
+    let width = if short { 96. } else { 211. };
     let mut top = box_at(w - width - 20., 20., width, 36.);
     if !short {
         top = top.child(
@@ -183,11 +165,11 @@ fn utilities(s: &Desk, w: f32) -> El {
             .absolute(0., 0.),
         );
     }
-    top.child(utility_bar(s).absolute(width - 134., 0.))
+    top.child(utility_bar(s).absolute(width - 96., 0.))
 }
 pub fn utility_bar(s: &Desk) -> El {
     let mut group = el()
-        .size(134., 36.)
+        .size(96., 36.)
         .radius(8.)
         .fill(c(0x171718).alpha(0.9))
         .border(1., c(EDGE));
@@ -213,14 +195,7 @@ pub fn utility_bar(s: &Desk) -> El {
     if s.jobs.iter().any(|j| !j.finished) {
         group = group.child(rect(52., 6., 6., 6., 3., BLUE));
     }
-    group.child(border(94., 10., 1., 16.)).child(
-        hit("profile", "个人空间", 33., 33., |s| {
-            s.dialog = Dialog::Project
-        })
-        .center()
-        .child(avatar(24.))
-        .absolute(97., 1.5),
-    )
+    group
 }
 fn creative(s: &Desk, w: f32, h: f32) -> (El, f32) {
     let scale = ((h - 645.) / 243.).clamp(0., 1.);
@@ -613,17 +588,21 @@ impl Desk {
         }
         let mut list = vec![];
         for (i, b) in self.boards.iter().enumerate().rev() {
-            list.push((
-                [4, 18, 2, 3].get(i).copied().unwrap_or(10),
-                b.title.clone(),
-                Page::Canvas(i),
-            ));
+            list.push((b.preview(), b.title.clone(), Page::Canvas(i)));
         }
         list.reverse();
         for (i, b) in self.projects.iter().enumerate() {
             list.insert(
                 if i == 0 { 1 } else { 0 },
-                (if i == 0 { 0 } else { 12 }, b.title.clone(), Page::Drama(i)),
+                (
+                    if i == 0 {
+                        0
+                    } else {
+                        self.boards[b.board].preview()
+                    },
+                    b.title.clone(),
+                    Page::Drama(i),
+                ),
             );
         }
         let seen = self.tabs.recent_pages().collect::<Vec<_>>();

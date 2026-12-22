@@ -9,6 +9,13 @@ impl Desk {
             self.stop_media()
         }
         self.dialog = D::None;
+        if self.is_canvas() {
+            self.edit_ui().pending_ref = None;
+            self.edit_ui().placement = None;
+            self.edit_ui().source = None;
+            self.edit_ui().wire = None;
+            self.edit_ui().hover_template = None;
+        }
     }
 }
 pub fn show(s: &Desk, w: f32, h: f32, mut page: El) -> El {
@@ -20,13 +27,15 @@ pub fn show(s: &Desk, w: f32, h: f32, mut page: El) -> El {
             D::Tab(p, x, y) => pop_tab(s, p, x, y, w, h),
             D::AllTabs => pop_all(s, w, h),
             D::Zoom => tools::zoom(s, w, h),
+            D::Templates => start::templates(s, w, h),
             _ => {
                 let (label, width, height): (&str, f32, f32) = match v {
                     D::Help => ("帮助与快捷键", 525., 432.),
                     D::Search => ("查找项目与素材", 574., 519.),
                     D::Skills => ("创作技能", 385., 418.),
                     D::Folder => ("关联本地文件夹", 518., 372.),
-                    D::Project => ("个人空间", 530., 472.),
+                    D::Project => ("打开项目", 530., 472.),
+                    D::BoardName => ("重命名项目", 404., 217.),
                     D::ChatReference | D::Reference => ("选择参考素材", 746., 557.),
                     D::AddShot => ("添加片段", 746., 557.),
                     D::Settings(_) => ("偏好设置", 722., 512.),
@@ -34,11 +43,8 @@ pub fn show(s: &Desk, w: f32, h: f32, mut page: El) -> El {
                     D::Tasks => ("任务中心", 524., 423.),
                     D::Memory => ("项目记忆", 508., 342.),
                     D::Scene => ("新建一集", 420., 220.),
-                    D::Note => ("文字节点", 480., 312.),
                     D::BoardList => ("选择画布", 495., 444.),
-                    D::Node => ("节点操作", 385., 390.),
                     D::Compare => ("比较候选", 808., 390.),
-                    D::Add => ("添加节点", 394., 402.),
                     D::Panorama => ("全景取景", 796., 518.),
                     D::Mask => ("局部修改", 724., 542.),
                     D::Work(i) => (TOOLS[i].1, 532., 401.),
@@ -57,13 +63,9 @@ pub fn show(s: &Desk, w: f32, h: f32, mut page: El) -> El {
                 let contents = match v {
                     D::Tasks => jobs::tasks(s, bw, bh),
                     D::Plan(target) => jobs::controls(s, target, bw, bh),
-                    D::Node
-                    | D::Mask
-                    | D::Compare
-                    | D::Add
-                    | D::Work(_)
-                    | D::Panorama
-                    | D::Asset(_) => tools::draw(s, bw, bh),
+                    D::Mask | D::Compare | D::Work(_) | D::Panorama | D::Asset(_) => {
+                        tools::draw(s, bw, bh)
+                    }
                     D::Shot | D::Batch | D::Trim | D::Dialogue | D::Export | D::Delivery => {
                         delivery::view(s, bw, bh)
                     }

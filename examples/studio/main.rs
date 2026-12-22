@@ -10,8 +10,11 @@ use rune::{
 const BAR: f32 = 44.;
 mod agent;
 mod catalog;
+mod composer;
 mod delivery;
+mod editing;
 mod fixture;
+mod gestures;
 mod glyph;
 mod graph;
 mod jobs;
@@ -22,9 +25,14 @@ mod model;
 mod monitor;
 mod nodes;
 mod overlay;
+mod ownership;
 mod paint;
 mod panels;
+mod popover;
 mod shots;
+mod stage_ui;
+mod start;
+mod surface;
 mod tabs;
 #[cfg(test)]
 mod tests;
@@ -39,6 +47,7 @@ use tabs::Page;
 
 fn view(s: &Desk, cx: &mut Cx<Desk>) -> El {
     let (w, h) = cx.window_size();
+    s.window.set([w, h]);
     let h = h.max(600.);
     let content = match s.tabs.active {
         Page::Home => lobby::view(s, w, h - BAR),
@@ -49,9 +58,24 @@ fn view(s: &Desk, cx: &mut Cx<Desk>) -> El {
         .fill(c(BG))
         .child(content.key(format!("page-{:?}", s.tabs.active)))
         .child(tabs::view(s, w, cx.chrome_insets()))
+        .on_drop_move(|s: &mut Desk, p, tx| {
+            if s.is_canvas() && s.dialog == Dialog::None {
+                let pos = s
+                    .current_eye()
+                    .point([p.x, p.y], matches!(s.tabs.active, Page::Canvas(_)));
+                s.edit_ui().ghost = Some((graph::Kind::Image, pos));
+                tx.instant();
+            }
+        })
+        .on_drop_hover(|s: &mut Desk, on, tx| {
+            if !on && s.is_canvas() {
+                s.edit_ui().ghost = None;
+                tx.instant()
+            }
+        })
         .on_drop_files(|s: &mut Desk, paths, tx| {
             if s.dialog == Dialog::None {
-                s.attach(paths);
+                s.document_drop(paths, tx);
                 tx.instant()
             }
         });
@@ -177,6 +201,24 @@ fn main() {
             ("new", |s| s.dialog = Dialog::New(138.)),
             ("mcp", |s| s.dialog = Dialog::Settings(1)),
             ("empty", |s| s.start()),
+            ("workspace-tabs", |s| {
+                s.projects[0].title = "末班车里的陌生人".into();
+                s.visit(Page::Drama(0));
+                s.home.writing = 0;
+                s.home.script = TextEdit::new("雾散前。");
+                s.open_story();
+                s.new_chat("");
+            }),
+            ("drama-start", |s| {
+                s.home.writing = 2;
+                s.open_story();
+            }),
+            ("fresh-image", |s| {
+                s.start();
+                s.add_node(graph::EMPTY, "图片 1");
+                s.board_mut().nodes[0].prompt =
+                    TextEdit::new("雨夜的电车站台，远处透出暖色的灯光。")
+            }),
         ],
         on_key: Some(keys::key),
         setup: Some(|s, w| {
@@ -185,15 +227,50 @@ fn main() {
         }),
         poll: Some(transport::poll),
         min_size: Some((900., 600.)),
-        ..AppSpec::new("拍嗒 · 桌面设计预览", wh, Desk::new, view)
+        ..AppSpec::new("拍嗒 · 桌面设计预览 04", wh, Desk::new, view)
     };
-    rune::set_app_id("ai.paida.studio.review");
+    rune::set_app_id("ai.paida.studio.review04");
     let app = App::new(spec)
         .titlebar(Titlebar::new(BAR))
         .color_scheme(ColorScheme::Dark)
         .font_smoothing(rune::FontSmoothing::Off)
         .cpu_first(rune::CpuFirst::Off)
         .on_window_event(|s, event, tx| {
+            if let rune::WindowEvent::Key(k) = event
+                && k.physical_key == rune::PhysicalKey::Code(rune::PhysicalKeyCode::Space)
+            {
+                if k.pressed {
+                    if !s.space && s.is_canvas() && s.dialog == Dialog::None && !keys::editing(tx) {
+                        s.space = true;
+                        s.tap_media = true;
+                    }
+                } else {
+                    let tapped = s.tap_media && s.space;
+                    s.space = false;
+                    s.tap_media = false;
+                    if tapped
+                        && s.is_canvas()
+                        && s.dialog == Dialog::None
+                        && let Some(node) = s.state().selected
+                    {
+                        s.toggle_node(node)
+                    }
+                }
+                tx.instant();
+            }
+            if s.tabs.over.is_some()
+                && (matches!(
+                    event,
+                    rune::WindowEvent::PointerLeft { .. } | rune::WindowEvent::Focused(false)
+                ) || matches!(event, rune::WindowEvent::PointerMoved { y, .. } if *y >= BAR))
+            {
+                s.tabs.over = None;
+                tx.instant();
+            }
+            if matches!(event, rune::WindowEvent::Focused(false)) {
+                s.space = false;
+                s.tap_media = false;
+            }
             if matches!(event, rune::WindowEvent::Occluded(true)) {
                 s.tv.pause();
                 s.tv.pending = None;
