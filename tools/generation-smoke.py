@@ -18,4 +18,7 @@ with tempfile.TemporaryDirectory(prefix="paida-video-") as directory:
         "--index-url","https://download.pytorch.org/whl/cpu")
     run(py,"-m","pip","install","-q","--no-cache-dir","-r","tools/requirements-generation.txt")
     run(py,"tools/fetch-model.py",tmp/"models")
-    run("cargo","test","--release","--features","verify","--locked","--test","generation","--","--ignored","--nocapture")
+    if test:=os.environ.get("PAIDA_GENERATION_TEST"):
+        run(test,"--ignored","--nocapture")
+    else:
+        run("cargo","test","--release","--features","verify","--locked","--test","generation","--","--ignored","--nocapture")

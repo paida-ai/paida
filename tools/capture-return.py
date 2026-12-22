@@ -22,7 +22,8 @@ with tempfile.TemporaryDirectory(prefix="paida-return-") as directory:
     previous=Path(directory)/"session.json"
     previous.write_text(json.dumps({"events":events}),encoding="utf-8")
     trace=Path(directory)/"timeline.jsonl"
-    run=[sys.argv[3]] if len(sys.argv)>3 else ["cargo","run","--release","--locked","--features","verify","--"]
+    exe=sys.argv[3] if len(sys.argv)>3 else os.environ.get("PAIDA_CAPTURE_EXE")
+    run=[exe] if exe else ["cargo","run","--release","--locked","--features","verify","--"]
     subprocess.run(run+["--script",str(previous),"--trace",str(trace),"--settle",
         "--frames","108","--fps","24","--video",str(target/"reopened.mp4"),"--scale","1"],env=env,check=True)
     events=[json.loads(i) for i in trace.read_text(encoding="utf-8").splitlines()]
