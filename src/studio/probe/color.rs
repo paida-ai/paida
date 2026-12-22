@@ -51,12 +51,12 @@ impl Probe {
             return false;
         };
         if index == 0 {
-            let clip = s.board.nodes[&3].roll.clip(1).unwrap();
+            let clip = s.session.board.nodes[&3].roll.clip(1).unwrap();
             if self.began.elapsed() < Duration::from_millis(600)
                 || !s.posters.ready.contains(&clip.file)
                 || !s
                     .pictures
-                    .file(s.root.join(clip.poster()), 768., 1.)
+                    .file(s.session.root.join(clip.poster()), 768., 1.)
                     .is_ready()
             {
                 return false;

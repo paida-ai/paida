@@ -110,6 +110,8 @@ fn run_repeated_interaction_sequence() {
     let mut release = Vec::new();
     let mut report_index = 0u64;
     let mut presented = 0;
+    let commands = std::env::var_os("PAIDA_SOAK_COMMANDS").is_some();
+    let mut updates = 0_u64;
     while t0.elapsed() < Duration::from_secs(seconds) || loops == 0 {
         let cycle = Instant::now();
         for sign in [1., -1.] {
@@ -118,6 +120,22 @@ fn run_repeated_interaction_sequence() {
             rt.frame(0.);
             for j in 1..=24 {
                 let now = Instant::now();
+                if commands && j % 6 == 0 {
+                    // Replay model progress (four updates per drag) through the
+                    // exact same command decoder used by MCP and HTTP.
+                    let request = paida_service::dispatch::Request::parse(
+                        paida_service::Access {
+                            write: true,
+                            ..Default::default()
+                        },
+                        "node_update",
+                        json!({"node_id":5,"title":format!("准备候选 · {}%",(updates%4+1)*25)}),
+                    )
+                    .unwrap();
+                    paida_service::dispatch::execute(&mut rt.state.session, request).unwrap();
+                    rt.invalidate();
+                    updates += 1;
+                }
                 rt.pointer_move(x + sign * j as f32 * 1.6, y + sign * j as f32 * 0.3);
                 rt.frame(1. / 60.);
                 input.push(now.elapsed().as_micros());
@@ -176,7 +194,7 @@ fn run_repeated_interaction_sequence() {
         sleep(Duration::from_secs(3).saturating_sub(cycle.elapsed()));
         let elapsed = t0.elapsed().as_secs();
         if elapsed / 60 > report_index || elapsed >= seconds {
-            let row = json!({"s":elapsed,"loops":loops,"presented_clips":presented,"rss_kib":rss_kib(),
+            let row = json!({"command_updates":updates,"s":elapsed,"loops":loops,"presented_clips":presented,"rss_kib":rss_kib(),
                 "nodes":rt.state.board.nodes.len(),"visible":rt.state.board.visible([1440.,900.]).len(),"active":rt.state.deck.active().is_some(),
                 "input_cpu_us":measure(&mut input),"release_cpu_us":measure(&mut release)});
             println!("SOAK {row}");

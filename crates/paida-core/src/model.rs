@@ -1,6 +1,6 @@
 //! The optional local diffusion worker only needs a prompt, weights and a private
 //! scratch directory. Final media are imported by the desktop client, not Python.
-use super::*;
+use crate::video::Clip;
 use crate::{media::inspect_video, project::MEDIA};
 use std::{
     ffi::OsString,
@@ -10,6 +10,11 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     thread,
 };
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -17,7 +22,7 @@ impl Drop for Scratch {
     }
 }
 /// Keep machine-specific settings out of the signed application bundle.
-pub(super) fn model_paths() -> Result<(OsString, OsString), String> {
+pub fn model_paths() -> Result<(OsString, OsString), String> {
     let python = std::env::var_os("PAIDA_VIDEO_PYTHON");
     let models = std::env::var_os("PAIDA_VIDEO_MODELS");
     #[cfg(target_os = "macos")]
@@ -38,7 +43,7 @@ pub(super) fn model_paths() -> Result<(OsString, OsString), String> {
     ))
 }
 
-pub(super) struct Request {
+pub struct Request {
     pub root: PathBuf,
     pub python: OsString,
     pub models: OsString,
@@ -63,12 +68,14 @@ impl Request {
         let err = dir.join("worker.log");
         let name = format!("render-{}.mp4", self.take);
         let mut cmd = Command::new(&self.python);
-        cmd.current_dir(&dir)
+        cmd.env_remove("PAIDA_ACCESS_TOKEN")
+            .env_remove("PAIDA_TOKEN_FILE")
+            .current_dir(&dir)
             .arg("-I")
             .arg("-X")
             .arg("utf8")
             .arg("-c")
-            .arg(include_str!("../../tools/animate.py"))
+            .arg(include_str!("../../../tools/animate.py"))
             .arg("--ffmpeg")
             .arg(crate::media::binary("ffmpeg"))
             .arg("--models")

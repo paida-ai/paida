@@ -17,6 +17,11 @@ if (Get-Command ffmpeg.exe,ffprobe.exe -ErrorAction SilentlyContinue) { throw "M
 $install = Start-Process -FilePath $package.FullName -ArgumentList '/S' -Wait -PassThru
 if ($install.ExitCode -ne 0 -or !(Test-Path $exe)) { throw "Installer failed $($install.ExitCode)" }
 $dir = Split-Path $exe
+$client = Join-Path $PSScriptRoot '../check-service.py'
+& $python $client $exe --desktop --media --evidence "$evidence/mcp-windows.json"
+if ($LASTEXITCODE) { throw 'Packaged MCP process failed' }
+& $python $client $exe --live --media --evidence "$evidence/mcp-windows-live.json"
+if ($LASTEXITCODE) { throw 'Live MCP commands failed' }
 $before = Get-FileHash "$dir\media\bin\ffmpeg.exe"
 & $python $check $exe "$evidence\windows.json" --window
 if ($LASTEXITCODE) { throw 'Installed media test failed' }

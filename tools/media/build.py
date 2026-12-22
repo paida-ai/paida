@@ -67,12 +67,15 @@ def main():
     parser.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 2))
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--fetch-only", action="store_true")
+    parser.add_argument("--cli-only",action="store_true", help="Linux service without a desktop playback stack")
     args = parser.parse_args()
     target = args.platform
     if args.jobs < 1:
         parser.error("jobs must be positive")
+    if args.cli_only and target != "linux":
+        parser.error("--cli-only is for the Linux service image")
     inputs = ["ffmpeg", "x264", "dav1d"]
-    if target == "linux":
+    if target == "linux" and not args.cli_only:
         inputs.extend(name for name in LOCK if name.startswith("gst"))
     elif target == "windows":
         inputs.append("zlib")
@@ -86,14 +89,14 @@ def main():
             parser.error("Cross-build Windows x64 on Linux x64 with MinGW-w64")
     elif target != default or sys.platform not in ("darwin", "linux"):
         parser.error("Use a native macOS or Linux build host")
-    dest = (args.dest or ROOT / "target/media-runtime" / target).resolve()
+    dest = (args.dest or ROOT / "target/media-runtime" / ("linux-cli" if args.cli_only else target)).resolve()
     dest.mkdir(parents=True, exist_ok=True)
     stamp = dest / "build.json"
     keys = {f: sha(HERE / f) for f in RECIPES}
     if stamp.is_file():
         previous = json.loads(stamp.read_text())
         if (previous.get("machine") == machine and previous.get("platform") == target
-                and previous.get("recipe") == keys and previous.get("hashes")
+                and previous.get("components")==inputs and previous.get("recipe") == keys and previous.get("hashes")
                 and previous["hashes"] == hashes(dest / "media")):
             print("Verified cached media tools", dest)
             return
@@ -102,10 +105,10 @@ def main():
         work.mkdir(parents=True)
         for name, archive in archives.items():
             unpack(archive, work / name)
-        if target == "linux":
+        if target == "linux" and not args.cli_only:
             unpack(archives["ffmpeg"], work / "ffmpeg-decode")
         subprocess.run(["bash", HERE / "build-codecs.sh", target, str(args.jobs)], cwd=work, check=True)
-        if target == "linux":
+        if target == "linux" and not args.cli_only:
             subprocess.run(["bash", HERE / "build-gstreamer.sh", str(args.jobs)], cwd=work, check=True)
         output = work / "out"
         sources = output / "sources"

@@ -69,6 +69,8 @@ pub struct Node {
     pub roll: Roll,
     #[serde(default, with = "crate::project::paths::optional")]
     pub image: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<crate::imagery::Recipe>,
     pub prompt: String,
 }
 
@@ -84,6 +86,17 @@ pub struct Board {
     cells: HashMap<(i32, i32), BTreeSet<Id>>,
 }
 
+impl Node {
+    pub fn camera(&self) -> Option<crate::imagery::Lens> {
+        self.recipe.as_ref().and_then(|r| r.lens())
+    }
+    pub fn asset_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.image
+            .iter()
+            .chain(self.roll.iter().map(|c| &c.file))
+            .chain(self.recipe.iter().flat_map(|r| r.paths()))
+    }
+}
 const CELL: f32 = 384.;
 fn tiles(p: Point, s: Point) -> impl Iterator<Item = (i32, i32)> {
     let x = (p[0] / CELL).floor() as i32..=((p[0] + s[0]) / CELL).floor() as i32;
@@ -106,7 +119,11 @@ impl Board {
             return Err(serde_json::Error::custom("invalid viewport or sequence"));
         }
         for (id, node) in std::mem::take(&mut doc.nodes) {
-            if id != node.id
+            if node
+                .recipe
+                .as_ref()
+                .is_some_and(|r| !r.valid() || node.image.is_none() || node.kind != Kind::Image)
+                || id != node.id
                 || id > doc.next
                 || !node.size.iter().all(|d| (1.0..=8192.).contains(d))
                 || node.pos.iter().any(|d| d.abs() > 10_000_000.)
@@ -164,6 +181,7 @@ impl Board {
             title: title.into(),
             prompt: String::new(),
             image: None,
+            recipe: None,
             roll: Roll::default(),
             size: match kind {
                 Kind::Text => [252., 138.],
@@ -224,6 +242,18 @@ impl Board {
                     .map(|(b, a)| (*a, *b)),
             )
         })
+    }
+    pub fn outputs(&self, id: Id) -> Vec<Id> {
+        self.links
+            .range((id, 0)..=(id, Id::MAX))
+            .map(|&(_, to)| to)
+            .collect()
+    }
+    pub(crate) fn cursor(&self) -> Id {
+        self.next
+    }
+    pub(crate) fn restore_cursor(&mut self, cursor: Id) {
+        self.next = cursor;
     }
     pub fn inputs(&self, id: Id) -> Vec<Id> {
         self.incoming

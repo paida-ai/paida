@@ -1,17 +1,19 @@
 [package]
 name = "paida"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 publish = false
 
 [features]
 # Requires the packaged helpers even when a host installation is present.
-bundled-media = []
+bundled-media = ["paida-core/bundled-media"]
 verify = ["rune/tooling"]
 record = ["verify", "rune/keys-overlay"]
 software-preview = ["dep:rune-media-surface"]
 
 [dependencies]
+paida-core = { path = "crates/paida-core" }
+paida-service = { path = "crates/paida-service" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367" }
 # Optional diagnostic build only. This lets the test compare actual decoder
 # frames on Rune's CPU painter and on a fallback GPU. It is off by default.

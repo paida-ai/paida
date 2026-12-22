@@ -1,29 +1,17 @@
 use super::*;
-use crate::canvas::{Id, Node, Point, Viewport};
+use crate::canvas::{Id, Point, Viewport};
 use rune::{Drag, Pixels, PixelsWrap, PointerButton, Shape, canvas};
 use std::collections::BTreeSet;
 pub(super) const MINT: u32 = 0x8ae8d1;
 
-pub(super) enum Change {
-    Move(Vec<(Id, Point)>),
-    Restore(Vec<Node>, Vec<(Id, Id)>),
-    Remove(Vec<Id>),
-    Link(Id, Id, bool),
-    Main(Id, u64),
-    Image(Id, Option<PathBuf>),
-}
 pub(super) struct Editor {
-    pub selected: Vec<Id>,
     drag: Option<Point>,
     marquee: Option<(Point, Point)>,
     pub wire: Option<(Id, Point)>,
     pub select_tool: bool,
-    pub stack: Vec<Change>,
-    pub future: Vec<Change>,
     pub grid: Pixels,
     pub viewport: std::cell::Cell<Point>,
     initial_view: Option<Viewport>,
-    pub dirty: bool,
 }
 impl Editor {
     pub fn new() -> Self {
@@ -41,25 +29,13 @@ impl Editor {
             }
         }
         Self {
-            selected: vec![3],
             drag: None,
             marquee: None,
             wire: None,
             select_tool: false,
-            stack: vec![],
-            future: vec![],
             grid: Pixels::from_rgba(48, 48, px),
             viewport: std::cell::Cell::new([1360., 850.]),
             initial_view: Some(Viewport::default()),
-            dirty: false,
-        }
-    }
-    pub fn record(&mut self, change: Change) {
-        self.dirty = true;
-        self.future.clear();
-        self.stack.push(change);
-        if self.stack.len() > 100 {
-            self.stack.remove(0);
         }
     }
 }
@@ -67,13 +43,18 @@ impl Studio {
     fn initial_layout(&mut self, w: f32, h: f32, tx: &mut Tx) {
         // Only the pristine example follows the initial window size. Never
         // refit after the user has edited the layout, panned or zoomed.
-        if self.editor.initial_view != Some(self.board.view)
+        if self.editor.initial_view != Some(self.session.board.view)
             || self.deck.active().is_some()
-            || self.board.nodes.len() != 3
+            || self.session.board.nodes.len() != 3
             || ![[100., 122.], [100., 430.], [503., 194.]]
                 .into_iter()
                 .enumerate()
-                .all(|(i, pos)| self.board.get(i as u64 + 1).is_some_and(|n| n.pos == pos))
+                .all(|(i, pos)| {
+                    self.session
+                        .board
+                        .get(i as u64 + 1)
+                        .is_some_and(|n| n.pos == pos)
+                })
         {
             self.editor.initial_view = None;
             return;
@@ -85,113 +66,63 @@ impl Studio {
             zoom: z,
             offset: [left - 100. * z, top - 122. * z],
         };
-        self.board.view = eye;
+        self.session.board.view = eye;
         self.editor.initial_view = Some(eye);
         tx.instant();
     }
-    pub(super) fn apply(&mut self, change: Change) -> Change {
-        self.editor.dirty = true;
-        match change {
-            Change::Move(mut entries) => {
-                for (id, point) in &mut entries {
-                    if let Some(node) = self.board.get(*id) {
-                        let mut moved = node.clone();
-                        std::mem::swap(&mut moved.pos, point);
-                        self.board.put(moved);
-                    }
-                }
-                Change::Move(entries)
-            }
-            Change::Remove(ids) => {
-                let wires = self
-                    .board
-                    .touching(&ids.iter().copied().collect())
-                    .collect();
-                if self.deck.active().is_some_and(|t| ids.contains(&t.node)) {
-                    self.deck.stop();
-                    self.reconcile();
-                }
-                let nodes = ids.iter().filter_map(|id| self.board.remove(*id)).collect();
-                self.editor.selected.retain(|id| !ids.contains(id));
-                Change::Restore(nodes, wires)
-            }
-            Change::Restore(nodes, wires) => {
-                let mut ids = vec![];
-                for node in nodes {
-                    ids.push(node.id);
-                    self.board.put(node);
-                }
-                for (a, b) in wires {
-                    self.board.connect(a, b);
-                }
-                self.editor.selected = ids.clone();
-                Change::Remove(ids)
-            }
-            Change::Link(a, b, on) => {
-                if on {
-                    self.board.connect(a, b);
-                } else {
-                    self.board.disconnect(a, b);
-                }
-                Change::Link(a, b, !on)
-            }
-            Change::Main(id, take) => {
-                let old = self
-                    .board
-                    .nodes
-                    .get_mut(&id)
-                    .and_then(|v| {
-                        let old = v.roll.main()?.id;
-                        v.roll.choose(take);
-                        Some(old)
-                    })
-                    .unwrap_or(take);
-                self.deck.stop();
-                self.reconcile();
-                Change::Main(id, old)
-            }
-            Change::Image(id, mut image) => {
-                if let Some(node) = self.board.nodes.get_mut(&id) {
-                    std::mem::swap(&mut image, &mut node.image);
-                }
-                Change::Image(id, image)
-            }
+    pub(super) fn after_edit(&mut self) {
+        if self.deck.active().is_some_and(|t| {
+            self.session
+                .board
+                .get(t.node)
+                .is_none_or(|n| n.roll.clip(t.take).is_none())
+        }) {
+            self.deck.stop();
+            self.reconcile()
         }
+        self.draft = panel::Draft::new(&self.session.board, self.session.selected.first().copied());
     }
     pub fn undo(&mut self) {
-        if let Some(c) = self.editor.stack.pop() {
-            let inv = self.apply(c);
-            self.editor.future.push(inv);
+        self.sync_text();
+        if self.session.undo() {
+            self.deck.stop();
+            self.reconcile();
+            self.after_edit();
         }
     }
     pub fn redo(&mut self) {
-        if let Some(c) = self.editor.future.pop() {
-            let inv = self.apply(c);
-            self.editor.stack.push(inv);
+        self.sync_text();
+        if self.session.redo() {
+            self.deck.stop();
+            self.reconcile();
+            self.after_edit();
         }
     }
     pub fn delete_selection(&mut self) {
-        if self.editor.selected.is_empty() {
-            return;
+        let ids = self.session.selected.clone();
+        if self.session.delete(&ids).is_ok() {
+            self.after_edit();
         }
-        let c = self.apply(Change::Remove(self.editor.selected.clone()));
-        self.editor.record(c);
     }
     fn select(&mut self, id: Id, add: bool) {
         if add {
-            if self.editor.selected.contains(&id) {
-                self.editor.selected.retain(|v| *v != id);
+            if self.session.selected.contains(&id) {
+                self.session.selected.retain(|v| *v != id);
             } else {
-                self.editor.selected.push(id);
+                self.session.selected.push(id);
             }
-        } else if !self.editor.selected.contains(&id) {
-            self.editor.selected = vec![id];
+        } else if !self.session.selected.contains(&id) {
+            self.session.selected = vec![id];
         }
     }
     pub(super) fn location(&self, id: Id) -> Point {
-        let mut xy = self.board.view.screen(self.board.nodes[&id].pos);
+        let mut xy = self
+            .session
+            .board
+            .view
+            .screen(self.session.board.nodes[&id].pos);
         if let Some(d) = self.editor.drag
-            && self.editor.selected.contains(&id)
+            && self.session.selected.contains(&id)
         {
             xy[0] += d[0];
             xy[1] += d[1];
@@ -250,15 +181,12 @@ impl Studio {
                 if d.cancelled() || d.dx.abs() + d.dy.abs() < 1. {
                     return;
                 }
-                let old = self
-                    .editor
-                    .selected
-                    .iter()
-                    .map(|&i| (i, self.board.nodes[&i].pos))
-                    .collect();
-                self.board.move_by(&self.editor.selected, [d.dx, d.dy]);
+                let z = self.session.board.view.zoom;
+                let ids = self.session.selected.clone();
+                if let Err(e) = self.session.move_nodes(&ids, [d.dx / z, d.dy / z]) {
+                    self.session.jobs.note(e);
+                }
                 self.release_outside_view();
-                self.editor.record(Change::Move(old));
             }
         }
     }
@@ -270,7 +198,7 @@ impl Studio {
         tx.instant();
         match d.phase {
             Phase::Down => {
-                d.data_xy = self.board.view.offset;
+                d.data_xy = self.session.board.view.offset;
                 self.editor.wire = None;
                 if (self.editor.select_tool || tx.mods().shift)
                     && tx.button() == PointerButton::Primary
@@ -283,22 +211,23 @@ impl Studio {
                     let b = [d.x, d.y];
                     self.editor.marquee = Some((a, b));
                     let (lo, hi) = bounds(a, b);
-                    self.editor.selected = self
-                        .board
-                        .in_rect(self.board.view.world(lo), self.board.view.world(hi));
+                    self.session.selected = self.session.board.in_rect(
+                        self.session.board.view.world(lo),
+                        self.session.board.view.world(hi),
+                    );
                     if d.phase == Phase::Up {
                         self.editor.marquee = None;
                     }
                 } else {
-                    self.board.view.offset = d.data_xy;
+                    self.session.board.view.offset = d.data_xy;
                     if !d.cancelled() {
-                        self.board.view.pan([d.dx, d.dy]);
+                        self.session.board.view.pan([d.dx, d.dy]);
                     }
                     self.release_outside_view();
                     if d.phase == Phase::Up {
-                        self.editor.dirty = true;
+                        self.session.changed();
                         if d.dx.abs() + d.dy.abs() < 2. {
-                            self.editor.selected.clear();
+                            self.session.selected.clear();
                         }
                     }
                 }
@@ -314,19 +243,19 @@ impl Studio {
             if d.cancelled() {
                 return;
             }
-            let at = self.board.view.world(p);
-            let e = 18. / self.board.view.zoom;
+            let at = self.session.board.view.world(p);
+            let e = 18. / self.session.board.view.zoom;
             let target = self
+                .session
                 .board
                 .in_rect([at[0] - e, at[1] - e], [at[0] + e, at[1] + e])
                 .into_iter()
                 .rev()
                 .find(|i| *i != id);
             if let Some(b) = target {
-                if self.board.disconnect(id, b) {
-                    self.editor.record(Change::Link(id, b, true));
-                } else if self.board.connect(id, b) {
-                    self.editor.record(Change::Link(id, b, false));
+                let connect = !self.session.board.inputs(b).contains(&id);
+                if let Err(e) = self.session.link(id, b, connect) {
+                    self.session.jobs.note(e);
                 }
             }
         }
@@ -361,7 +290,7 @@ fn link(shape: Shape, a: Point, b: Point, col: Color) -> Shape {
 
 pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
     s.editor.viewport.set([w, h]);
-    let eye = s.board.view;
+    let eye = s.session.board.view;
     let mut gap = 23. * eye.zoom;
     while gap < 15. {
         gap *= 2.;
@@ -387,20 +316,21 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
         .on_wheel(|s: &mut Studio, ev, tx| {
             tx.instant();
             if ev.precise && !ev.mods.ctrl && !ev.mods.cmd {
-                s.board.view.pan([ev.dx, ev.dy]);
+                s.session.board.view.pan([ev.dx, ev.dy]);
             } else {
-                s.board
+                s.session
+                    .board
                     .view
                     .zoom_at([ev.x, ev.y], (ev.dy * 0.003).clamp(-1., 1.).exp());
             }
-            s.editor.dirty = true;
+            s.session.changed();
             s.release_outside_view();
             true
         })
         .on_magnify(|s: &mut Studio, ev, tx| {
             tx.instant();
-            s.board.view.zoom_at([ev.x, ev.y], 1. + ev.delta);
-            s.editor.dirty = true;
+            s.session.board.view.zoom_at([ev.x, ev.y], 1. + ev.delta);
+            s.session.changed();
             s.release_outside_view();
             true
         })
@@ -413,19 +343,20 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .on_drag(Studio::backdrop),
         );
     let mut ids: BTreeSet<_> = s
+        .session
         .board
         .in_rect(eye.world([-32., -66.]), eye.world([w + 32., h + 62.]))
         .into_iter()
         .collect();
     if s.editor.drag.is_some() {
-        ids.extend(s.editor.selected.iter().copied());
+        ids.extend(s.session.selected.iter().copied());
     }
     if eye.zoom < 0.22 {
         let mut overview = Shape::new();
         for id in ids {
-            let n = &s.board.nodes[&id];
+            let n = &s.session.board.nodes[&id];
             let [x, y] = s.location(id);
-            let colour = if s.editor.selected.contains(&id) {
+            let colour = if s.session.selected.contains(&id) {
                 MINT
             } else {
                 match n.kind {
@@ -449,15 +380,15 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
     }
     let endpoint = |i, output: bool| {
         let p = s.location(i);
-        let size = s.board.nodes[&i].size;
+        let size = s.session.board.nodes[&i].size;
         [
             p[0] + if output { eye.zoom * size[0] + 9. } else { -9. },
             p[1] + eye.zoom * size[1] * 0.5,
         ]
     };
     let mut wires = Shape::new();
-    for (a, b) in s.board.touching(&ids) {
-        let selected = s.editor.selected.contains(&a) || s.editor.selected.contains(&b);
+    for (a, b) in s.session.board.touching(&ids) {
+        let selected = s.session.selected.contains(&a) || s.session.selected.contains(&b);
         wires = link(
             wires,
             endpoint(a, true),
@@ -470,11 +401,11 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
     }
     page = page.child(canvas(wires).size(w, h).absolute(0., 0.));
     let mut order = ids.into_iter().collect::<Vec<_>>();
-    order.sort_by_key(|i| s.editor.selected.contains(i));
+    order.sort_by_key(|i| s.session.selected.contains(i));
     for id in order {
-        let n = &s.board.nodes[&id];
+        let n = &s.session.board.nodes[&id];
         let [x, y] = s.location(id);
-        let selected = s.editor.selected.contains(&id);
+        let selected = s.session.selected.contains(&id);
         let (nw, nh) = (n.size[0] * eye.zoom, n.size[1] * eye.zoom);
         let main = n.roll.main();
         if selected {
@@ -496,6 +427,8 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 nh,
                 false,
             )
+        } else if let Some(scene) = lab::card(s, id, nw, nh) {
+            scene
         } else if let Some(path) = &n.image {
             el().size(nw, nh)
                 .radius(11.)
@@ -512,8 +445,37 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
         };
         page = page.child(body.absolute(x, y));
-        if nw > 154. && s.jobs.waiting(id) {
-            let generating = s.jobs.generation.as_ref().is_some_and(|(n, _)| *n == id);
+        if n.camera().is_some() && nw > 126. {
+            page = page.child(
+                rune::row()
+                    .gap(5.)
+                    .items_center()
+                    .center()
+                    .size(75., 25.)
+                    .absolute(x + 10., y + 10.)
+                    .radius(12.)
+                    .fill(Color::srgba(0x101918dd))
+                    .child(controls::glyph("pano", 16., MINT))
+                    .child(label("360°", 12., 0xecfffa)),
+            );
+            if s.lab.in_card(id) && nw > 230. {
+                page = page.child(
+                    el().size(161., 25.)
+                        .absolute(x + (nw - 161.) * 0.5, y + nh - 33.)
+                        .center()
+                        .radius(12.)
+                        .fill(Color::srgba(0x0d1313c9))
+                        .child(label("拖动环视  ·  滚轮变焦", 12., 0xeaf2ef)),
+                );
+            }
+        }
+        if nw > 154. && s.session.jobs.waiting(id) {
+            let generating = s
+                .session
+                .jobs
+                .generation
+                .as_ref()
+                .is_some_and(|(n, _)| *n == id);
             page = page.child(
                 rune::row()
                     .key(format!("working-{id}"))
@@ -525,7 +487,13 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     .gap(6.)
                     .child(el().size(6., 6.).radius(3.).fill(c(MINT)))
                     .child(label(
-                        if generating {
+                        if s.session
+                            .jobs
+                            .picture_task()
+                            .is_some_and(|(_, source)| id == source)
+                        {
+                            "正在制作"
+                        } else if generating {
                             "本机生成中"
                         } else {
                             "正在导入"
@@ -578,5 +546,10 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
         );
     }
     page = super::panel::inspector(s, w, h, page);
-    super::panel::notice(s, w, h, super::controls::chrome(s, w, h, page))
+    let page = super::controls::chrome(s, w, h, page);
+    if s.session.jobs.picture_task().is_some() || s.lab.has_status() {
+        page
+    } else {
+        super::panel::notice(s, w, h, page)
+    }
 }

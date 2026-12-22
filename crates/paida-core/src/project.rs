@@ -93,12 +93,45 @@ pub fn uid() -> u64 {
 fn contained(p: &Path) -> bool {
     !p.as_os_str().is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
 }
+fn checked_subdir(root: &Path, subdir: &Path) -> io::Result<()> {
+    let mut current = root.to_path_buf();
+    for part in subdir {
+        current.push(part);
+        match fs::create_dir(&current) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        if !current.symlink_metadata()?.is_dir()
+            || !current.canonicalize()?.starts_with(root.canonicalize()?)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "项目目录包含外部链接",
+            ));
+        }
+    }
+    Ok(())
+}
 impl Project {
+    pub fn exists_at(root: &Path) -> bool {
+        root.join(BOARD).is_file()
+    }
     pub fn open(root: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&root)?;
         let root = root.canonicalize()?;
         #[cfg(windows)]
         let root = local_disk(root)?;
+        for relative in [".paida.lock", BOARD] {
+            if let Ok(meta) = root.join(relative).symlink_metadata()
+                && !meta.is_file()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "无效的项目文件类型",
+                ));
+            }
+        }
         let guard = File::options()
             .read(true)
             .write(true)
@@ -108,8 +141,18 @@ impl Project {
         guard
             .try_lock()
             .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "此项目已打开"))?;
-        fs::create_dir_all(root.join(BOARD).parent().unwrap())?;
-        fs::create_dir_all(root.join(MEDIA))?;
+        checked_subdir(&root, Path::new(BOARD).parent().unwrap())?;
+        checked_subdir(&root, Path::new(MEDIA))?;
+        if root
+            .join("samples")
+            .symlink_metadata()
+            .is_ok_and(|m| !m.is_dir())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "无效的项目样片目录",
+            ));
+        }
         Ok(Self { root, guard })
     }
     pub fn import(&self, path: &Path) -> io::Result<PathBuf> {
@@ -123,7 +166,7 @@ impl Project {
         let board = Board::from_json(&raw)?;
         let canonical_root = self.root.canonicalize()?;
         for node in board.nodes.values() {
-            for path in node.image.iter().chain(node.roll.iter().map(|c| &c.file)) {
+            for path in node.asset_paths() {
                 if !contained(path)
                     || self
                         .root

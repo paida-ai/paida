@@ -1,10 +1,20 @@
 //! Small, accessible controls shared by floating canvas and video tools.
-use super::surface::{Change, MINT};
+use super::surface::MINT;
 use super::*;
 use rune::{LineCap, Shape, canvas, col, row};
 
 pub(super) fn glyph(name: &str, size: f32, colour: u32) -> El {
     let d = match name {
+        "pano" => "M2 6Q12 10 22 6V18Q12 14 2 18ZM8 8Q6 12 8 16M16 8Q18 12 16 16M2 12H22",
+        "camera" => "M3 7H7L9 4H15L17 7H21V20H3ZM12 9A4 4 0 1 0 12.01 9",
+        "grid" => "M3 3H21V21H3ZM9 3V21M15 3V21M3 9H21M3 15H21",
+        "brush" => {
+            "M8 14L17 3Q19 1 21 3Q23 5 21 7L10 16M10 16Q10 21 3 21L2 21Q4 19 4 16Q5 12 8 14Z"
+        }
+        "erase" => "M3 14L13 4Q14 3 16 5L21 10L11 20H8L3 15ZM7 10L15 18M11 20H22",
+        "hand" => {
+            "M6 12V6Q6 3 9 5V3Q10 1 12 3V5Q14 2 15 5V7Q18 4 18 8V14Q18 20 15 21H9Q6 19 4 15L2 12Q2 9 5 11L6 12ZM9 5V11M12 4V10M15 5V11"
+        }
         "pointer" => "M5 3L20 13L13 14L10 21Z",
         "move" => "M12 3V21M3 12H21M8 7L12 3L16 7M8 17L12 21L16 17M7 8L3 12L7 16M17 8L21 12L17 16",
         "text" => "M4 7V4H20V7M12 4V20M8 20H16",
@@ -40,6 +50,7 @@ pub(super) fn glyph(name: &str, size: f32, colour: u32) -> El {
         "trash" => "M4 7H20M9 4H15M6 7L7 20H17L18 7M10 10V17M14 10V17",
         "check" => "M4 12L10 18L20 6",
         "compare" => "M10 5H3V19H10ZM14 5H21V19H14Z",
+        "link" => "M9 15L15 9M7 11L5 13C0 18 6 24 11 19L14 16M10 8L13 5C18 0 24 6 19 11L17 13",
         "at" => {
             "M15 10Q12 6 9 10Q7 14 10 15Q13 16 15 12V8V14Q16 17 19 14Q23 6 15 4Q4 0 3 12Q3 22 16 20"
         }
@@ -95,38 +106,27 @@ pub(super) fn icon(
 impl Studio {
     pub(super) fn add_node(&mut self, kind: Kind) {
         let [w, h] = self.editor.viewport.get();
-        let p = self.board.view.world([w / 2., h / 2.]);
-        let id = self.board.add(
-            kind,
-            p,
-            match kind {
-                Kind::Image => "参考图",
-                Kind::Video => "视频",
-                Kind::Text => "灵感",
-            },
-        );
-        let mut n = self.board.get(id).unwrap().clone();
-        let offset = 18. * ((id % 7) as f32);
-        n.pos = [
-            p[0] - n.size[0] / 2. + offset,
-            p[1] - n.size[1] / 2. + offset,
-        ];
-        n.title = format!("{} {:02}", n.title, id);
-        self.board.put(n);
-        self.editor.selected = vec![id];
-        self.editor.record(Change::Remove(vec![id]));
+        let p = self.session.board.view.world([w / 2., h / 2.]);
+        let name = match kind {
+            Kind::Image => "参考图",
+            Kind::Text => "灵感",
+            Kind::Video => "视频",
+        };
+        if let Ok(id) = self.session.create_centered(kind, p, name) {
+            self.session.selected = vec![id];
+        }
         self.sync_text();
     }
     pub(super) fn zoom(&mut self, factor: f32) {
         let [w, h] = self.editor.viewport.get();
-        self.board.view.zoom_at([w * 0.5, h * 0.5], factor);
+        self.session.board.view.zoom_at([w * 0.5, h * 0.5], factor);
         self.release_outside_view();
-        self.editor.dirty = true;
+        self.session.changed();
     }
     pub(super) fn fit(&mut self) {
-        self.board.fit(self.editor.viewport.get());
+        self.session.board.fit(self.editor.viewport.get());
         self.release_outside_view();
-        self.editor.dirty = true;
+        self.session.changed();
     }
 }
 
@@ -134,8 +134,13 @@ pub(super) fn chrome(s: &Studio, w: f32, h: f32, mut root: El) -> El {
     let header = row()
         .items_center()
         .gap(10.)
-        .absolute(24., 18.)
-        .h(40.)
+        .absolute(20., 16.)
+        .h(44.)
+        .px(12.)
+        .radius(14.)
+        .fill(Color::srgba(0x191c20f8))
+        .border(1., c(0x31353c))
+        .hit()
         .child(
             el().size(28., 28.)
                 .fill(c(MINT))
@@ -145,9 +150,30 @@ pub(super) fn chrome(s: &Studio, w: f32, h: f32, mut root: El) -> El {
         )
         .child(label("拍嗒", 18., 0xf3f6f6))
         .child(el().size(1., 16.).fill(c(0x34373c)))
-        .child(label("雨夜来电", 14., 0xe4e7e8))
+        .child(
+            label(
+                if s.session.storage.project.is_some() {
+                    s.root
+                        .file_name()
+                        .and_then(|v| v.to_str())
+                        .unwrap_or("本机项目")
+                } else {
+                    "雨夜来电"
+                },
+                14.,
+                0xe4e7e8,
+            )
+            .w(93.)
+            .truncate(),
+        )
         .child(label("/", 13., 0x62676e))
-        .child(label("画布 01", 13., 0xadb3bb));
+        .child(icon(
+            "open-project",
+            "folder",
+            "打开项目文件夹",
+            false,
+            |s, tx| s.choose_folder(tx),
+        ));
     root = root.child(header);
     let tools = col()
         .padding(6.)
@@ -232,10 +258,10 @@ pub(super) fn chrome(s: &Studio, w: f32, h: f32, mut root: El) -> El {
                 .label("恢复 100%")
                 .on_press(|s: &mut Studio, tx: &mut Tx| {
                     tx.instant();
-                    s.zoom(1. / s.board.view.zoom);
+                    s.zoom(1. / s.session.board.view.zoom);
                 })
                 .child(label(
-                    format!("{}%", (s.board.view.zoom * 100.).round()),
+                    format!("{}%", (s.session.board.view.zoom * 100.).round()),
                     13.,
                     0xe2e4eb,
                 )),
@@ -249,13 +275,17 @@ pub(super) fn chrome(s: &Studio, w: f32, h: f32, mut root: El) -> El {
     root = root.child(zoom.absolute(22., h - 65.));
     root.child(
         row()
-            .absolute(w - 135., 22.)
+            .absolute(w - 141., 22.)
+            .px(12.)
+            .radius(16.)
+            .fill(Color::srgba(0x191c20f8))
+            .border(1., c(0x32373a))
             .items_center()
             .gap(9.)
             .h(31.)
             .child(el().size(6., 6.).radius(3.).fill(c(MINT)))
             .child(label(
-                format!("{} 个节点", s.board.nodes.len()),
+                format!("{} 个节点", s.session.board.nodes.len()),
                 13.,
                 0xaeb4bc,
             )),

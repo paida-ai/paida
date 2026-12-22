@@ -26,7 +26,7 @@ fn code(t: f64) -> String {
 }
 
 pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
-    let node = &s.board.nodes[&t.node];
+    let node = &s.session.board.nodes[&t.node];
     let clip = node.roll.clip(t.take).unwrap();
     let compare = !large && s.compare.is_some();
     let name = if compare {
@@ -35,7 +35,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         t.node.to_string()
     };
     let player = s.player_for(t);
-    let selected = s.editor.selected.contains(&t.node) && !compare;
+    let selected = s.session.selected.contains(&t.node) && !compare;
     let r = if large {
         0.
     } else {
@@ -150,7 +150,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
     if !large && !compare && node.roll.len() > 1 {
         // Only warm the first alternative of the focused card. Its first
         // paint in the comparison should not race a file read or upload.
-        if (s.over == Some(t) || s.editor.selected.as_slice() == [t.node])
+        if (s.over == Some(t) || s.session.selected.as_slice() == [t.node])
             && let Some(other) = node.roll.iter().find(|c| c.id != t.take)
         {
             s.warm_candidate(other);
@@ -288,7 +288,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             32.,
             move |s| {
                 if sound == Some(false) {
-                    s.jobs.note("这个视频没有音轨");
+                    s.session.jobs.note("这个视频没有音轨");
                     return;
                 }
                 s.deck.silence(t);

@@ -5,6 +5,7 @@ use crate::studio::Studio;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::time::{Duration, Instant};
+use std::{fs, path::Path, process::Command};
 
 pub fn check(report: &Path) -> Result<(), String> {
     let mut file = fs::File::create_new(report).map_err(|e| e.to_string())?;

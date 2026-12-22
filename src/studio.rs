@@ -1,10 +1,12 @@
-mod local;
+use paida_core::Session;
 #[cfg(feature = "verify")]
 mod meter;
 mod movie;
 use movie::movie;
+mod bridge;
 mod controls;
-mod jobs;
+mod lab;
+
 mod panel;
 mod posters;
 mod probe;
@@ -31,13 +33,13 @@ pub struct Studio {
     posters: posters::Posters,
     missing: std::collections::HashSet<PathBuf>,
     draft: panel::Draft,
-    jobs: jobs::Jobs,
-    storage: storage::Storage,
+    pub session: Session,
+    bridge: bridge::Bridge,
+    lab: lab::Lab,
+    covered: Option<Instant>,
     probe: Option<probe::Probe>,
     editor: surface::Editor,
-    pub board: Board,
     pub deck: Deck,
-    pub root: PathBuf,
     player: Option<(Target, Player)>,
     preroll: Option<Instant>,
     waiting_for_draw: bool,
@@ -53,6 +55,17 @@ pub struct Studio {
     controls_dimmed: bool,
     pointer_on_controls: bool,
     pub compare: Option<(u64, usize)>,
+}
+impl std::ops::Deref for Studio {
+    type Target = Session;
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+impl std::ops::DerefMut for Studio {
+    fn deref_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
 }
 pub fn launch() {
     let app = rune::App::new(AppSpec {
@@ -75,20 +88,29 @@ pub fn launch() {
     // entire card for one paint. Start the normal desktop on its video
     // backend. The software comparison can still use the CPU throughout.
     let app = app.cpu_first(rune::CpuFirst::Off);
-    let app = if std::env::var_os("PAIDA_SMOKE_REPORT").is_some() {
-        app.on_window_event(|s, event, _| {
-            if let rune::WindowEvent::Occluded(covered) = event {
-                eprintln!(
-                    "Window covered={covered} at {}ms, pts={:?}",
-                    s.now(),
-                    s.shown_time()
-                );
+    let app = app.on_window_event(|s, event, tx| {
+        match event {
+            rune::WindowEvent::Key(k)
+                if k.physical_key == rune::PhysicalKey::Code(rune::PhysicalKeyCode::Space) =>
+            {
+                s.lab.space = k.pressed;
             }
-            false
-        })
-    } else {
-        app
-    };
+            rune::WindowEvent::Focused(false) => s.lab.space = false,
+            rune::WindowEvent::Occluded(covered) => {
+                if s.probe.is_some() {
+                    eprintln!(
+                        "Window covered={covered} at {}ms, pts={:?}",
+                        s.now(),
+                        s.shown_time()
+                    );
+                }
+                s.set_covered(*covered);
+                tx.instant();
+            }
+            _ => {}
+        }
+        false
+    });
     #[cfg(feature = "verify")]
     let app = meter::attach(app);
     #[cfg(feature = "software-preview")]
@@ -100,6 +122,13 @@ pub fn launch() {
     app.run();
 }
 impl Studio {
+    pub fn collect_media(&mut self) -> bool {
+        let changed = self.session.collect_media();
+        for path in self.session.jobs.ready_posters.drain(..) {
+            self.posters.ready.insert(path);
+        }
+        changed
+    }
     pub fn demo() -> Self {
         let mut board = Board::default();
         let actress = board.add(Kind::Image, [100., 122.], "角色  ·  林岚");
@@ -128,13 +157,18 @@ impl Studio {
             posters: Default::default(),
             missing: Default::default(),
             draft: panel::Draft::new(&board, Some(3)),
-            board,
-            storage: storage::Storage::default(),
+            session: {
+                let mut session =
+                    Session::preview(board, PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+                session.selected = vec![3];
+                session
+            },
             probe: None,
-            jobs: jobs::Jobs::new(),
             editor: surface::Editor::new(),
+            bridge: Default::default(),
+            lab: Default::default(),
+            covered: None,
             deck: Deck::default(),
-            root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             player: None,
             preroll: None,
             waiting_for_draw: false,
@@ -154,7 +188,7 @@ impl Studio {
     }
 
     fn poster(&self, path: &std::path::Path, size: f32) -> rune::Pixels {
-        let img = self.pictures.file(self.root.join(path), size, 1.);
+        let img = self.pictures.file(self.session.root.join(path), size, 1.);
         // The single-shot render has no event loop in which an async image can wake us.
         if self.snapshot {
             let _ = img.wait();
@@ -163,6 +197,29 @@ impl Studio {
     }
     fn now(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
+    }
+    pub fn set_covered(&mut self, hidden: bool) {
+        if hidden {
+            if self.covered.is_some() {
+                return;
+            }
+            self.covered = Some(Instant::now());
+            self.deck.cancel_pending();
+            if self.deck.mode() == Mode::Preview {
+                self.deck.stop();
+                self.reconcile();
+            } else if let Some((_, p)) = &self.player {
+                p.pause();
+            }
+        } else if let Some(since) = self.covered.take() {
+            if let Some(probe) = &mut self.probe {
+                probe.uncovered(since.elapsed());
+            }
+            if let Some(t) = self.preroll.as_mut() {
+                *t += since.elapsed();
+            }
+            self.reconcile();
+        }
     }
     fn reconcile(&mut self) {
         let Some(target) = self.deck.active() else {
@@ -174,6 +231,7 @@ impl Studio {
             return;
         };
         let Some(c) = self
+            .session
             .board
             .get(target.node)
             .and_then(|n| n.roll.clip(target.take))
@@ -193,7 +251,7 @@ impl Studio {
                 self.last_state = None;
                 return;
             }
-            let player = Player::file(crate::media::playback_path(&self.root, c));
+            let player = Player::file(crate::media::playback_path(&self.session.root, c));
             self.last_fast_seek = None;
             self.waiting_for_draw = false;
             self.preroll = None;
@@ -213,6 +271,10 @@ impl Studio {
             self.last_state = None;
         }
         if let Some((_, p)) = &self.player {
+            if self.covered.is_some() {
+                p.pause();
+                return;
+            }
             p.set_muted(self.deck.muted());
             p.set_looping(self.deck.mode() == Mode::Preview);
             match self.deck.mode() {
@@ -234,7 +296,7 @@ impl Studio {
             self.deck.ended(t);
         }
         if self.compare.is_none() && !self.deck.expanded() {
-            self.editor.selected = vec![t.node];
+            self.session.selected = vec![t.node];
             self.sync_text();
         }
         self.deck.toggle(t);
@@ -260,7 +322,12 @@ impl Studio {
             {
                 return;
             }
-            let Some(clip) = self.board.get(t.node).and_then(|n| n.roll.clip(t.take)) else {
+            let Some(clip) = self
+                .session
+                .board
+                .get(t.node)
+                .and_then(|n| n.roll.clip(t.take))
+            else {
                 return;
             };
             let seconds = at.clamp(
@@ -268,7 +335,7 @@ impl Studio {
                 (clip.duration - p.frame_duration().unwrap_or(0.04) * 0.5).max(0.),
             );
             p.pause();
-            let next = Player::file(crate::media::playback_path(&self.root, clip));
+            let next = Player::file(crate::media::playback_path(&self.session.root, clip));
             if let Some(w) = self.waker.clone() {
                 next.set_waker(w);
             }
@@ -301,11 +368,18 @@ impl Studio {
         }
     }
     fn retry(&mut self, t: Target) {
-        let Some(clip) = self.board.get(t.node).and_then(|n| n.roll.clip(t.take)) else {
+        let Some(clip) = self
+            .session
+            .board
+            .get(t.node)
+            .and_then(|n| n.roll.clip(t.take))
+        else {
             return;
         };
-        if !self.root.join(&clip.file).is_file() {
-            self.jobs.note("仍找不到原片，可还原文件后再试或导入新候选");
+        if !self.session.root.join(&clip.file).is_file() {
+            self.session
+                .jobs
+                .note("仍找不到原片，可还原文件后再试或导入新候选");
             return;
         }
         self.missing.remove(&clip.file);
@@ -325,9 +399,9 @@ impl Studio {
         self.deck.cancel_pending();
         let Some(t) = self.deck.active() else { return };
         let [w, h] = self.editor.viewport.get();
-        let z = self.board.view.zoom;
-        let visible = self.board.get(t.node).is_some_and(|n| {
-            let [x, y] = self.board.view.screen(n.pos);
+        let z = self.session.board.view.zoom;
+        let visible = self.session.board.get(t.node).is_some_and(|n| {
+            let [x, y] = self.session.board.view.screen(n.pos);
             z >= 0.22 && x < w && y < h && x + n.size[0] * z > 0. && y + n.size[1] * z > 0.
         });
         if !visible {
@@ -373,7 +447,9 @@ fn setup(s: &mut Studio, w: Waker) {
     }
     s.pictures = ImageCache::new(w.clone());
     s.waker = Some(w.clone());
+    s.session.wake = Some(w.clone());
     s.probe = probe::Probe::start();
+    s.start_remote();
     if let Some((_, p)) = &s.player {
         p.set_waker(w);
     }
@@ -387,7 +463,10 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
     if meter::pan(s, tx) {
         return true;
     }
+    s.session.viewport = s.editor.viewport.get();
     let mut media_change = s.collect_media();
+    media_change |= s.drain_bridge(tx);
+    media_change |= s.picture_tick(tx);
     if s.posters.collect() {
         if s.player.is_none() && s.deck.active().is_some() {
             s.reconcile();
@@ -401,16 +480,21 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
     if s.busy() {
         tx.wake_after(Duration::from_millis(150));
     }
-    if !s.jobs.message.is_empty() && !s.busy() {
-        if let Some(remaining) = Duration::from_secs(6).checked_sub(s.jobs.changed.elapsed()) {
+    if !s.session.jobs.message.is_empty() && !s.busy() {
+        if let Some(remaining) =
+            Duration::from_secs(6).checked_sub(s.session.jobs.changed.elapsed())
+        {
             tx.wake_after(remaining);
         } else {
-            s.jobs.message.clear();
+            s.session.jobs.message.clear();
             media_change = true;
         }
     }
     let text_changed = s.sync_text();
     let storage_change = s.storage_tick(tx) || media_change || text_changed;
+    if s.covered.is_some() {
+        return storage_change;
+    }
     let test_change = if let Some(mut probe) = s.probe.take() {
         let changed = probe.tick(s, tx);
         s.probe = Some(probe);
@@ -480,16 +564,28 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
     changed || test_change || storage_change
 }
 fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.lab.owns_keys() {
+        return s.picture_key(e, tx);
+    }
+    if s.bridge.menu && e.key == Key::Escape {
+        s.bridge.menu = false;
+        tx.instant();
+        return true;
+    }
     if tx.focused() == Some("node-prompt") || s.draft.input.focused {
         return false;
     }
     if e.is_command('o') {
-        s.pick(None, tx);
+        if e.mods.shift {
+            s.choose_folder(tx);
+        } else {
+            s.pick(None, tx);
+        }
         return true;
     }
     if e.is_command('s') {
         if let Err(err) = s.flush() {
-            s.jobs.note(err.to_string());
+            s.session.jobs.note(err.to_string());
         }
         return true;
     }
@@ -535,8 +631,8 @@ fn player_key(s: &mut Studio, e: &KeyEvent) -> bool {
         Key::Text(k) if k == " " => {
             if let Some(t) = s.deck.active() {
                 s.play(t)
-            } else if let [node] = s.editor.selected.as_slice()
-                && let Some(c) = s.board.get(*node).and_then(|n| n.roll.main())
+            } else if let [node] = s.session.selected.as_slice()
+                && let Some(c) = s.session.board.get(*node).and_then(|n| n.roll.main())
             {
                 s.play(Target {
                     node: *node,
@@ -586,6 +682,9 @@ fn button(key: impl Into<String>, name: &str, w: f32, act: impl Fn(&mut Studio) 
 }
 pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
     let (w, h) = cx.window_size();
+    if s.lab.expanded {
+        return lab::view(s, w, h);
+    }
     let mut root = el().size(w, h).fill(c(0x101114));
     if s.deck.expanded()
         && let Some(t) = s.deck.active()
@@ -593,7 +692,7 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
         return root.child(movie(s, t, w, h, true).absolute(0., 0.));
     }
     if let Some((id, index)) = s.compare
-        && let Some(node) = s.board.get(id)
+        && let Some(node) = s.session.board.get(id)
         && let Some(main) = node.roll.main()
         && node.roll.len() > 1
     {
@@ -668,5 +767,10 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
                 .absolute(w - x - 118., y + ch + 22.),
             );
     }
-    root.child(surface::draw(s, w, h))
+    bridge::menu(
+        s,
+        w,
+        h,
+        lab::status(s, w, h, root.child(surface::draw(s, w, h))),
+    )
 }

@@ -1,5 +1,4 @@
-pub mod canvas;
+pub use paida_core::{canvas, project};
 pub mod media;
-pub mod project;
 pub mod studio;
 pub mod video;

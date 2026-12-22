@@ -1,0 +1,251 @@
+//! A single operation catalogue for the native bridge, MCP and HTTP.
+//! Adding an operation requires a schema and a permission. There is no raw
+//! filesystem, process, network, or provider configuration tool.
+use paida_core::{
+    canvas::{Id, Point},
+    imagery::{Aspect, Edit, Lens, Method, Stroke},
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Access {
+    pub write: bool,
+    pub read_media: bool,
+    pub allow_models: bool,
+    pub desktop: bool,
+}
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    Read,
+    Write,
+    Media,
+    Model,
+    Display,
+}
+impl Access {
+    pub fn permits(self, p: Permission) -> bool {
+        match p {
+            Permission::Read => true,
+            Permission::Write => self.write,
+            Permission::Media => self.read_media,
+            Permission::Model => self.write && self.allow_models,
+            Permission::Display => self.write && self.desktop,
+        }
+    }
+}
+
+macro_rules! args{
+    ($name:ident { $($fields:tt)* })=>{
+        #[derive(Debug,Deserialize,JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name{$($fields)*}
+    };
+}
+args!(Empty {});
+args!(Page{
+    pub offset:Option<usize>,
+    /// At most 200 nodes per page.
+    pub limit:Option<usize>,
+});
+args!(One{pub node_id:Id,});
+args!(Task{pub task_id:Id,});
+args!(Many{pub node_ids:Vec<Id>,});
+args!(Link{pub from:Id,pub to:Id,});
+args!(Move{pub node_ids:Vec<Id>,pub delta:Point,});
+args!(Text{pub node_id:Id,pub title:Option<String>,pub prompt:Option<String>,});
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Type {
+    Image,
+    Text,
+    Video,
+}
+args!(Create{
+    pub kind:Type, pub position:Point,
+    pub title:Option<String>,pub prompt:Option<String>,
+    /// Existing references to connect to the new node.
+    #[serde(default)]
+    pub inputs:Vec<Id>,
+});
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphEdit {
+    Create(Create),
+    Text(Text),
+    Move(Move),
+    Delete(Many),
+    Duplicate(One),
+    Connect(Link),
+    Disconnect(Link),
+}
+args!(Batch{pub edits:Vec<GraphEdit>,});
+args!(Viewport{
+    pub offset:Option<Point>,
+    pub zoom:Option<f32>,
+    #[serde(default)]
+    pub fit:bool,
+});
+args!(Choose{pub node_id:Id,pub take_id:Id,});
+args!(Generate{pub node_id:Id,pub prompt:String,});
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransferStep {
+    Begin {
+        extension: String,
+        total_bytes: u64,
+        node_id: Option<Id>,
+    },
+    Part {
+        upload_id: Id,
+        offset: u64,
+        data_base64: String,
+    },
+    Status {
+        upload_id: Id,
+    },
+    Finish {
+        upload_id: Id,
+    },
+    Abort {
+        upload_id: Id,
+    },
+}
+args!(Transfer{pub transfer:TransferStep,});
+args!(Import{
+    /// Omit for a new card. On a video, append a take. On an image, replace it.
+    pub node_id:Option<Id>,
+    pub extension:String,
+    /// File content without a data URI prefix, at most 16 MiB decoded.
+    pub data_base64:String,
+});
+#[derive(Debug, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Asset {
+    #[default]
+    Original,
+    Poster,
+    Preview,
+    Mask,
+    Source,
+}
+args!(Read{
+    pub node_id:Id,
+    pub take_id:Option<Id>,
+    #[serde(default)]
+    pub asset:Asset,
+    /// Byte offset. Continue from next_offset until eof.
+    pub offset:Option<u64>,
+    pub count:Option<usize>,
+});
+args!(Retouch{
+    pub node_id:Id,
+    /// tint and blur are offline. mask exports a black and white PNG.
+    /// inpaint invokes the configured local diffusion model.
+    pub mode:Edit,
+    #[serde(default)]
+    pub strokes:Vec<Stroke>,
+    /// Optional image node holding a same-sized grayscale mask.
+    pub mask_node_id:Option<Id>,
+    pub prompt:Option<String>,
+    pub color:Option<[u8;3]>,
+    pub amount:Option<f32>,
+    pub seed:Option<u32>,
+});
+args!(Scene{
+    pub node_id:Id,
+    /// existing accepts a complete 2:1 map, frame shows unobserved space as a grid,
+    /// extend synthesizes missing views with an approved local model.
+    pub method:Method,
+    pub placement:Option<Lens>,pub prompt:Option<String>,pub seed:Option<u32>,
+});
+args!(SetCamera{pub node_id:Id,pub camera:Lens,});
+args!(Capture{pub node_id:Id,pub camera:Option<Lens>,pub aspect:Option<Aspect>,});
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerAction {
+    Status,
+    Preview,
+    Play,
+    Pause,
+    Stop,
+    Seek,
+    NextFrame,
+    PreviousFrame,
+    ToggleMute,
+    Expand,
+    Collapse,
+    Compare,
+    CloseCompare,
+    Retry,
+}
+args!(Player{
+    pub action:PlayerAction,
+    pub node_id:Option<Id>,
+    pub take_id:Option<Id>,
+    pub seconds:Option<f64>,
+});
+#[derive(Serialize, Clone)]
+pub struct Spec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub permission: Permission,
+    pub input_schema: Value,
+}
+fn schema<T: JsonSchema>(write: bool) -> Value {
+    let mut schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
+    if write {
+        schema["properties"]["if_revision"] = json!({"type":"integer","minimum":0,"description":"可选。项目版本变化时拒绝执行并要求重新读取。"});
+    }
+    schema
+}
+macro_rules! operations{
+    ($($tag:ident ($param:ty) $name:literal $access:ident $description:literal;)+)=>{
+        #[derive(Debug)]
+        pub enum Operation {$( $tag($param), )+}
+        impl Operation {
+            pub fn permission(&self)->Permission{match self{$(Self::$tag(_)=>Permission::$access,)+}}
+            pub fn parse(name:&str,value:Value)->Result<Self,String>{
+                match name{
+                    $($name=>serde_json::from_value(value).map(Self::$tag).map_err(|e|format!("参数无效 · {}",e.to_string().chars().take(144).collect::<String>())),)+
+                    _=>Err("未知操作".into())
+                }
+            }
+        }
+        pub fn catalogue(access:Access)->Vec<Spec>{
+            vec![$(Spec{name:$name,permission:Permission::$access,description:$description,input_schema:schema::<$param>(!matches!(Permission::$access,Permission::Read|Permission::Media))},)+]
+                .into_iter().filter(|s|access.permits(s.permission)).collect()
+        }
+    };
+}
+operations! {
+    State(Page) "canvas_state" Read "读取当前项目的画布、选中节点、引用、视野、候选、任务与版本号。按页返回，所有坐标使用画布单位。";
+    Node(One) "node_get" Read "查看单个节点的内容、上下游关系、候选、素材状态和全景相机。";
+    Create(Create) "node_create" Write "在画布上创建文字、图片或视频节点，可连接已有输入。";
+    Duplicate(One) "node_duplicate" Write "复制节点和输入连线，保留原素材。";
+    Text(Text) "node_update" Write "修改标题或提示词，不触发生成。";
+    Move(Move) "nodes_move" Write "按画布坐标的相对位移移动一个或多个节点。";
+    Delete(Many) "nodes_delete" Write "移除节点及关联线，保留素材文件，可以撤销。";
+    Connect(Link) "nodes_connect" Write "添加有向引用，拒绝循环或重复连线。";
+    Disconnect(Link) "nodes_disconnect" Write "移除指定的引用连线。";
+    Batch(Batch) "canvas_batch" Write "原子执行最多 32 条画布命令，可整体撤销。输入操作顺序与结果一一对应。";
+    Select(Many) "canvas_select" Write "选中一组节点。空数组表示取消选中。";
+    View(Viewport) "canvas_view" Write "调整缩放和平移，或用 fit 适应整张画布。";
+    Undo(Empty) "canvas_undo" Write "撤销上一次画布修改，不重新提交生成任务。";
+    Redo(Empty) "canvas_redo" Write "恢复上一次撤销，只引用已有结果。";
+    Save(Empty) "project_save" Write "保存当前项目并等待写入完成。";
+    Upload(Transfer) "media_upload" Write "分块传入较大素材。begin 申明大小，按 offset 提交 part，status 查看位置，finish 或 abort 结束。";
+    Import(Import) "media_import" Write "导入项目媒体，返回可轮询的任务编号。禁止传宿主机路径。";
+    Read(Read) "media_read" Media "读取已登记节点的原片、封面、预览、蒙版或来源图片，按块返回 base64。";
+    Retouch(Retouch) "image_retouch" Write "用原图归一化笔划或蒙版做调色、柔焦、蒙版导出或 AI 重绘。输出独立图片节点。";
+    Scene(Scene) "panorama_create" Write "从当前图片创建可环视的 360 度场景。可载入已有全景、快速构图或本机 AI 扩景。";
+    SetCamera(SetCamera) "panorama_view" Write "指定全景朝向、俯仰及水平视野角度。";
+    Capture(Capture) "panorama_capture" Write "将指定相机视角拍成新的图片节点，可选横屏、竖屏或方形。";
+    Generate(Generate) "video_generate" Model "用本机模型试拍并追加候选，保留当前选用的版本。";
+    Choose(Choose) "video_choose" Write "选用已有视频候选，不会生成新片。";
+    Task(Task) "task_get" Read "查询任务进度、输出节点与候选编号。";
+    Cancel(Task) "task_cancel" Write "请求停止仍在处理的任务。";
+    Player(Player) "video_player" Display "控制已连接桌面的播放、定位、逐帧、静音、放大和候选比较。";
+}

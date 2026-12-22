@@ -96,7 +96,7 @@ pub(super) fn pan(s: &mut Studio, tx: &mut Tx) -> bool {
             .as_secs_f32()
             / 2.5;
         let u = (1. - (cycle * std::f32::consts::TAU).cos()) * 0.5;
-        s.board.view.offset = [48. * u, 17. * u];
+        s.session.board.view.offset = [48. * u, 17. * u];
         tx.instant();
         true
     })

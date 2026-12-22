@@ -1,0 +1,363 @@
+//! The editor and external tools commit the same short transactions here.
+//! Gestures stay local to their view until commit. History contains deltas,
+//! never decoded frames or full project snapshots.
+use crate::{
+    canvas::{Board, Id, Kind, Node, Point},
+    jobs::Jobs,
+    project::{self, Project},
+    storage::Storage,
+};
+use std::{io, path::PathBuf, sync::Arc};
+
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+pub type Result<T> = std::result::Result<T, String>;
+
+pub struct Session {
+    pub board: Board,
+    pub root: PathBuf,
+    pub selected: Vec<Id>,
+    pub storage: Storage,
+    pub jobs: Jobs,
+    pub(crate) uploads: std::collections::BTreeMap<Id, crate::transfer::Upload>,
+    pub revision: u64,
+    pub dirty: bool,
+    pub wake: Option<Wake>,
+    pub viewport: Point,
+    collecting: bool,
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+}
+
+pub(crate) enum Change {
+    Move(Vec<(Id, Point)>),
+    Restore(Vec<Node>, Vec<(Id, Id)>),
+    Remove(Vec<Id>),
+    Link(Id, Id, bool),
+    Main(Id, u64),
+    Replace(Box<Node>),
+    Text(Id, String, String),
+    Group(Vec<Change>),
+}
+
+impl Session {
+    pub fn preview(board: Board, root: PathBuf) -> Self {
+        Self {
+            board,
+            root,
+            selected: vec![],
+            storage: Storage::default(),
+            jobs: Jobs::new(),
+            uploads: Default::default(),
+            revision: project::uid(),
+            dirty: false,
+            wake: None,
+            viewport: [1360., 850.],
+            collecting: false,
+            undo: vec![],
+            redo: vec![],
+        }
+    }
+    pub fn open(dir: PathBuf) -> io::Result<Self> {
+        let project = Project::open(dir)?;
+        let board = project.load()?.unwrap_or_default();
+        let mut session = Self::preview(board, project.root.clone());
+        session.storage.project = Some(Arc::new(project));
+        Ok(session)
+    }
+    pub fn changed(&mut self) {
+        self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+    pub(crate) fn record(&mut self, change: Change) {
+        self.changed();
+        self.redo.clear();
+        self.undo.push(change);
+        if !self.collecting && self.undo.len() > 100 {
+            self.undo.remove(0);
+        }
+    }
+    fn apply(&mut self, change: Change) -> Change {
+        match change {
+            Change::Move(mut entries) => {
+                for (id, point) in &mut entries {
+                    if let Some(node) = self.board.get(*id) {
+                        let mut moved = node.clone();
+                        std::mem::swap(&mut moved.pos, point);
+                        self.board.put(moved);
+                    }
+                }
+                Change::Move(entries)
+            }
+            Change::Remove(ids) => {
+                let wires = self
+                    .board
+                    .touching(&ids.iter().copied().collect())
+                    .collect();
+                let nodes = ids.iter().filter_map(|id| self.board.remove(*id)).collect();
+                self.selected.retain(|id| !ids.contains(id));
+                Change::Restore(nodes, wires)
+            }
+            Change::Restore(nodes, wires) => {
+                let mut ids = Vec::new();
+                for node in nodes {
+                    ids.push(node.id);
+                    self.board.put(node);
+                }
+                for (a, b) in wires {
+                    self.board.connect(a, b);
+                }
+                self.selected = ids.clone();
+                Change::Remove(ids)
+            }
+            Change::Link(a, b, on) => {
+                if on {
+                    self.board.connect(a, b);
+                } else {
+                    self.board.disconnect(a, b);
+                }
+                Change::Link(a, b, !on)
+            }
+            Change::Main(id, take) => {
+                let old = self
+                    .board
+                    .nodes
+                    .get_mut(&id)
+                    .and_then(|n| {
+                        let before = n.roll.main()?.id;
+                        n.roll.choose(take);
+                        Some(before)
+                    })
+                    .unwrap_or(take);
+                Change::Main(id, old)
+            }
+            Change::Replace(mut before) => {
+                if let Some(now) = self.board.get(before.id).cloned() {
+                    self.board.put(*before);
+                    before = Box::new(now);
+                }
+                Change::Replace(before)
+            }
+            Change::Text(id, mut title, mut prompt) => {
+                if let Some(n) = self.board.nodes.get_mut(&id) {
+                    std::mem::swap(&mut n.title, &mut title);
+                    std::mem::swap(&mut n.prompt, &mut prompt);
+                }
+                Change::Text(id, title, prompt)
+            }
+            Change::Group(group) => {
+                Change::Group(group.into_iter().rev().map(|c| self.apply(c)).collect())
+            }
+        }
+    }
+    pub fn undo(&mut self) -> bool {
+        let Some(c) = self.undo.pop() else {
+            return false;
+        };
+        let inverse = self.apply(c);
+        self.redo.push(inverse);
+        self.changed();
+        true
+    }
+    pub fn redo(&mut self) -> bool {
+        let Some(c) = self.redo.pop() else {
+            return false;
+        };
+        let inverse = self.apply(c);
+        self.undo.push(inverse);
+        self.changed();
+        true
+    }
+    /// Roll back invalid commands in reverse order without cloning the graph.
+    /// Only synchronous, reversible graph operations are accepted here.
+    pub fn transaction<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let (history, redo, selection, revision, dirty) = (
+            std::mem::take(&mut self.undo),
+            std::mem::take(&mut self.redo),
+            self.selected.clone(),
+            self.revision,
+            self.dirty,
+        );
+        let cursor = self.board.cursor();
+        let collecting = std::mem::replace(&mut self.collecting, true);
+        let result = edit(self);
+        self.collecting = collecting;
+        let changes = std::mem::replace(&mut self.undo, history);
+        self.redo = redo;
+        self.revision = revision;
+        self.dirty = dirty;
+        if result.is_ok() {
+            if !changes.is_empty() {
+                self.record(Change::Group(changes));
+            }
+        } else {
+            self.apply(Change::Group(changes));
+            self.selected = selection;
+            self.board.restore_cursor(cursor);
+        }
+        result
+    }
+    pub fn node(&self, id: Id) -> Result<&Node> {
+        self.board.get(id).ok_or_else(|| format!("找不到节点 {id}"))
+    }
+    pub fn create_centered(&mut self, kind: Kind, p: Point, name: &str) -> Result<Id> {
+        let id = self.create(kind, p, name, "")?;
+        let mut n = self.node(id)?.clone();
+        let offset = 18. * ((id % 7) as f32);
+        n.pos = [
+            p[0] - n.size[0] / 2. + offset,
+            p[1] - n.size[1] / 2. + offset,
+        ];
+        n.title = format!("{name} {id:02}");
+        self.board.put(n);
+        Ok(id)
+    }
+    pub fn create(&mut self, kind: Kind, pos: Point, title: &str, prompt: &str) -> Result<Id> {
+        if !valid(pos) || title.len() > 512 || prompt.len() > 32768 {
+            return Err("节点位置或文字超出范围".into());
+        }
+        let id = self.board.add(kind, pos, title);
+        self.board.nodes.get_mut(&id).unwrap().prompt = prompt.to_owned();
+        self.selected = vec![id];
+        self.record(Change::Remove(vec![id]));
+        Ok(id)
+    }
+    pub fn edit_text(
+        &mut self,
+        id: Id,
+        title: Option<String>,
+        prompt: Option<String>,
+    ) -> Result<()> {
+        if title.as_ref().is_some_and(|v| v.len() > 512)
+            || prompt.as_ref().is_some_and(|v| v.len() > 32768)
+        {
+            return Err("文字过长".into());
+        }
+        let n = self.node(id)?;
+        let change = Change::Text(id, n.title.clone(), n.prompt.clone());
+        let node = self.board.nodes.get_mut(&id).unwrap();
+        if let Some(t) = title {
+            node.title = t;
+        }
+        if let Some(p) = prompt {
+            node.prompt = p;
+        }
+        self.record(change);
+        Ok(())
+    }
+    /// Consecutive typing belongs to one undo step. Concurrent commands
+    /// break the group by advancing the project revision.
+    pub fn type_prompt(&mut self, id: Id, prompt: String, prior: Option<u64>) -> Result<u64> {
+        if prompt.len() > 32768 {
+            return Err("描述超过长度限制".into());
+        }
+        if prior == Some(self.revision)
+            && matches!(self.undo.last(),Some(Change::Text(previous,..))if *previous==id)
+        {
+            self.board.nodes.get_mut(&id).ok_or("节点已删除")?.prompt = prompt;
+            self.changed();
+        } else {
+            self.edit_text(id, None, Some(prompt))?;
+        }
+        Ok(self.revision)
+    }
+    pub fn duplicate(&mut self, source: Id) -> Result<Id> {
+        let mut node = self.node(source)?.clone();
+        node.pos = self.beside(source, node.size)?;
+        node.id = self.board.add(node.kind, node.pos, "");
+        let id = node.id;
+        node.title.push_str(" · 副本");
+        self.board.put(node);
+        for from in self.board.inputs(source) {
+            self.board.connect(from, id);
+        }
+        self.record(Change::Remove(vec![id]));
+        self.selected = vec![id];
+        Ok(id)
+    }
+    pub fn move_nodes(&mut self, ids: &[Id], delta: Point) -> Result<()> {
+        let mut old = Vec::new();
+        for &id in ids {
+            let p = self.node(id)?.pos;
+            if !valid([p[0] + delta[0], p[1] + delta[1]]) {
+                return Err("移动距离超出画布范围".into());
+            }
+            old.push((id, p));
+        }
+        if old.is_empty() {
+            return Err("未指定节点".into());
+        }
+        old.sort_unstable_by_key(|n| n.0);
+        old.dedup_by_key(|n| n.0);
+        for &(id, p) in &old {
+            let mut moved = self.node(id)?.clone();
+            moved.pos = [p[0] + delta[0], p[1] + delta[1]];
+            self.board.put(moved);
+        }
+        self.record(Change::Move(old));
+        Ok(())
+    }
+    pub fn delete(&mut self, ids: &[Id]) -> Result<()> {
+        if ids.is_empty() {
+            return Err("未指定节点".into());
+        }
+        for &id in ids {
+            self.node(id)?;
+        }
+        let change = self.apply(Change::Remove(ids.to_vec()));
+        self.record(change);
+        Ok(())
+    }
+    pub fn link(&mut self, a: Id, b: Id, connect: bool) -> Result<()> {
+        self.node(a)?;
+        self.node(b)?;
+        if connect {
+            if !self.board.connect(a, b) {
+                return Err("连线重复或形成循环".into());
+            }
+        } else if !self.board.disconnect(a, b) {
+            return Err("连线不存在".into());
+        }
+        self.record(Change::Link(a, b, !connect));
+        Ok(())
+    }
+    pub fn choose(&mut self, id: Id, take: Id) -> bool {
+        let Some(_) = self.board.get(id).and_then(|n| n.roll.clip(take)) else {
+            return false;
+        };
+        let inverse = self.apply(Change::Main(id, take));
+        self.record(inverse);
+        true
+    }
+    pub fn beside(&self, source: Id, size: Point) -> Result<Point> {
+        let p = self.node(source)?;
+        let x = p.pos[0] + p.size[0] + 88.;
+        let y = p.pos[1] + (p.size[1] - size[1]) * 0.5;
+        for col in 0..self.board.nodes.len().min(1024) + 2 {
+            for row in [0., 1., -1., 2., -2.] {
+                let left = x + col as f32 * (size[0] + 86.);
+                let top = y + row * (size[1] + 95.);
+                if valid([left, top])
+                    && self
+                        .board
+                        .in_rect(
+                            [left - 26., top - 52.],
+                            [left + size[0] + 26., top + size[1] + 20.],
+                        )
+                        .is_empty()
+                {
+                    return Ok([left, top]);
+                }
+            }
+        }
+        Err("右侧画布空间不足，请先移动原节点".into())
+    }
+}
+fn valid(p: Point) -> bool {
+    p.iter().all(|v| v.is_finite() && v.abs() <= 10_000_000.)
+}

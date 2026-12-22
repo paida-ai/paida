@@ -19,5 +19,14 @@ fn main() {
             return;
         }
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
+        if let Err(e) = paida_service::Options::parse(std::env::args_os().skip(2), false)
+            .and_then(paida_service::run)
+        {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     paida::studio::launch();
 }

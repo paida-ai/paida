@@ -23,3 +23,5 @@ fi
 set -- "$target/Contents/MacOS/Paida" "$evidence" --sandbox
 if [[ "$mode" != --reader-only ]]; then set -- "$@" --window; fi
 python3 tools/media/verify.py "$@"
+
+python3 tools/check-service.py "$target/Contents/MacOS/Paida" --desktop --media --evidence "$(dirname "$evidence")/mcp-mac.json"

@@ -56,6 +56,16 @@ impl Probe {
             color: std::env::var_os("PAIDA_COLOR_CHECK").map(|_| color::Transition::default()),
         })
     }
+    // A hidden native window has no presentable surface. Exclude only
+    // explicitly signalled periods and retain the original timing thresholds.
+    pub(super) fn uncovered(&mut self, d: Duration) {
+        self.began += d;
+        self.phase_since += d;
+        self.last_progress += d;
+        if let PhaseCheck::Still(t) = &mut self.phase {
+            *t += d;
+        }
+    }
     fn finish(&mut self, tx: &mut Tx, error: Option<String>) {
         self.finished = true;
         let report = json!({"platform":std::env::consts::OS,"backend":std::env::var("RUNE_UNIX_BACKEND").ok(),"arch":std::env::consts::ARCH,"shots":self.shots,"inspection":self.inspection,"error":error,

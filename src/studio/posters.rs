@@ -77,7 +77,7 @@ impl Studio {
             && !self.snapshot
             && !self.missing.contains(&clip.file)
             && !posters.fallback.contains(&clip.file)
-            && let (Some(project), Some(wake)) = (&self.storage.project, &self.waker)
+            && let (Some(project), Some(wake)) = (&self.session.storage.project, &self.waker)
         {
             let mut requested = posters.requested.borrow_mut();
             if requested.contains(&clip.file) {
@@ -121,7 +121,7 @@ impl Studio {
         let image = if let Some(index) = cache.iter().position(|(name, _)| *name == file) {
             cache.remove(index).unwrap().1
         } else {
-            let image = self.pictures.file(self.root.join(&file), 768., 1.);
+            let image = self.pictures.file(self.session.root.join(&file), 768., 1.);
             if warm {
                 image.warm();
             }

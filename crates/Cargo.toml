@@ -1,0 +1,8 @@
+[workspace]
+members = ["paida-core", "paida-service"]
+resolver = "3"
+
+[profile.dev]
+debug = 0
+[profile.release]
+strip = "debuginfo"

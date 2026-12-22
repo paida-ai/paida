@@ -1,0 +1,391 @@
+use crate::operations::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use paida_core::{
+    Session,
+    canvas::{Id, Kind},
+    imagery::{self, Work},
+    media, model,
+};
+use serde_json::{Value, json};
+use std::io::{Read as _, Seek, SeekFrom};
+
+type Result<T> = std::result::Result<T, String>;
+
+/// Requests are parsed, limited and authorized before crossing to the owner
+/// thread. The revision is checked again at commit time on that same thread.
+pub struct Request {
+    pub operation: Operation,
+    pub expected: Option<u64>,
+    pub access: Access,
+}
+impl Request {
+    pub fn parse(access: Access, name: &str, mut args: Value) -> Result<Self> {
+        let expected = args
+            .as_object_mut()
+            .ok_or("参数必须是对象")?
+            .remove("if_revision")
+            .map(|v| v.as_u64().ok_or("无效的版本号"))
+            .transpose()?;
+        let operation = Operation::parse(name, args)?;
+        if !access.permits(operation.permission()) {
+            return Err("当前连接未获此操作权限".into());
+        }
+        if matches!(
+            &operation,
+            Operation::Retouch(Retouch {
+                mode: imagery::Edit::Inpaint,
+                ..
+            }) | Operation::Scene(Scene {
+                method: imagery::Method::Extend,
+                ..
+            })
+        ) && !access.allow_models
+        {
+            return Err("当前连接未授权调用模型".into());
+        }
+        Ok(Self {
+            operation,
+            expected,
+            access,
+        })
+    }
+}
+
+fn node(session: &Session, id: Id) -> Result<Value> {
+    let n = session.node(id)?;
+    let clips: Vec<_> = n
+        .roll
+        .iter()
+        .map(|t| {
+            json!({"take_id":t.id,"duration":t.duration,"width":t.width,"height":t.height,
+        "available":session.root.join(&t.file).is_file(),"prompt":t.prompt})
+        })
+        .collect();
+    let recipe = n.recipe.as_ref().map(|r| &r.operation);
+    let mut detail = json!(recipe);
+    // Never expose host filenames, even for a mask.
+    if let Some(fields) = detail.as_object_mut() {
+        fields.remove("mask");
+    }
+    Ok(
+        json!({"node_id":id,"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image"}},
+        "title":n.title,"position":n.pos,"size":n.size,"prompt":n.prompt,"inputs":session.board.inputs(id),
+        "outputs":session.board.outputs(id),"main_take":n.roll.main().map(|t|t.id),"takes":clips,
+        "has_image":n.image.is_some(),"image_available":n.image.as_ref().is_some_and(|f|session.root.join(f).is_file()),
+        "recipe":detail,"busy":session.jobs.waiting(id)}),
+    )
+}
+fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
+    let offset = page.offset.unwrap_or(0);
+    let nodes = s
+        .board
+        .nodes
+        .keys()
+        .skip(offset)
+        .take(page.limit.unwrap_or(50).clamp(1, 200))
+        .map(|&id| node(s, id))
+        .collect::<Result<Vec<_>>>()?;
+    let total = s.board.nodes.len();
+    Ok(
+        json!({"selected":s.selected,"view":s.board.view,"total":total,
+        "next_offset":(offset.saturating_add(nodes.len())<total).then(||offset+nodes.len()),
+        "nodes":nodes,"links":s.board.link_count(),"undo":s.can_undo(),"redo":s.can_redo(),
+        "tasks":s.jobs.receipts().map(task).collect::<Vec<_>>(),
+        "capabilities":{"write":access.write,"desktop":access.desktop,"read_media":access.read_media,
+        "local_models":access.allow_models&&model::model_paths().is_ok()}}),
+    )
+}
+fn task(r: &paida_core::jobs::Receipt) -> Value {
+    let mut result = json!(r);
+    if r.status == "failed" {
+        // Keep command diagnostics and paths in the local UI only.
+        let safe = if r.message.contains('/') || r.message.contains('\\') {
+            "处理失败，请检查项目素材和服务运行环境"
+        } else {
+            &r.message
+        };
+        result["message"] = json!(safe);
+    }
+    result
+}
+fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
+    Ok(match op {
+        GraphEdit::Create(a) => {
+            let kind = match a.kind {
+                Type::Text => Kind::Text,
+                Type::Video => Kind::Video,
+                Type::Image => Kind::Image,
+            };
+            if a.inputs.len() > 32 {
+                return Err("单次最多连接 32 个输入".into());
+            }
+            let id = s.create(
+                kind,
+                a.position,
+                a.title.as_deref().unwrap_or(match kind {
+                    Kind::Text => "灵感",
+                    Kind::Image => "参考图",
+                    Kind::Video => "视频",
+                }),
+                a.prompt.as_deref().unwrap_or(""),
+            )?;
+            for src in a.inputs {
+                s.link(src, id, true)?;
+            }
+            json!({"node_id":id})
+        }
+        GraphEdit::Text(a) => {
+            s.edit_text(a.node_id, a.title, a.prompt)?;
+            json!({"node_id":a.node_id})
+        }
+        GraphEdit::Move(a) => {
+            s.move_nodes(&a.node_ids, a.delta)?;
+            json!({"moved":a.node_ids})
+        }
+        GraphEdit::Delete(a) => {
+            s.delete(&a.node_ids)?;
+            json!({"removed":a.node_ids})
+        }
+        GraphEdit::Duplicate(a) => json!({"node_id":s.duplicate(a.node_id)?}),
+        GraphEdit::Connect(a) => {
+            s.link(a.from, a.to, true)?;
+            json!({"connected":true})
+        }
+        GraphEdit::Disconnect(a) => {
+            s.link(a.from, a.to, false)?;
+            json!({"connected":false})
+        }
+    })
+}
+fn read_asset(s: &Session, a: Read) -> Result<Value> {
+    let n = s.node(a.node_id)?;
+    let take = if let Some(id) = a.take_id {
+        Some(n.roll.clip(id).ok_or("候选不存在")?)
+    } else {
+        n.roll.main()
+    };
+    let path = match a.asset {
+        Asset::Mask => match n.recipe.as_ref().map(|r| &r.operation) {
+            Some(imagery::Operation::Retouch { mask, .. }) => s.root.join(mask),
+            _ => return Err("节点没有蒙版".into()),
+        },
+        Asset::Source => s.root.join(&n.recipe.as_ref().ok_or("没有源图片")?.source),
+        Asset::Original => s.root.join(
+            take.map(|t| &t.file)
+                .or(n.image.as_ref())
+                .ok_or("节点没有素材")?,
+        ),
+        Asset::Poster => s.root.join(take.ok_or("没有视频候选")?.poster()),
+        Asset::Preview => media::playback_path(&s.root, take.ok_or("没有视频候选")?),
+    };
+    let real = path.canonicalize().map_err(|_| "素材缺失")?;
+    let root = s.root.canonicalize().map_err(|_| "无效项目")?;
+    if !(real.starts_with(root.join("samples"))
+        || real.starts_with(root.join(paida_core::project::MEDIA)))
+        || !matches!(
+            real.extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "mp4" | "mov" | "m4v" | "webm" | "mkv"
+        )
+        || !real.is_file()
+    {
+        return Err("只能读取项目内已登记的媒体".into());
+    }
+    let mut f = std::fs::File::open(&real).map_err(|_| "素材不可读")?;
+    let len = f.metadata().map_err(|_| "无法读取素材信息")?.len();
+    let offset = a.offset.unwrap_or(0);
+    if offset > len {
+        return Err("偏移超出文件长度".into());
+    }
+    let mut bytes = vec![
+        0u8;
+        a.count
+            .unwrap_or(262144)
+            .clamp(1, 512 * 1024)
+            .min((len - offset) as usize)
+    ];
+    f.seek(SeekFrom::Start(offset))
+        .and_then(|_| f.read_exact(&mut bytes))
+        .map_err(|_| "无法读取媒体内容")?;
+    let next = offset + bytes.len() as u64;
+    Ok(
+        json!({"extension":real.extension().and_then(|v|v.to_str()),"size":len,"offset":offset,"next_offset":next,
+        "eof":next==len,"data_base64":STANDARD.encode(bytes)}),
+    )
+}
+fn queued(id: Id) -> Value {
+    json!({"task_id":id,"status":"queued"})
+}
+
+pub fn execute(s: &mut Session, request: Request) -> Result<Value> {
+    use Operation as Op;
+    let Request {
+        operation,
+        access,
+        expected,
+    } = request;
+    if expected.is_some_and(|v| v != s.revision) {
+        return Err("画布已变化，请重新读取 canvas_state".into());
+    }
+    let mut output = match operation {
+        Op::State(page) => state(s, page, access)?,
+        Op::Node(a) => node(s, a.node_id)?,
+        Op::Create(a) => s.transaction(|s| edit(s, GraphEdit::Create(a)))?,
+        Op::Duplicate(a) => edit(s, GraphEdit::Duplicate(a))?,
+        Op::Text(a) => edit(s, GraphEdit::Text(a))?,
+        Op::Move(a) => edit(s, GraphEdit::Move(a))?,
+        Op::Delete(a) => edit(s, GraphEdit::Delete(a))?,
+        Op::Connect(a) => edit(s, GraphEdit::Connect(a))?,
+        Op::Disconnect(a) => edit(s, GraphEdit::Disconnect(a))?,
+        Op::Batch(a) => {
+            if !(1..=32).contains(&a.edits.len()) {
+                return Err("每批需要 1 至 32 条命令".into());
+            }
+            let results = s.transaction(|s| {
+                a.edits
+                    .into_iter()
+                    .map(|item| edit(s, item))
+                    .collect::<Result<Vec<_>>>()
+            })?;
+            json!({"results":results})
+        }
+        Op::Select(a) => {
+            for id in &a.node_ids {
+                s.node(*id)?;
+            }
+            s.selected = a.node_ids;
+            s.selected.sort_unstable();
+            s.selected.dedup();
+            json!({"selected":s.selected})
+        }
+        Op::View(a) => {
+            if a.fit {
+                s.board.fit(s.viewport);
+            } else {
+                let zoom = a.zoom.unwrap_or(s.board.view.zoom);
+                let offset = a.offset.unwrap_or(s.board.view.offset);
+                if !(0.00001..=4.).contains(&zoom)
+                    || offset
+                        .iter()
+                        .any(|v| !v.is_finite() || v.abs() > 100_000_000.)
+                {
+                    return Err("无效的缩放或位置".into());
+                }
+                s.board.view.zoom = zoom;
+                s.board.view.offset = offset;
+            }
+            s.changed();
+            json!({"view":s.board.view})
+        }
+        Op::Undo(_) => json!({"changed":s.undo()}),
+        Op::Redo(_) => json!({"changed":s.redo()}),
+        Op::Save(_) => {
+            s.flush().map_err(|_| "项目保存失败")?;
+            json!({"saved":true})
+        }
+        Op::Read(a) => read_asset(s, a)?,
+        Op::Upload(a) => match a.transfer {
+            TransferStep::Begin {
+                node_id,
+                extension,
+                total_bytes,
+            } => {
+                json!({"upload_id":s.start_upload(node_id,&extension,total_bytes)?,"max_part_bytes":paida_core::transfer::PART_BYTES})
+            }
+            TransferStep::Part {
+                upload_id,
+                offset,
+                data_base64,
+            } => {
+                if data_base64.len() > 699052 {
+                    return Err("分段超过 512 KiB".into());
+                }
+                let bytes = STANDARD
+                    .decode(data_base64)
+                    .map_err(|_| "无效的 Base64 内容")?;
+                json!({"next_offset":s.upload_part(upload_id,offset,&bytes)?})
+            }
+            TransferStep::Status { upload_id } => {
+                json!({"next_offset":s.upload_offset(upload_id)?})
+            }
+            TransferStep::Finish { upload_id } => queued(s.finish_upload(upload_id)?),
+            TransferStep::Abort { upload_id } => json!({"aborted":s.discard_upload(upload_id)}),
+        },
+        Op::Import(a) => {
+            if a.data_base64.len() > 22_369_624 {
+                return Err("单个上传不能超过 16 MiB".into());
+            }
+            queued(
+                s.upload(
+                    a.node_id,
+                    &a.extension,
+                    STANDARD
+                        .decode(a.data_base64)
+                        .map_err(|_| "无效的 Base64 内容")?,
+                )?,
+            )
+        }
+        Op::Retouch(a) => {
+            let base = if let Some(id) = a.mask_node_id {
+                Some(s.node(id)?.image.clone().ok_or("蒙版节点缺少图片")?)
+            } else {
+                None
+            };
+            queued(s.derive_image(
+                a.node_id,
+                Work::Retouch {
+                    mode: a.mode,
+                    strokes: a.strokes,
+                    base,
+                    color: a.color.unwrap_or([197, 57, 55]),
+                    amount: a.amount.unwrap_or(1.),
+                },
+                a.prompt.unwrap_or_default(),
+                a.seed,
+            )?)
+        }
+        Op::Scene(a) => queued(s.derive_image(
+            a.node_id,
+            Work::Scene {
+                method: a.method,
+                placement: a.placement.unwrap_or_default(),
+            },
+            a.prompt.unwrap_or_default(),
+            a.seed,
+        )?),
+        Op::SetCamera(a) => {
+            s.set_camera(a.node_id, a.camera)?;
+            node(s, a.node_id)?
+        }
+        Op::Capture(a) => {
+            let camera = a
+                .camera
+                .or_else(|| s.board.get(a.node_id)?.camera())
+                .ok_or("请选择全景场景")?;
+            queued(s.derive_image(
+                a.node_id,
+                Work::Photo {
+                    camera,
+                    aspect: a.aspect.unwrap_or_default(),
+                },
+                String::new(),
+                None,
+            )?)
+        }
+        Op::Choose(a) => {
+            if !s.choose(a.node_id, a.take_id) {
+                return Err("节点或候选不存在".into());
+            }
+            node(s, a.node_id)?
+        }
+        Op::Generate(a) => queued(s.generate(a.node_id, &a.prompt)?),
+        Op::Task(a) => task(s.jobs.receipt(a.task_id).ok_or("找不到本次会话的任务")?),
+        Op::Cancel(a) => json!({"stopping":s.jobs.cancel(a.task_id)}),
+        Op::Player(_) => return Err("未连接桌面播放器".into()),
+    };
+    output["revision"] = json!(s.revision);
+    Ok(output)
+}

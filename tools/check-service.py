@@ -1,0 +1,191 @@
+"""Black-box integration checks. Only isolated test projects are touched."""
+from __future__ import annotations
+import argparse
+import base64
+import contextlib
+import json
+import os
+from pathlib import Path
+import queue
+import subprocess
+import tempfile
+import threading
+import time
+
+ROOT=Path(__file__).resolve().parents[1]
+VERSION="2025-11-25"
+INIT={"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"paida-check","version":"1"}}
+def expect(ok, detail):
+    if not ok:
+        raise RuntimeError(detail)
+
+def read_stream(stream):
+    result=queue.Queue()
+    def drain():
+        for line in stream:
+            result.put(line)
+        result.put(None)
+    threading.Thread(target=drain,daemon=True).start()
+    return result
+
+class Wire:
+    def __init__(self,proc):
+        self.p=proc
+        self.lines=read_stream(proc.stdout)
+        self.seq=0
+
+    def send(self,method,params,notify=False):
+        self.seq+=1
+        data={"jsonrpc":"2.0","method":method,"params":params}
+        if not notify:data["id"]=self.seq
+        self.p.stdin.write(json.dumps(data)+"\n")
+        self.p.stdin.flush()
+        if notify:return
+        while True:
+            line=self.lines.get(timeout=60)
+            expect(line,"unexpected end of MCP output")
+            response=json.loads(line)
+            if "id" not in response:continue
+            expect(response.get("id")==self.seq and "result" in response,response.get("error"))
+            return response["result"]
+
+    def initialize(self):
+        server=self.send("initialize",INIT)
+        expect(server["serverInfo"]["name"]=="paida" and server["protocolVersion"]==VERSION,server)
+        self.send("notifications/initialized",{},True)
+        tools=self.send("tools/list",{})["tools"]
+        return {t['name'] for t in tools}
+
+    def call(self,name,**args):
+        r=self.send("tools/call",{"name":name,"arguments":args})
+        expect(not r.get("isError"),r["content"])
+        return r["structuredContent"]
+
+    def denied(self,name,**args):
+        r=self.send("tools/call",{"name":name,"arguments":args})
+        expect(r.get("isError"),"invalid command was committed")
+
+    def task(self,name,**args):
+        q=self.call(name,**args)
+        deadline=time.monotonic()+90
+        while time.monotonic()<deadline:
+            status=self.call("task_get",task_id=q["task_id"])
+            if status["status"]=="completed":return status
+            expect(status["status"]=="running",status["message"])
+            time.sleep(.06)
+        raise RuntimeError(f"{name} did not complete")
+
+@contextlib.contextmanager
+def start(command,project,flags):
+    env={k:v for k,v in os.environ.items() if not k.startswith("PAIDA_")}
+    p=subprocess.Popen([*command,"--project",str(project),*flags],cwd=project.parent,env=env,
+                       text=True,encoding="utf-8",stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    try:
+        yield Wire(p)
+    finally:
+        p.stdin.close()
+        try:p.wait(timeout=12)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            raise
+        expect(p.returncode==0,f"exit {p.returncode}")
+
+def exercise(command,project,live,media):
+    with start(command,project,["--write","--read-media"]) as c:
+        tools=c.initialize()
+        expect("video_generate" not in tools and ("video_player" in tools)==live,tools)
+        state=c.call("canvas_state")
+        base=len(state['nodes'])
+        a=c.call("node_create",kind="text",position=[-20,0],title="画面想法",prompt="第一场")
+        b=c.call("node_create",kind="image",position=[260,0],inputs=[a['node_id']])
+        x,y=a["node_id"],b["node_id"]
+        c.denied("nodes_move",node_ids=[x],delta=[7,9],if_revision=a["revision"])
+        c.denied("canvas_batch",edits=[{"action":"move","node_ids":[x],"delta":[88,73]},
+            {"action":"connect","from":y,"to":x}])
+        expect(c.call("node_get",node_id=x)["position"]==[-20,0],"partial failed batch")
+        c.call("canvas_batch",edits=[{"action":"move","node_ids":[x,y],"delta":[5,7]},
+            {"action":"text","node_id":x,"title":"霓虹"}])
+        c.call("canvas_undo")
+        original=c.call("node_get",node_id=x)
+        expect(original["title"]=="画面想法" and original["position"]==[-20,0],"undo")
+        c.call("canvas_redo")
+        expect(c.call("node_get",node_id=x)["position"]==[-15,7],"redo")
+        raw=(ROOT/"samples/tram.jpg").read_bytes()
+        c.task("media_import",node_id=y,extension="jpg",data_base64=base64.b64encode(raw).decode())
+        c.denied("panorama_create",node_id=y,method="extend",prompt="night")
+        c.denied("media_import",extension="../invalid",data_base64="QQ==")
+        c.denied("image_retouch",node_id=y,mode="inpaint",strokes=[],prompt="street")
+        mask=[dict(points=[[.30,.31],[.60,.55]],diameter=.12),dict(points=[[.51,.49]],diameter=.04,erase=True)]
+        edited=c.task("image_retouch",node_id=y,mode="tint",strokes=mask,color=[151,62,200])
+        z=edited["node_id"]
+        expect(c.call("node_get",node_id=z)["inputs"]==[y],"lost source link")
+        mask_file=c.call("media_read",node_id=z,asset="mask",count=8)
+        expect(base64.b64decode(mask_file["data_base64"]).startswith(b"\x89PNG"),"mask PNG")
+        saved=c.call("media_read",node_id=y,asset="original")
+        expect(base64.b64decode(saved['data_base64'])==raw,"changed source bytes")
+        scene=c.task("panorama_create",node_id=z,method="frame")['node_id']
+        lens={"yaw":17,"pitch":-4,"fov":72}
+        c.call("panorama_view",node_id=scene,camera=lens)
+        shot=c.task("panorama_capture",node_id=scene,aspect="vertical")["node_id"]
+        expect(c.call("node_get",node_id=shot)["inputs"]==[scene],"no shot link")
+        c.call("canvas_select",node_ids=[shot])
+        c.call("canvas_view",fit=True)
+        if media:
+            audio=(ROOT/"samples/window.mp4").read_bytes()
+            def begin():
+                return c.call("media_upload",transfer=dict(step="begin",extension="mp4",total_bytes=len(audio)))["upload_id"]
+            aborted=begin()
+            c.call("media_upload",transfer=dict(step="part",upload_id=aborted,offset=0,data_base64=base64.b64encode(audio[:128]).decode()))
+            expect(c.call("media_upload",transfer=dict(step="abort",upload_id=aborted))["aborted"],"abort failed")
+            c.denied("media_upload",transfer=dict(step="finish",upload_id=aborted))
+            upload=begin()
+            c.denied("media_upload",transfer=dict(step="finish",upload_id=upload))
+            for offset in range(0,len(audio),65000):
+                piece=audio[offset:offset+65000]
+                args=dict(step="part",upload_id=upload,offset=offset,data_base64=base64.b64encode(piece).decode())
+                progress=c.call("media_upload",transfer=args)
+                expect(progress["next_offset"]==offset+len(piece),"bad offset")
+                c.denied("media_upload",transfer=args)
+            info=c.task("media_upload",transfer=dict(step="finish",upload_id=upload))
+            video=info['node_id']
+            c.denied("media_upload",transfer=dict(step="finish",upload_id=upload))
+            expect(base64.b64decode(c.call("media_read",node_id=video)['data_base64'])==audio,"corrupt video")
+            c.call("video_choose",node_id=video,take_id=info["take_id"])
+            if live:
+                c.call("video_player",node_id=video,action="play")
+                c.call("video_player",action="pause")
+                c.call("video_player",action="stop")
+        c.call("project_save")
+        expect(c.call("canvas_state")["total"]==base+5+int(media),"wrong node count")
+    return {"tools":len(tools),"scene_id":scene,"lens":lens,"shot_id":shot,"video":media}
+
+def reopen(command,project,result):
+    with start(command,project,[]) as c:
+        tools=c.initialize()
+        expect(tools=={"node_get","canvas_state","task_get"},tools)
+        q=c.call("node_get",node_id=result['scene_id'])
+        expect(q['recipe']['camera']==result['lens'],"lost camera")
+        expect(c.call("node_get",node_id=result['shot_id'])["image_available"],"lost shot")
+    result["reopened"]=True
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('binary',type=Path)
+    parser.add_argument('--desktop',action='store_true')
+    parser.add_argument('--live',action='store_true')
+    parser.add_argument('--media',action='store_true')
+    parser.add_argument('--evidence',type=Path)
+    args=parser.parse_args()
+    cmd=[str(args.binary.absolute())]
+    if args.desktop or args.live:cmd+=["--mcp-window" if args.live else "--mcp"]
+    with tempfile.TemporaryDirectory(prefix='Paida live ')as tmp:
+        project=Path(tmp)/'镜头 测试'
+        result=exercise(cmd,project,args.live,args.media)
+        reopen([cmd[0],"--mcp"]if args.live else cmd,project,result)
+        if args.live:result["live"]=True
+        if args.evidence:
+            args.evidence.parent.mkdir(exist_ok=True,parents=True)
+            args.evidence.write_text(json.dumps(result,indent=2)+"\n")
+        print("Paida MCP verified",result)
+if __name__=="__main__":main()

@@ -41,7 +41,7 @@ def deployment_target(program):
 minimum = max(map(deployment_target, programs), key=lambda v: tuple(map(int, v.split("."))))
 info=dict(CFBundleExecutable="Paida",CFBundleIconFile="Paida.icns",CFBundlePackageType="APPL",
     CFBundleIdentifier="ai.paida.canvas.preview",CFBundleName="Paida",CFBundleDisplayName="拍嗒",
-    CFBundleShortVersionString=sys.argv[2],CFBundleVersion="3",NSHighResolutionCapable=True,
+    CFBundleShortVersionString=sys.argv[2],CFBundleVersion="4",NSHighResolutionCapable=True,
     NSSupportsAutomaticGraphicsSwitching=True,LSMultipleInstancesProhibited=True,
     LSMinimumSystemVersion=minimum)
 with (app/"Contents"/"Info.plist").open('wb') as fp:plistlib.dump(info,fp)

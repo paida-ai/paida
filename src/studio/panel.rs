@@ -1,12 +1,13 @@
 //! UI is anchored to the selected object. Changing a view never changes a take.
 use super::controls::{glyph, icon, shell};
-use super::surface::{Change, MINT};
+use super::surface::MINT;
 use super::*;
 use crate::canvas::{Id, Node};
 use rune::{FileDialogOptions, TextEdit, row, text_input};
 pub(super) struct Draft {
     pub owner: Option<Id>,
     pub input: TextEdit,
+    group: Option<u64>,
 }
 impl Draft {
     pub fn new(board: &Board, id: Option<Id>) -> Self {
@@ -17,6 +18,7 @@ impl Draft {
         Self {
             owner: id,
             input: TextEdit::new(text),
+            group: None,
         }
     }
 }
@@ -25,43 +27,48 @@ impl Studio {
     pub(super) fn sync_text(&mut self) -> bool {
         let mut dirty = false;
         if let Some(id) = self.draft.owner
-            && let Some(node) = self.board.nodes.get_mut(&id)
-            && node.prompt != self.draft.input.text
+            && self
+                .session
+                .board
+                .get(id)
+                .is_some_and(|n| n.prompt != self.draft.input.text)
         {
-            node.prompt.clone_from(&self.draft.input.text);
-            self.editor.dirty = true;
-            dirty = true;
+            match self
+                .session
+                .type_prompt(id, self.draft.input.text.clone(), self.draft.group)
+            {
+                Ok(revision) => {
+                    self.draft.group = Some(revision);
+                    dirty = true;
+                }
+                Err(e) => {
+                    self.session.jobs.note(e);
+                    self.draft = Draft::new(&self.session.board, Some(id));
+                }
+            }
+        }
+        if !self.draft.input.focused {
+            self.draft.group = None;
         }
         let selection = self.current();
         if self.draft.owner != selection {
-            self.draft = Draft::new(&self.board, selection);
+            self.draft = Draft::new(&self.session.board, selection);
             return true;
         }
         dirty
     }
     fn current(&self) -> Option<Id> {
-        if self.editor.selected.len() != 1 {
+        if self.session.selected.len() != 1 {
             return None;
         }
-        self.editor.selected.first().copied()
+        self.session.selected.first().copied()
     }
     fn duplicate(&mut self, source: Id) {
         self.sync_text();
-        let Some(mut node) = self.board.get(source).cloned() else {
-            return;
-        };
-        let id = self.board.add(node.kind, node.pos, &node.title);
-        node.id = id;
-        node.pos[0] += node.size[0] + 86.;
-        node.title.push_str(" · 副本");
-        self.board.put(node);
-        for from in self.board.inputs(source) {
-            self.board.connect(from, id);
+        if let Err(e) = self.session.duplicate(source) {
+            self.session.jobs.note(e);
         }
-        self.editor.record(Change::Remove(vec![id]));
-        self.editor.selected = vec![id];
         self.sync_text();
-        self.fit();
     }
     pub(super) fn pick(&mut self, node: Option<Id>, tx: &mut Tx) {
         let options = FileDialogOptions {
@@ -74,25 +81,25 @@ impl Studio {
                 tx.wake_after(Duration::from_millis(50));
             }
             Ok(None) => {}
-            Err(e) => s.jobs.note(format!("选择文件失败：{e}")),
+            Err(e) => s.session.jobs.note(format!("选择文件失败：{e}")),
         });
     }
     pub(super) fn import_paths(&mut self, node: Option<Id>, paths: &[PathBuf]) {
         for file in paths {
             if let Err(err) = self.import_media(node, file.to_owned()) {
-                self.jobs.note(err);
+                self.session.jobs.note(err);
                 break;
             }
         }
     }
     fn download(&mut self, id: Id, tx: &mut Tx) {
-        let Some(node) = self.board.get(id) else {
+        let Some(node) = self.session.board.get(id) else {
             return;
         };
         let Some(source) = node.roll.main().map(|c| &c.file).or(node.image.as_ref()) else {
             return;
         };
-        let source = self.root.join(source);
+        let source = self.session.root.join(source);
         let options = FileDialogOptions {
             title: "导出当前素材".into(),
             ..Default::default()
@@ -105,12 +112,12 @@ impl Studio {
                     path.set_extension(ext);
                 }
                 if source == path || path.exists() {
-                    s.jobs.note("目标已存在，请选择新的文件名");
+                    s.session.jobs.note("目标已存在，请选择新的文件名");
                     return;
                 }
                 match std::fs::copy(&source, &path) {
-                    Ok(_) => s.jobs.note("已导出当前版本"),
-                    Err(e) => s.jobs.note(format!("导出未完成：{e}")),
+                    Ok(_) => s.session.jobs.note("已导出当前版本"),
+                    Err(e) => s.session.jobs.note(format!("导出未完成：{e}")),
                 }
             }
         })
@@ -147,6 +154,55 @@ fn tools(n: &Node) -> El {
         .fill(c(0x222429))
         .border(1., c(0x373a40))
         .shadow(4., 17., Color::BLACK.alpha(0.28));
+    if n.kind == Kind::Image && n.image.is_some() {
+        if n.camera().is_some() {
+            bar = bar
+                .child(act("orbit-open", "取景", "expand", move |s, _| {
+                    s.open_sheet(id, lab::Entry::Viewer, true)
+                }))
+                .child(act("orbit-photo", "拍照", "camera", move |s, _| {
+                    if s.lab.in_card(id) {
+                        s.submit_picture(false)
+                    } else {
+                        s.open_sheet(id, lab::Entry::Viewer, true)
+                    }
+                }));
+        } else {
+            bar = bar
+                .child(act("image-edit", "局部修改", "brush", move |s, _| {
+                    s.open_sheet(id, lab::Entry::Edit, true)
+                }))
+                .child(act("image-scene", "3D 场景", "pano", move |s, _| {
+                    s.open_sheet(id, lab::Entry::Scene, true)
+                }))
+                .child(icon(
+                    "replace",
+                    "import",
+                    "替换图片",
+                    false,
+                    move |s, tx| s.pick(Some(id), tx),
+                ));
+        }
+        return bar
+            .child(el().size(1., 16.).fill(c(0x42474a)))
+            .child(icon("clone", "copy", "复制节点", false, move |s, _| {
+                s.duplicate(id)
+            }))
+            .child(icon(
+                "download",
+                "export",
+                "导出素材",
+                false,
+                move |s, tx| s.download(id, tx),
+            ))
+            .child(icon(
+                "delete-node",
+                "trash",
+                "移除节点",
+                false,
+                |s, _| s.delete_selection(),
+            ));
+    }
     if n.kind != Kind::Text {
         bar = bar.child(act(
             "replace",
@@ -183,18 +239,22 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     let Some(id) = s.current() else {
         return stage;
     };
-    let Some(n) = s.board.get(id) else {
+    let Some(n) = s.session.board.get(id) else {
         return stage;
     };
     let [x, y] = s.location(id);
-    let zoom = s.board.view.zoom;
+    let zoom = s.session.board.view.zoom;
     let nw = n.size[0] * zoom;
     let nh = n.size[1] * zoom;
     if x + nw <= 0. || x > w || y + nh < 0. || y > h || nw < 136. {
         return stage;
     }
     let cx = x + nw / 2.;
-    let tools_width = if n.kind == Kind::Text {
+    let tools_width = if n.camera().is_some() {
+        286.
+    } else if n.image.is_some() {
+        368.
+    } else if n.kind == Kind::Text {
         150.
     } else if n.roll.is_empty() && n.image.is_none() {
         240.
@@ -202,12 +262,12 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
         314.
     };
     let bar_left = (cx - tools_width * 0.5).clamp(78., (w - tools_width - 12.).max(78.));
-    let (bar_x, bar_y) = if y >= 153. || (bar_left >= 300. && y > 94.) {
+    let (bar_x, bar_y) = if y >= 153. || (bar_left >= 321. && y > 94.) {
         (bar_left, y - 87.)
     } else if n.kind == Kind::Image && n.image.is_some() && y + nh + 70. < h {
         (bar_left, y + nh + 16.)
     } else {
-        (bar_left.max(302.).min(w - tools_width - 12.), 14.)
+        (bar_left.max(321.).min(w - tools_width - 12.), 14.)
     };
     stage = stage.child(tools(n).absolute(bar_x, bar_y));
     if n.kind == Kind::Image && n.image.is_some() {
@@ -227,8 +287,10 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
         .hit();
     if n.kind == Kind::Video {
         let mut refs = row().gap(8.).items_center().absolute(15., 13.);
-        for from in s.board.inputs(id).into_iter().take(5) {
-            let Some(r) = s.board.get(from) else { continue };
+        for from in s.session.board.inputs(id).into_iter().take(5) {
+            let Some(r) = s.session.board.get(from) else {
+                continue;
+            };
             let mut thumb = el()
                 .key(format!("ref-{from}"))
                 .role("button")
@@ -241,7 +303,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
                     tx.instant();
-                    s.editor.selected = vec![from];
+                    s.session.selected = vec![from];
                     s.sync_text();
                 });
             if let Some(path) = r.image.as_ref() {
@@ -273,12 +335,12 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                                     Ok(Some(files)) => {
                                         for file in files {
                                             if let Err(err) = s.import_reference(id, file) {
-                                                s.jobs.note(err);
+                                                s.session.jobs.note(err);
                                                 break;
                                             }
                                         }
                                     }
-                                    Err(e) => s.jobs.note(format!("选择文件失败 · {e}")),
+                                    Err(e) => s.session.jobs.note(format!("选择文件失败 · {e}")),
                                     Ok(None) => (),
                                 }
                                 tx.wake_after(Duration::from_millis(50));
@@ -289,7 +351,12 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                 .fill(c(0x313439)),
             ),
         );
-        let pending = s.jobs.generation.as_ref().is_some_and(|(n, _)| *n == id);
+        let pending = s
+            .session
+            .jobs
+            .generation
+            .as_ref()
+            .is_some_and(|(n, _)| *n == id);
         panel = panel
             .child(
                 row()
@@ -339,9 +406,9 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                             s.stop_generation();
                             return;
                         }
-                        let prompt = s.board.nodes[&id].prompt.clone();
+                        let prompt = s.session.board.nodes[&id].prompt.clone();
                         if let Err(e) = s.generate(id, &prompt) {
-                            s.jobs.note(e);
+                            s.session.jobs.note(e);
                         }
                         tx.wake_after(Duration::from_millis(80));
                     }),
@@ -366,17 +433,17 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
 }
 
 pub(super) fn notice(s: &Studio, w: f32, h: f32, root: El) -> El {
-    let msg = if let Some(ref error) = s.storage.error {
+    let msg = if let Some(ref error) = s.session.storage.error {
         error.as_str()
-    } else if s.busy() || s.jobs.changed.elapsed() < Duration::from_secs(6) {
-        &s.jobs.message
+    } else if s.busy() || s.session.jobs.changed.elapsed() < Duration::from_secs(6) {
+        &s.session.jobs.message
     } else {
         ""
     };
     if msg.is_empty() {
         return root;
     }
-    let max = (w - 420.).clamp(360., 720.);
+    let max = (msg.chars().count() as f32 * 14. + 68.).clamp(228., (w - 420.).clamp(320., 620.));
     root.child(
         row()
             .key("toast")
