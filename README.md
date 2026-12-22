@@ -4,7 +4,7 @@
 
 ## 安装 0.1.2
 
-导入视频、提取封面、生成兼容预览和播放不需要单独安装 FFmpeg、FFprobe 或 GStreamer。包内提供 FFmpeg 8.1.4、FFprobe 8.1.4，Ubuntu 包另带私有 GStreamer 1.28.10 及播放插件。无需修改系统 PATH，也不会自动下载编解码器。已有项目按原来的目录打开。
+导入视频、提取封面、生成兼容预览和播放不需要单独安装 FFmpeg、FFprobe 或 GStreamer。包内提供 FFmpeg 8.1.4、FFprobe 8.1.4 和 dav1d 1.5.5 软件解码器，Ubuntu 包另带私有 GStreamer 1.28.10 及播放插件。无需修改系统 PATH，也不会自动下载编解码器。已有项目按原来的目录打开。
 
 | 平台 | 安装与启动 |
 | --- | --- |
@@ -54,9 +54,9 @@
 
 [手动打包流程](.github/workflows/packaged-media.yml)把编译和干净环境验收放在不同的主机上。构建入口在 [tools/media](tools/media)，锁定下载地址和 SHA-256。第一次构建需要网络，后续可以用本地缓存。每个安装包附带对应的未修改源码、编译脚本与许可文本，详见[组件声明](tools/media/NOTICE.txt)。
 
-- Mac 开发机需安装 Rust stable、Xcode 命令行工具及 pkg-config。执行 `bash tools/package-mac.sh` 生成签名应用与 DMG。
+- Mac 开发机需安装 Rust stable、Xcode 命令行工具、pkg-config、Meson 1.4 以上和 Ninja。执行 `bash tools/package-mac.sh` 生成签名应用与 DMG。
 - Linux 构建依赖见 [ci-deps.sh](tools/media/ci-deps.sh)。执行 `python3 tools/media/build.py --platform linux`，再以 `python3 tools/paida-cargo.py build --locked --release --features bundled-media,software-preview` 编译，最后执行 `bash tools/package-linux.sh`。
-- Windows 的 FFmpeg 辅助程序在 Linux x64 用 MinGW-w64 编译。将 `target/media-runtime/windows/media` 原样复制到 Windows 构建机，使用相同功能开关构建客户端，最后用 Python 和 NSIS 运行 `tools/package-windows.py`。
+- Windows 的 FFmpeg 辅助程序在 Linux x64 用 MinGW-w64 编译。将 `target/media-runtime/windows/media` 原样复制到 Windows 构建机，配置 Rust、Python、Visual Studio C++ 工具与 NSIS 后运行 `tools/package-windows.ps1`。脚本静态链接 VC 运行库，并检查主程序和两个工具的 DLL 依赖。
 
 从源码启动时，在本仓库使用下面的构建入口。Windows 可将 `python3` 换成 `python`。脚本把锁定的 Rune 媒体依赖复制到当前项目的 `target` 下，在 Mac 和 Linux 应用[色彩修正](tools/rune-sdr.patch)，保留 Cargo 全局配置与上游缓存。直接启动未配置的 Cargo 会跳过这一步。Linux 的构建及运行依赖可直接核对[手动验证流程](.github/workflows/verify.yml)。
 

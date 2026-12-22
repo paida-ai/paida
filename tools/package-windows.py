@@ -24,7 +24,7 @@ def main():
         stage = Path(tmp)
         files = stage / "files"
         shutil.copytree(runtime, files / "media")
-        shutil.copyfile(ROOT / "target/release/paida.exe", files / "Paida.exe")
+        shutil.copyfile(ROOT / "target/x86_64-pc-windows-msvc/release/paida.exe", files / "Paida.exe")
         shutil.copyfile(ROOT / "tools/Rune-LICENSE.txt", files / "Rune-LICENSE.txt")
         shutil.copyfile(ROOT / "README.md", files / "README.md")
         (files / "Software-preview.cmd").write_text(

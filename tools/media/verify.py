@@ -48,7 +48,7 @@ def isolated_env(tmp):
 
 
 def package_check(exe, tools, media, env):
-    expected = {"ffmpeg", "x264"}
+    expected = {"ffmpeg", "x264", "dav1d"}
     manifest = json.loads((media / "runtime.json").read_bytes())
     if sys.platform.startswith("linux"):
         expected.update(("gstreamer", "gst-plugins-base", "gst-plugins-good",
@@ -175,6 +175,12 @@ def check(args):
         shot = json.loads(result)["streams"][0]
         require(shot["codec_name"] == "h264" and int(shot["nb_frames"]) == 48, "Raw input failed")
         checks["model_encoder"] = shot
+        av1 = Path(__file__).resolve().parent / "fixtures" / "av1.mp4"
+        raw = subprocess.check_output([tools / ("ffmpeg" + suffix), "-nostdin", "-v", "error",
+            "-protocol_whitelist", "file", "-i", av1, "-pix_fmt", "yuv420p",
+            "-f", "rawvideo", "pipe:1"], env=env)
+        require(len(raw) == 128 * 72 * 3 // 2 * 12, "AV1 software decoder missing")
+        checks["av1_frames"] = 12
         if args.window:
             root = tmp / "test.project"
             shutil.copytree(root, tmp / "color.project")

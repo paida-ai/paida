@@ -11,6 +11,7 @@ export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
 unset PKG_CONFIG_PATH
 xopts=()
 fopts=()
+dopts=()
 suffix=''
 case "$platform" in
     macos)
@@ -21,6 +22,7 @@ case "$platform" in
     windows)
         suffix=.exe
         cross=x86_64-w64-mingw32-
+        dopts+=(--cross-file=dav1d/package/crossfiles/x86_64-w64-mingw32.meson)
         xopts+=(--host=x86_64-w64-mingw32 --cross-prefix="$cross")
         fopts+=(--enable-cross-compile --cross-prefix="$cross" --arch=x86_64 --target-os=mingw32
                 --enable-w32threads --disable-pthreads --extra-ldflags=-static
@@ -40,11 +42,17 @@ esac
     make -j "$jobs"
     make install-lib-static
 )
+# Include an AV1 decoder even on devices without AV1 hardware.
+meson setup build-dav1d dav1d --prefix="$prefix" --libdir=lib --default-library=static \
+    --buildtype=release --wrap-mode=nodownload -Denable_tests=false -Denable_tools=false \
+    -Denable_examples=false -Denable_docs=false "${dopts[@]}"
+meson compile -C build-dav1d -j "$jobs"
+meson install -C build-dav1d --no-rebuild
 (
     cd ffmpeg
     ./configure --disable-autodetect --disable-network --disable-debug --disable-doc \
         --disable-ffplay --disable-shared --enable-static --enable-zlib \
-        --enable-gpl --enable-libx264 --pkg-config=pkg-config --pkg-config-flags=--static \
+        --enable-gpl --enable-libx264 --enable-libdav1d --pkg-config=pkg-config --pkg-config-flags=--static \
         --disable-protocols --enable-protocol=file,pipe \
         --disable-outdevs --disable-indevs --enable-indev=lavfi \
         --disable-encoders --enable-encoder=libx264,aac,png,mjpeg,ffv1,rawvideo,wrapped_avframe,pcm_s16le \

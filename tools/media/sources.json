@@ -9,6 +9,11 @@
     "url": "https://codeload.github.com/mirror/x264/tar.gz/b35605ace3ddf7c1a5d67a2eb553f034aef41d55",
     "sha256": "cd71a7515b0e9a012e1ac9b1f8415bebcaf6fc97d4db32286642ac4c0fbe24f9"
   },
+  "dav1d": {
+    "name": "dav1d-1.5.5.tar.gz",
+    "url": "https://codeload.github.com/videolan/dav1d/tar.gz/6c7bee685677fd997a431302be4fea8ea4017606",
+    "sha256": "725d0ebe5bd19316aaaeee84a170b0f6f3930fc7cf53fa0c5bbe3c86ba1c2b15"
+  },
   "zlib": {
     "name": "zlib-1.4.tar.gz",
     "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",

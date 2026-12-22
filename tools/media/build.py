@@ -71,7 +71,7 @@ def main():
     target = args.platform
     if args.jobs < 1:
         parser.error("jobs must be positive")
-    inputs = ["ffmpeg", "x264"]
+    inputs = ["ffmpeg", "x264", "dav1d"]
     if target == "linux":
         inputs.extend(name for name in LOCK if name.startswith("gst"))
     elif target == "windows":

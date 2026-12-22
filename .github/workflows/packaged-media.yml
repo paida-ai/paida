@@ -42,6 +42,9 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           command -v pkg-config || brew install pkgconf
+          python3 -m venv "$RUNNER_TEMP/media-build-env"
+          "$RUNNER_TEMP/media-build-env/bin/pip" --disable-pip-version-check install meson==1.9.2 ninja
+          export PATH="$RUNNER_TEMP/media-build-env/bin:$PATH"
           bash tools/package-mac.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -99,8 +102,8 @@ jobs:
             target/media-sources
           key: win-helpers-${{ hashFiles('tools/media/build*', 'tools/media/sources.json') }}
           restore-keys: win-helpers-
+      - run: bash tools/media/ci-deps.sh windows
       - run: |
-          bash tools/media/ci-deps.sh windows
           python3 tools/media/build.py --platform windows --jobs 4
           for exe in target/media-runtime/windows/media/bin/*.exe; do
             x86_64-w64-mingw32-objdump -p "$exe" | grep 'DLL Name:'
@@ -130,7 +133,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/release
-          key: win-app-media-${{ hashFiles('Cargo.lock', 'tools/prepare-media-qa.py') }}
+            target/x86_64-pc-windows-msvc/release
+          key: win-app-static-media-${{ hashFiles('Cargo.lock', 'tools/prepare-media-qa.py') }}
           restore-keys: |
             win-app-media-
             Windows-paida-
@@ -146,9 +150,7 @@ jobs:
             choco install nsis --yes --no-progress
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          python tools/paida-cargo.py build --release --locked --features bundled-media,software-preview
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python tools/package-windows.py
+          ./tools/package-windows.ps1
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: Paida-Windows-x64
