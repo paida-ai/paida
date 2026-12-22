@@ -1,0 +1,76 @@
+//! Apply a project receipt to the current window. Transport authorization is
+//! fixed before a request enters the inbox. Never upgrade an incoming grant.
+use super::Studio;
+use paida_service::{
+    Access, Operation, Output,
+    dispatch::Request,
+    host::{self, Reply},
+};
+
+impl Studio {
+    pub(super) fn commit_command(&mut self, request: Request) -> Output {
+        self.submit(request).map(|(output, _)| output)
+    }
+
+    fn submit(&mut self, request: Request) -> Result<(serde_json::Value, Option<u64>), String> {
+        self.sync_text();
+        self.update_viewport();
+        let (value, changes) = match host::commit(&mut self.session, request)? {
+            Reply::Applied { value, changes } => (value, changes),
+            Reply::Playback(action) => {
+                return self.external_player(action).map(|output| (output, None));
+            }
+        };
+        if changes.reset_playback {
+            self.deck.stop();
+            self.reconcile();
+            self.compare = None;
+        }
+        if changes.rebind_selection {
+            self.after_edit();
+            if self
+                .compare
+                .is_some_and(|(n, _)| self.board.get(n).is_none())
+            {
+                self.compare = None;
+            }
+        }
+        if changes.revised {
+            self.release_outside_view();
+        }
+        Ok((value, changes.queued))
+    }
+
+    /// Only the confirmation dialog supplies an approved revision. Local
+    /// operations such as an offline tint have no grant to contact a provider.
+    pub(super) fn enqueue(
+        &mut self,
+        operation: Operation,
+        approved: Option<u64>,
+    ) -> Result<u64, String> {
+        let access = Access {
+            write: true,
+            allow_generation: approved.is_some(),
+            ..Access::default()
+        };
+        let request = Request::checked(access, operation, approved)?;
+        let (_, task) = self.submit(request)?;
+        task.ok_or_else(|| "未获得任务编号，请检查任务状态".into())
+    }
+
+    /// Gestures commit a typed edit once. Pointer motion and text composition
+    /// stay local, and this route cannot authorize a paid provider call.
+    pub(super) fn edit(&mut self, operation: Operation) -> bool {
+        let owner = Access {
+            write: true,
+            ..Access::default()
+        };
+        let result = Request::checked(owner, operation, None)
+            .and_then(|request| self.commit_command(request));
+        if let Err(error) = result {
+            self.session.jobs.note(error);
+            return false;
+        }
+        true
+    }
+}

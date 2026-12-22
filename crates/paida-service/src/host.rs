@@ -1,0 +1,51 @@
+//! The project owner executes one authorized request at a time. Session already
+//! owns the lock, history, workers and durable state. Borrow it for this commit
+//! so adding a new renderer never requires copying the board or its media.
+use crate::{
+    Operation, Player,
+    dispatch::{self, Request},
+};
+use paida_core::Session;
+use serde_json::Value;
+
+/// Only effects that cannot be inferred cheaply from the visible graph.
+/// There is no renderer, window handle or UI callback in this contract.
+#[derive(Debug)]
+pub struct Changes {
+    /// Task queued by this command. Queries and existing task receipts leave this empty.
+    pub queued: Option<paida_core::canvas::Id>,
+    pub revised: bool,
+    pub rebind_selection: bool,
+    pub reset_playback: bool,
+}
+
+#[derive(Debug)]
+pub enum Reply {
+    Applied { value: Value, changes: Changes },
+    Playback(Player),
+}
+
+pub fn commit(session: &mut Session, request: Request) -> Result<Reply, String> {
+    use Operation::*;
+    let before = session.revision;
+    if request.expected.is_some_and(|expected| expected != before) {
+        return Err("画布已变化，请重新读取 canvas_state".into());
+    }
+    let (rebind_selection, reset_playback) = match request.operation {
+        Player(action) => return Ok(Reply::Playback(action)),
+        Undo(_) | Redo(_) | Choose(_) => (true, true),
+        Select(_) | Delete(_) | Text(_) | Batch(_) | Create(_) | Duplicate(_) => (true, false),
+        _ => (false, false),
+    };
+    let (value, queued) = dispatch::apply(session, request)?;
+    let revised = before != session.revision;
+    Ok(Reply::Applied {
+        value,
+        changes: Changes {
+            queued,
+            revised,
+            rebind_selection,
+            reset_playback: reset_playback && revised,
+        },
+    })
+}

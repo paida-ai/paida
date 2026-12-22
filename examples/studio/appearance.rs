@@ -1,44 +1,8 @@
-//! Platform adapter for the sole visual preference that persists in this study.
-//! Test and recording binaries do not touch the user's preferences.
+//! Device preference for the isolated review only.
 use super::*;
-use std::cell::Cell;
+pub use paida_ui::appearance::{Elevation, dark, dim, native, render};
 use std::path::PathBuf;
 
-thread_local! {
-    static RENDER_DARK: Cell<bool> = const { Cell::new(true) };
-}
-struct Restore(bool);
-impl Drop for Restore {
-    fn drop(&mut self) {
-        RENDER_DARK.set(self.0);
-    }
-}
-/// Limit resolution to this render, including any nested window renders.
-pub fn render<T>(dark: bool, f: impl FnOnce() -> T) -> T {
-    let _guard = Restore(RENDER_DARK.replace(dark));
-    f()
-}
-pub fn dark() -> bool {
-    RENDER_DARK.get()
-}
-pub fn color(tone: Swatch) -> Color {
-    Color::srgb(tone.resolve(dark()))
-}
-pub fn dim(night: f32, day: f32) -> f32 {
-    if dark() { night } else { day }
-}
-pub trait Elevation {
-    fn elevation(self, shadow: Shadow) -> Self;
-}
-impl Elevation for El {
-    fn elevation(self, shadow: Shadow) -> Self {
-        self.shadow(
-            shadow.offset,
-            shadow.blur,
-            color(SHADE).alpha(dim(shadow.night, shadow.day)),
-        )
-    }
-}
 fn file() -> Option<PathBuf> {
     if cfg!(any(test, feature = "verify")) {
         return None;
@@ -67,13 +31,6 @@ pub fn load() -> Appearance {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map_or(Appearance::System, |v| Appearance::parse(&v))
 }
-pub fn native(theme: Appearance) -> ColorScheme {
-    match theme {
-        Appearance::System => ColorScheme::System,
-        Appearance::Day => ColorScheme::Light,
-        Appearance::Night => ColorScheme::Dark,
-    }
-}
 impl Desk {
     pub fn theme(&mut self, theme: Appearance, tx: &mut Tx) {
         self.appearance = theme;
@@ -88,17 +45,5 @@ impl Desk {
             self.alert("已切换外观，未能保存到本机");
         }
         tx.instant();
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn nested_windows_do_not_share_a_render_palette() {
-        render(true, || {
-            assert!(dark());
-            render(false, || assert!(!dark()));
-            assert!(dark());
-        });
     }
 }

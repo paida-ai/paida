@@ -76,7 +76,7 @@ fn materialised_return_is_probed_and_has_its_own_offline_poster() {
 fn relaunch_keeps_the_main_take_and_both_offline_candidates() {
     let path = std::env::temp_dir().join(format!("paida-node-{}", std::process::id()));
     {
-        let mut s = paida::studio::Studio::open_project(path.clone()).unwrap();
+        let mut s = paida::studio::Studio::open_sample(path.clone()).unwrap();
         assert!(s.choose(3, 2));
         s.flush().unwrap();
     }

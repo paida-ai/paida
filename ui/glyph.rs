@@ -1,7 +1,29 @@
-//! Original 24-unit icon set for the studio study.
-use super::*;
+//! Original 24-unit drawings shared by the workbench and the review.
+use crate::{
+    paint::c,
+    tokens::{Swatch, artwork},
+};
+use rune::{El, LineCap, Shape, canvas, el};
 pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
+    let name = match name {
+        "pointer" => "select",
+        "plus" => "add",
+        "down" => "drop",
+        "speaker" => "volume",
+        "star" => "sparkle",
+        "help" => "question",
+        name => name,
+    };
     let d = match name {
+        "pano" => {
+            "M2.6 6.8Q12 10.1 21.4 6.8V17.2Q12 13.9 2.6 17.2ZM8.4 8Q6.9 12 8.4 16M15.6 8Q17.1 12 15.6 16M3 12H21"
+        }
+        "erase" => {
+            "M4 12.5L12.6 3.9Q14 2.5 15.4 3.9L20.1 8.6Q21.5 10 20.1 11.4L11.5 20H9.5L4 15.3Q2.6 13.9 4 12.5ZM7.3 9.3L14.7 16.7M10.5 20H21"
+        }
+        "move" => {
+            "M12 3V21M3 12H21M8.8 6.2L12 3L15.2 6.2M8.8 17.8L12 21L15.2 17.8M6.2 8.8L3 12L6.2 15.2M17.8 8.8L21 12L17.8 15.2"
+        }
         "home" => {
             "M4 10Q4 8.65 5.2 7.7L10.35 3.65Q12 2.4 13.65 3.65L18.8 7.7Q20 8.65 20 10V18Q20 20 18 20H14.5V14.8Q14.5 14 13.7 14H10.3Q9.5 14 9.5 14.8V20H6Q4 20 4 18Z"
         }

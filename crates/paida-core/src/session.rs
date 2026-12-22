@@ -2,7 +2,7 @@
 //! Gestures stay local to their view until commit. History contains deltas,
 //! never decoded frames or full project snapshots.
 use crate::{
-    canvas::{Board, Id, Kind, Node, Point},
+    canvas::{Board, Frame, Id, Kind, Node, Point},
     jobs::Jobs,
     project::{self, Project},
     storage::Storage,
@@ -23,7 +23,7 @@ pub struct Session {
     pub revision: u64,
     pub dirty: bool,
     pub wake: Option<Wake>,
-    pub viewport: Point,
+    pub viewport: Frame,
     collecting: bool,
     undo: Vec<Change>,
     redo: Vec<Change>,
@@ -53,7 +53,7 @@ impl Session {
             revision: project::uid(),
             dirty: false,
             wake: None,
-            viewport: [1360., 850.],
+            viewport: Frame::full([1360., 850.]),
             collecting: false,
             undo: vec![],
             redo: vec![],
@@ -66,6 +66,32 @@ impl Session {
         session.storage.project = Some(Arc::new(project));
         Ok(session)
     }
+    /// Reserve a fresh directory without touching an existing project, file
+    /// or symlink. The empty canvas is durable even before the first edit.
+    pub fn create_in(parent: &std::path::Path) -> io::Result<Self> {
+        std::fs::create_dir_all(parent)?;
+        for index in 1..=10000 {
+            let dir = parent.join(if index == 1 {
+                "未命名项目".to_owned()
+            } else {
+                format!("未命名项目 {index}")
+            });
+            match std::fs::create_dir(&dir) {
+                Ok(()) => {
+                    let mut session = Self::open(dir)?;
+                    session.flush()?;
+                    return Ok(session);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "请另选一个项目目录",
+        ))
+    }
+
     pub fn changed(&mut self) {
         self.dirty = true;
         self.revision = self.revision.wrapping_add(1);
@@ -207,17 +233,16 @@ impl Session {
     pub fn node(&self, id: Id) -> Result<&Node> {
         self.board.get(id).ok_or_else(|| format!("找不到节点 {id}"))
     }
-    pub fn create_centered(&mut self, kind: Kind, p: Point, name: &str) -> Result<Id> {
-        let id = self.create(kind, p, name, "")?;
-        let mut n = self.node(id)?.clone();
+    pub fn centered_placement(&self, kind: Kind, p: Point, name: &str) -> (Point, String) {
+        let id = self.board.cursor() + 1;
         let offset = 18. * ((id % 7) as f32);
-        n.pos = [
-            p[0] - n.size[0] / 2. + offset,
-            p[1] - n.size[1] / 2. + offset,
-        ];
-        n.title = format!("{name} {id:02}");
-        self.board.put(n);
-        Ok(id)
+        let [width, height] = kind.default_size();
+        let pos = [p[0] - width / 2. + offset, p[1] - height / 2. + offset];
+        (pos, format!("{name} {id:02}"))
+    }
+    pub fn create_centered(&mut self, kind: Kind, p: Point, name: &str) -> Result<Id> {
+        let (pos, title) = self.centered_placement(kind, p, name);
+        self.create(kind, pos, &title, "")
     }
     pub fn create(&mut self, kind: Kind, pos: Point, title: &str, prompt: &str) -> Result<Id> {
         if !valid(pos) || title.len() > 512 || prompt.len() > 32768 {

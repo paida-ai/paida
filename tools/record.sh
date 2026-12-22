@@ -10,7 +10,7 @@ fi
 mkdir -p evidence
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
-PAIDA_PROJECT_DIR="$scratch/demo" "$PAIDA_RECORD_EXE" \
+PAIDA_SAMPLE_DIR="$scratch/demo" "$PAIDA_RECORD_EXE" \
     --script tools/showcase.json --settle --frames 396 --fps 24 --scale 1 --pointer \
     --trace "$scratch/frames.jsonl" --crf 16 --video evidence/canvas-walkthrough.mp4
 python3 - "$scratch/frames.jsonl" <<'PY'

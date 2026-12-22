@@ -41,9 +41,9 @@ impl Desk {
         if let Some((depth, index, since)) = &mut m.pending {
             let elapsed = clock - *since.get_or_insert(clock);
             let delay = if m.trail.get(*depth).copied().flatten().is_some() {
-                0.135
+                duration::HANDOFF
             } else {
-                0.071
+                duration::SUBMENU
             };
             if elapsed > delay || self.motion.slow {
                 let level = *depth;
@@ -145,14 +145,10 @@ impl Desk {
             }
             Key::Up | Key::Down => {
                 let up = e.key == Key::Up;
-                let delta = if up { rows.len() - 1 } else { 1 };
-                let mut i = m.cursor[level].unwrap_or(if up { 0 } else { rows.len() - 1 });
-                for _ in 0..rows.len() {
-                    i = (i + delta) % rows.len();
-                    if rows[i].allowed {
-                        m.select(level, i, None);
-                        break;
-                    }
+                if let Some(i) =
+                    paida_ui::menu::advance(m.cursor[level], rows.len(), up, |i| rows[i].allowed)
+                {
+                    m.select(level, i, None);
                 }
                 self.edit_ui().menu = Some(m);
             }
@@ -252,19 +248,15 @@ fn item(col: &Column, m: Menu, level: usize, i: usize) -> El {
         format!("submenu-{level}-{i}")
     };
     let x = if label_only { 12. } else { 36. };
-    let mut option = action(key, &entry.label, width, height, move |s, tx| {
-        s.run_option(level, i, false, tx)
-    })
-    .role("menuitem")
+    let mut option = paida_ui::menu::item(
+        key,
+        &entry.label,
+        [width, height],
+        entry.allowed,
+        hovered,
+        move |s: &mut Desk, tx| s.run_option(level, i, false, tx),
+    )
     .on_pointer_move_local(move |s: &mut Desk, _, tx| s.point_menu(level, i, child, tx))
-    .a11y_selected(hovered)
-    .radius(radius::ELEMENT)
-    .hover(c(SUBMENU.hover))
-    .fill(if hovered {
-        c(SUBMENU.active)
-    } else {
-        Color::TRANSPARENT
-    })
     .child(
         caption(&entry.label, font::BODY, font::NORMAL, tone)
             .max_w(width - x - 27.)
@@ -357,18 +349,10 @@ pub fn view(s: &Desk, menu: Menu, w: f32, h: f32) -> El {
         }
         cols.push(Column::new(s, menu.in_column(level), width, h));
     }
-    let dx = width + space::XXS;
-    let base = if px + width + 8. > w { px - width } else { px };
-    let spread = (cols.len() - 1) as f32 * dx;
-    let right = base + width + spread + 8. <= w || base < spread + 8. && base < (w - width) / 2.;
-    let left = if right {
-        base.clamp(8., (w - width - spread - 8.).max(8.))
-    } else {
-        base.clamp(spread + 8., (w - width - 8.).max(spread + 8.))
-    };
+    let (left, dx) = paida_ui::menu::columns(px, w, width, cols.len());
     let mut y = py;
     for (level, col) in cols.iter_mut().enumerate() {
-        col.left = left + level as f32 * if right { dx } else { -dx };
+        col.left = left + level as f32 * dx;
         col.top = y.clamp(60., (h - col.height - 8.).max(60.));
         y = col.top + col.row_top(menu.cursor[level].unwrap_or(0)) - space::XXS;
     }
@@ -377,7 +361,7 @@ pub fn view(s: &Desk, menu: Menu, w: f32, h: f32) -> El {
             s.motion.menu.at()
         } else {
             menu.branch_start[level - 1].map_or(0., |start| {
-                ((s.motion.clock() - start) / 0.126).clamp(0., 1.) as f32
+                ((s.motion.clock() - start) / duration::BRANCH).clamp(0., 1.) as f32
             })
         };
         let a = if s.motion.slow {
@@ -385,18 +369,11 @@ pub fn view(s: &Desk, menu: Menu, w: f32, h: f32) -> El {
         } else {
             1. - (1. - a).powi(3)
         };
-        let mut surface = rect(
-            col.left,
-            col.top + (1. - a) * 3.,
-            width,
-            col.height,
-            radius::MENU,
-            SUBMENU.normal,
-        )
-        .key(format!("menu-panel-{level}"))
-        .role("menu")
-        .elevation(POPOVER_SHADOW)
-        .layer_opacity(0.26 + 0.74 * a);
+        let mut surface = paida_ui::menu::panel(
+            format!("menu-panel-{level}"),
+            [col.left, col.top, width, col.height],
+            a,
+        );
         if let Some(text) = col.heading {
             surface = surface.child(txt(text, font::CAPTION, SUBTLE, 16., 11.));
         }

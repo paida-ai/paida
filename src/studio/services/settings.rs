@@ -2,9 +2,9 @@ use super::*;
 use form::{Auth, Field};
 use paida_generation::{Credential, Driver, Encoding};
 use rune::secret_input;
-const LIGHT: u32 = 0xf0f2f5;
-const QUIET: u32 = 0xa1a9b3;
-const LINE: u32 = 0x31363b;
+const LIGHT: tone::Swatch = tone::INK;
+const QUIET: tone::Swatch = tone::LESS;
+const LINE: tone::Swatch = tone::EDGE;
 
 fn change(s: &mut Studio) -> &mut Form {
     s.gen_ui.editor.as_mut().expect("service editor open")
@@ -13,7 +13,7 @@ fn field(f: &Form, k: Field, key: &str, caption: &str, hint: &str, w: f32) -> El
     let bg = el()
         .size(w, 36.)
         .absolute(0., 21.)
-        .fill(c(0x101215))
+        .fill(c(tone::BG))
         .border(1., c(LINE))
         .radius(9.);
     let input = if matches!(k, Field::Key) && f.auth == Auth::Password {
@@ -32,8 +32,8 @@ fn field(f: &Form, k: Field, key: &str, caption: &str, hint: &str, w: f32) -> El
                     .key(format!("cfg-{key}"))
                     .label(caption.to_owned())
                     .color(c(LIGHT))
-                    .placeholder(hint.to_owned(), c(0x737c85))
-                    .caret(c(MINT), c(0x334e45))
+                    .placeholder(hint.to_owned(), c(tone::MUTED))
+                    .caret(c(tone::BLUE), c(tone::SELECTION))
                     .size(w - 20., 28.)
                     .absolute(10., 4.),
             ),
@@ -408,7 +408,7 @@ fn protocol(f: &Form, w: f32, room: f32, mut panel: El) -> El {
                         "若供应商使用不同路径或字段，请选择「自定义 HTTP」。"
                     },
                     12.,
-                    MINT,
+                    tone::BLUE,
                 )
                 .absolute(left, 65. + step * 5.),
             );
@@ -492,27 +492,43 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
     let outer = (h - 22.).min(821.);
     let x = (w - width) * 0.5;
     let y = (h - outer) * 0.5;
+    // On short displays, put the upper row between the native window controls.
+    let title_row = s.shell.enabled && y < tone::metrics::TITLE_BAR;
+    let sx = if title_row { x.max(92.) } else { x };
+    let end = if title_row {
+        (x + width).min(w - 148.)
+    } else {
+        x + width
+    };
     let side = (width * 0.237).clamp(186., 252.);
     let body = width - side - 16.;
     let inner = body - 42.;
     let height = outer - 58.;
     let room = height - 39.;
-    let mut page = el().key("service-settings").size(w, h).fill(c(0x101214));
+    let mut page = el().key("service-settings").size(w, h).fill(c(tone::BG));
     page = page
         .child(
             chip(
                 "cfg-close",
-                "返回画布",
+                if s.shell.home_visible {
+                    "返回首页"
+                } else if s.gen_ui.review.is_some() {
+                    "返回确认"
+                } else {
+                    "返回画布"
+                },
                 95.,
                 false,
                 Studio::close_service_dialog,
             )
-            .absolute(x, y + 5.),
+            .absolute(sx, y + 5.),
         )
-        .child(label("生成服务", 19., LIGHT).absolute(x + 115., y + 9.))
+        .child(label("生成服务", 19., LIGHT).absolute(sx + 115., y + 9.))
         .child(
             label(
-                if managed {
+                if end - sx < 632. {
+                    ""
+                } else if managed {
                     "部署配置  ·  只读"
                 } else {
                     "设备设置  /  不随项目分享"
@@ -520,19 +536,19 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
                 12.,
                 QUIET,
             )
-            .absolute(x + 219., y + 14.),
+            .absolute(sx + 219., y + 14.),
         );
     if !managed {
         page = page
             .child(
                 el().key("cfg-test")
                     .label("测试连接")
-                    .role("button")
+                    .button_role()
                     .size(102., 37.)
-                    .absolute(x + width - 246., y + 3.)
+                    .absolute(end - 246., y + 3.)
                     .radius(11.)
-                    .fill(c(0x292c31))
-                    .hover(c(0x363b40))
+                    .fill(c(tone::PAPER))
+                    .hover(c(tone::OUTLINE))
                     .cursor(Cursor::Pointer)
                     .center()
                     .child(label("测试连接", 13., LIGHT))
@@ -544,14 +560,14 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
                 primary("cfg-save", "保存服务", "check", 132., |s, tx| {
                     s.apply_connection(SettingsAction::Save, tx)
                 })
-                .absolute(x + width - 132., y + 3.),
+                .absolute(end - 132., y + 3.),
             );
     }
     let mut list = el()
         .size(side, height)
         .absolute(x, y + 58.)
         .radius(15.)
-        .fill(c(0x1a1c1f))
+        .fill(c(tone::PANEL))
         .border(1., c(LINE));
     let count = reg.profiles().len();
     let visible = ((height - 161.) / 63.).floor().max(2.) as usize;
@@ -571,18 +587,26 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
         list = list.child(
             el().key(format!("service-entry-{i}"))
                 .label(service.name.clone())
-                .role("button")
+                .button_role()
                 .absolute(10., 99. + i as f32 * 63.)
                 .size(side - 20., 57.)
                 .radius(11.)
-                .fill(c(if selected { 0x213932 } else { 0x1a1c1f }))
-                .hover(c(0x2c3636))
+                .fill(c(if selected {
+                    tone::ACCENT_SOFT
+                } else {
+                    tone::PANEL
+                }))
+                .hover(c(tone::ROW.hover))
                 .cursor(Cursor::Pointer)
                 .child(
-                    label(&service.name, 14., if selected { MINT } else { LIGHT })
-                        .size(side - 55., 21.)
-                        .absolute(12., 7.)
-                        .truncate(),
+                    label(
+                        &service.name,
+                        14.,
+                        if selected { tone::BLUE } else { LIGHT },
+                    )
+                    .size(side - 55., 21.)
+                    .absolute(12., 7.)
+                    .truncate(),
                 )
                 .child(
                     label(
@@ -621,7 +645,7 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
         .absolute(x + side + 16., y + 58.)
         .size(body, height)
         .radius(16.)
-        .fill(c(0x191b1f))
+        .fill(c(tone::PANEL))
         .border(1., c(LINE));
     for (i, title) in ["连接与能力", "接口映射", "请求参数"]
         .into_iter()
@@ -642,13 +666,13 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
         form = form.child(
             el().key("cfg-delete")
                 .label("删除服务")
-                .role("button")
+                .button_role()
                 .absolute(body - 113., 11.)
                 .size(94., 32.)
                 .radius(9.)
                 .center()
                 .cursor(Cursor::Pointer)
-                .hover(c(0x3a2628))
+                .hover(c(tone::DANGER_BG))
                 .child(label(
                     if editor.deleting {
                         "确认删除"
@@ -656,7 +680,7 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
                         "删除服务"
                     },
                     13.,
-                    0xf39d97,
+                    tone::DANGER,
                 ))
                 .on_press(|s: &mut Studio, tx: &mut Tx| {
                     s.apply_connection(SettingsAction::Remove, tx)
@@ -683,14 +707,22 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
             el().absolute(0., 50.)
                 .size(body, height - 50.)
                 .hit()
-                .fill(Color::BLACK.alpha(0.22)),
+                .fill(c(tone::SHADE).alpha(0.22)),
         );
     }
     form = form.child(
-        label(note, 12., if status.is_empty() { QUIET } else { 0xffcf93 })
-            .size(inner, 25.)
-            .truncate()
-            .absolute(21., height - 32.),
+        label(
+            note,
+            12.,
+            if status.is_empty() {
+                QUIET
+            } else {
+                tone::WARNING
+            },
+        )
+        .size(inner, 25.)
+        .truncate()
+        .absolute(21., height - 32.),
     );
     page = page.child(list).child(form);
     if s.gen_ui.saving.is_some() {
@@ -699,8 +731,8 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
                 .size(w, h)
                 .hit()
                 .center()
-                .fill(Color::BLACK.alpha(0.46))
-                .child(label("正在处理服务设置…", 15., MINT)),
+                .fill(c(tone::SHADE).alpha(0.46))
+                .child(label("正在处理服务设置…", 15., tone::BLUE)),
         );
     }
     page
@@ -709,17 +741,17 @@ fn choice_new(w: f32) -> El {
     row()
         .key("cfg-new")
         .label("新建服务")
-        .role("button")
+        .button_role()
         .center()
         .size(w, 37.)
         .gap(8.)
-        .fill(c(0x293132))
-        .border(1., c(0x425752))
+        .fill(c(tone::PAPER))
+        .border(1., c(tone::EDGE_STRONG))
         .radius(10.)
-        .hover(c(0x36433f))
+        .hover(c(tone::ROW.hover))
         .cursor(Cursor::Pointer)
-        .child(glyph("plus", 15., MINT))
-        .child(label("新建服务", 13., MINT))
+        .child(glyph("plus", 15., tone::BLUE))
+        .child(label("新建服务", 13., tone::BLUE))
         .on_press(|s: &mut Studio, tx: &mut Tx| {
             s.gen_ui.editor = Some(Form::blank());
             tx.instant();

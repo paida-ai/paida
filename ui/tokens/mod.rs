@@ -131,10 +131,17 @@ pub const SUCCESS_BG: Swatch = Swatch::pair(0x1d383c, 0xdff4e9);
 pub const WARNING: Swatch = Swatch::pair(0xf2c27e, 0x955513);
 pub const WARNING_BG: Swatch = Swatch::pair(0x493619, 0xfff0d6);
 pub const DANGER: Swatch = Swatch::pair(0xff9787, 0xb73234);
+pub const DANGER_BG: Swatch = Swatch::pair(0x53373d, 0xffe8e8);
+pub const CONNECTOR: Swatch = Swatch::pair(0x565861, 0xa0a2ad);
 pub const VIOLET: Swatch = Swatch::pair(0xb9abff, 0x6543cc);
 
 // Content on media never follows the surrounding appearance.
 pub const MEDIA: Swatch = Swatch::fixed(0x0c0c0f);
+pub const MEDIA_TILE: Swatch = Swatch::fixed(0x17191c);
+pub const MEDIA_BUTTON: Swatch = Swatch::fixed(0x35393e);
+pub const MEDIA_ACTIVE: Swatch = Swatch::fixed(0x86defa);
+pub const MEDIA_WARNING: Swatch = Swatch::fixed(0xffba9a);
+pub const MEDIA_DIM: Swatch = Swatch::fixed(0xb7bac2);
 pub const ON_MEDIA: Swatch = Swatch::fixed(0xffffff);
 pub const ON_MEDIA_SECONDARY: Swatch = Swatch::fixed(0xe1e2e5);
 pub const SCRIM: Swatch = Swatch::fixed(0x050508);

@@ -218,7 +218,7 @@ jobs:
           cargo tree --locked --depth 0 -p rune-media-av
       - name: Compile runtime and render checks
         id: built
-        run: cargo test --no-run --release --features verify --locked
+        run: cargo test --no-run --release --workspace --features verify --locked
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: steps.cache.outputs.cache-matched-key == ''
         with:
@@ -229,7 +229,7 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Exercise playback and interaction
         timeout-minutes: 5
-        run: cargo test --release --features verify --locked --no-fail-fast -- --nocapture
+        run: cargo test --release --workspace --features verify --locked --no-fail-fast -- --nocapture
       - name: Fixed visible work set (CPU layout)
         if: "!cancelled() && steps.built.outcome == 'success'"
         shell: bash
@@ -244,9 +244,16 @@ jobs:
         run: |
           cargo build --release --locked --features verify
           python tools/capture-states.py
+      - name: Verify real desktop, component boundaries and MCP handoff
+        run: |
+          python tools/check-boundaries.py
+          python tools/check-workbench.py
       - name: Check all rendered gray frames from cover through playback
         if: "!cancelled() && steps.built.outcome == 'success'"
-        run: python tools/check-playback-color.py
+        run: |
+          python tools/check-playback-color.py
+          python tools/check-playback-color.py --theme dark
+          python tools/check-playback-color.py --theme light
       - name: Check rendered swatches in the Windows desktop build
         if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
         timeout-minutes: 15

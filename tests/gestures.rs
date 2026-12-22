@@ -99,7 +99,7 @@ fn missing_movie_shows_a_recovery_action_in_the_card() {
 #[test]
 fn importing_a_take_marks_only_the_target_as_waiting() {
     let path = std::env::temp_dir().join(format!("paida-waiting-{}", std::process::id()));
-    let mut s = Studio::open_project(path.clone()).unwrap();
+    let mut s = Studio::open_sample(path.clone()).unwrap();
     s.import_media(
         Some(3),
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/sync.mp4"),

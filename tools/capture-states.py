@@ -18,7 +18,7 @@ for scene,at in [("canvas",0),("compare",0),("playing",0.8),("expanded",1.25)]:
     log=dest/(scene+"-capture.log")
     with tempfile.TemporaryDirectory(prefix="paida-shot-") as d, log.open("wb") as f:
         try:
-            result=subprocess.run(args,env={**os.environ,"PAIDA_PROJECT_DIR":d},
+            result=subprocess.run(args,env={**os.environ,"PAIDA_SAMPLE_DIR":d},
                 stdout=f,stderr=subprocess.STDOUT,timeout=65)
             if result.returncode or not out.exists() or out.stat().st_size<4096:
                 failures.append((scene,result.returncode))

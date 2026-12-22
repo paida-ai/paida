@@ -125,14 +125,6 @@ fn title_len(s: &str) -> f32 {
 fn width(name: &str) -> f32 {
     (title_len(name) + 70.).ceil().clamp(135., 246.)
 }
-fn tail(left: bool, tone: Swatch) -> El {
-    let d = if left {
-        "M0 10 C6 10 10 6 10 0 V10 Z"
-    } else {
-        "M0 0 C0 6 4 10 10 10 H0 Z"
-    };
-    canvas(Shape::new().fill_svg(d, c(tone)).view_box(10., 10.)).size(10., 10.)
-}
 fn caption_tab(name: Page, fg: Swatch) -> El {
     if matches!(name, Page::Drama(_)) {
         let path=Shape::new().stroke_svg("M3 10V19Q3 21 5 21H19Q21 21 21 19V10ZM3 10L2 6Q2 5 4 4.8L18 2Q20 1.5 20.5 3L21 6ZM7 4L10 8.5M14 3L17 7",1.55,LineCap::Round,c(fg));
@@ -231,80 +223,64 @@ fn item(s: &Desk, slot: Slot, slots: &std::rc::Rc<Vec<Slot>>) -> El {
         .filter(|(p, _)| *p == name)
         .map_or(0., |(_, dx)| dx);
     let held = shift.abs() >= 4.;
-    let active = TAB.active;
-    let h = if selected { 38. } else { 32. };
     let motion = slots.clone();
-    let mut body = el()
-        .key(format!("tab-{name:?}"))
-        .label(label.clone())
-        .role("tab")
-        .a11y_selected(selected)
-        .focusable(true)
-        .size(tw, h)
-        .absolute(x + shift, 6.)
-        .fill(c(if selected {
-            active
-        } else if hover {
-            TAB.hover
+    let mut body = paida_ui::tabs::tab(
+        format!("tab-{name:?}"),
+        &label,
+        x + shift,
+        tw,
+        selected,
+        hover,
+    )
+    // Reopening the background after a modal can synthesize a hover enter.
+    // Only pointer motion should reveal the close button.
+    .on_pointer_move_local(move |s: &mut Desk, _, tx| {
+        if s.tabs.over == Some(name) {
+            tx.live_only();
         } else {
-            TAB.normal
-        }))
-        .corners(if selected { [8., 8., 0., 0.] } else { [8.; 4] })
-        .cursor(Cursor::Pointer)
-        // Reopening the background after a modal can synthesize a hover enter.
-        // Only pointer motion should reveal the close button.
-        .on_pointer_move_local(move |s: &mut Desk, _, tx| {
-            if s.tabs.over == Some(name) {
-                tx.live_only();
-            } else {
-                s.tabs.over = Some(name);
-                tx.instant();
-            }
-        })
-        .on_hover_change(move |s: &mut Desk, on, tx| {
-            if !on && s.tabs.over == Some(name) {
-                s.tabs.over = None;
-                tx.instant();
-            }
-        })
-        .on_secondary_press(move |s: &mut Desk, p, tx| {
-            s.dialog = Dialog::Tab(name, p.x, p.y);
-            tx.instant()
-        })
-        .on_drag(move |s: &mut Desk, d, tx| {
+            s.tabs.over = Some(name);
             tx.instant();
-            match d.phase {
-                Phase::Down => {
-                    if s.tabs.active != name {
-                        s.visit(name)
-                    }
-                    // An accessibility press is not a pointer enter. Keep hover independent.
-                    s.tabs.moving = Some((name, 0.));
+        }
+    })
+    .on_hover_change(move |s: &mut Desk, on, tx| {
+        if !on && s.tabs.over == Some(name) {
+            s.tabs.over = None;
+            tx.instant();
+        }
+    })
+    .on_secondary_press(move |s: &mut Desk, p, tx| {
+        s.dialog = Dialog::Tab(name, p.x, p.y);
+        tx.instant()
+    })
+    .on_drag(move |s: &mut Desk, d, tx| {
+        tx.instant();
+        match d.phase {
+            Phase::Down => {
+                if s.tabs.active != name {
+                    s.visit(name)
                 }
-                Phase::Move => {
-                    if let Some(hot) = motion.iter().find(|q| q.page == name) {
-                        let lo = motion[0].x - hot.x;
-                        let hi = motion.last().unwrap().end() - hot.end();
-                        s.tabs.moving = Some((name, d.dx.clamp(lo.min(0.), hi.max(0.))));
-                    }
-                }
-                Phase::Up => {
-                    if !d.cancelled()
-                        && d.dx.abs() >= 4.
-                        && let Some(index) = motion.iter().position(|q| q.page == name)
-                        && let Some(target) = position(&motion, name, d.dx)
-                    {
-                        s.tabs.reorder(name, target as isize - index as isize)
-                    }
-                    s.tabs.moving = None;
+                // An accessibility press is not a pointer enter. Keep hover independent.
+                s.tabs.moving = Some((name, 0.));
+            }
+            Phase::Move => {
+                if let Some(hot) = motion.iter().find(|q| q.page == name) {
+                    let lo = motion[0].x - hot.x;
+                    let hi = motion.last().unwrap().end() - hot.end();
+                    s.tabs.moving = Some((name, d.dx.clamp(lo.min(0.), hi.max(0.))));
                 }
             }
-        });
-    if selected {
-        body = body
-            .child(tail(true, active).absolute(-10., 28.))
-            .child(tail(false, active).absolute(tw, 28.));
-    }
+            Phase::Up => {
+                if !d.cancelled()
+                    && d.dx.abs() >= 4.
+                    && let Some(index) = motion.iter().position(|q| q.page == name)
+                    && let Some(target) = position(&motion, name, d.dx)
+                {
+                    s.tabs.reorder(name, target as isize - index as isize)
+                }
+                s.tabs.moving = None;
+            }
+        }
+    });
     let max = tw - 55.;
     if title_len(&label) > max {
         body = body.help(label.clone())
@@ -351,11 +327,7 @@ pub fn view(s: &Desk, w: f32, margin: ChromeInsets) -> El {
         .max(if cfg!(target_os = "macos") { 90. } else { 12. });
     let (slots, extra) = slots(s, x + 44., w - margin.trailing - 96.);
     let slots = std::rc::Rc::new(slots);
-    let mut strip = rect(0., 0., w, BAR, 0., TAB.normal)
-        .key("window-tabs")
-        .role("tablist")
-        .label("已打开的页面")
-        .child(box_at(0., 0., w, BAR).key("window-drag").window_drag())
+    let mut strip = paida_ui::tabs::strip(w)
         .child(
             hit("fixed-home", "首页", 32., 32., |s| s.visit(Page::Home))
                 .role("tab")

@@ -1367,6 +1367,7 @@ dependencies = [
  "paida-core",
  "paida-generation",
  "paida-service",
+ "paida-ui",
  "rune",
  "rune-media-surface",
  "serde",
@@ -1415,6 +1416,13 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "paida-ui"
+version = "0.1.0"
+dependencies = [
+ "rune",
 ]
 
 [[package]]

@@ -1,5 +1,6 @@
 //! Project-scoped operations. One owner serializes edits from UI, MCP or HTTP.
 pub mod dispatch;
+pub mod host;
 #[cfg(feature = "http")]
 mod http;
 #[cfg(feature = "http")]

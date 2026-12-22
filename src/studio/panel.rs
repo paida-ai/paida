@@ -1,6 +1,5 @@
 //! UI is anchored to the selected object. Changing a view never changes a take.
 use super::controls::{glyph, icon, shell};
-use super::surface::MINT;
 use super::*;
 use crate::canvas::{Id, Node};
 use rune::{FileDialogOptions, TextEdit, row, text_input};
@@ -64,11 +63,9 @@ impl Studio {
         self.session.selected.first().copied()
     }
     fn duplicate(&mut self, source: Id) {
-        self.sync_text();
-        if let Err(e) = self.session.duplicate(source) {
-            self.session.jobs.note(e);
-        }
-        self.sync_text();
+        self.edit(paida_service::Operation::Duplicate(
+            paida_service::operations::One { node_id: source },
+        ));
     }
     pub(super) fn pick(&mut self, node: Option<Id>, tx: &mut Tx) {
         let options = FileDialogOptions {
@@ -127,7 +124,7 @@ impl Studio {
 fn act(key: &str, cap: &str, ico: &str, f: impl Fn(&mut Studio, &mut Tx) + 'static) -> El {
     row()
         .key(key.to_string())
-        .role("button")
+        .button_role()
         .label(cap.to_string())
         .gap(6.)
         .items_center()
@@ -135,9 +132,9 @@ fn act(key: &str, cap: &str, ico: &str, f: impl Fn(&mut Studio, &mut Tx) + 'stat
         .px(10.)
         .radius(7.)
         .cursor(Cursor::Pointer)
-        .hover(c(0x3b4045))
-        .child(glyph(ico, 16., 0xdce0e3))
-        .child(label(cap, 13., 0xe7e8ec))
+        .hover(c(tone::ROW.hover))
+        .child(glyph(ico, 16., tone::SECONDARY))
+        .child(label(cap, 13., tone::INK))
         .on_press(move |s: &mut Studio, tx: &mut Tx| {
             tx.instant();
             f(s, tx);
@@ -151,9 +148,9 @@ fn tools(n: &Node, pending: bool) -> El {
         .padding(5.)
         .key("shot-tools")
         .radius(12.)
-        .fill(c(0x222429))
-        .border(1., c(0x373a40))
-        .shadow(4., 17., Color::BLACK.alpha(0.28));
+        .fill(c(tone::SURF))
+        .border(1., c(tone::EDGE))
+        .shadow(4., 17., c(tone::SHADE).alpha(0.28));
     if n.kind == Kind::Image && n.image.is_some() {
         if n.camera().is_some() {
             bar = bar
@@ -194,7 +191,7 @@ fn tools(n: &Node, pending: bool) -> El {
                 ));
         }
         return bar
-            .child(el().size(1., 16.).fill(c(0x42474a)))
+            .child(el().size(1., 16.).fill(c(tone::OUTLINE)))
             .child(icon("clone", "copy", "复制节点", false, move |s, _| {
                 s.duplicate(id)
             }))
@@ -218,8 +215,10 @@ fn tools(n: &Node, pending: bool) -> El {
             "replace",
             if n.kind == Kind::Video {
                 "导入候选"
-            } else {
+            } else if n.image.is_some() {
                 "替换图片"
+            } else {
+                "导入图片"
             },
             "import",
             move |s, tx| s.pick(Some(id), tx),
@@ -233,13 +232,14 @@ fn tools(n: &Node, pending: bool) -> El {
             s.download(id, tx)
         }));
     }
-    bar.child(el().size(1., 17.).fill(c(0x3f424a))).child(icon(
-        "delete-node",
-        "trash",
-        "移除节点",
-        false,
-        |s, _| s.delete_selection(),
-    ))
+    bar.child(el().size(1., 17.).fill(c(tone::OUTLINE)))
+        .child(icon(
+            "delete-node",
+            "trash",
+            "移除节点",
+            false,
+            |s, _| s.delete_selection(),
+        ))
 }
 
 pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
@@ -271,8 +271,18 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     } else {
         314.
     };
-    let bar_left = (cx - tools_width * 0.5).clamp(78., (w - tools_width - 12.).max(78.));
-    let (bar_x, bar_y) = if y >= 153. || (bar_left >= 321. && y > 94.) {
+    let left = s.shell.left(w);
+    let bar_left = (cx - tools_width * 0.5).clamp(
+        (left + 76.).min(w - tools_width - 12.),
+        w - tools_width - 12.,
+    );
+    let (bar_x, bar_y) = if s.shell.enabled && y < 177. {
+        if n.image.is_some() && y + nh + 70. < h {
+            (bar_left, y + nh + 16.)
+        } else {
+            (bar_left, 96.)
+        }
+    } else if y >= 153. || (bar_left >= 321. && y > 94.) {
         (bar_left, y - 87.)
     } else if n.kind == Kind::Image && n.image.is_some() && y + nh + 70. < h {
         (bar_left, y + nh + 16.)
@@ -283,32 +293,45 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     if n.kind == Kind::Image && n.image.is_some() {
         return stage;
     }
-    let pw = nw.clamp(372., 640.).min(w - 110.);
-    let ph = if n.kind != Kind::Text { 164. } else { 81. };
-    let py = y + nh + 18.;
-    let px = (cx - pw * 0.5).clamp(79., w - pw - 18.);
-    if py > h - 42. {
-        return stage;
-    }
+    let compact = n.kind != Kind::Text && y + nh + 190. > h;
+    let ph = if n.kind == Kind::Text {
+        81.
+    } else if compact {
+        124.
+    } else {
+        164.
+    };
+    let py = (y + nh + if compact { 12. } else { 18. }).min(h - ph - 8.);
+    let [vx, vy, vw, _] = super::controls::view_controls_rect(left, w, h);
+    let limit = if py + ph + tone::space::XS > vy {
+        vx + vw + tone::space::XS
+    } else {
+        left + 76.
+    };
+    let pw = nw.clamp(372., 640.).min(w - limit - 14.);
+    let px = (cx - pw * 0.5).clamp(limit, (w - pw - 14.).max(limit));
     let mut panel = shell()
         .key("edit-panel")
         .size(pw, ph)
         .absolute(px, py)
         .hit();
     if n.kind != Kind::Text {
-        let mut refs = row().gap(8.).items_center().absolute(15., 13.);
+        let mut refs = row()
+            .gap(8.)
+            .items_center()
+            .absolute(15., if compact { 6. } else { 13. });
         for from in s.session.board.inputs(id).into_iter().take(5) {
             let Some(r) = s.session.board.get(from) else {
                 continue;
             };
             let mut thumb = el()
                 .key(format!("ref-{from}"))
-                .role("button")
+                .button_role()
                 .label(format!("定位 {}", r.title))
                 .size(41., 36.)
                 .radius(7.)
                 .clip_rounded(7.)
-                .fill(c(0x34373a))
+                .fill(c(tone::PAPER))
                 .center()
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
@@ -323,7 +346,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                     thumb = thumb.pixels_fit(&image, SurfaceFit::Fill);
                 }
             } else {
-                thumb = thumb.child(glyph("text", 17., 0xe0e2e5));
+                thumb = thumb.child(glyph("text", 17., tone::SECONDARY));
             }
             refs = refs.child(thumb);
         }
@@ -358,12 +381,23 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                         )
                     },
                 )
-                .fill(c(0x313439)),
+                .fill(c(tone::EDGE)),
             ),
         );
         panel = services::generate_control(s, n, pw, ph, panel);
     }
-    let y = if n.kind != Kind::Text { 62. } else { 15. };
+    let y = if n.kind == Kind::Text {
+        15.
+    } else if compact {
+        44.
+    } else {
+        62.
+    };
+    let placeholder = match n.kind {
+        Kind::Text => "写下灵感或一段对白…",
+        Kind::Image => "描述想要的画面，或添加一张参考图…",
+        Kind::Video => "描述画面、人物和镜头运动…",
+    };
     panel = panel.child(
         text_input(&s.draft.input, TextStyle::new(15., 400.))
             .on_edit(|s: &mut Studio| &mut s.draft.input)
@@ -372,10 +406,10 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
             })
             .label("节点描述")
             .key("node-prompt")
-            .color(c(0xf1f2ef))
-            .placeholder("描述画面、人物和镜头运动…", c(0x8f949e))
-            .caret(c(MINT), c(0x335c53))
-            .size(pw - 34., 32.)
+            .color(c(tone::INK))
+            .placeholder(placeholder, c(tone::PLACEHOLDER))
+            .caret(c(tone::BLUE), c(tone::SELECTION))
+            .size(pw - 34., if compact { 26. } else { 32. })
             .absolute(17., y),
     );
     stage.child(panel)
@@ -399,10 +433,10 @@ pub(super) fn notice(s: &Studio, w: f32, h: f32, root: El) -> El {
             .absolute((w - max) * 0.5, h - 68.)
             .size(max, 40.)
             .center()
-            .fill(c(0x26312f))
-            .border(1., c(0x3c5551))
+            .fill(c(tone::MENU))
+            .border(1., c(tone::EDGE_STRONG))
             .radius(14.)
             .padding(10.)
-            .child(label(msg, 13., 0xc3ecdb).truncate()),
+            .child(label(msg, 13., tone::LABEL.active).truncate()),
     )
 }

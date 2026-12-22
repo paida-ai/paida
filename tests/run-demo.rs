@@ -10,7 +10,7 @@ use std::{
 /// Same generated footage, upscaled only for a decoder/load check. Keep this
 /// separate from the original short-shot path and quality comparisons.
 fn prepare_long_take(dir: std::path::PathBuf) {
-    let mut demo = paida::studio::Studio::open_project(dir.clone()).unwrap();
+    let mut demo = paida::studio::Studio::open_sample(dir.clone()).unwrap();
     let relative = Path::new(paida::project::MEDIA).join("motion-1080p.mp4");
     let output = Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-stream_loop", "3", "-i"])

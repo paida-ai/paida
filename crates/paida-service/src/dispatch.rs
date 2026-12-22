@@ -14,9 +14,9 @@ type Result<T> = std::result::Result<T, String>;
 /// Requests are parsed, limited and authorized before crossing to the owner
 /// thread. The revision is checked again at commit time on that same thread.
 pub struct Request {
-    pub operation: Operation,
-    pub expected: Option<u64>,
-    pub access: Access,
+    pub(super) operation: Operation,
+    pub(super) expected: Option<u64>,
+    access: Access,
 }
 impl Request {
     pub fn parse(access: Access, name: &str, mut args: Value) -> Result<Self> {
@@ -26,7 +26,13 @@ impl Request {
             .remove("if_revision")
             .map(|v| v.as_u64().ok_or("无效的版本号"))
             .transpose()?;
-        let operation = Operation::parse(name, args)?;
+        Self::checked(access, Operation::parse(name, args)?, expected)
+    }
+
+    /// Typed native commands must pass exactly the same authorization and
+    /// per-submission consent checks as wire commands. Keep fields private so a
+    /// validated request cannot be changed while waiting in the inbox.
+    pub fn checked(access: Access, operation: Operation, expected: Option<u64>) -> Result<Self> {
         if !access.permits(operation.permission()) {
             return Err("当前连接未获此操作权限".into());
         }
@@ -217,20 +223,23 @@ fn read_asset(s: &Session, a: Read) -> Result<Value> {
         "eof":next==len,"data_base64":STANDARD.encode(bytes)}),
     )
 }
-fn queued(id: Id) -> Value {
-    json!({"task_id":id,"status":"queued"})
+pub fn execute(s: &mut Session, request: Request) -> Result<Value> {
+    match crate::host::commit(s, request)? {
+        crate::host::Reply::Applied { value, .. } => Ok(value),
+        crate::host::Reply::Playback(_) => Err("未连接桌面播放器".into()),
+    }
 }
 
-pub fn execute(s: &mut Session, request: Request) -> Result<Value> {
+pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<Id>)> {
+    let mut task_id = None;
+    let mut queued = |id: Id| {
+        task_id = Some(id);
+        json!({"task_id":id,"status":"queued"})
+    };
     use Operation as Op;
     let Request {
-        operation,
-        access,
-        expected,
+        operation, access, ..
     } = request;
-    if expected.is_some_and(|v| v != s.revision) {
-        return Err("画布已变化，请重新读取 canvas_state".into());
-    }
     let mut output = match operation {
         Op::State(page) => state(s, page, access)?,
         Op::Node(a) => node(s, a.node_id)?,
@@ -264,7 +273,7 @@ pub fn execute(s: &mut Session, request: Request) -> Result<Value> {
         }
         Op::View(a) => {
             if a.fit {
-                s.board.fit(s.viewport);
+                s.board.fit_into(s.viewport);
             } else {
                 let zoom = a.zoom.unwrap_or(s.board.view.zoom);
                 let offset = a.offset.unwrap_or(s.board.view.offset);
@@ -422,5 +431,5 @@ pub fn execute(s: &mut Session, request: Request) -> Result<Value> {
         Op::Player(_) => return Err("未连接桌面播放器".into()),
     };
     output["revision"] = json!(s.revision);
-    Ok(output)
+    Ok((output, task_id))
 }

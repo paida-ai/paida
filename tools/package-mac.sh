@@ -2,8 +2,17 @@
 # Build a relocatable ad-hoc signed app and drag-to-install disk image.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (($#)); then echo 'Usage: bash tools/package-mac.sh' >&2; exit 2; fi
-dest="${PAIDA_DIST_DIR:-$PWD/dist}"
+profile=standard
+bundle=Paida.app
+default_dest="$PWD/dist"
+if [[ "${1:-}" == --foundation ]]; then
+    profile=foundation
+    bundle=Paida06.app
+    default_dest="$default_dest/Paida-Studio-06"
+    shift
+fi
+if (($#)); then echo 'Usage: bash tools/package-mac.sh [--foundation]' >&2; exit 2; fi
+dest="${PAIDA_DIST_DIR:-$default_dest}"
 mkdir -p "$dest"
 dest="$(cd "$dest" && pwd)"
 version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
@@ -12,7 +21,7 @@ python3 tools/media/build.py --platform macos
 python3 tools/paida-cargo.py build --locked --release --features bundled-media
 stage="$(mktemp -d "$dest/stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-app="$stage/Paida.app"
+app="$stage/$bundle"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/Paida.iconset"
 cp target/release/paida "$app/Contents/MacOS/Paida"
 mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources/media"
@@ -31,7 +40,7 @@ for n in 16 32 128 256 512; do
     sips -z "$((n*2))" "$((n*2))" "$stage/paida.png" --out "$stage/Paida.iconset/icon_${n}x${n}@2x.png" >/dev/null
 done
 iconutil -c icns "$stage/Paida.iconset" -o "$app/Contents/Resources/Paida.icns"
-python3 - "$app" "$version" <<'PY'
+python3 - "$app" "$version" "$profile" <<'PY'
 import sys,plistlib,pathlib,subprocess,re
 app=pathlib.Path(sys.argv[1])
 programs = [app/"Contents/MacOS/Paida", *sorted((app/"Contents/Helpers").iterdir())]
@@ -44,6 +53,9 @@ info=dict(CFBundleExecutable="Paida",CFBundleIconFile="Paida.icns",CFBundlePacka
     CFBundleShortVersionString=sys.argv[2],CFBundleVersion="5",NSHighResolutionCapable=True,
     NSSupportsAutomaticGraphicsSwitching=True,LSMultipleInstancesProhibited=True,
     LSMinimumSystemVersion=minimum)
+if sys.argv[3] == "foundation":
+    info.update(CFBundleIdentifier="ai.paida.studio.foundation06", CFBundleName="Paida 06",
+                CFBundleDisplayName="拍嗒 06", CFBundleVersion="6")
 with (app/"Contents"/"Info.plist").open('wb') as fp:plistlib.dump(info,fp)
 PY
 plutil -lint "$app/Contents/Info.plist"
@@ -52,11 +64,12 @@ codesign --verify --deep --strict --verbose=1 "$app"
 mkdir "$stage/volume"
 mv "$app" "$stage/volume/"
 ln -s /Applications "$stage/volume/Applications"
+if [[ "$profile" == foundation ]]; then version="06"; fi
 dmg="Paida-$version-$(uname -m).dmg"
 hdiutil create -quiet -volname "Paida $version" -srcfolder "$stage/volume" -format UDZO "$stage/$dmg"
 hdiutil verify "$stage/$dmg" > /dev/null
-if [[ -d "$dest/Paida.app" ]]; then mv "$dest/Paida.app" "$stage/previous.app"; fi
-mv "$stage/volume/Paida.app" "$dest/Paida.app"
+if [[ -d "$dest/$bundle" ]]; then mv "$dest/$bundle" "$stage/previous.app"; fi
+mv "$stage/volume/$bundle" "$dest/$bundle"
 mv "$stage/$dmg" "$dest/$dmg"
-echo "$dest/Paida.app"
+echo "$dest/$bundle"
 echo "$dest/$dmg"

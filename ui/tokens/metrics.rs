@@ -39,6 +39,9 @@ pub mod metrics {
     pub const COMMAND: f32 = 40.;
     pub const TOOL_ICON: f32 = 18.;
     pub const CANVAS_TOOLS: f32 = 48.;
+    pub const VIEW_CONTROLS_BREAKPOINT: f32 = 780.;
+    pub const VIEW_CONTROLS: [f32; 2] = [221., 38.];
+    pub const VIEW_CONTROLS_COMPACT: [f32; 2] = [122., 70.];
     pub const ASSET_PANEL: f32 = 320.;
     pub const AGENT: f32 = 411.;
     pub const HOME_RAIL: f32 = 260.;
@@ -46,13 +49,20 @@ pub mod metrics {
 }
 pub mod duration {
     pub const TOOL: f32 = 0.16;
+    pub const GRIP: f32 = 0.14;
     pub const HOVER: f32 = 0.226;
     pub const TOOLTIP: f32 = 0.114;
     pub const WAIT: f64 = 0.32;
     pub const MENU: f32 = 0.137;
+    pub const HANDOFF: f64 = 0.135;
+    pub const SUBMENU: f64 = 0.071;
+    pub const BRANCH: f64 = 0.126;
     pub const PANEL: f32 = 0.245;
     pub const RAIL: f32 = 0.255;
     pub const DIALOG: f32 = 0.185;
+    pub const LOADING_NOTICE: std::time::Duration = std::time::Duration::from_millis(150);
+    pub const QUICK_HINT: f64 = 0.022;
+    pub const FRAME: std::time::Duration = std::time::Duration::from_millis(12);
     pub const PRESS_SCALE: f32 = 0.974;
 }
 #[derive(Clone, Copy)]
@@ -72,6 +82,12 @@ pub const WINDOW_SHADOW: Shadow = Shadow {
     offset: 16.,
     blur: 58.,
     night: 0.5,
+    day: 0.18,
+};
+pub const HINT_SHADOW: Shadow = Shadow {
+    offset: 6.,
+    blur: 20.,
+    night: 0.42,
     day: 0.18,
 };
 pub const BUTTON_SHADOW: Shadow = Shadow {

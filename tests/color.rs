@@ -22,7 +22,7 @@ impl Drop for Sandbox {
 }
 
 fn fixture(root: &Path, case: &str) {
-    let mut project = Studio::open_project(root.to_path_buf()).unwrap();
+    let mut project = Studio::open_sample(root.to_path_buf()).unwrap();
     if case == "generated" {
         // Keep both real model takes, their preview files, audio and node UI.
         return;

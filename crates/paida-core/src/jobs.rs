@@ -489,10 +489,9 @@ impl Session {
                 id
             }
         } else {
-            let [w, h] = self.viewport;
             self.create_centered(
                 kind,
-                self.board.view.world([w * 0.5, h * 0.5]),
+                self.board.view.world(self.viewport.center()),
                 if kind == Kind::Image {
                     "参考图"
                 } else {

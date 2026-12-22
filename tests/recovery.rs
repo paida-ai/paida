@@ -29,11 +29,11 @@ fn collect(s: &mut Studio) {
 #[test]
 fn lost_source_can_be_rechecked_after_restore_without_making_a_new_take() {
     let dir = std::env::temp_dir().join(format!("paida-restore-{}", std::process::id()));
-    drop(Studio::open_project(dir.clone()).unwrap());
+    drop(Studio::open_sample(dir.clone()).unwrap());
     let source = dir.join("samples/window.mp4");
     let backup = source.with_extension("backup");
     fs::rename(&source, &backup).unwrap();
-    let s = Studio::open_project(dir.clone()).unwrap();
+    let s = Studio::open_sample(dir.clone()).unwrap();
     let mut rt = Runtime::new(s, view, (1360., 850.), Env::new(true, 1.));
     rt.frame(0.);
     assert!(rt.find("missing-3").is_some());
@@ -53,7 +53,7 @@ fn lost_source_can_be_rechecked_after_restore_without_making_a_new_take() {
 #[test]
 fn a_broken_video_or_unknown_extension_keeps_the_previous_take_usable() {
     let dir = std::env::temp_dir().join(format!("paida-broken-{}", std::process::id()));
-    let mut s = Studio::open_project(dir.clone()).unwrap();
+    let mut s = Studio::open_sample(dir.clone()).unwrap();
     for ext in ["mp4", "unsupported"] {
         let path = dir.join(format!("broken.{ext}"));
         fs::write(&path, b"This is not a media file.").unwrap();
@@ -93,7 +93,7 @@ fn taking_the_playing_card_out_of_view_releases_the_decoder() {
 #[test]
 fn the_reference_plus_links_an_import_to_its_original_node_and_undo_keeps_the_media() {
     let dir = std::env::temp_dir().join(format!("paida-link-{}", std::process::id()));
-    let mut s = Studio::open_project(dir.clone()).unwrap();
+    let mut s = Studio::open_sample(dir.clone()).unwrap();
     let eye = s.board.view;
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/tram.jpg");
     s.import_reference(3, input).unwrap();
@@ -120,7 +120,7 @@ fn the_reference_plus_links_an_import_to_its_original_node_and_undo_keeps_the_me
 #[test]
 fn replacing_a_reference_preserves_the_old_file_and_can_be_undone() {
     let dir = std::env::temp_dir().join(format!("paida-replace-{}", std::process::id()));
-    let mut s = Studio::open_project(dir.clone()).unwrap();
+    let mut s = Studio::open_sample(dir.clone()).unwrap();
     let before = s.board.get(1).unwrap().image.clone();
     let other = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/tram.jpg");
     s.import_media(Some(1), other).unwrap();
@@ -139,7 +139,7 @@ fn replacing_a_reference_preserves_the_old_file_and_can_be_undone() {
 #[test]
 fn ffv1_portrait_produces_a_playable_preview_and_an_untouched_master() {
     let dir = std::env::temp_dir().join(format!("paida-ffv1-{}", std::process::id()));
-    let mut s = Studio::open_project(dir.clone()).unwrap();
+    let mut s = Studio::open_sample(dir.clone()).unwrap();
     let master = dir.join("portrait.mkv");
     let status = std::process::Command::new("ffmpeg")
         .args([

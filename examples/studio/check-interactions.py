@@ -1,6 +1,5 @@
 """Window-level interaction contracts. Run with a Rune --features record executable."""
 
-import re
 import runpy
 from pathlib import Path
 
@@ -353,19 +352,8 @@ def long_text():
 
 
 def token_boundary():
-    inline = re.compile(r"0x[0-9a-fA-F]{6,8}\b|Color::(?!TRANSPARENT\b)\w+")
-    components = list(Path(__file__).parent.glob("*.rs"))
-    for file in components:
-        for n, line in enumerate(file.read_text(encoding="utf8").splitlines(), 1):
-            if (
-                file.name == "appearance.rs"
-                and "Color::srgb(tone.resolve(dark()))" in line
-            ):
-                continue
-            assert not inline.search(line), (
-                f"{file.name}:{n}: use a semantic swatch from ui/tokens"
-            )
-    print(f"OK  {len(components)} Rust files, all widget colors resolve through tokens")
+    path = Path(__file__).resolve().parents[2] / "tools/check-boundaries.py"
+    runpy.run_path(str(path))["tokens"]()
 
 
 def run():

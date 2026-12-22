@@ -6,61 +6,48 @@ pub fn divider(s: &Desk, id: usize, h: f32, limit: f32, current: f32) -> El {
     let key = if left { "library-splitter" } else { "splitter" };
     let t = s.motion.resize[id].at();
     let held = s.motion.grab == Some(id);
-    let length = 26. + t * 19.;
-    let mut rail = box_at(0., 0., 12., h)
-        .key(key)
-        .role("separator")
-        .label(if left {
+    paida_ui::splitter::rail(
+        key,
+        if left {
             "调整资产管理宽度"
         } else {
             "调整对话面板大小"
-        })
-        .cursor(Cursor::ResizeEw)
-        .on_hover_change(move |s: &mut Desk, on, tx| {
-            if on {
-                s.motion.edge = Some(id);
-            } else if s.motion.edge == Some(id) {
-                s.motion.edge = None;
-            }
-            tx.instant();
-        })
-        .on_drag(move |s: &mut Desk, d, tx| {
-            if d.phase == Phase::Down {
-                s.motion.grab = Some(id);
-                d.data = current;
-                s.motion.forget();
-            }
-            let delta = if left { d.dx } else { -d.dx };
-            let width = if d.cancelled() {
-                d.data
-            } else {
-                d.data + delta
-            };
-            if left {
-                s.active().library.width = width.clamp(276., limit);
-            } else {
-                s.agent_w = width.clamp(334., limit);
-            }
-            if d.phase == Phase::Up {
-                s.motion.grab = None;
-            }
-            tx.instant();
-        });
-    if t > 0.001 {
-        rail = rail.child(
-            rect(
-                4.5,
-                (h - length) / 2.,
-                3.,
-                length,
-                1.5,
-                if held { LINK } else { MUTED },
-            )
-            .key(format!("split-grip-{id}"))
-            .layer_opacity(t * if held { 1. } else { 0.76 }),
-        );
-    }
-    rail
+        },
+        id,
+        h,
+        t,
+        held,
+    )
+    .on_hover_change(move |s: &mut Desk, on, tx| {
+        if on {
+            s.motion.edge = Some(id);
+        } else if s.motion.edge == Some(id) {
+            s.motion.edge = None;
+        }
+        tx.instant();
+    })
+    .on_drag(move |s: &mut Desk, d, tx| {
+        if d.phase == Phase::Down {
+            s.motion.grab = Some(id);
+            d.data = current;
+            s.motion.forget();
+        }
+        let delta = if left { d.dx } else { -d.dx };
+        let width = if d.cancelled() {
+            d.data
+        } else {
+            d.data + delta
+        };
+        if left {
+            s.active().library.width = width.clamp(276., limit);
+        } else {
+            s.agent_w = width.clamp(334., limit);
+        }
+        if d.phase == Phase::Up {
+            s.motion.grab = None;
+        }
+        tx.instant();
+    })
 }
 pub fn assistant_limit(w: f32, library: f32) -> f32 {
     if w < 1110. {

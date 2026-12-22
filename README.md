@@ -1,10 +1,14 @@
-# 拍嗒 Paida · 无限画布验证版
+# 拍嗒 Paida · 桌面工作台 06
 
 拍嗒是面向 AI 导演的单人桌面工作台。这个分支验证可替换的 Rune 界面、局部修改、全景场景、原生视频和独立项目服务。完整产品约定见[工作仓库](https://github.com/paida-ai/wrokspace)，首版发布要求见[视频节点 V1–V5](https://github.com/paida-ai/wrokspace/blob/main/docs/video-node.md)。
 
+**06 工程版** 运行 `python3 tools/paida-cargo.py run --locked --release`。从首页新建空白项目，或打开一份已有拍嗒目录。项目操作经过[命令入口](crates/paida-service/src/host.rs)，窗口使用[共享组件与外观](ui/README.md)。本轮只接通创作工作台的基础，不会在新项目里写入内置样片。
+
 [桌面外壳评审样板 05](examples/studio/README.md)使用独立的 Rune 窗口，可从空画布双击创建节点、拉线添加视频、配置试拍、切换标签和比较回片，再进入短剧、分镜和剪辑。支持独立的图片和视频生成页、资产侧栏和[日夜主题](ui/tokens/README.md)。样板只保存外观选择，其他演示操作只在本次运行期间保留。
 
-## 安装 0.1.4
+06 是这轮工程整合的编号。内部包版本继续沿用 0.1.4。macOS 独立试用包的文件名是 `Paida06.app`，Linux 的独立包名是 `paida-studio-06`。macOS 可执行下方的 `--foundation` 打包命令。Linux 在完成标准的带媒体构建后，可用 `bash tools/package-linux.sh --foundation`。两者都输出到 `dist/Paida-Studio-06`。
+
+## 现有的 0.1.4 验证包
 
 导入视频、提取封面、生成兼容预览和播放不需要单独安装 FFmpeg、FFprobe 或 GStreamer。包内提供 FFmpeg 8.1.4、FFprobe 8.1.4 和 dav1d 1.5.5 软件解码器，Ubuntu 包另带私有 GStreamer 1.28.10 及播放插件。无需修改系统 PATH，也不会自动下载编解码器。已有项目按原来的目录打开。
 
@@ -65,7 +69,9 @@ python3 tools/check-http.py --binary crates/target/release/paida-service
 
 ## 第一次试用
 
-打开「雨夜来电」示例。两张参考图连接到「视频 03 · 窗边」，右上角的数字是这个节点已有的版本数。内置示例可以直接离线播放。所有候选的[生成与编码来源](samples/README.md)都在仓库里。
+点「新建画布」，在空白处双击，选择文本、图片或视频。也可以右键，经过「新建节点」进入子菜单。画布上方的「资产管理」能按类型与文字筛选，点资产可定位节点。点顶部首页图标能回到首页再切回来。打开另一个项目时，拍嗒先保存当前画布。一次只持有一个项目。
+
+需要试播两版素材时，可用「打开项目」选择旧版的「雨夜来电」文件夹，或在开发环境用 `PAIDA_SAMPLE_DIR` 指定单独的临时目录。样片的[生成与编码来源](samples/README.md)保留在仓库中。
 
 1. 拖人物、场景或视频卡片，连线会跟随。拖空白处平移，滚轮绕指针缩放，触控板可双指平移和捏合。点左下角的适应按钮回到全图。
 2. 短暂停留在视频上会静音试看。单击进入持续播放。拖最下方的进度条，松手停在目标帧。放大、返回后继续检查同一镜头。
@@ -78,15 +84,18 @@ python3 tools/check-http.py --binary crates/target/release/paida-service
 | 框选、平移、适应全部 | `V`、`H`、`F` |
 | 新增文字、图片、视频 | `T`、`I`、`N` |
 | 播放或暂停、静音、逐帧、退出放大或比较 | 空格、`M`、左右方向键、`Esc` |
-| 导入、保存、撤销、重做 | ⌘ 或 Ctrl 加 `O`、`S`、`Z`、`Shift+Z` |
+| 画布内导入、保存、撤销、重做 | ⌘ 或 Ctrl 加 `O`、`S`、`Z`、`Shift+Z` |
+| 新建、打开项目、设置 | ⌘ 或 Ctrl 加 `N`、`Shift+O`、`,`。在首页也可用 ⌘ 或 Ctrl 加 `O` 打开项目。 |
 
 文字输入时编辑器优先处理按键。删除节点保留原片。当前预览版只打开一张本地画布。分镜、完整 3D 片场、助手引擎和剪辑交付仍在后续计划内。
 
 ## 项目和隐私
 
-默认项目在用户主目录的 `Documents/Paida/雨夜来电`。可用环境变量 `PAIDA_PROJECT_DIR` 指定另一份项目的绝对路径。首次打开空目录会复制示例。退出后再拷贝整份目录，避免复制进行中的任务。
+新项目保存在用户主目录下的 `Documents/Paida/未命名项目`，目录重名时按序号另建。用 `PAIDA_LIBRARY_DIR` 可以选择其他本机目录。用 `--project <目录>` 或 `PAIDA_PROJECT_DIR` 打开已存在的工程。目录缺失或上锁时会提示。请在退出后再搬走工程，以便等待任务和写入结束。
 
-- 剧集画布在 `episodes/ep01/canvases/main.canvas.json`，本机导入和生成文件在 `episodes/ep01/assets`。保留项目里的 `samples` 文件夹。
+- 设备的 `Paida/desktop.json` 保存外观、减少动态效果和至多 12 个项目路径。macOS 使用 `~/Library/Application Support`，Windows 使用 `%APPDATA%`，Linux 使用 `$XDG_CONFIG_HOME` 或 `~/.config`。在独立的测试环境可用 `PAIDA_DESKTOP_STATE` 指定偏好文件的绝对路径。
+
+- 剧集画布在 `episodes/ep01/canvases/main.canvas.json`，本机导入和生成文件在 `episodes/ep01/assets`。旧工程有 `samples` 时也需保留该文件夹。
 - 每条原片都有自己的封面。含 B 帧或需要兼容处理的文件会另建短 GOP 的 H.264 预览，导出只取原片。磁盘不足或解码失败时保留已有候选。
 - 项目记录创作提示词、参考连线、来源服务 ID 和选用版本。提交生成会向指定服务发送确认的内容。模型地址、工作流和凭据留在运行服务的设备上。请勿将私人项目或密钥加入仓库。
 - 换机无需配置服务即可重播已有片段。重新生成需要在新设备接入服务。执行中的任务保存在进程内，退出后不会重发。不要在多个实例中同时编辑服务设置。
@@ -95,7 +104,7 @@ python3 tools/check-http.py --binary crates/target/release/paida-service
 
 [手动打包流程](.github/workflows/packaged-media.yml)把编译和干净环境验收放在不同的主机上。构建入口在 [tools/media](tools/media)，锁定下载地址和 SHA-256。第一次构建需要网络，后续可以用本地缓存。每个安装包附带对应的未修改源码、编译脚本与许可文本，详见[组件声明](tools/media/NOTICE.txt)。
 
-- Mac 开发机需安装 Rust stable、Xcode 命令行工具、pkg-config、Meson 1.4 以上和 Ninja。执行 `bash tools/package-mac.sh` 生成签名应用与 DMG。
+- Mac 开发机需安装 Rust stable、Xcode 命令行工具、pkg-config、Meson 1.4 以上和 Ninja。执行 `bash tools/package-mac.sh --foundation` 在 `dist/Paida-Studio-06` 生成本机临时签名的 `Paida06.app` 与 DMG。常规构建仍使用 `bash tools/package-mac.sh`。
 - Linux 构建依赖见 [ci-deps.sh](tools/media/ci-deps.sh)。执行 `python3 tools/media/build.py --platform linux`，再以 `python3 tools/paida-cargo.py build --locked --release --features bundled-media,software-preview` 编译，最后执行 `bash tools/package-linux.sh`。
 - Windows 的 FFmpeg 辅助程序在 Linux x64 用 MinGW-w64 编译。将 `target/media-runtime/windows/media` 原样复制到 Windows 构建机，配置 Rust、Python、Visual Studio C++ 工具与 NSIS 后运行 `tools/package-windows.ps1`。脚本静态链接 VC 运行库，并检查主程序和两个工具的 DLL 依赖。
 
@@ -108,6 +117,10 @@ python3 tools/paida-cargo.py run --locked --release
 未打包的开发版本允许用 `PAIDA_FFMPEG_DIR` 指定带 libx264 和 AAC 的 FFmpeg 及 FFprobe。带 `bundled-media` 的应用只认包内程序，忽略此变量。
 
 ## 复现验证
+
+要在 500 节点的正式工作区做持续测试，加上 `PAIDA_SOAK_WORKSPACE=1` 和 `PAIDA_SOAK_COMMANDS=1`。前者创建临时工作目录、调用保存、结束后重开并核对工程，后者在拖动中穿插与 MCP 使用同一入口的命令。输入和松手耗时在 Rune 应用模型内测量，不代表显示器延迟。
+
+正式窗口与 05 样板由不同入口启动。两者共用的组件测试、项目交接回放、日夜主题与候选验证步骤见[组件库说明](ui/README.md)。
 
 验证已安装版本时使用 [verify.py](tools/media/verify.py)，安装包提供所有媒体工具。以下源码回归测试另需开发机提供 FFmpeg 和 FFprobe，用于生成测试输入和独立参考帧。保持原生测试窗口可见。测试在临时项目中检查纯灰、彩色色卡、不同分辨率和矩阵、全范围输入、带 B 帧的预览、旧 JPEG 升级和已归档的真实回片。程序读取节点内部的已绘制像素，测试同时校验后半段有运动。指定 `PAIDA_TEST_EXE` 可直接验证已打包的程序。
 
@@ -157,7 +170,7 @@ python3 tools/paida-cargo.py test --release --locked --features verify --test re
 
 Windows 独立实验先运行 `python tools/prepare-media-qa.py --windows-software`，编译时使用 `cargo --config target/windows-qa/paths.toml build --release --locked --features software-preview`。实验启动脚本同时设置 `PAIDA_CPU_PREVIEW=1` 和 `RUNE_VIDEO_DECODE=software`。两者同时启用时，跳过等待不会出现的 D3D 呈现设备。默认硬件路径保持不变。
 
-Ubuntu 24.04 桌面用户可完整解压便携包。直接运行大写开头的 `Paida` 使用标准路径，运行同目录的 `software-preview.sh` 使用 CPU 绘制。DEB 安装版也可以通过 `paida-preview-cpu` 启动。两种启动方式共用本地项目，请一次只打开一个。
+Ubuntu 24.04 桌面用户可完整解压便携包。直接运行大写开头的 `Paida` 使用标准路径，运行同目录的 `software-preview.sh` 使用 CPU 绘制。06 的 DEB 安装版可使用 `paida-studio-06-cpu`。标准 DEB 安装版也可以通过 `paida-preview-cpu` 启动。两种启动方式共用本地项目，请一次只打开一个。
 
 ## 开发规范
 

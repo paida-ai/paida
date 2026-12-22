@@ -1,7 +1,6 @@
 //! Local-only settings and explicit consent. Neither the configuration store
 //! nor editable credentials are reachable from dispatch::Operation.
 use super::controls::{glyph, icon};
-use super::surface::MINT;
 use super::*;
 use paida_generation::{Capability, Catalogue};
 use rune::{SecretString, TextEdit, row, text_input};
@@ -236,14 +235,18 @@ fn chip(key: &str, name: &str, w: f32, active: bool, act: impl Fn(&mut Studio) +
     row()
         .key(key.to_owned())
         .label(name.to_owned())
-        .role("button")
+        .button_role()
         .center()
         .size(w, 33.)
         .radius(9.)
-        .fill(c(if active { 0x21443d } else { 0x272b31 }))
-        .hover(c(0x35443f))
+        .fill(c(if active {
+            tone::ACCENT_SOFT
+        } else {
+            tone::PAPER
+        }))
+        .hover(c(tone::ACCENT_ACTIVE))
         .cursor(Cursor::Pointer)
-        .child(label(name, 13., if active { MINT } else { 0xd2d6db }).truncate())
+        .child(label(name, 13., if active { tone::BLUE } else { tone::SECONDARY }).truncate())
         .on_press(move |s: &mut Studio, tx: &mut Tx| {
             act(s);
             tx.instant();
@@ -260,16 +263,16 @@ fn primary(
     row()
         .key(key.to_owned())
         .label(name.to_owned())
-        .role("button")
+        .button_role()
         .gap(7.)
         .center()
         .size(w, 37.)
         .radius(11.)
-        .fill(c(MINT))
-        .hover(c(0xa5f1db))
+        .fill(c(tone::BLUE))
+        .hover(c(tone::LINK))
         .cursor(Cursor::Pointer)
-        .child(glyph(icon, 17., 0x12332b))
-        .child(label(name, 14., 0x112f28))
+        .child(glyph(icon, 17., tone::ON_PRIMARY))
+        .child(label(name, 14., tone::ON_PRIMARY))
         .on_press(move |s: &mut Studio, tx: &mut Tx| {
             act(s, tx);
             tx.instant();

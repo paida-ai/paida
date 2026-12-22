@@ -1,39 +1,29 @@
 use super::*;
 use crate::canvas::{Id, Point, Viewport};
+use paida_service::{
+    Operation,
+    operations::{Empty, Link, Many, Move},
+};
 use rune::{Drag, Pixels, PixelsWrap, PointerButton, Shape, canvas};
 use std::collections::BTreeSet;
-pub(super) const MINT: u32 = 0x8ae8d1;
 
 pub(super) struct Editor {
     drag: Option<Point>,
     marquee: Option<(Point, Point)>,
     pub wire: Option<(Id, Point)>,
     pub select_tool: bool,
-    pub grid: Pixels,
+    pub grid: [Pixels; 2],
     pub viewport: std::cell::Cell<Point>,
     initial_view: Option<Viewport>,
 }
 impl Editor {
     pub fn new() -> Self {
-        let mut px = vec![0; 48 * 48 * 4];
-        for y in 0..48 {
-            for x in 0..48 {
-                let dist = ((x as f32 - 23.5).powi(2) + (y as f32 - 23.5).powi(2)).sqrt();
-                let d = (y * 48 + x) * 4;
-                px[d..d + 4].copy_from_slice(&[
-                    133,
-                    145,
-                    163,
-                    (55. * (2.15 - dist).clamp(0., 1.)) as u8,
-                ]);
-            }
-        }
         Self {
             drag: None,
             marquee: None,
             wire: None,
             select_tool: false,
-            grid: Pixels::from_rgba(48, 48, px),
+            grid: paida_ui::welcome::grid_tiles(),
             viewport: std::cell::Cell::new([1360., 850.]),
             initial_view: Some(Viewport::default()),
         }
@@ -83,25 +73,16 @@ impl Studio {
         self.draft = panel::Draft::new(&self.session.board, self.session.selected.first().copied());
     }
     pub fn undo(&mut self) {
-        self.sync_text();
-        if self.session.undo() {
-            self.deck.stop();
-            self.reconcile();
-            self.after_edit();
-        }
+        self.edit(Operation::Undo(Empty {}));
     }
     pub fn redo(&mut self) {
-        self.sync_text();
-        if self.session.redo() {
-            self.deck.stop();
-            self.reconcile();
-            self.after_edit();
-        }
+        self.edit(Operation::Redo(Empty {}));
     }
     pub fn delete_selection(&mut self) {
-        let ids = self.session.selected.clone();
-        if self.session.delete(&ids).is_ok() {
-            self.after_edit();
+        if !self.session.selected.is_empty() {
+            self.edit(Operation::Delete(Many {
+                node_ids: self.session.selected.clone(),
+            }));
         }
     }
     fn select(&mut self, id: Id, add: bool) {
@@ -182,11 +163,10 @@ impl Studio {
                     return;
                 }
                 let z = self.session.board.view.zoom;
-                let ids = self.session.selected.clone();
-                if let Err(e) = self.session.move_nodes(&ids, [d.dx / z, d.dy / z]) {
-                    self.session.jobs.note(e);
-                }
-                self.release_outside_view();
+                self.edit(Operation::Move(Move {
+                    node_ids: self.session.selected.clone(),
+                    delta: [d.dx / z, d.dy / z],
+                }));
             }
         }
     }
@@ -207,6 +187,20 @@ impl Studio {
                 }
             }
             _ => {
+                if self.shell.enabled
+                    && d.phase == Phase::Up
+                    && !d.cancelled()
+                    && d.dx.hypot(d.dy) < 3.
+                    && tx.button() == PointerButton::Primary
+                {
+                    self.editor.marquee = None;
+                    self.session.board.view.offset = d.data_xy;
+                    self.session.selected.clear();
+                    if d.clicks == 2 {
+                        self.open_popup([d.x, d.y], true);
+                    }
+                    return;
+                }
                 if let Some((a, _)) = self.editor.marquee {
                     let b = [d.x, d.y];
                     self.editor.marquee = Some((a, b));
@@ -254,9 +248,12 @@ impl Studio {
                 .find(|i| *i != id);
             if let Some(b) = target {
                 let connect = !self.session.board.inputs(b).contains(&id);
-                if let Err(e) = self.session.link(id, b, connect) {
-                    self.session.jobs.note(e);
-                }
+                let link = Link { from: id, to: b };
+                self.edit(if connect {
+                    Operation::Connect(link)
+                } else {
+                    Operation::Disconnect(link)
+                });
             }
         }
     }
@@ -291,7 +288,7 @@ fn link(shape: Shape, a: Point, b: Point, col: Color) -> Shape {
 pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
     s.editor.viewport.set([w, h]);
     let eye = s.session.board.view;
-    let mut gap = 23. * eye.zoom;
+    let mut gap = 18. * eye.zoom;
     while gap < 15. {
         gap *= 2.;
     }
@@ -301,10 +298,16 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
     let dx = eye.offset[0].rem_euclid(gap);
     let dy = eye.offset[1].rem_euclid(gap);
     let mut page = el()
-        .key("surface")
+        // A retiring board stays visible, but has no interactive identity
+        // until a successful hand-off or recovery of the previous session.
+        .key(if s.project_transition_pending() {
+            "retiring-surface"
+        } else {
+            "surface"
+        })
         .absolute(0., 0.)
         .size(w, h)
-        .fill(c(0x101113))
+        .fill(c(tone::CANVAS))
         .clip_rounded(0.)
         .on_layout_tx(|s: &mut Studio, [_, _, width, height], tx| {
             s.initial_layout(width, height, tx)
@@ -338,10 +341,24 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
             el().key("background")
                 .absolute(0., 0.)
                 .size(w, h)
-                .pixels_wrap(&s.editor.grid, [dx, dy, gap, gap], PixelsWrap::Repeat)
-                .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
+                .pixels_wrap(
+                    &s.editor.grid[usize::from(paida_ui::appearance::dark())],
+                    [dx, dy, gap, gap],
+                    PixelsWrap::Repeat,
+                )
+                .layer_opacity(if s.board.nodes.is_empty() { 0.78 } else { 0.46 })
+                .pointer_buttons([PointerButton::Middle])
+                .on_secondary_press_local(|s: &mut Studio, p, tx| {
+                    if s.shell.enabled {
+                        s.open_popup([p.x, p.y], false);
+                        tx.instant();
+                    }
+                })
                 .on_drag(Studio::backdrop),
         );
+    if s.shell.enabled && s.session.board.nodes.is_empty() && !s.shell.hide_intro() {
+        page = page.child(super::shell::empty(s, w, h));
+    }
     let mut ids: BTreeSet<_> = s
         .session
         .board
@@ -357,12 +374,12 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
             let n = &s.session.board.nodes[&id];
             let [x, y] = s.location(id);
             let colour = if s.session.selected.contains(&id) {
-                MINT
+                tone::BLUE
             } else {
                 match n.kind {
-                    Kind::Image => 0x55656f,
-                    Kind::Video => 0x438b81,
-                    Kind::Text => 0x666073,
+                    Kind::Image => tone::GRID,
+                    Kind::Video => tone::BLUE,
+                    Kind::Text => tone::VIOLET,
                 }
             };
             overview = overview.rect(
@@ -393,11 +410,15 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
             wires,
             endpoint(a, true),
             endpoint(b, false),
-            if selected { c(0x548e8d) } else { c(0x3f464f) },
+            if selected {
+                c(tone::BLUE)
+            } else {
+                c(tone::CONNECTOR)
+            },
         );
     }
     if let Some((id, p)) = s.editor.wire {
-        wires = link(wires, endpoint(id, true), p, c(MINT));
+        wires = link(wires, endpoint(id, true), p, c(tone::BLUE));
     }
     page = page.child(canvas(wires).size(w, h).absolute(0., 0.));
     let mut order = ids.into_iter().collect::<Vec<_>>();
@@ -412,7 +433,7 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
             page = page.child(
                 el().size(nw + 8., nh + 8.)
                     .absolute(x - 4., y - 4.)
-                    .border(1.6, c(MINT))
+                    .border(1.6, c(tone::BLUE))
                     .radius(16.),
             );
         }
@@ -434,19 +455,45 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .radius(11.)
                 .clip_rounded(11.)
                 .key(format!("node-body-{id}"))
-                .fill(c(0x192124))
+                .fill(c(tone::SLOT))
                 .pixels_fit(
                     &s.still_card(id, path, n.size[0].max(360.)),
                     SurfaceFit::Fill,
                 )
                 .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
         } else {
-            el().key(format!("node-body-{id}"))
+            let card = el()
+                .key(format!("node-body-{id}"))
                 .size(nw, nh)
-                .fill(c(0x1f2125))
-                .radius(11.)
-                .child(label(&n.prompt, 14., 0xe1e2e5).padding(14.))
-                .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
+                .fill(c(tone::SURF))
+                .clip_rounded(tone::radius::MENU)
+                .radius(tone::radius::MENU)
+                .border(1., c(tone::EDGE_SOFT))
+                .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx));
+            if !n.prompt.is_empty() {
+                card.child(
+                    label(&n.prompt, tone::font::CONTROL, tone::SECONDARY)
+                        .max_w((nw - 28.).max(8.))
+                        .wrap()
+                        .absolute(14., 14.),
+                )
+            } else if nw > 125. && nh > 76. {
+                let (drawing, title) = match n.kind {
+                    Kind::Text => ("text", "写下想法"),
+                    Kind::Image => ("image", "图片"),
+                    Kind::Video => ("video", "视频"),
+                };
+                card.child(
+                    rune::col()
+                        .size(nw, nh)
+                        .center()
+                        .gap(tone::space::XS)
+                        .child(controls::glyph(drawing, 26., tone::SUBTLE))
+                        .child(label(title, tone::font::CAPTION, tone::MUTED)),
+                )
+            } else {
+                card
+            }
         };
         page = page.child(body.absolute(x, y));
         if n.camera().is_some() && nw > 126. {
@@ -458,9 +505,9 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     .size(75., 25.)
                     .absolute(x + 10., y + 10.)
                     .radius(12.)
-                    .fill(Color::srgba(0x101918dd))
-                    .child(controls::glyph("pano", 16., MINT))
-                    .child(label("360°", 12., 0xecfffa)),
+                    .fill(c(tone::MEDIA).alpha(0.86))
+                    .child(controls::glyph("pano", 16., tone::MEDIA_ACTIVE))
+                    .child(label("360°", 12., tone::ON_MEDIA)),
             );
             if s.lab.in_card(id) && nw > 230. {
                 page = page.child(
@@ -468,8 +515,8 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                         .absolute(x + (nw - 161.) * 0.5, y + nh - 33.)
                         .center()
                         .radius(12.)
-                        .fill(Color::srgba(0x0d1313c9))
-                        .child(label("拖动环视  ·  滚轮变焦", 12., 0xeaf2ef)),
+                        .fill(c(tone::MEDIA).alpha(0.79))
+                        .child(label("拖动环视  ·  滚轮变焦", 12., tone::ON_MEDIA)),
                 );
             }
         }
@@ -488,10 +535,10 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     .size(104., 27.)
                     .radius(13.5)
                     .absolute(x + 10., y + 10.)
-                    .fill(Color::srgba(0x111819e8))
+                    .fill(c(tone::MEDIA).alpha(0.91))
                     .center()
                     .gap(6.)
-                    .child(el().size(6., 6.).radius(3.).fill(c(MINT)))
+                    .child(el().size(6., 6.).radius(3.).fill(c(tone::MEDIA_ACTIVE)))
                     .child(label(
                         if s.session
                             .jobs
@@ -505,7 +552,7 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                             "正在导入"
                         },
                         12.,
-                        0xe9faf5,
+                        tone::ON_MEDIA,
                     )),
             );
         }
@@ -516,7 +563,16 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     .size(nw, 30.)
                     .center_y()
                     .child(
-                        label(&n.title, 13., if selected { 0xd8dfdd } else { 0x9b9fa7 }).truncate(),
+                        label(
+                            &n.title,
+                            13.,
+                            if selected {
+                                tone::SECONDARY
+                            } else {
+                                tone::LESS
+                            },
+                        )
+                        .truncate(),
                     )
                     .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx)),
             );
@@ -529,12 +585,14 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .absolute(anchor[0] - 8., anchor[1] - 8.)
                 .center()
                 .cursor(Cursor::Pointer)
-                .child(
-                    el().size(9., 9.)
-                        .radius(5.)
-                        .fill(c(0x121317))
-                        .border(1.5, if selected { c(MINT) } else { c(0x657779) }),
-                );
+                .child(el().size(9., 9.).radius(5.).fill(c(tone::CANVAS)).border(
+                    1.5,
+                    if selected {
+                        c(tone::BLUE)
+                    } else {
+                        c(tone::EDGE_STRONG)
+                    },
+                ));
             if output {
                 port = port.on_drag(move |s: &mut Studio, d, tx| s.wire_drag(id, anchor, d, tx));
             }
@@ -546,8 +604,8 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
         page = page.child(
             el().size(hi[0] - lo[0], hi[1] - lo[1])
                 .absolute(lo[0], lo[1])
-                .fill(c(MINT).alpha(0.09))
-                .border(1., c(MINT).alpha(0.75))
+                .fill(c(tone::BLUE).alpha(0.09))
+                .border(1., c(tone::BLUE).alpha(0.75))
                 .radius(5.),
         );
     }

@@ -151,7 +151,7 @@ def run():
                 data = board(size)
                 canvas.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
                 trace = (args.evidence if args.keep_traces else project)/f"{tag}-{mode}-{size}-{trial}.jsonl"
-                env = {**os.environ, "PAIDA_PROJECT_DIR": str(project)}
+                env = {**os.environ, "PAIDA_SAMPLE_DIR": str(project)}
                 cmd = [str(args.exe)]
                 if args.pan_only:
                     env["PAIDA_CAMERA_BENCH"]="1"

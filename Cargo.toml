@@ -4,6 +4,14 @@ version = "0.1.4"
 edition = "2024"
 publish = false
 
+[workspace]
+members = ["ui"]
+exclude = ["crates"]
+resolver = "3"
+
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367" }
+
 [features]
 # Requires the packaged helpers even when a host installation is present.
 bundled-media = ["paida-core/bundled-media"]
@@ -15,7 +23,8 @@ software-preview = ["dep:rune-media-surface"]
 paida-generation = { path = "crates/paida-generation", features = ["desktop-keys"] }
 paida-core = { path = "crates/paida-core" }
 paida-service = { path = "crates/paida-service" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367" }
+rune = { workspace = true }
+paida-ui = { path = "ui" }
 # Optional diagnostic build only. This lets the test compare actual decoder
 # frames on Rune's CPU painter and on a fallback GPU. It is off by default.
 rune-media-surface = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367", optional = true, default-features = false, features = ["test-hooks"] }

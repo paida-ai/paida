@@ -1,6 +1,6 @@
 # 拍嗒的设计 token 与状态变体
 
-`ui/tokens` 提供不依赖 Rune 的 Rust 类型。当前 [Rune 交互样板](../../examples/studio/README.md)通过 `appearance.rs` 解析颜色、阴影和原生窗口外观。主题属于设备偏好，不随项目、MCP 命令或生成请求传输。
+`ui/tokens` 提供不依赖 Rune 的 Rust 类型。[正式桌面窗口](../../src/studio/shell)和 [Rune 交互样板](../../examples/studio/README.md)通过同一个[外观适配器](../appearance.rs)解析颜色、阴影和原生窗口外观。主题属于设备偏好，不随项目、MCP 命令或生成请求传输。
 
 ## 组件怎样取值
 
@@ -14,19 +14,21 @@
 
 新增控件先选语义。普通列表行使用 `ROW`，悬停和选中分别使用 `ROW.hover` 与 `ROW.active`。焦点边线选 `FIELD.focus`。覆盖照片、视频和缩略图的文字使用 `ON_MEDIA` 与 `MEDIA` 遮罩。普通按钮的前景、背景使用 `ON_PRIMARY` 和 `ACTION.normal`。避免把浅色模式写成反色滤镜。
 
-单个画布坐标、时间码和矢量路径属于几何或媒体数据，独立于界面度量。新图标在 `examples/studio/glyph.rs` 中用圆角路径绘制，复用统一视觉尺寸。图标按钮要同时给人可读名称及悬停反馈，工具栏可用成列提示。
+单个画布坐标、时间码和矢量路径属于几何或媒体数据，独立于界面度量。新图标在 [`ui/glyph.rs`](../glyph.rs) 中用圆角路径绘制，复用统一视觉尺寸。图标按钮要同时给人可读名称及悬停反馈，工具栏可用成列提示。
 
 ## 主题切换
 
-默认跟随系统。显式白天、暗夜只覆盖当前窗口。切回跟随系统后清除原生窗口覆盖。应用偏好只记录 `day`、`night` 或 `system`。颜色解析限制在一次渲染作用域内，所以外观页可以在同一窗口并排展示两种预览。
+默认跟随系统。显式白天、暗夜只覆盖当前窗口。切回跟随系统后清除原生窗口覆盖。主题字段只记录 `day`、`night` 或 `system`。颜色解析限制在一次渲染作用域内，所以外观页可以在同一窗口并排展示两种预览。
 
 动画用窗口时钟驱动。中途改变方向时，从当前值开始。没有过渡时停止请求帧。拖动命中区独立于绘制的短握柄。减少动态效果的开关可以让主要面板直接到达目标状态。
 
 ## 复核
 
-在客户端根目录运行下列命令。截图命令支持 `--theme light` 和 `--theme dark`。`check-interactions.py` 也会拒绝组件中直接写入颜色值。
+在客户端根目录运行下列命令。截图命令支持 `--theme light` 和 `--theme dark`。`tools/check-boundaries.py` 检查正式工程与样板的颜色来源和依赖方向，`check-interactions.py` 复用同一检查。
 
 ```sh
+python3 tools/check-boundaries.py
+python3 tools/paida-cargo.py test --locked -p paida-ui
 python3 tools/paida-cargo.py test --locked --example studio --features verify
 python3 tools/paida-cargo.py build --locked --release --example studio --features record
 python3 examples/studio/check-interactions.py

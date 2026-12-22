@@ -19,7 +19,7 @@ struct Run {
 impl Run {
     fn new(size: (f32, f32)) -> Self {
         let dir = std::env::temp_dir().join(format!("Paida gestures {}", uid()));
-        let model = Studio::open_project(dir.clone()).unwrap();
+        let model = Studio::open_sample(dir.clone()).unwrap();
         let mut rt = Runtime::new(model, view, size, Env::new(true, 1.));
         for _ in 0..3 {
             rt.frame(0.);
@@ -177,7 +177,7 @@ fn open_folder_flushes_the_old_project_and_never_carries_an_mcp_grant() {
     let mut run = Run::new((1080., 680.));
     let new = std::env::temp_dir().join(format!("paida next {}", uid()));
     {
-        let mut other = Studio::open_project(new.clone()).unwrap();
+        let mut other = Studio::open_sample(new.clone()).unwrap();
         other
             .session
             .edit_text(3, Some("另一个项目".into()), None)
@@ -194,7 +194,7 @@ fn open_folder_flushes_the_old_project_and_never_carries_an_mcp_grant() {
     run.click("mcp-off");
     run.rt.state.switch_project(new.clone()).unwrap();
     assert_eq!(run.rt.state.node(3).unwrap().title, "另一个项目");
-    let previous = Studio::open_project(run.dir.clone()).unwrap();
+    let previous = Studio::open_sample(run.dir.clone()).unwrap();
     assert_eq!(previous.node(2).unwrap().title, "已保存的原图");
     drop(previous);
     drop(run);

@@ -38,7 +38,7 @@ fn exercise(project: &Path) -> Result<Value, String> {
     let ffprobe = version("ffprobe")?;
     // A new directory is mandatory. Never open or overwrite a real project.
     fs::create_dir(project).map_err(|e| e.to_string())?;
-    let mut studio = Studio::open_project(project.into()).map_err(|e| e.to_string())?;
+    let mut studio = Studio::open_sample(project.into()).map_err(|e| e.to_string())?;
     let master = studio.root.join("samples/window.mp4");
     let bytes = fs::read(&master).map_err(|e| e.to_string())?;
     studio.import_media(Some(3), master)?;

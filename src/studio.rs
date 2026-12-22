@@ -1,9 +1,12 @@
 use paida_core::Session;
+use paida_ui::controls::ButtonExt;
+use paida_ui::{paint::c, tokens as tone};
 #[cfg(feature = "verify")]
 mod meter;
 mod movie;
 use movie::movie;
 mod bridge;
+mod commands;
 mod controls;
 mod lab;
 
@@ -11,6 +14,7 @@ mod panel;
 mod posters;
 mod probe;
 mod services;
+mod shell;
 #[cfg(feature = "software-preview")]
 mod software;
 mod storage;
@@ -19,7 +23,7 @@ use crate::canvas::{Board, Kind};
 use crate::video::{Clip, Deck, Mode, Target};
 use rune::{
     AppSpec, Color, Cursor, Cx, El, ImageCache, Key, KeyEvent, Phase, Player, PlayerState,
-    SurfaceFit, TextStyle, Tx, Waker, el, text,
+    SurfaceFit, TextStyle, Tx, Waker, el,
 };
 use std::{
     path::PathBuf,
@@ -30,6 +34,8 @@ use std::{
 pub struct Studio {
     #[cfg(feature = "software-preview")]
     software: Option<software::Raster>,
+    shell: shell::Shell,
+    transition: Option<storage::Transition>,
     over: Option<Target>,
     posters: posters::Posters,
     missing: std::collections::HashSet<PathBuf>,
@@ -89,6 +95,13 @@ pub fn launch() {
     // CPU-to-GPU handover while the first video is attached can drop the
     // entire card for one paint. Start the normal desktop on its video
     // backend. The software comparison can still use the CPU throughout.
+    let app = if std::env::var_os("PAIDA_SAMPLE_DIR").is_none()
+        && std::env::var_os("PAIDA_SMOKE_REPORT").is_none()
+    {
+        paida_ui::desktop(app)
+    } else {
+        app
+    };
     let app = app.cpu_first(rune::CpuFirst::Off);
     let app = app.on_window_event(|s, event, tx| {
         match event {
@@ -97,7 +110,10 @@ pub fn launch() {
             {
                 s.lab.space = k.pressed;
             }
-            rune::WindowEvent::Focused(false) => s.lab.space = false,
+            rune::WindowEvent::Focused(false) => {
+                s.lab.space = false;
+                s.shell.reset_hover();
+            }
             rune::WindowEvent::Occluded(covered) => {
                 if s.probe.is_some() {
                     eprintln!(
@@ -152,19 +168,22 @@ impl Studio {
         );
         board.connect(actress, video);
         board.connect(environment, video);
+        let mut session = Session::preview(board, PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+        session.selected = vec![3];
+        Self::from_session(session)
+    }
+
+    fn from_session(session: Session) -> Self {
         Self {
             #[cfg(feature = "software-preview")]
             software: None,
+            shell: Default::default(),
+            transition: None,
             over: None,
             posters: Default::default(),
             missing: Default::default(),
-            draft: panel::Draft::new(&board, Some(3)),
-            session: {
-                let mut session =
-                    Session::preview(board, PathBuf::from(env!("CARGO_MANIFEST_DIR")));
-                session.selected = vec![3];
-                session
-            },
+            draft: panel::Draft::new(&session.board, session.selected.first().copied()),
+            session,
             probe: None,
             editor: surface::Editor::new(),
             bridge: Default::default(),
@@ -314,7 +333,7 @@ impl Studio {
         let Some(p) = self.player_for(t) else { return };
         if cfg!(target_os = "windows") && self.waker.is_some() {
             // A software Media Foundation reader can shut its source down
-            // during an in-place seek (MF_E_SHUTDOWN, 0xc00d3e85). Supply
+            // during an in-place seek (MF_E_SHUTDOWN). Supply
             // the request before opening a fresh reader on the same take.
             // Only sample pointer moves; always land the release precisely.
             if rough
@@ -457,7 +476,7 @@ fn setup(s: &mut Studio, w: Waker) {
         p.set_waker(w);
     }
 }
-fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
     #[cfg(feature = "verify")]
     if meter::complete(tx) {
         return false;
@@ -466,8 +485,14 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
     if meter::pan(s, tx) {
         return true;
     }
-    s.session.viewport = s.editor.viewport.get();
-    let mut media_change = s.collect_media();
+    s.update_viewport();
+    let mut media_change = s.poll_project_transition();
+    media_change |= s.shell.loading(s.project_transition_pending());
+    if s.project_transition_pending() {
+        tx.wake_after(Duration::from_millis(40));
+    }
+    media_change |= s.shell.poll(clock, tx);
+    media_change |= s.collect_media();
     media_change |= s.services_tick(tx);
     media_change |= s.drain_bridge(tx);
     media_change |= s.picture_tick(tx);
@@ -568,6 +593,9 @@ fn poll(s: &mut Studio, _dt: f64, tx: &mut Tx) -> bool {
     changed || test_change || storage_change
 }
 fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.project_transition_pending() {
+        return true;
+    }
     if s.gen_ui.visible() {
         if e.key == Key::Escape {
             s.close_service_dialog();
@@ -579,12 +607,17 @@ fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.lab.owns_keys() {
         return s.picture_key(e, tx);
     }
-    if s.bridge.menu && e.key == Key::Escape {
-        s.bridge.menu = false;
-        tx.instant();
+    if s.bridge.menu {
+        if e.key == Key::Escape {
+            s.bridge.menu = false;
+            tx.instant();
+        }
+        return !matches!(e.key, Key::Tab | Key::Enter);
+    }
+    if s.shell_key(e, tx) {
         return true;
     }
-    if tx.focused() == Some("node-prompt") || s.draft.input.focused {
+    if matches!(tx.focused(), Some("node-prompt" | "library-search")) || s.draft.input.focused {
         return false;
     }
     if e.is_command('o') {
@@ -668,32 +701,32 @@ fn player_key(s: &mut Studio, e: &KeyEvent) -> bool {
     true
 }
 
-fn c(color: u32) -> Color {
-    Color::srgb(color)
-}
-fn label(value: impl Into<String>, size: f32, color: u32) -> El {
-    text(value.into())
-        .font(TextStyle::new(size, 500.))
-        .color(c(color))
+fn label(value: impl Into<String>, size: f32, color: tone::Swatch) -> El {
+    paida_ui::paint::caption(value, size, tone::font::MEDIUM, color)
 }
 fn button(key: impl Into<String>, name: &str, w: f32, act: impl Fn(&mut Studio) + 'static) -> El {
     el().key(key.into())
         .size(w, 32.)
         .center()
-        .role("button")
+        .button_role()
         .label(name.to_owned())
         .cursor(Cursor::Pointer)
-        .fill(Color::srgba(0x101316b8))
-        .hover(c(0x35383f))
+        .fill(c(tone::PAPER))
+        .hover(c(tone::ROW.hover))
+        .press(c(tone::ROW.pressed))
         .radius(16.)
-        .child(label(name, 13., 0xffffff))
+        .child(label(name, tone::font::BODY, tone::INK))
         .on_press(move |s: &mut Studio, tx: &mut Tx| {
             tx.instant();
             act(s)
         })
 }
 pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
-    let (w, h) = cx.window_size();
+    let dark = s.shell.appearance.is_dark(cx.system_dark());
+    paida_ui::appearance::render(dark, || shell::window(s, cx))
+}
+
+fn workspace(s: &Studio, w: f32, h: f32) -> El {
     if s.gen_ui.settings() {
         return services::settings_view(s, w, h);
     }
@@ -703,7 +736,7 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
     if s.lab.expanded {
         return lab::view(s, w, h);
     }
-    let mut root = el().size(w, h).fill(c(0x101114));
+    let mut root = el().size(w, h).fill(c(tone::BG));
     if s.deck.expanded()
         && let Some(t) = s.deck.active()
     {
@@ -741,7 +774,7 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
                             format!("候选  {} / {}", index % n + 1, n)
                         },
                         16.,
-                        0xeeeef2,
+                        tone::INK,
                     )
                     .absolute(dx, y - 38.),
                 );
@@ -781,14 +814,14 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
                         s.choose(id, chosen);
                     },
                 )
-                .fill(c(0x25785f))
+                .fill(c(tone::ACCENT_SOFT))
                 .absolute(w - x - 118., y + ch + 22.),
             );
     }
-    bridge::menu(
-        s,
-        w,
-        h,
-        lab::status(s, w, h, root.child(surface::draw(s, w, h))),
-    )
+    let content = lab::status(s, w, h, root.child(surface::draw(s, w, h)));
+    if s.shell.enabled {
+        content
+    } else {
+        bridge::menu(s, w, h, content)
+    }
 }

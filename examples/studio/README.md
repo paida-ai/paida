@@ -70,7 +70,7 @@ python3 examples/studio/check-review.py --canvas-video target/studio-new.mp4 --v
 | 节点、提示词与选片 | `nodes.rs`、`composer.rs`、`popover.rs`、`tools.rs` |
 | 助手、任务与临时数据 | `agent.rs`、`jobs.rs`、`model.rs`、`fixture.rs` |
 | 分镜、监看、交付 | `shots.rs`、`monitor.rs`、`transport.rs`、`delivery.rs` |
-| 界面与主题 | [共享令牌](../../ui/tokens/README.md)、`appearance.rs`、`paint.rs`、`glyph.rs`、`motion.rs` |
+| 界面与主题 | [共享组件](../../ui/README.md)、[原绘图标](../../ui/glyph.rs)、本目录的 `appearance.rs`、`paint.rs`、`motion.rs` |
 | 面板、分隔和菜单 | `split.rs`、`library.rs`、`overlay.rs`、`panels.rs`、`menu_stack.rs`、`node_extras.rs` |
 | 独立生成页 | `creation.rs`、`creation_page.rs`、`creation_input.rs` |
 | 模型配置和偏好 | `providers.rs`、`provider_form.rs`、`preferences.rs` |

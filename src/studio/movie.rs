@@ -3,22 +3,26 @@ use super::*;
 use rune::{col, row};
 
 fn action(key: impl Into<String>, title: &str, w: f32, act: impl Fn(&mut Studio) + 'static) -> El {
-    row()
-        .key(key.into())
-        .role("button")
+    let key = key.into();
+    let controller = row()
+        .key(key.clone())
+        .button_role()
+        .focus_ring(1.5, 1., c(tone::ON_MEDIA))
         .label(title.to_owned())
         .size(w, 32.)
         .center()
         .gap(6.)
         .cursor(Cursor::Pointer)
         .radius(17.)
-        .fill(Color::srgba(0x0e1217a8))
-        .hover(Color::srgba(0x080c11ec))
+        .fill(c(tone::MEDIA).alpha(0.66))
+        .hover(c(tone::MEDIA).alpha(0.93))
         .on_press(move |s: &mut Studio, tx: &mut Tx| {
             tx.instant();
+            s.shell.clear_hints();
             s.show_controls(false);
             act(s);
-        })
+        });
+    paida_ui::hint::<Studio>(controller, &key, title)
 }
 fn code(t: f64) -> String {
     let d = t.floor() as u32;
@@ -44,7 +48,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
     let mut card = el()
         .key(format!("movie-{}-{}", t.node, t.take))
         .size(w, h)
-        .fill(c(0x17191c))
+        .fill(c(tone::MEDIA_TILE))
         .clip_rounded(r)
         .radius(r);
     if t.node == 3 && t.take == 1 && s.probe.as_ref().is_some_and(probe::Probe::measuring) {
@@ -78,7 +82,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             card = card.child(el().size(w, h).absolute(0., 0.).center().child(label(
                 "正在准备预览",
                 13.,
-                0xa6adb6,
+                tone::MEDIA_DIM,
             )));
         }
         if let Some(p) = player {
@@ -96,6 +100,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             .size(w, h)
             .absolute(0., 0.)
             .role("button")
+            .focusable(large || compare)
             .label("播放或暂停")
             .cursor(Cursor::Pointer);
         card = card.child(if large || compare {
@@ -167,8 +172,8 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
                 },
             )
             .radius(9.)
-            .child(label(node.roll.len().to_string(), 14., 0xffffff))
-            .child(glyph("down", 14., 0xffffff))
+            .child(label(node.roll.len().to_string(), 14., tone::ON_MEDIA))
+            .child(glyph("down", 14., tone::ON_MEDIA))
             .absolute(w - 62., 11.),
         );
     }
@@ -194,10 +199,16 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             .size(w, h)
             .center()
             .gap(9.)
-            .child(label(why, 15., 0xf0f3f5));
+            .child(label(why, 15., tone::ON_MEDIA));
         if let Some(error) = failure {
-            message = message
-                .child(label(error.chars().take(46).collect::<String>(), 12., 0xb7bac2).truncate());
+            message = message.child(
+                label(
+                    error.chars().take(46).collect::<String>(),
+                    12.,
+                    tone::MEDIA_DIM,
+                )
+                .truncate(),
+            );
         }
         let buttons = row()
             .gap(8.)
@@ -209,14 +220,14 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             ))
             .child(
                 el().key(format!("relink-{name}"))
-                    .role("button")
+                    .button_role()
                     .label("导入新候选")
                     .size(110., 30.)
                     .center()
-                    .fill(c(0x35393e))
+                    .fill(c(tone::MEDIA_BUTTON))
                     .radius(8.)
                     .cursor(Cursor::Pointer)
-                    .child(label("导入新候选", 13., 0xf1f3f4))
+                    .child(label("导入新候选", 13., tone::ON_MEDIA))
                     .on_press(move |s: &mut Studio, tx: &mut Tx| s.pick(Some(t.node), tx)),
             );
         message = message.child(buttons);
@@ -230,8 +241,8 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             el().size(42., 42.)
                 .radius(21.)
                 .center()
-                .fill(Color::BLACK.alpha(0.32))
-                .child(glyph("play", 22., 0xffffff))
+                .fill(c(tone::SHADE).alpha(0.32))
+                .child(glyph("play", 22., tone::ON_MEDIA))
                 .absolute(w / 2. - 21., h / 2. - 21.),
         );
     }
@@ -256,7 +267,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         .child(
             el().size(w, 72.)
                 .absolute(0., 0.)
-                .gradient(Color::BLACK.alpha(0.), Color::BLACK.alpha(0.45)),
+                .gradient(c(tone::SHADE).alpha(0.), c(tone::SHADE).alpha(0.45)),
         );
     let mut toggle = action(
         format!("toggle-{name}"),
@@ -264,12 +275,16 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         if tiny { 32. } else { 127. },
         move |s| s.play(t),
     )
-    .child(glyph(if playing { "pause" } else { "play" }, 15., 0xffffff));
+    .child(glyph(
+        if playing { "pause" } else { "play" },
+        15.,
+        tone::ON_MEDIA,
+    ));
     if !tiny {
         toggle = toggle.child(label(
             format!("{}  /  {}", code(at), code(len)),
             12.5,
-            0xffffff,
+            tone::ON_MEDIA,
         ));
     }
     controls = controls.child(toggle.absolute(12., 26.));
@@ -299,9 +314,9 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             if quiet { "mute" } else { "speaker" },
             16.,
             if sound == Some(false) {
-                0xa0a1a9
+                tone::MEDIA_DIM
             } else {
-                0xffffff
+                tone::ON_MEDIA
             },
         ))
         .absolute(w - 82., 26.),
@@ -331,7 +346,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         .child(glyph(
             if large { "collapse" } else { "expand" },
             17.,
-            0xffffff,
+            tone::ON_MEDIA,
         ))
         .absolute(w - 43., 26.),
     );
@@ -353,9 +368,13 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         .child(
             el().size(w, 3.)
                 .absolute(0., 10.)
-                .fill(Color::srgba(0xffffff55)),
+                .fill(c(tone::ON_MEDIA).alpha(0.33)),
         )
-        .child(el().size(progress, 3.).absolute(0., 10.).fill(Color::WHITE))
+        .child(
+            el().size(progress, 3.)
+                .absolute(0., 10.)
+                .fill(c(tone::ON_MEDIA)),
+        )
         .on_drag(move |s: &mut Studio, d, tx| {
             tx.instant();
             s.show_controls(true);
@@ -387,7 +406,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         scrub = scrub.child(
             el().size(10., 10.)
                 .radius(5.)
-                .fill(Color::WHITE)
+                .fill(c(tone::ON_MEDIA))
                 .absolute((progress - 5.).clamp(0., w - 10.), 4.),
         );
     }

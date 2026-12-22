@@ -2,17 +2,30 @@
 # Package the native release with its own CLI tools and playback stack.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (($#)); then echo 'Usage: bash tools/package-linux.sh' >&2; exit 2; fi
+package=paida-preview
+en_name='Paida Preview'
+zh_name=拍嗒预览版
+archive=Paida-linux
+dest="$PWD/dist"
+if [[ "${1:-}" == --foundation ]]; then
+    package=paida-studio-06
+    en_name='Paida 06'
+    zh_name='拍嗒 06'
+    archive=Paida-06-linux
+    dest="$dest/Paida-Studio-06"
+    shift
+fi
+if (($#)); then echo 'Usage: bash tools/package-linux.sh [--foundation]' >&2; exit 2; fi
 arch="$(dpkg --print-architecture)"
 case "$arch" in amd64|arm64) ;; *) exit 2 ;; esac
 version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
-out="${PAIDA_DIST_DIR:-$PWD/dist}"
+out="${PAIDA_DIST_DIR:-$dest}"
 runtime=target/media-runtime/linux/media
 test -x "$runtime/bin/ffmpeg" && test -x "$runtime/bin/ffprobe" && test -f "$runtime/plugins/libgstlibav.so" || {
     echo 'Run python3 tools/media/build.py --platform linux first' >&2; exit 1; }
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-app="$stage/usr/lib/paida-preview"
+app="$stage/usr/lib/$package"
 mkdir -p "$app" "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications" "$stage/usr/share/icons/hicolor/scalable/apps" "$out"
 install -m 755 target/release/paida "$app/paida"
 strip "$app/paida"
@@ -21,12 +34,12 @@ cp -a "$runtime" "$app/media"
 install -m 755 tools/media/launch-linux "$app/Paida"
 install -m 755 tools/software-preview.sh "$app/software-preview.sh"
 install -m 644 tools/Rune-LICENSE.txt "$app/"
-ln -s ../lib/paida-preview/Paida "$stage/usr/bin/paida-preview"
-ln -s ../lib/paida-preview/software-preview.sh "$stage/usr/bin/paida-preview-cpu"
-install -m 644 assets/paida.svg "$stage/usr/share/icons/hicolor/scalable/apps/paida-preview.svg"
-install -Dm 644 tools/Rune-LICENSE.txt "$stage/usr/share/doc/paida-preview/copyright"
+ln -s "../lib/$package/Paida" "$stage/usr/bin/$package"
+ln -s "../lib/$package/software-preview.sh" "$stage/usr/bin/$package-cpu"
+install -m 644 assets/paida.svg "$stage/usr/share/icons/hicolor/scalable/apps/$package.svg"
+install -Dm 644 tools/Rune-LICENSE.txt "$stage/usr/share/doc/$package/copyright"
 cat > "$stage/DEBIAN/control" <<EOF
-Package: paida-preview
+Package: $package
 Version: $version
 Section: video
 Priority: optional
@@ -37,15 +50,15 @@ Recommends: fonts-noto-cjk, mesa-vulkan-drivers, xdg-desktop-portal
 Description: Paida infinite canvas and in-node video preview
  Offline technical preview for Ubuntu 24.04 $arch with embedded media tools.
 EOF
-cat > "$stage/usr/share/applications/paida-preview.desktop" <<'EOF'
+cat > "$stage/usr/share/applications/$package.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Paida Preview
-Name[zh_CN]=拍嗒预览版
-Exec=paida-preview
-Icon=paida-preview
+Name=$en_name
+Name[zh_CN]=$zh_name
+Exec=$package
+Icon=$package
 Categories=AudioVideo;Video;
 Terminal=false
 EOF
-dpkg-deb --root-owner-group -Zxz -z3 --build "$stage" "$out/paida-preview_${version}_$arch.deb"
-tar -czf "$out/Paida-linux-$arch.tar.gz" -C "$app" .
+dpkg-deb --root-owner-group -Zxz -z3 --build "$stage" "$out/${package}_${version}_$arch.deb"
+tar -czf "$out/$archive-$arch.tar.gz" -C "$app" .

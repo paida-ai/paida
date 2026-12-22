@@ -2,13 +2,18 @@
 //! submit. Never send a request on focus, switch or dialog dismissal.
 use super::*;
 use crate::canvas::{Id, Node};
-use paida_core::render::{self, Options};
+use paida_core::render;
 use paida_generation::Profile;
-const PAPER: u32 = 0xf0f3f6;
-const DIM: u32 = 0xa4adb6;
+use paida_service::{
+    Operation,
+    operations::{Generate, Task},
+};
+const PAPER: tone::Swatch = tone::INK;
+const DIM: tone::Swatch = tone::LESS;
 pub(in crate::studio) struct Review {
     id: Id,
     kind: Kind,
+    revision: u64,
     operation: Option<Capability>,
     prompt: TextEdit,
     available: Vec<Id>,
@@ -21,13 +26,6 @@ impl Review {
     fn capability(&self) -> Capability {
         self.operation
             .unwrap_or_else(|| render::capability(self.kind, !self.uploads.is_empty()).unwrap())
-    }
-    fn options(&self, provider: &Profile) -> Options {
-        Options {
-            service_id: Some(provider.id.clone()),
-            references: Some(self.uploads.clone()),
-            ..Default::default()
-        }
     }
     fn toggle(&mut self, id: Id) {
         if self.operation.is_some() {
@@ -47,7 +45,8 @@ impl Review {
 }
 impl Studio {
     pub(in crate::studio) fn open_generation(&mut self, id: Id) {
-        if self.session.stop_generation(id) {
+        if let Some(task_id) = self.session.jobs.generating(id) {
+            self.edit(Operation::Cancel(Task { task_id }));
             return;
         }
         self.sync_text();
@@ -65,6 +64,7 @@ impl Studio {
         }
         self.gen_ui.review = Some(Review {
             id,
+            revision: self.session.revision,
             kind: node.kind,
             operation: None,
             prompt: TextEdit::new(&node.prompt),
@@ -80,6 +80,7 @@ impl Studio {
     pub(in crate::studio) fn review_picture(&mut self, id: Id, op: Capability, prompt: String) {
         self.gen_ui.review = Some(Review {
             id,
+            revision: self.session.revision,
             kind: Kind::Image,
             operation: Some(op),
             prompt: TextEdit::new(&prompt),
@@ -96,13 +97,26 @@ impl Studio {
         let provider = self.session.services.resolve(cap, r.selected.as_deref())?;
         if r.operation.is_some() {
             let service = provider.id.clone();
-            self.submit_picture_via(false, Some(&service))?;
+            self.submit_picture_via(false, Some((&service, r.revision)))?;
         } else {
-            let options = r.options(provider);
-            let task = self
-                .session
-                .generate(r.id, r.kind, &r.prompt.text, options)?;
-            if r.kind == Kind::Image {
+            let request = Generate {
+                node_id: r.id,
+                prompt: r.prompt.text.clone(),
+                service_id: Some(provider.id.clone()),
+                reference_ids: Some(r.uploads.clone()),
+                size: None,
+                seconds: None,
+                seed: None,
+                confirm: true,
+            };
+            let image = r.kind == Kind::Image;
+            let operation = if image {
+                Operation::ImageGenerate(request)
+            } else {
+                Operation::Generate(request)
+            };
+            let task = self.enqueue(operation, Some(r.revision))?;
+            if image {
                 self.gen_ui.last_result = Some(task);
             }
         }
@@ -134,7 +148,8 @@ pub(in crate::studio) fn generate_control(s: &Studio, n: &Node, pw: f32, ph: f32
         .child(
             row()
                 .key("pick-provider")
-                .role("button")
+                .button_role()
+                .disabled(pending)
                 .label("选择生成服务")
                 .items_center()
                 .gap(7.)
@@ -143,11 +158,11 @@ pub(in crate::studio) fn generate_control(s: &Studio, n: &Node, pw: f32, ph: f32
                 .cursor(Cursor::Pointer)
                 .size(pw - 151., 34.)
                 .absolute(8., ph - 49.)
-                .hover(c(0x32383c))
-                .child(glyph("star", 16., MINT))
-                .child(label(cap.label(), 13., 0xe0e4e6))
+                .hover(c(tone::ROW.hover))
+                .child(glyph("star", 16., tone::BLUE))
+                .child(label(cap.label(), 13., tone::SECONDARY))
                 .child(
-                    label(provider, 12., 0xaab3bb)
+                    label(provider, 12., tone::LESS)
                         .truncate()
                         .size(pw - 265., 20.),
                 )
@@ -161,21 +176,33 @@ pub(in crate::studio) fn generate_control(s: &Studio, n: &Node, pw: f32, ph: f32
         .child(
             row()
                 .key("generate")
-                .role("button")
+                .button_role()
                 .label(title)
                 .absolute(pw - 129., ph - 50.)
                 .size(115., 36.)
                 .gap(7.)
                 .radius(18.)
                 .center()
-                .fill(c(if pending { 0x39433f } else { MINT }))
-                .hover(c(0x78d8bc))
+                .fill(c(if pending { tone::SLOT } else { tone::BLUE }))
+                .hover(c(tone::LINK))
                 .cursor(Cursor::Pointer)
-                .child(label(title, 14., if pending { MINT } else { 0x0c2921 }))
+                .child(label(
+                    title,
+                    14.,
+                    if pending {
+                        tone::BLUE
+                    } else {
+                        tone::ON_PRIMARY
+                    },
+                ))
                 .child(glyph(
                     if pending { "close" } else { "send" },
                     16.,
-                    if pending { MINT } else { 0x0c2921 },
+                    if pending {
+                        tone::BLUE
+                    } else {
+                        tone::ON_PRIMARY
+                    },
                 ))
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
                     s.open_generation(id);
@@ -190,8 +217,8 @@ fn provider_box(reg: &Catalogue, r: &Review, provider: Option<&Profile>, w: f32)
     let mut boxx = el()
         .size(w, 76.)
         .radius(12.)
-        .fill(c(0x202428))
-        .border(1., c(0x343a3e));
+        .fill(c(tone::SURF))
+        .border(1., c(tone::EDGE));
     let cap = r.capability();
     let Some(profile) = provider else {
         return boxx
@@ -285,7 +312,7 @@ fn references(s: &Studio, r: &Review, w: f32) -> El {
             el().absolute(0., 28.)
                 .size(w, 55.)
                 .radius(10.)
-                .fill(c(0x1e2226))
+                .fill(c(tone::SURF))
                 .center()
                 .child(label("要使用参考图，请返回画布连接图片节点。", 13., DIM)),
         );
@@ -301,10 +328,11 @@ fn references(s: &Studio, r: &Review, w: f32) -> El {
         let mut tile = el()
             .key(format!("ref-{id}"))
             .label(n.title.clone())
-            .role("button")
+            .button_role()
+            .disabled(r.operation.is_some())
             .size(71., 57.)
             .radius(10.)
-            .fill(c(0x282e33))
+            .fill(c(tone::PAPER))
             .absolute(i as f32 * 81., 28.)
             .child(
                 el().absolute(2., 2.)
@@ -313,19 +341,19 @@ fn references(s: &Studio, r: &Review, w: f32) -> El {
                     .pixels_fit(&s.still_card(id, path, 360.), SurfaceFit::Fill),
             );
         if let Some(n) = idx {
-            tile = tile.border(2., c(MINT)).child(
+            tile = tile.border(2., c(tone::BLUE)).child(
                 el().size(19., 19.)
                     .radius(9.5)
                     .center()
                     .absolute(47., 5.)
-                    .fill(c(MINT))
-                    .child(label((n + 1).to_string(), 12., 0x10342c)),
+                    .fill(c(tone::BLUE))
+                    .child(label((n + 1).to_string(), 12., tone::ON_PRIMARY)),
             );
         } else {
             tile = tile.child(
                 el().size(71., 57.)
                     .radius(10.)
-                    .fill(Color::BLACK.alpha(0.45)),
+                    .fill(c(tone::SHADE).alpha(0.45)),
             );
         }
         if r.operation.is_none() {
@@ -379,8 +407,8 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
         .key("review-generation")
         .size(width, height)
         .radius(19.)
-        .fill(c(0x191b1f))
-        .border(1., c(0x383d43))
+        .fill(c(tone::PANEL))
+        .border(1., c(tone::OUTLINE))
         .child(label(title, 18., PAPER).absolute(26., 23.))
         .child(
             icon("review-close", "close", "返回", false, |s, _| {
@@ -412,17 +440,17 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
                 })
             })
             .color(c(PAPER))
-            .placeholder("描述这次要生成的画面…", c(0x899098))
-            .caret(c(MINT), c(0x334e45))
+            .placeholder("描述这次要生成的画面…", c(tone::PLACEHOLDER))
+            .caret(c(tone::BLUE), c(tone::SELECTION))
             .size(inner - 30., 32.)
             .absolute(15., 6.)
     };
     dialog = dialog.child(
         el().absolute(26., 189.)
             .size(inner, 44.)
-            .fill(c(0x101316))
+            .fill(c(tone::INPUT))
             .radius(10.)
-            .border(1., c(0x343a40))
+            .border(1., c(tone::EDGE))
             .child(prompt),
     );
     let over_limit = provider.is_some_and(|p| r.uploads.len() > p.reference_limit());
@@ -454,12 +482,12 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
     };
     dialog = dialog
         .child(
-            label(message, 13., 0xffcf93)
+            label(message, 13., tone::WARNING)
                 .size(inner, 25.)
                 .truncate()
                 .absolute(26., 361.),
         )
-        .child(el().size(inner, 1.).fill(c(0x32383d)).absolute(26., 405.))
+        .child(el().size(inner, 1.).fill(c(tone::EDGE)).absolute(26., 405.))
         .child(
             chip(
                 "back-canvas",
@@ -476,7 +504,7 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
                 .size(152., 37.)
                 .center()
                 .radius(11.)
-                .fill(c(0x28302f))
+                .fill(c(tone::SLOT))
                 .child(label("请调整参考图", 14., DIM))
                 .absolute(width - 178., 438.),
         );
@@ -497,5 +525,5 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
             .absolute(width - 178., 438.),
         );
     }
-    el().size(w, h).fill(c(0x0f1114)).center().child(dialog)
+    el().size(w, h).fill(c(tone::BG)).center().child(dialog)
 }

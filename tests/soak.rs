@@ -47,8 +47,13 @@ fn hit(rt: &mut Runtime<Studio>, key: &str) {
     rt.pointer_up(x, y);
     rt.frame(1. / 60.);
 }
-fn project() -> Studio {
-    let mut s = Studio::demo();
+fn project(path: Option<&std::path::Path>) -> Studio {
+    let mut s = if let Some(dir) = path {
+        drop(Studio::open_sample(dir.to_owned()).unwrap());
+        Studio::open_project(dir.to_owned()).unwrap()
+    } else {
+        Studio::demo()
+    };
     for i in 3..500_u64 {
         let x = if i < 22 {
             1200. + (i % 4) as f32 * 214.
@@ -101,8 +106,21 @@ fn run_repeated_interaction_sequence() {
     fs::create_dir_all(&path).unwrap();
     let mut report =
         File::create(path.join(format!("soak-{}.jsonl", std::env::consts::OS))).unwrap();
-    let mut rt = Runtime::new(project(), view, (1440., 900.), Env::new(true, 1.));
+    // Keep the original isolated graph benchmark. The workspace pass adds
+    // production chrome, saves and a reopen check on a separate test project.
+    let production = std::env::var_os("PAIDA_SOAK_WORKSPACE").is_some();
+    let temp = production
+        .then(|| std::env::temp_dir().join(format!("paida-soak-{}", paida::project::uid())));
+    let mut rt = Runtime::new(
+        project(temp.as_deref()),
+        view,
+        (1440., 900.),
+        Env::new(true, 1.),
+    );
     rt.frame(0.);
+    if production {
+        assert!(rt.find("current-project").is_some());
+    }
     let view_at_start = rt.state.board.view;
     let t0 = Instant::now();
     let mut loops = 0u64;
@@ -190,11 +208,18 @@ fn run_repeated_interaction_sequence() {
         assert_eq!(rt.state.deck.active(), None);
         assert_eq!(rt.state.board.get(3).unwrap().roll.main().unwrap().id, 1);
         loops += 1;
+        if production {
+            rt.state.session.storage_tick();
+            assert!(rt.state.storage.error.is_none());
+        }
         // A short idle interval is part of the same repeatable editing loop.
         sleep(Duration::from_secs(3).saturating_sub(cycle.elapsed()));
+        if production {
+            rt.state.session.storage_tick();
+        }
         let elapsed = t0.elapsed().as_secs();
         if elapsed / 60 > report_index || elapsed >= seconds {
-            let row = json!({"command_updates":updates,"s":elapsed,"loops":loops,"presented_clips":presented,"rss_kib":rss_kib(),
+            let row = json!({"workspace":production,"command_updates":updates,"s":elapsed,"loops":loops,"presented_clips":presented,"rss_kib":rss_kib(),
                 "nodes":rt.state.board.nodes.len(),"visible":rt.state.board.visible([1440.,900.]).len(),"active":rt.state.deck.active().is_some(),
                 "input_cpu_us":measure(&mut input),"release_cpu_us":measure(&mut release)});
             println!("SOAK {row}");
@@ -207,4 +232,13 @@ fn run_repeated_interaction_sequence() {
     }
     assert!((rt.state.board.view.zoom - view_at_start.zoom).abs() < 0.001);
     assert_eq!(rt.state.board.nodes.len(), 500);
+    if let Some(path) = temp {
+        rt.state.flush().unwrap();
+        let saved = rt.state.board.to_json().unwrap();
+        drop(rt);
+        let reopened = Studio::open_project(path.clone()).unwrap();
+        assert_eq!(reopened.board.to_json().unwrap(), saved);
+        drop(reopened);
+        fs::remove_dir_all(path).unwrap();
+    }
 }

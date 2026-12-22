@@ -1,9 +1,7 @@
 //! The desktop owns its Session on the event loop. External commands arrive
 //! here through a bounded inbox. No transport thread touches a Rune object.
 use super::*;
-use paida_service::{
-    Access, Endpoint, Envelope, LocalLink, Operation, Options, Permission, PlayerAction, dispatch,
-};
+use paida_service::{Access, Endpoint, Envelope, LocalLink, Options, Permission, PlayerAction};
 use serde_json::json;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -72,7 +70,8 @@ impl Studio {
                         Permission::Read | Permission::Media
                     );
                     if edit
-                        && (self.gen_ui.visible()
+                        && (self.shell.blocking()
+                            || self.gen_ui.visible()
                             || self.lab.expanded
                             || self.moving_nodes()
                             || self.lab.navigating()
@@ -82,7 +81,7 @@ impl Studio {
                         env.reject("正在进行手动操作，完成后请重新读取画布");
                         continue;
                     }
-                    env.respond(|request| self.external(request));
+                    env.respond(|request| self.commit_command(request));
                     changed |= edit;
                 }
                 Err(TryRecvError::Empty) => return changed,
@@ -101,55 +100,7 @@ impl Studio {
         tx.wake_after(Duration::ZERO);
         changed
     }
-    fn external(&mut self, request: dispatch::Request) -> paida_service::Output {
-        self.sync_text();
-        if request
-            .expected
-            .is_some_and(|rev| rev != self.session.revision)
-        {
-            return Err("项目已变化，请重新读画布".into());
-        }
-        if let Operation::Player(params) = request.operation {
-            return self.external_player(params);
-        }
-        let changed = matches!(
-            request.operation,
-            Operation::Select(_)
-                | Operation::Undo(_)
-                | Operation::Redo(_)
-                | Operation::Choose(_)
-                | Operation::Delete(_)
-                | Operation::Text(_)
-                | Operation::Batch(_)
-                | Operation::Create(_)
-                | Operation::Duplicate(_)
-        );
-        let stop = matches!(
-            request.operation,
-            Operation::Choose(_) | Operation::Redo(_) | Operation::Undo(_)
-        );
-        let before = self.session.revision;
-        let result = dispatch::execute(&mut self.session, request)?;
-        if stop {
-            self.deck.stop();
-            self.reconcile();
-            self.compare = None;
-        }
-        if changed {
-            self.after_edit();
-            if self
-                .compare
-                .is_some_and(|(n, _)| self.board.get(n).is_none())
-            {
-                self.compare = None;
-            }
-        }
-        if self.session.revision != before {
-            self.release_outside_view();
-        }
-        Ok(result)
-    }
-    fn external_player(&mut self, p: paida_service::Player) -> paida_service::Output {
+    pub(super) fn external_player(&mut self, p: paida_service::Player) -> paida_service::Output {
         use PlayerAction::*;
         let active = self.deck.active();
         let node = p.node_id.or(active.map(|t| t.node));
@@ -256,24 +207,29 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
     use super::controls::{glyph, shell};
     use rune::row;
     let live = s.bridge.inbox.is_some();
-    let accent = if live { surface::MINT } else { 0xadb3bb };
+    let accent = if live { tone::BLUE } else { tone::LESS };
+    let header_y = if s.shell.enabled {
+        tone::metrics::TITLE_BAR + tone::space::MD - 2.
+    } else {
+        21.
+    };
     let mut root = root
         .child(
             row()
                 .key("service-settings")
                 .label("生成服务")
-                .role("button")
-                .absolute(w - 350., 21.)
+                .button_role()
+                .absolute(w - 263., header_y)
                 .size(105., 32.)
                 .gap(6.)
                 .center()
-                .fill(c(0x1b1d21))
-                .border(1., c(0x35383c))
-                .hover(c(0x32413b))
+                .fill(c(tone::PANEL))
+                .border(1., c(tone::EDGE))
+                .hover(c(tone::ACCENT_ACTIVE))
                 .radius(16.)
                 .cursor(Cursor::Pointer)
-                .child(glyph("star", 15., surface::MINT))
-                .child(label("生成服务", 13., 0xe0e4e6))
+                .child(glyph("star", 15., tone::BLUE))
+                .child(label("生成服务", 13., tone::SECONDARY))
                 .on_press(|s: &mut Studio, tx: &mut Tx| {
                     s.configure();
                     tx.instant();
@@ -283,14 +239,25 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
             row()
                 .key("mcp-menu")
                 .label("MCP 本机连接")
-                .role("button")
-                .absolute(w - 235., 21.)
+                .button_role()
+                .absolute(w - 150., header_y)
                 .size(82., 32.)
                 .center()
                 .gap(7.)
-                .fill(if live { c(0x203b35) } else { c(0x1b1d21) })
-                .border(1., if live { c(0x39695d) } else { c(0x35383c) })
-                .hover(c(0x32413b))
+                .fill(if live {
+                    c(tone::SUCCESS_BG)
+                } else {
+                    c(tone::PANEL)
+                })
+                .border(
+                    1.,
+                    if live {
+                        c(tone::OUTLINE)
+                    } else {
+                        c(tone::EDGE)
+                    },
+                )
+                .hover(c(tone::ACCENT_ACTIVE))
                 .radius(16.)
                 .cursor(Cursor::Pointer)
                 .child(glyph("link", 16., accent))
@@ -306,7 +273,7 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
     root = root.child(
         el().size(w, h)
             .absolute(0., 0.)
-            .fill(Color::BLACK.alpha(0.20))
+            .fill(c(tone::SHADE).alpha(0.20))
             .on_press(|s: &mut Studio, tx: &mut Tx| {
                 s.bridge.menu = false;
                 tx.instant();
@@ -314,10 +281,13 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
     );
     let mut panel = shell()
         .key("bridge-settings")
+        .role("dialog")
+        .label("MCP 本机连接")
+        .modal(true, |s: &mut Studio| s.bridge.menu = false)
         .hit()
         .size(340., if live { 314. } else { 275. })
-        .absolute(w - 360., 64.)
-        .child(label("MCP 本机连接", 16., 0xf4f6f8).absolute(20., 16.))
+        .absolute(w - 360., header_y + 43.)
+        .child(label("MCP 本机连接", 16., tone::INK).absolute(20., 16.))
         .child(
             controls::icon("mcp-close", "close", "收起", false, |s, _| {
                 s.bridge.menu = false
@@ -332,7 +302,7 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
                     "只绑定当前项目，默认仅查看画布结构"
                 },
                 12.,
-                0xa0a6ac,
+                tone::LESS,
             )
             .absolute(20., 48.),
         );
@@ -347,63 +317,49 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
     {
         let key = format!("mcp-right-{i}");
         let blocked = live || i == 2 && !access.write;
-        let mut line = row()
-            .key(key)
-            .label(name)
-            .role("button")
-            .radius(8.)
-            .size(310., 39.)
-            .absolute(15., 79. + i as f32 * 40.)
-            .items_center()
-            .px(6.)
-            .child(label(name, 13., if blocked { 0x8d979c } else { 0xedf1f5 }))
-            .child(
-                el().absolute(267., 10.)
-                    .size(34., 19.)
-                    .radius(10.)
-                    .fill(c(if on { surface::MINT } else { 0x40454b }))
-                    .child(
-                        el().size(13., 13.)
-                            .radius(7.)
-                            .absolute(if on { 18. } else { 3. }, 3.)
-                            .fill(c(if on { 0x14362e } else { 0xb8bec3 })),
-                    ),
-            );
-        if !blocked {
-            line = line.cursor(Cursor::Pointer).hover(c(0x2f3339)).on_press(
-                move |s: &mut Studio, tx: &mut Tx| {
-                    let flags = &mut s.bridge.access;
-                    match i {
-                        0 => {
-                            flags.write = !flags.write;
-                            if !flags.write {
-                                flags.allow_generation = false;
-                            }
+        let line = paida_ui::controls::switch(
+            key,
+            name,
+            [301., 39.],
+            on,
+            !blocked,
+            move |s: &mut Studio, _| {
+                let flags = &mut s.bridge.access;
+                match i {
+                    0 => {
+                        flags.write = !flags.write;
+                        if !flags.write {
+                            flags.allow_generation = false;
                         }
-                        1 => flags.read_media = !flags.read_media,
-                        _ => flags.allow_generation = !flags.allow_generation,
                     }
-                    tx.instant();
-                },
-            );
-        }
-        panel = panel.child(line);
+                    1 => flags.read_media = !flags.read_media,
+                    _ => flags.allow_generation = !flags.allow_generation,
+                }
+            },
+        )
+        .absolute(15., 79. + i as f32 * 40.)
+        .child(label(name, tone::font::BODY, tone::INK).absolute(6., 10.));
+        panel = panel.child(if blocked {
+            line
+        } else {
+            line.hover(c(tone::ROW.hover))
+        });
     }
     if let Some(link) = &s.bridge.local {
-        panel = panel.child(label(&link.url, 12., surface::MINT).absolute(20., 210.));
+        panel = panel.child(label(&link.url, 12., tone::BLUE).absolute(20., 210.));
         for (i, name) in ["复制地址", "复制令牌"].into_iter().enumerate() {
             panel = panel.child(
                 el().key(format!("mcp-copy-{i}"))
-                    .role("button")
+                    .button_role()
                     .label(name)
                     .absolute(18. + 96. * i as f32, 253.)
                     .size(89., 37.)
                     .center()
                     .radius(10.)
-                    .fill(c(0x34383d))
-                    .hover(c(0x3c454b))
+                    .fill(c(tone::EDGE))
+                    .hover(c(tone::ROW.hover))
                     .cursor(Cursor::Pointer)
-                    .child(label(name, 13., 0xededee))
+                    .child(label(name, 13., tone::INK))
                     .on_press(move |s: &mut Studio, tx: &mut Tx| {
                         if let Some(l) = &s.bridge.local {
                             tx.copy(if i == 0 { l.url.as_str() } else { l.token() }.to_owned());
@@ -414,25 +370,26 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
         }
         panel = panel.child(
             button("mcp-off", "关闭连接", 102., Studio::toggle_bridge)
-                .fill(c(0x53373d))
+                .fill(c(tone::DANGER_BG))
                 .absolute(218., 256.),
         );
     } else if s.bridge.from_cli {
-        panel = panel
-            .child(label("命令行连接 · 退出窗口后停止服务", 12., 0xc5ccc9).absolute(20., 226.));
+        panel = panel.child(
+            label("命令行连接 · 退出窗口后停止服务", 12., tone::SECONDARY).absolute(20., 226.),
+        );
     } else {
         panel = panel.child(
             el().key("mcp-enable")
-                .role("button")
+                .button_role()
                 .label("开启本机 MCP 服务")
                 .size(300., 38.)
                 .absolute(20., 215.)
                 .center()
                 .radius(11.)
-                .fill(c(surface::MINT))
-                .hover(c(0x74d2bb))
+                .fill(c(tone::BLUE))
+                .hover(c(tone::LINK))
                 .cursor(Cursor::Pointer)
-                .child(label("开启本机连接", 14., 0x14332b))
+                .child(label("开启本机连接", 14., tone::ON_PRIMARY))
                 .on_press(|s: &mut Studio, tx: &mut Tx| {
                     s.toggle_bridge();
                     tx.instant();

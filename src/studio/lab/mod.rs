@@ -342,7 +342,7 @@ impl Studio {
     pub(super) fn submit_picture_via(
         &mut self,
         export: bool,
-        service: Option<&str>,
+        approval: Option<(&str, u64)>,
     ) -> Result<(), String> {
         self.commit_camera();
         let sheet = self.lab.sheet.as_ref().ok_or("请重新打开原图")?;
@@ -354,11 +354,50 @@ impl Studio {
         {
             return Err("请先在图片上涂抹需要修改的区域".into());
         }
-        let op = sheet.work(export);
-        let prompt = sheet.prompt.text.clone();
-        let task = self
-            .session
-            .derive_with(sheet.id, op, prompt, None, service)?;
+        use paida_service::{
+            Operation as Command,
+            operations::{Capture, Retouch, Scene},
+        };
+        let node_id = sheet.id;
+        let service_id = approval.map(|(id, _)| id.to_owned());
+        let prompt = Some(sheet.prompt.text.clone());
+        let confirm = approval.is_some();
+        let command = match sheet.work(export) {
+            Work::Retouch {
+                mode,
+                strokes,
+                color,
+                amount,
+                base: None,
+            } => Command::Retouch(Retouch {
+                node_id,
+                mode,
+                strokes,
+                color: Some(color),
+                amount: Some(amount),
+                mask_node_id: None,
+                service_id,
+                prompt,
+                confirm,
+                seed: None,
+            }),
+            Work::Retouch { base: Some(_), .. } => return Err("请通过项目节点引用蒙版".into()),
+            Work::Scene { placement, method } => Command::Scene(Scene {
+                node_id,
+                method,
+                placement: Some(placement),
+                service_id,
+                prompt,
+                confirm,
+                seed: None,
+            }),
+            Work::Photo { camera, aspect } => Command::Capture(Capture {
+                node_id,
+                camera: Some(camera),
+                aspect: Some(aspect),
+            }),
+        };
+        let task = self.enqueue(command, approval.map(|(_, rev)| rev))?;
         let mut sheet = self.lab.sheet.take().unwrap();
         sheet.prompt.focused = false;
         self.lab.task = Some((task, sheet));

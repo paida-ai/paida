@@ -1,31 +1,9 @@
-//! Drawing primitives shared across the review, in window points.
+//! Bind the shared controls to the review's Desk and keep review-only images here.
 use super::*;
+use paida_ui::controls::{self, Style};
+pub use paida_ui::paint::*;
 use std::sync::Arc;
 
-pub use crate::appearance::color as c;
-pub fn box_at(x: f32, y: f32, w: f32, h: f32) -> El {
-    el().size(w.max(0.), h.max(0.)).absolute(x, y)
-}
-pub fn rect(x: f32, y: f32, w: f32, h: f32, r: f32, tone: Swatch) -> El {
-    box_at(x, y, w, h).fill(c(tone)).radius(r)
-}
-pub fn caption(v: impl Into<String>, size: f32, weight: f32, tone: Swatch) -> El {
-    text(v.into())
-        .font(TextStyle::new(size, weight))
-        .color(c(tone))
-}
-pub fn label(v: impl Into<String>, size: f32, tone: Swatch) -> El {
-    caption(v, size, font::NORMAL, tone)
-}
-pub fn txt(v: impl Into<String>, size: f32, tone: Swatch, x: f32, y: f32) -> El {
-    label(v, size, tone).absolute(x, y)
-}
-pub fn title(v: impl Into<String>, size: f32, x: f32, y: f32) -> El {
-    caption(v, size, font::BOLD, INK).absolute(x, y)
-}
-pub fn center(v: impl Into<String>, size: f32, tone: Swatch, w: f32, h: f32) -> El {
-    el().size(w, h).center().child(label(v, size, tone))
-}
 pub fn action(
     key: impl Into<String>,
     name: impl Into<String>,
@@ -35,21 +13,7 @@ pub fn action(
 ) -> El {
     let key = key.into();
     let name = name.into();
-    let control = el()
-        .size(w, h)
-        .key(key.clone())
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .label(name.clone())
-        .on_press(move |app: &mut Desk, tx: &mut Tx| {
-            tx.instant();
-            // AXPress may activate a control directly, without sending pointer motion.
-            // A toolbar or player action must not leave a previous tab highlighted.
-            app.tabs.over = None;
-            app.motion.forget();
-            app.toast = None;
-            run(app, tx)
-        });
+    let control = controls::action::<Desk>(&key, &name, w, h, run);
     if w <= 48. && h <= 48. && !key.starts_with("canvas-") && !key.starts_with("close-") {
         motion::hint(control, &key, &name)
     } else {
@@ -65,6 +29,7 @@ pub fn hit(
 ) -> El {
     action(key, name, w, h, move |s, _| run(s))
 }
+
 pub fn tool(
     key: impl Into<String>,
     ic: &str,
@@ -73,12 +38,7 @@ pub fn tool(
     h: f32,
     run: impl Fn(&mut Desk) + 'static,
 ) -> El {
-    hit(key, name, w, h, run)
-        .radius(radius::ELEMENT)
-        .hover(c(TOOL.hover))
-        .press_scale(duration::PRESS_SCALE)
-        .center()
-        .child(icon(ic, metrics::TOOL_ICON, INK))
+    controls::tool(key, ic, name, w, h, Style::Plain, move |s, _| run(s))
 }
 pub fn media_tool(
     key: impl Into<String>,
@@ -88,12 +48,7 @@ pub fn media_tool(
     h: f32,
     run: impl Fn(&mut Desk) + 'static,
 ) -> El {
-    hit(key, name, w, h, run)
-        .center()
-        .radius(radius::ELEMENT)
-        .hover(c(ON_MEDIA).alpha(0.18))
-        .press_scale(duration::PRESS_SCALE)
-        .child(icon(ic, metrics::TOOL_ICON, ON_MEDIA))
+    controls::tool(key, ic, name, w, h, Style::Media, move |s, _| run(s))
 }
 pub fn btn(
     key: impl Into<String>,
@@ -103,18 +58,7 @@ pub fn btn(
     main: bool,
     run: impl Fn(&mut Desk) + 'static,
 ) -> El {
-    hit(key, name, w, h, run)
-        .radius(radius::ELEMENT)
-        .center()
-        .fill(c(if main { ACTION.normal } else { PAPER }))
-        .press_scale(duration::PRESS_SCALE)
-        .hover(c(if main { ACTION.hover } else { ROW.hover }))
-        .child(caption(
-            name,
-            font::BODY,
-            font::MEDIUM,
-            if main { ON_PRIMARY } else { INK },
-        ))
+    controls::button(key, name, w, h, main, true, move |s, _| run(s))
 }
 pub fn select(
     key: impl Into<String>,
@@ -124,32 +68,7 @@ pub fn select(
     active: bool,
     run: impl Fn(&mut Desk) + 'static,
 ) -> El {
-    hit(key, name, w, h, run)
-        .center()
-        .radius(h * 0.5)
-        .fill(if active { c(PAPER) } else { Color::TRANSPARENT })
-        .hover(c(TOOL.hover))
-        .child(caption(
-            name,
-            13.,
-            if active { 590. } else { 470. },
-            if active { LABEL.active } else { LABEL.normal },
-        ))
-}
-pub fn border(x: f32, y: f32, w: f32, h: f32) -> El {
-    rect(x, y, w, h, 0., EDGE)
-}
-/// Multiline editors receive natural document height inside a bounded viewport.
-/// Keep the scrollbar, pointer and caret local even when the host panel scrolls.
-pub fn text_viewport(key: impl Into<String>, field: El, w: f32, h: f32) -> El {
-    rune::col()
-        .key(key.into())
-        .size(w, h)
-        .scroll(rune::ScrollSpec {
-            stick_bottom: false,
-        })
-        .clip_rounded(0.)
-        .child(field.w(w).min_h(h).shrink_by(0.).wrap())
+    controls::select(key, name, w, h, active, move |s, _| run(s))
 }
 pub fn edit(
     key: &'static str,
@@ -160,41 +79,7 @@ pub fn edit(
     h: f32,
     size: f32,
 ) -> El {
-    let field = text_input(input, TextStyle::new(size, 400.))
-        .key(key)
-        .label(tip)
-        .on_edit(get)
-        .color(c(INK))
-        .caret(c(BLUE), c(SELECTION))
-        .size(w, h)
-        .placeholder(tip, c(PLACEHOLDER));
-    if h > 47. { field.wrap() } else { field }
-}
-pub fn mark(d: f32) -> El {
-    let shape = Shape::new()
-        .fill_svg("M3 10H30V24Q30 28 26 28H7Q3 28 3 24Z", c(art::MARK))
-        .fill_svg("M3 8V7Q3 4 6 4L26 1Q29 1 29 4L30 6Z", c(art::MARK_TOP))
-        .fill_svg(
-            "M13 14Q13 13 14 14L21 18Q22 19 21 20L14 24Q13 25 13 24Z",
-            c(art::MARK_INK),
-        )
-        .stroke_svg(
-            "M10 3L14 8M20 2L23 7",
-            2.2,
-            LineCap::Round,
-            c(art::MARK_INK),
-        );
-    canvas(shape.view_box(33., 31.)).size(d, d * 0.94)
-}
-pub fn trim(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_owned()
-    } else {
-        format!(
-            "{}…",
-            s.chars().take(n.saturating_sub(1)).collect::<String>()
-        )
-    }
+    controls::edit(key, input, get, tip, w, h, size)
 }
 pub struct Pictures {
     plates: Vec<Pixels>,
@@ -238,26 +123,7 @@ impl Pictures {
             image.wait().expect("桌面评审样片");
             plates.push(image.pixels().clone());
         }
-        let grid = [false, true].map(|dark| {
-            let color = GRID.resolve(dark).to_be_bytes();
-            let mut px = vec![0; 40 * 40 * 4];
-            for y in 18..22 {
-                for x in 18..22 {
-                    let off = (y * 40 + x) * 4;
-                    px[off..off + 4].copy_from_slice(&[
-                        color[1],
-                        color[2],
-                        color[3],
-                        if x == 18 || x == 21 || y == 18 || y == 21 {
-                            16
-                        } else {
-                            94
-                        },
-                    ]);
-                }
-            }
-            Pixels::from_rgba(40, 40, px)
-        });
+        let grid = paida_ui::welcome::grid_tiles();
         Self {
             plates,
             cache: images,

@@ -1,0 +1,452 @@
+"""Exercise the production window and its project owner on temporary disk only."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import runpy
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+wire = runpy.run_path(str(ROOT / "tools/check-service.py"))
+start = wire["start"]
+
+
+def lookup(page, key):
+    return next((entry for entry in page if entry.get("key") == key), {})
+
+
+def act(time, key):
+    return {"t": time, "key": key}
+
+
+def key(time, name):
+    return {"t": time, "type": "key", "name": name}
+
+
+def point(time, x, y, **args):
+    return {"t": time, "x": x, "y": y, **args}
+
+
+def replay(
+    executable, root, recipe, times, theme="dark", size="1370x900", project=None
+):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PAIDA_")}
+    env.update(
+        PAIDA_LIBRARY_DIR=str(root / "文稿"),
+        HOME=str(root),
+        USERPROFILE=str(root),
+        APPDATA=str(root),
+        XDG_CONFIG_HOME=str(root),
+        PAIDA_DESKTOP_STATE=str(root / "device.json"),
+    )
+    if project is not None:
+        env["PAIDA_PROJECT_DIR"] = str(project)
+    with tempfile.TemporaryDirectory(dir=root) as scratch:
+        path = Path(scratch)
+        actions = path / "input.json"
+        actions.write_text(json.dumps({"events": recipe}), encoding="utf8")
+        result = subprocess.run(
+            [
+                str(executable),
+                "--size",
+                size,
+                "--theme",
+                theme,
+                "--scale",
+                "1",
+                "--script",
+                str(actions),
+                "--settle",
+                "--fps",
+                "24",
+                "--frames",
+                str(int(max(times) * 24 + 4)),
+                "--tree",
+                str(path / "page.json"),
+                "--tree-at",
+                ",".join(map(str, times)),
+            ],
+            env=env,
+            check=False,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode:
+            raise RuntimeError(result.stdout[-500:] + result.stderr[-700:])
+        return [
+            json.loads((path / f"page.{i}.json").read_text(encoding="utf8"))["elements"]
+            for i in range(len(times))
+        ]
+
+
+def wait_for_canvas(time):
+    # The script clock can advance much faster than local disk I/O.
+    return {"t": time, "key": "surface", "type": "move", "wait_s": 8}
+
+
+def editing(executable, root):
+    events = [
+        act(0.18, "new-canvas"),
+        wait_for_canvas(0.46),
+        point(0.65, 460, 262, button="secondary"),
+        point(0.98, 514, 281, type="move"),
+        point(1.29, 662, 281, type="move"),
+        point(1.39, 725, 330, type="move"),
+        key(1.69, "Escape"),
+        key(1.98, "Escape"),
+        point(2.35, 480, 305),
+        point(2.46, 480, 305),
+        act(2.94, "create-text"),
+    ]
+    home, empty, context, sub, back, clear, direct, result = replay(
+        executable,
+        root,
+        events,
+        [0.08, 0.57, 0.88, 1.57, 1.89, 2.23, 2.79, 3.41],
+        theme="light",
+    )
+    assert lookup(home, "new-canvas") and not lookup(home, "surface")
+    assert lookup(empty, "empty-canvas") and not lookup(empty, "node-body-1")
+    assert lookup(context, "menu-panel-0") and not lookup(context, "menu-panel-1")
+    assert (
+        lookup(sub, "menu-panel-0")["rect"] == lookup(context, "menu-panel-0")["rect"]
+    )
+    assert lookup(sub, "menu-panel-1") and lookup(sub, "create-video")
+    assert lookup(back, "menu-panel-0") and not lookup(back, "menu-panel-1")
+    assert not lookup(clear, "menu-panel-0")
+    assert lookup(direct, "create-image") and not lookup(direct, "submenu-create")
+    assert lookup(result, "node-body-1") and not lookup(result, "empty-canvas")
+    rect = lookup(result, "node-body-1")["rect"]
+    assert (
+        abs(rect[0] + rect[2] / 2 - 480) < 2 and abs(rect[1] + rect[3] / 2 - 305) < 2
+    ), rect
+    project = root / "文稿" / "未命名项目"
+    assert not (project / "samples").exists()
+    print("OK  home, real blank project, cascaded and direct menus, world position")
+    return project
+
+
+def handoff(executable, root, project):
+    command = [str(executable), "--mcp"]
+    env = {"PAIDA_GENERATION_CONFIG": str(root / "no-service.json")}
+    with start(command, project, [], env) as c:
+        assert c.initialize() == {"canvas_state", "node_get", "task_get"}
+        node = c.call("node_get", node_id=1)
+        assert node["kind"] == "text" and node["position"] == [354, 236], node
+        try:
+            c.send(
+                "tools/call",
+                {
+                    "name": "node_update",
+                    "arguments": {"node_id": 1, "prompt": "blocked"},
+                },
+            )
+        except RuntimeError as error:
+            assert "-32602" in str(error) and "未授权" in str(error), error
+        else:
+            raise AssertionError("a read-only connection must reject node_update")
+    with start(command, project, ["--write"], env) as c:
+        names = c.initialize()
+        assert "video_generate" not in names and "node_update" in names
+        base = c.call("canvas_state")
+        c.call(
+            "node_update",
+            node_id=1,
+            prompt="影子掠过长廊",
+            if_revision=base["revision"],
+        )
+        c.denied(
+            "node_update", node_id=1, prompt="过期编辑", if_revision=base["revision"]
+        )
+        c.call("project_save")
+    [reopened] = replay(executable, root, [], [0.22], project=project)
+    assert any(e.get("text") == "影子掠过长廊" for e in reopened)
+    raw = (project / "episodes/ep01/canvases/main.canvas.json").read_text(
+        encoding="utf8"
+    )
+    assert "blocked" not in raw and "过期编辑" not in raw and "appearance" not in raw
+    print(
+        "OK  desktop → read-only MCP → authorized edit → desktop, stale writes denied"
+    )
+
+
+def corner(executable, root):
+    pages = replay(
+        executable,
+        root,
+        [
+            act(0.18, "new-canvas"),
+            wait_for_canvas(0.46),
+            act(0.54, "zoom-in"),
+            point(0.96, 795, 504, button="secondary"),
+            key(1.3, "Right"),
+            key(1.65, "Down"),
+            key(1.88, "Enter"),
+        ],
+        [1.19, 1.55, 2.27],
+        theme="light",
+        size="840x560",
+    )
+    base = lookup(pages[0], "menu-panel-0")["rect"]
+    assert lookup(pages[1], "menu-panel-0")["rect"] == base
+    child = lookup(pages[1], "menu-panel-1")["rect"]
+    assert 0 <= child[0] < base[0] and child[1] + child[3] <= 560
+    x, y, w, h = lookup(pages[2], "node-body-1")["rect"]
+    assert abs(x + w * 0.5 - 795) < 2 and abs(y + h * 0.5 - 504) < 2, (x, y, w, h)
+    print(
+        "OK  leftward menu and keyboard creation preserve the anchor at non-unit zoom"
+    )
+
+
+def drawer(executable, root):
+    pages = replay(
+        executable,
+        root,
+        [
+            act(0.18, "new-canvas"),
+            wait_for_canvas(0.46),
+            act(0.74, "add-image"),
+            act(1.18, "open-assets"),
+            point(1.96, 321, 437, type="move"),
+            {
+                "t": 2.42,
+                "type": "drag",
+                "key": "library-splitter",
+                "dx": 43,
+                "dy": 0,
+                "dur": 0.27,
+            },
+            act(3.03, "locate-node-1"),
+            act(3.38, "library-close"),
+        ],
+        [0.58, 1.376, 1.87, 2.21, 2.89, 3.53, 3.97],
+    )
+    before, opening, opened, grip, resized, closing, closed = pages
+    assert not lookup(before, "project-assets")
+
+    def x(page):
+        return lookup(page, "canvas-tools")["rect"][0]
+
+    assert x(before) < x(opening) < x(opened)
+    assert lookup(opened, "project-assets")["rect"][2] == 320
+    assert lookup(opened, "locate-node-1")
+    assert not lookup(opened, "split-grip-0") and lookup(grip, "split-grip-0")
+    assert abs(lookup(resized, "project-assets")["rect"][2] - 363) < 2
+    assert x(closed) < x(closing) < x(resized)
+    assert not lookup(closed, "project-assets")
+    print(
+        "OK  real project drawer, both motion directions, short grip, resize and locate"
+    )
+
+
+def presentation(executable, root):
+    frames = replay(
+        executable,
+        root,
+        [
+            act(0.2, "preferences"),
+            act(0.84, "appearance-day"),
+            act(1.26, "appearance-night"),
+            act(1.73, "appearance-system"),
+            act(2.04, "dismiss-modal"),
+            act(2.64, "new-canvas"),
+            wait_for_canvas(3.01),
+            point(3.3, 36, 378, type="move"),
+            point(4.04, 1338, 74, type="move"),
+            point(5.11, 869, 653, type="move"),
+            act(5.55, "project-actions"),
+            act(6.04, "project-save"),
+        ],
+        [0.38, 0.7, 2.21, 2.53, 3.9, 4.8, 5.4, 5.93, 6.35],
+        theme="light",
+    )
+    opening, opened, closing, closed, group, tip, clean, menu, saved = frames
+
+    def height(page):
+        return lookup(page, "settings-dialog")["rect"][3]
+
+    assert 0 < height(opening) < height(opened) and 0 < height(closing) < height(opened)
+    assert not lookup(closed, "settings-dialog")
+    assert all(lookup(group, f"palette-label-{i}") for i in range(7))
+    assert lookup(tip, "action-hint").get("label") == "设置"
+    assert not lookup(clean, "action-hint")
+    assert lookup(menu, "project-open") and not lookup(saved, "project-save")
+    device = json.loads((root / "device.json").read_text(encoding="utf8"))
+    assert device["appearance"] == "system" and len(device["recent"]) >= 1
+    assert set(device) == {"appearance", "reduce_motion", "recent"}
+    [home] = replay(executable, root, [], [0.2], theme="dark")
+    assert lookup(home, "recent-0")
+    print(
+        "OK  shared settings animation, theme persistence, grouped labels, tooltips and project menu"
+    )
+
+
+def keyboard(executable, root):
+    pages = replay(
+        executable,
+        root,
+        [
+            key(0.24, "Tab"),
+            key(0.53, "Tab"),
+            key(0.86, "Tab"),
+            key(1.21, "Tab"),
+            key(1.56, "Enter"),
+        ],
+        [0.15, 0.45, 0.75, 1.08, 1.46, 1.98],
+    )
+    assert lookup(pages[0], "new-canvas")["focusable"]
+    assert all(any(e.get("focusVisible") for e in page) for page in pages[1:5])
+    assert lookup(pages[-1], "settings-dialog")
+    print("OK  keyboard traversal and Enter activation reach the settings dialog")
+
+
+def permissions(executable, root):
+    events = [
+        act(0.18, "new-canvas"),
+        wait_for_canvas(0.54),
+        act(0.8, "mcp-menu"),
+        act(1.3, "mcp-right-0"),
+        act(1.79, "mcp-right-2"),
+        act(2.25, "mcp-close"),
+        act(2.73, "project-actions"),
+        act(3.22, "project-new"),
+        wait_for_canvas(3.65),
+        act(4.01, "mcp-menu"),
+    ]
+    initial, locked, enabled, reset = replay(
+        executable, root, events, [0.69, 1.14, 1.62, 4.42]
+    )
+    assert (
+        lookup(initial, "current-project")["label"]
+        != lookup(reset, "current-project")["label"]
+    )
+    assert not lookup(reset, "project-opening")
+    assert not lookup(initial, "delete")["focusable"]
+    assert not lookup(initial, "undo")["focusable"]
+    for page in [locked, reset]:
+        assert lookup(page, "mcp-right-0")["focusable"]
+        assert not lookup(page, "mcp-right-2")["focusable"]
+    assert lookup(enabled, "mcp-right-2")["focusable"]
+    print(
+        "OK  disabled buttons skip focus and new projects do not inherit the MCP grant"
+    )
+
+
+def themes(executable, root):
+    # Check the actual board surface, not just the theme buttons.
+    for index, system in enumerate(["light", "dark"]):
+        folder = root / f"palette-{index}"
+        folder.mkdir()
+        events = [
+            act(0.20, "new-canvas"),
+            wait_for_canvas(0.52),
+            act(0.83, "preferences"),
+            act(1.36, "appearance-day"),
+            act(1.88, "appearance-night"),
+            act(2.32, "appearance-system"),
+            act(2.78, "reduce-motion"),
+            act(3.19, "dismiss-modal"),
+            act(3.65, "open-assets"),
+        ]
+        before, day, night, follow, board, panel = replay(
+            executable,
+            folder,
+            events,
+            [0.67, 1.74, 2.19, 2.67, 3.39, 3.84],
+            theme=system,
+        )
+        for tile in ["surface", "window-tabs", "canvas-tools"]:
+
+            def fill(p, control=tile):
+                return lookup(p, control)["fill"]
+
+            assert fill(day) != fill(night), tile
+            assert fill(before) == fill(follow) == fill(board)
+            assert fill(follow) == fill(day if system == "light" else night)
+        assert not lookup(board, "settings-dialog")
+        assert lookup(panel, "project-assets")["rect"][0:3] == [0, 44, 320]
+        prefs = json.loads((folder / "device.json").read_text(encoding="utf8"))
+        assert prefs["appearance"] == "system" and prefs["reduce_motion"]
+        [project] = prefs["recent"]
+        # In a second process, an OS appearance change must reach the canvas.
+        [restored] = replay(
+            executable,
+            folder,
+            [],
+            [0.2],
+            theme="light" if index else "dark",
+            project=project,
+        )
+        assert lookup(restored, "surface")["fill"] != lookup(before, "surface")["fill"]
+    print(
+        "OK  live canvas, toolbar and tabs follow both system schemes, reduced motion and relaunch"
+    )
+
+
+def narrow(executable, root):
+    for viewport in ["840x560", "932x620"]:
+        pages = replay(
+            executable,
+            root,
+            [
+                act(0.18, "new-canvas"),
+                wait_for_canvas(0.54),
+                act(0.88, "open-assets"),
+                act(1.48, "add-video"),
+                act(2.04, "zoom-in"),
+                act(2.51, "zoom-out"),
+            ],
+            [1.93, 2.41, 2.94],
+            theme="light",
+            size=viewport,
+        )
+        for page in pages:
+            left, top, w, h = lookup(page, "view-controls")["rect"]
+            assert h > w / 2, (w, h)
+            for name in ["pick-provider", "edit-panel", "generate", "canvas-tools"]:
+                x, y, width, height = lookup(page, name)["rect"]
+                assert (
+                    left + w <= x
+                    or top + h <= y
+                    or x + width <= left
+                    or y + height <= top
+                ), (name, x, y, w, h)
+            for name in ["zoom-in", "zoom-out", "fit", "zoom-reset", "undo", "redo"]:
+                x, y, width, height = lookup(page, name)["rect"]
+                assert (
+                    x >= left
+                    and y >= top
+                    and x + width <= left + w + 0.5
+                    and y + height <= top + h + 0.5
+                ), name
+    print("OK  compact view controls never cover the video prompt or provider selector")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    name = "paida.exe" if os.name == "nt" else "paida"
+    parser.add_argument(
+        "executable", type=Path, nargs="?", default=ROOT / "target/release" / name
+    )
+    exe = parser.parse_args().executable.resolve()
+    with tempfile.TemporaryDirectory(prefix="Paida workbench ") as tmp:
+        root = Path(tmp)
+        project = editing(exe, root)
+        handoff(exe, root, project)
+        corner(exe, root)
+        drawer(exe, root)
+        presentation(exe, root)
+        themes(exe, root)
+        keyboard(exe, root)
+        permissions(exe, root)
+        narrow(exe, root)
+
+
+if __name__ == "__main__":
+    main()

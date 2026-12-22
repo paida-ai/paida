@@ -4,14 +4,13 @@
     windows_subsystem = "windows"
 )]
 use rune::{
-    App, AppSpec, Color, ColorScheme, Cursor, Cx, El, Key, KeyEvent, LineCap, Pixels, Shape,
-    SurfaceFit, TextEdit, TextStyle, Titlebar, Tx, canvas, el, text, text_input,
+    App, AppSpec, Color, Cursor, Cx, El, Key, KeyEvent, LineCap, Pixels, Shape, SurfaceFit,
+    TextEdit, TextStyle, Tx, canvas, el, text_input,
 };
 const BAR: f32 = metrics::TITLE_BAR;
 mod appearance;
-#[path = "../../ui/tokens/mod.rs"]
-mod tokens;
 use appearance::Elevation;
+use paida_ui::{glyph, tokens};
 use tokens::*;
 mod agent;
 mod catalog;
@@ -26,7 +25,6 @@ mod delivery;
 mod editing;
 mod fixture;
 mod gestures;
-mod glyph;
 mod graph;
 mod jobs;
 mod keys;
@@ -110,7 +108,11 @@ fn window_contents(s: &Desk, cx: &mut Cx<Desk>) -> El {
             }
         });
     let page = overlay::show(s, w, h, page);
-    motion::hint_layer(s, cx, page, w, h)
+    if s.motion.grab.is_some() {
+        page
+    } else {
+        s.motion.hints.layer(cx, page)
+    }
 }
 fn main() {
     let wh = std::env::var("PAIDA_REVIEW_SIZE")
@@ -272,10 +274,7 @@ fn main() {
         ..AppSpec::new("拍嗒 · 桌面设计预览 05", wh, Desk::new, view)
     };
     rune::set_app_id("ai.paida.studio.review05");
-    let app = App::new(spec)
-        .titlebar(Titlebar::new(BAR))
-        .color_scheme(ColorScheme::System)
-        .font_smoothing(rune::FontSmoothing::Off)
+    let app = paida_ui::desktop(App::new(spec))
         .cpu_first(rune::CpuFirst::Off)
         .on_window_event(|s, event, tx| {
             if let rune::WindowEvent::Key(k) = event

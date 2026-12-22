@@ -1,12 +1,12 @@
 use super::*;
 use rune::{Shape, canvas};
 
-const PAPER: u32 = 0xeeeef2;
-const SUB: u32 = 0xa5abb5;
-const DIM: u32 = 0x757e88;
-const LINE: u32 = 0x32373c;
-const BG: u32 = 0x17191c;
-const ACCENT: u32 = 0x83ebca;
+const PAPER: tone::Swatch = tone::INK;
+const SUB: tone::Swatch = tone::LESS;
+const DIM: tone::Swatch = tone::MUTED;
+const LINE: tone::Swatch = tone::EDGE;
+const BG: tone::Swatch = tone::PANEL;
+const ACCENT: tone::Swatch = tone::BLUE;
 const SIDE: f32 = 284.;
 const X: f32 = 18.;
 
@@ -18,18 +18,22 @@ fn choice(
     active: bool,
     act: impl Fn(&mut Studio) + 'static,
 ) -> El {
-    let col = if active { ACCENT } else { 0xcbd0d6 };
+    let col = if active { ACCENT } else { tone::SECONDARY };
     let mut pill = row()
         .key(key.to_owned())
-        .role("button")
+        .button_role()
         .label(name.to_owned())
         .size(w, 34.)
         .center()
         .gap(6.)
         .radius(9.)
         .cursor(Cursor::Pointer)
-        .hover(c(0x34423f))
-        .fill(c(if active { 0x23453d } else { 0x282b30 }))
+        .hover(c(tone::ACCENT_ACTIVE))
+        .fill(c(if active {
+            tone::ACCENT_SOFT
+        } else {
+            tone::PAPER
+        }))
         .on_press(move |s: &mut Studio, tx: &mut Tx| {
             act(s);
             tx.instant()
@@ -44,18 +48,23 @@ fn divider(y: f32) -> El {
 }
 fn action(text: &str, ico: &str, y: f32, enabled: bool) -> El {
     let mut item = row()
-        .role("button")
+        .button_role()
         .key("confirm-picture")
+        .disabled(!enabled)
         .label(text.to_owned())
         .absolute(X, y)
         .size(SIDE - 2. * X, 43.)
         .radius(12.)
         .center()
         .gap(9.)
-        .fill(c(if enabled { ACCENT } else { 0x293735 }));
-    let fg = if enabled { 0x0c3026 } else { 0x8ba7a0 };
+        .fill(c(if enabled { ACCENT } else { tone::SLOT }));
+    let fg = if enabled {
+        tone::ON_PRIMARY
+    } else {
+        tone::DISABLED
+    };
     if enabled {
-        item = item.cursor(Cursor::Pointer).hover(c(0x9cf3d4)).on_press(
+        item = item.cursor(Cursor::Pointer).hover(c(tone::LINK)).on_press(
             |s: &mut Studio, tx: &mut Tx| {
                 s.submit_picture(false);
                 tx.instant();
@@ -78,7 +87,7 @@ fn slider(
         .size(w, 24.)
         .cursor(Cursor::Pointer)
         .child(
-            el().fill(c(0x383d44))
+            el().fill(c(tone::EDGE_STRONG))
                 .size(w, 4.)
                 .absolute(0., 10.)
                 .radius(2.),
@@ -90,7 +99,7 @@ fn slider(
                 .radius(2.),
         )
         .child(
-            el().fill(c(0xf0f6f4))
+            el().fill(c(tone::INK))
                 .size(14., 14.)
                 .radius(7.)
                 .absolute(x - 7., 5.),
@@ -103,8 +112,8 @@ fn slider(
 fn prompt(sheet: &Sheet, y: f32, placeholder: &str) -> El {
     el().size(SIDE - X * 2., 58.)
         .absolute(X, y)
-        .fill(c(0x101214))
-        .border(1., c(0x393e43))
+        .fill(c(tone::BG))
+        .border(1., c(tone::OUTLINE))
         .radius(10.)
         .child(
             text_input(&sheet.prompt, TextStyle::new(14., 400.))
@@ -113,9 +122,9 @@ fn prompt(sheet: &Sheet, y: f32, placeholder: &str) -> El {
                 })
                 .key("image-instruction")
                 .label("本次图片修改要求")
-                .placeholder(placeholder, c(0x868e95))
+                .placeholder(placeholder, c(tone::PLACEHOLDER))
                 .color(c(PAPER))
-                .caret(c(ACCENT), c(0x335c53))
+                .caret(c(ACCENT), c(tone::SELECTION))
                 .size(SIDE - X * 2. - 22., 35.)
                 .absolute(11., 11.),
         )
@@ -212,20 +221,22 @@ fn paint_tools(sheet: &Sheet, p: &Paint, h: f32, mut panel: El) -> El {
                         "请先连接重绘服务，可先导出蒙版"
                     },
                     12.,
-                    if sheet.has_service { SUB } else { 0xffc08d },
+                    if sheet.has_service {
+                        SUB
+                    } else {
+                        tone::WARNING
+                    },
                 )
                 .absolute(X, 352.),
             );
     } else {
         if p.edit == Edit::Tint {
-            let colours = [
-                0xdb5248, 0xe4a455, 0xddc78a, 0x339988, 0x4688d7, 0x9e6bd7, 0xd681b2,
-            ];
-            for (i, val) in colours.into_iter().enumerate() {
+            for (i, swatch) in tone::artwork::TINTS.into_iter().enumerate() {
+                let val = swatch.resolve(false);
                 let value = [(val >> 16) as u8, (val >> 8) as u8, val as u8];
                 panel = panel.child(
                     el().key(format!("tone-{i}"))
-                        .role("button")
+                        .button_role()
                         .label(format!("色板 {}", i + 1))
                         .size(30., 30.)
                         .center()
@@ -233,7 +244,7 @@ fn paint_tools(sheet: &Sheet, p: &Paint, h: f32, mut panel: El) -> El {
                         .radius(15.)
                         .cursor(Cursor::Pointer)
                         .border(1.6, c(if p.colour == value { PAPER } else { BG }))
-                        .child(el().size(22., 22.).radius(11.).fill(c(val)))
+                        .child(el().size(22., 22.).radius(11.).fill(c(swatch)))
                         .on_press(move |s: &mut Studio, tx: &mut Tx| {
                             if let Some(p) = s.lab.paint() {
                                 p.colour = value;
@@ -304,13 +315,14 @@ fn scene_tools(sheet: &Sheet, p: &Projector, h: f32, mut panel: El) -> El {
             let chosen = method == pick;
             let mut item = el()
                 .key(format!("scene-method-{i}"))
-                .role("button")
+                .button_role()
+                .disabled(!can)
                 .label(text)
                 .absolute(X, 51. + 64. * i as f32)
                 .size(248., 56.)
                 .radius(12.)
-                .fill(c(if chosen { 0x203a35 } else { 0x22252a }))
-                .border(1., c(if chosen { 0x518878 } else { 0x303339 }))
+                .fill(c(if chosen { tone::PAPER } else { tone::SURF }))
+                .border(1., c(if chosen { tone::BLUE } else { tone::EDGE }))
                 .child(glyph(icon, 19., if chosen { ACCENT } else { SUB }).absolute(14., 18.))
                 .child(
                     label(
@@ -342,15 +354,16 @@ fn scene_tools(sheet: &Sheet, p: &Projector, h: f32, mut panel: El) -> El {
                 item = item.child(glyph("check", 15., ACCENT).absolute(219., 11.));
             }
             if can {
-                item = item.cursor(Cursor::Pointer).hover(c(0x323b3c)).on_press(
-                    move |s: &mut Studio, tx: &mut Tx| {
+                item = item
+                    .cursor(Cursor::Pointer)
+                    .hover(c(tone::ROW.hover))
+                    .on_press(move |s: &mut Studio, tx: &mut Tx| {
                         if let Some(p) = s.lab.sphere() {
                             p.method = Some(pick);
                             p.send(false);
                         }
                         tx.instant();
-                    },
-                );
+                    });
             }
             panel = panel.child(item);
         }
@@ -533,14 +546,14 @@ fn paint_stage(p: &Paint, w: f32, h: f32, mut area: El) -> El {
         area = area.child(
             el().size(d + 2., d + 2.)
                 .radius(d + 2.)
-                .border(1., Color::BLACK.alpha(0.72))
+                .border(1., c(tone::SHADE).alpha(0.72))
                 .absolute(cx - d / 2. - 1., cy - d / 2. - 1.)
                 .child(el().size(d, d).radius(d).absolute(1., 1.).border(
                     1.3,
                     c(if p.tool == Tool::Erase {
-                        0xffba9a
+                        tone::MEDIA_WARNING
                     } else {
-                        0xf1fff8
+                        tone::ON_MEDIA
                     }),
                 )),
         );
@@ -592,7 +605,7 @@ fn paint_stage(p: &Paint, w: f32, h: f32, mut area: El) -> El {
 }
 
 pub(in crate::studio) fn view(s: &Studio, w: f32, h: f32) -> El {
-    let mut root = el().size(w, h).fill(c(0x101214));
+    let mut root = el().size(w, h).fill(c(tone::BG));
     let Some(sheet) = s.lab.sheet.as_ref() else {
         return root.center().child(label("正在读取图片…", 15., SUB)).child(
             button("close-picture", "返回画布", 104., Studio::leave_sheet).absolute(20., 17.),
@@ -612,22 +625,22 @@ pub(in crate::studio) fn view(s: &Studio, w: f32, h: f32) -> El {
         .size(left, height)
         .absolute(18., 64.)
         .radius(15.)
-        .fill(c(0x0c0d0f))
-        .border(1., c(0x2b2e32))
+        .fill(c(tone::MEDIA))
+        .border(1., c(tone::EDGE))
         .clip_rounded(15.);
     let mut panel = el()
         .key("picture-settings")
         .size(SIDE, panel_h)
         .absolute(w - SIDE - 18., 64.)
         .fill(c(BG))
-        .border(1., c(0x2d3136))
+        .border(1., c(tone::EDGE))
         .radius(16.);
     let mut bottom = row().items_center().gap(5.).absolute(18., h - 56.).h(38.);
     root = root
         .child(
             row()
                 .key("close-picture")
-                .role("button")
+                .button_role()
                 .label("返回画布")
                 .cursor(Cursor::Pointer)
                 .absolute(18., 14.)
@@ -635,7 +648,7 @@ pub(in crate::studio) fn view(s: &Studio, w: f32, h: f32) -> El {
                 .radius(10.)
                 .center()
                 .gap(5.)
-                .hover(c(0x292d30))
+                .hover(c(tone::PAPER))
                 .child(glyph("left", 15., PAPER))
                 .child(label("返回画布", 14., PAPER))
                 .on_press(|s: &mut Studio, tx: &mut Tx| {
@@ -643,7 +656,11 @@ pub(in crate::studio) fn view(s: &Studio, w: f32, h: f32) -> El {
                     tx.instant();
                 }),
         )
-        .child(el().size(1., 18.).absolute(137., 23.).fill(c(0x42454a)))
+        .child(
+            el().size(1., 18.)
+                .absolute(137., 23.)
+                .fill(c(tone::EDGE_STRONG)),
+        )
         .child(label(title, 16., PAPER).absolute(154., 20.))
         .child(button("lab-services", "生成服务", 98., Studio::configure).absolute(w - 340., 14.))
         .child(
@@ -726,7 +743,7 @@ pub(in crate::studio) fn view(s: &Studio, w: f32, h: f32) -> El {
                 .key("panorama-view")
                 .size(width, ht)
                 .absolute((left - width) * 0.5, (height - ht) * 0.5)
-                .fill(c(0x151b20))
+                .fill(c(tone::SLOT))
                 .radius(7.)
                 .clip_rounded(7.)
                 .center();
@@ -745,7 +762,7 @@ pub(in crate::studio) fn view(s: &Studio, w: f32, h: f32) -> El {
             if p.method.is_none() {
                 for i in 1..=2 {
                     let k = i as f32 / 3. - 0.5;
-                    let tint = Color::WHITE.alpha(0.17);
+                    let tint = c(tone::ON_MEDIA).alpha(0.17);
                     guides = guides
                         .stroke(
                             vec![[x + k * width, y - ht / 2.], [x + k * width, y + ht / 2.]],
@@ -785,7 +802,7 @@ pub(in crate::studio) fn view(s: &Studio, w: f32, h: f32) -> El {
         }
     }
     if left > 620. {
-        root = root.child(label(hint, 12., 0x969da6).absolute(left - 230., h - 46.));
+        root = root.child(label(hint, 12., tone::LESS).absolute(left - 230., h - 46.));
     }
     root = root.child(area).child(panel).child(bottom);
     if !s.session.jobs.message.is_empty()
@@ -796,8 +813,8 @@ pub(in crate::studio) fn view(s: &Studio, w: f32, h: f32) -> El {
                 .absolute(40., h - 116.)
                 .center()
                 .radius(10.)
-                .fill(Color::srgba(0x1e2829f0))
-                .child(label(&s.session.jobs.message, 13., 0xdbebe6).truncate()),
+                .fill(c(tone::MENU).alpha(0.96))
+                .child(label(&s.session.jobs.message, 13., tone::SECONDARY).truncate()),
         );
     }
     root

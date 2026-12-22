@@ -9,6 +9,28 @@ pub struct Viewport {
     pub zoom: f32,
 }
 
+/// Drawable region in logical coordinates. The desktop supplies the unobscured
+/// rectangle. A headless project has no knowledge of platform window chrome.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub origin: Point,
+    pub size: Point,
+}
+impl Frame {
+    pub fn full(size: Point) -> Self {
+        Self {
+            origin: [0., 0.],
+            size,
+        }
+    }
+    pub fn center(self) -> Point {
+        [
+            self.origin[0] + self.size[0] * 0.5,
+            self.origin[1] + self.size[1] * 0.5,
+        ]
+    }
+}
+
 impl Default for Viewport {
     fn default() -> Self {
         Self {
@@ -86,6 +108,16 @@ pub struct Board {
     incoming: BTreeSet<(Id, Id)>,
     #[serde(skip)]
     cells: HashMap<(i32, i32), BTreeSet<Id>>,
+}
+
+impl Kind {
+    pub fn default_size(self) -> Point {
+        match self {
+            Self::Text => [252., 138.],
+            Self::Image => [240., 164.],
+            Self::Video => [424., 238.5],
+        }
+    }
 }
 
 impl Node {
@@ -186,11 +218,7 @@ impl Board {
             recipe: None,
             generation: None,
             roll: Roll::default(),
-            size: match kind {
-                Kind::Text => [252., 138.],
-                Kind::Image => [240., 164.],
-                Kind::Video => [424., 238.5],
-            },
+            size: kind.default_size(),
         });
         id
     }
@@ -328,7 +356,10 @@ impl Board {
         }
         Some(node)
     }
-    pub fn fit(&mut self, [w, h]: Point) {
+    pub fn fit(&mut self, size: Point) {
+        self.fit_into(Frame::full(size));
+    }
+    pub fn fit_into(&mut self, frame: Frame) {
         if self.nodes.is_empty() {
             self.view = Viewport::default();
             return;
@@ -343,15 +374,12 @@ impl Board {
             r = r.max(n.pos[0] + n.size[0]);
             b = b.max(n.pos[1] + n.size[1]);
         }
-        let zoom = ((w - 220.) / (r - l))
-            .min((h - 266.) / (b - t))
-            .clamp(MIN_ZOOM, 1.38);
+        let [w, h] = frame.size;
+        let [cx, cy] = frame.center();
+        let zoom = (w / (r - l)).min(h / (b - t)).clamp(MIN_ZOOM, 1.38);
         self.view = Viewport {
             zoom,
-            offset: [
-                (w - (l + r) * zoom) / 2. + 16.,
-                (h - (b + t) * zoom) / 2. - 47.,
-            ],
-        }
+            offset: [cx - (l + r) * zoom * 0.5, cy - (t + b) * zoom * 0.5],
+        };
     }
 }

@@ -50,6 +50,20 @@ fn text_contrast_and_interaction_states_in_both_palettes() {
             assert_ne!(pair.normal.resolve(dark), pair.pressed.resolve(dark));
         }
     }
-    assert_eq!(MEDIA.resolve(false), MEDIA.resolve(true));
+    for swatch in [
+        MEDIA,
+        MEDIA_TILE,
+        MEDIA_BUTTON,
+        ON_MEDIA,
+        ON_MEDIA_SECONDARY,
+        MEDIA_DIM,
+        MEDIA_ACTIVE,
+        MEDIA_WARNING,
+    ]
+    .into_iter()
+    .chain(artwork::TINTS)
+    {
+        assert_eq!(swatch.resolve(false), swatch.resolve(true));
+    }
     assert_eq!(ON_MEDIA.resolve(false), ON_MEDIA.resolve(true));
 }

@@ -2,170 +2,8 @@
 use super::*;
 use graph::{Eye, Kind};
 
-pub fn dot_field() -> Pixels {
-    const W: usize = 1368;
-    const H: usize = 1224;
-    let mut bytes = vec![0; W * H * 4];
-    for cy in (18..H).step_by(36) {
-        for cx in (18..W).step_by(36) {
-            let x = cx as f32 / W as f32 * 2. - 1.;
-            let y = cy as f32 / H as f32 * 2. - 1.;
-            let r = (x * x + y * y).sqrt();
-            let light = (1. - r).max(0.);
-            if light == 0. {
-                continue;
-            }
-            let a = ((-x * 0.82 - y * 1.44) - 0.26).clamp(0., 1.);
-            let b = (x * 0.99 - y * 0.36 + 0.34).clamp(0., 1.);
-            let base = [
-                (23. + 227. * a) as u8,
-                (162. + 54. * a - 38. * b) as u8,
-                (185. - 172. * a + 66. * b) as u8,
-            ];
-            let radius = 0.7 + 1.65 * light;
-            for dy in -3..=3i32 {
-                for dx in -3..=3i32 {
-                    let d = (dx as f32 + 0.5).hypot(dy as f32 + 0.5);
-                    let alpha = (radius + 0.54 - d).clamp(0., 1.) * light.sqrt() * 208.;
-                    let offset = 4 * ((cy as i32 + dy) as usize * W + (cx as i32 + dx) as usize);
-                    bytes[offset..offset + 4].copy_from_slice(&[
-                        base[0],
-                        base[1],
-                        base[2],
-                        alpha as u8,
-                    ]);
-                }
-            }
-        }
-    }
-    Pixels::from_rgba(W as u32, H as u32, bytes)
-}
-pub fn pointer() -> Pixels {
-    // Analytic signed distance to a four-sided pointer, with a rounded white rim.
-    let corners = [[4., 3.7], [24.5, 15.5], [14.7, 16.4], [8.2, 25.5]];
-    let mut rgba = Vec::with_capacity(112 * 112 * 4);
-    for y in 0..112 {
-        for x in 0..112 {
-            let p = x as f32 / 4.;
-            let q = y as f32 / 4.;
-            let mut inside = false;
-            let mut distance = f32::MAX;
-            for k in 0..4 {
-                let [a, b] = corners[k];
-                let [u, v] = corners[(k + 1) % 4];
-                let dx = u - a;
-                let dy = v - b;
-                let t = (((p - a) * dx + (q - b) * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
-                distance = distance.min((p - a - t * dx).hypot(q - b - t * dy));
-                if (q > b) != (q > v) && p < a + (q - b) * dx / dy {
-                    inside = !inside
-                }
-            }
-            if inside {
-                distance = -distance
-            }
-            let alpha = ((1.95 - distance) * 4.).clamp(0., 1.) * 255.;
-            let hot = (1. - (p - 4.).hypot(q - 3.) / 13.).clamp(0., 1.);
-            let green = (1. - (p - 6.).hypot(q - 10.) / 10.).clamp(0., 1.);
-            let amount = ((0.25 - distance) * 4.).clamp(0., 1.);
-            let channels = [
-                45. + 410. * hot,
-                91. + 150. * green + 43. * hot,
-                255. - 310. * hot,
-            ];
-            for channel in channels {
-                rgba.push((255. + (channel.clamp(0., 255.) - 255.) * amount) as u8)
-            }
-            rgba.push(alpha as u8)
-        }
-    }
-    Pixels::from_rgba(112, 112, rgba)
-}
-fn folder(s: &Desk, t: f32) -> El {
-    let outline = Shape::new().fill_svg("M2 7Q2 4 5 4H14L18 8H30Q33 8 33 11V30H2Z", c(art::FOLDER));
-    el().size(35., 35.)
-        .child(
-            canvas(outline.view_box(35., 35.))
-                .size(35., 35.)
-                .absolute(0., 0.),
-        )
-        .child(
-            s.img(15, 5. - 5. * t, 9. - 6. * t, 19., 19., 2.)
-                .rotate(-0.15 - 0.19 * t)
-                .border(0.55, c(ON_MEDIA)),
-        )
-        .child(
-            s.img(17, 11. + 4. * t, 11. - 4. * t, 20., 19., 2.)
-                .rotate(0.10 + 0.16 * t)
-                .border(0.55, c(ON_MEDIA)),
-        )
-        .child(
-            rect(
-                1.5 - 0.8 * t,
-                24. - t,
-                32. + 1.6 * t,
-                8. + t,
-                2.,
-                art::FOLDER_EDGE,
-            )
-            .gradient(c(art::FOLDER_LIGHT), c(art::FOLDER_DARK)),
-        )
-}
-fn links(s: &Desk, t: f32) -> El {
-    let curve = Shape::new().stroke_svg(
-        "M10 18H15C20 18 17 8 24 8M10 18H15C20 18 17 28 24 28",
-        0.9,
-        LineCap::Round,
-        c(art::CONNECTOR),
-    );
-    el().size(36., 36.)
-        .child(
-            canvas(curve.view_box(36., 36.))
-                .size(36., 36.)
-                .absolute(0., 0.),
-        )
-        .child(
-            s.img(8, -3. * t, 7. - 1.8 * t, 14., 21., 3.)
-                .rotate(0.06 * t)
-                .border(0.7, c(ON_MEDIA)),
-        )
-        .child(
-            s.img(17, 21. + t, 1. - 3. * t, 14., 15., 3.)
-                .rotate(-0.17 * t)
-                .border(0.7, c(ON_MEDIA)),
-        )
-        .child(
-            s.img(10, 21. + 2. * t, 20. + t, 14., 15., 3.)
-                .rotate(0.11 * t)
-                .border(0.7, c(ON_MEDIA)),
-        )
-}
-fn mouse(s: &Desk, size: f32) -> El {
-    let t = s.intro as f32;
-    let dx = if t == 0. {
-        0.
-    } else {
-        (1. - (t * 3.6).min(1.)).powi(2) * 11.
-    };
-    let mut pointer = el().size(50., 50.).key("double-click-cue");
-    if t > 0. {
-        for (j, begin) in [0.27, 0.51].into_iter().enumerate() {
-            let q = (t - begin) / 0.69;
-            if !(0.0..1.0).contains(&q) {
-                continue;
-            }
-            let d = 9. + q * 32.;
-            pointer = pointer.child(
-                box_at(19. - d / 2., 18. - d / 2., d, d)
-                    .key(format!("cue-{j}"))
-                    .border(1.5, c(INK).alpha((1. - q) * 0.52))
-                    .radius(d / 2.),
-            );
-        }
-    }
-    pointer
-        .child(box_at(16. + dx, 14. + dx, size, size).pixels_fit(&s.pics.pointer, SurfaceFit::Fit))
-}
+use paida_ui::welcome;
+pub use paida_ui::welcome::{dot_field, pointer};
 pub fn view(s: &Desk, eye: Eye, plain: bool) -> El {
     if !plain {
         return production(s, eye);
@@ -178,8 +16,6 @@ pub fn view(s: &Desk, eye: Eye, plain: bool) -> El {
     let ch = if cw < 174. { 119. } else { 128. };
     let start = cx - 1.5 * cw - gap;
     let y = cy - ch * 0.5;
-    let dark = INK;
-    let faint = MUTED;
     let field_x = ((cx - 342.) / 18.).round() * 18. - 9.;
     let field_y = ((cy - 306.) / 18.).round() * 18. - 9.;
     pane = pane
@@ -189,7 +25,7 @@ pub fn view(s: &Desk, eye: Eye, plain: bool) -> El {
                 .key("field-glow"),
         )
         .child(txt("双击画布", 16., LESS, cx - 106., y - 81.))
-        .child(mouse(s, 27.).absolute(cx - 25., y - 91.))
+        .child(welcome::mouse(&s.pics.pointer, s.intro as f32, 27.).absolute(cx - 25., y - 91.))
         .child(txt("创建节点", 16., LESS, cx + 43., y - 81.));
     for (i, (name, note)) in [
         ("连接本地文件夹", "直连文件夹，素材随取即用"),
@@ -201,13 +37,12 @@ pub fn view(s: &Desk, eye: Eye, plain: bool) -> El {
     {
         let linked = s.linked_folder().filter(|_| i == 0);
         let t = s.motion.cards[i].at();
+        let photo = |idx, x, y, w, h, r| s.img(idx, x, y, w, h, r);
         let face = match i {
-            0 => folder(s, t),
-            1 => links(s, t),
+            0 => welcome::folder(t, photo),
+            1 => welcome::links(t, photo),
             _ => glyph::portrait(t),
-        }
-        .scale(1. + 0.115 * t);
-        let left = if cw > 195. { 24. } else { 15. };
+        };
         let title = if linked.is_some() {
             "从文件夹选图"
         } else {
@@ -238,32 +73,8 @@ pub fn view(s: &Desk, eye: Eye, plain: bool) -> El {
                 s.motion.hot_card = None;
             }
             tx.instant();
-        })
-        .radius(radius::TILE)
-        .border(1., c(TILE_EDGE.mix(OUTLINE, t)))
-        .fill(c(TILE.normal))
-        .radial_gradient(
-            [0.91, 0.5],
-            [cw * 0.61, ch * 0.96],
-            [
-                (0., c([BLUE, art::SHIMMER, VIOLET][i]).alpha(t * 0.082)),
-                (1., Color::TRANSPARENT),
-            ],
-        )
-        .scale(1. + 0.032 * t)
-        .press_scale(0.978)
-        .child(
-            face.key(format!("tile-art-{i}"))
-                .absolute(left - 1. - 1.2 * t, 17. - 2.7 * t),
-        )
-        .child(caption(title, font::CONTROL, 535., dark).absolute(left, ch - 61.))
-        .child(txt(
-            trim(&foot, ((cw - 2. * left) / 12.) as usize),
-            12.,
-            faint,
-            left,
-            ch - 37.,
-        ));
+        });
+        let tile = welcome::card(tile, i, title, &foot, face, t, [cw, ch]);
         pane = pane.child(tile.absolute(start + (cw + gap) * i as f32, y));
     }
     pane
@@ -435,11 +246,12 @@ fn production(s: &Desk, eye: Eye) -> El {
             ))
         }
     }
-    pane.child(mouse(s, 16.).absolute(w / 2. - 134., h - 123.))
-        .child(
-            center("你也可以双击画布，直接创建节点", font::BODY, MUTED, w, 32.)
-                .absolute(12., h - 116.),
-        )
+    pane.child(
+        welcome::mouse(&s.pics.pointer, s.intro as f32, 16.).absolute(w / 2. - 134., h - 123.),
+    )
+    .child(
+        center("你也可以双击画布，直接创建节点", font::BODY, MUTED, w, 32.).absolute(12., h - 116.),
+    )
 }
 pub fn templates(s: &Desk, w: f32, h: f32) -> El {
     let cw = ((w - 150.) / 5.).min(150.);

@@ -193,24 +193,7 @@ pub fn tools(s: &Desk, mut frame: El, eye: Eye, direct: bool) -> El {
         0.
     };
     let mut hints = if reveal > 0.001 {
-        let tint = GLASS_TINT;
-        box_at(x + tw - 5., y - 15., 155., th + 30.)
-            .key("palette-hints")
-            .child(
-                box_at(0., 0., 118., th + 30.)
-                    .backdrop_blur(11. * reveal)
-                    .radius(21.),
-            )
-            .linear_gradient(
-                std::f32::consts::FRAC_PI_2,
-                [
-                    (0., c(tint).alpha(0.96)),
-                    (0.41, c(tint).alpha(0.85)),
-                    (0.68, c(tint).alpha(0.68)),
-                    (1., c(tint).alpha(0.)),
-                ],
-            )
-            .layer_opacity(reveal)
+        paida_ui::palette([x, y, tw, th], reveal)
     } else {
         el()
     };

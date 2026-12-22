@@ -1,8 +1,10 @@
 use super::*;
 use crate::project::Project;
 use std::io;
+mod transition;
+pub(super) use transition::Transition;
 
-// Built-in, authored demo media is only installed on first open of a new project.
+// Only the explicit sample runner and its regression tests install this media.
 const DEMO: &[(&str, &[u8])] = &[
     ("portrait.jpg", include_bytes!("../../samples/portrait.jpg")),
     ("tram.jpg", include_bytes!("../../samples/tram.jpg")),
@@ -20,17 +22,26 @@ const DEMO: &[(&str, &[u8])] = &[
     ),
 ];
 
-fn path() -> PathBuf {
-    if let Some(p) = std::env::var_os("PAIDA_PROJECT_DIR") {
-        return p.into();
+fn library() -> PathBuf {
+    if let Some(path) = std::env::var_os("PAIDA_LIBRARY_DIR").map(PathBuf::from)
+        && path.is_absolute()
+    {
+        return path;
     }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    home.join("Documents").join("Paida").join("雨夜来电")
+        .filter(|base| base.is_absolute())
+        .map(|base| base.join("Documents").join("Paida"))
+        .unwrap_or_default()
 }
+
 impl Studio {
+    pub fn home(library: PathBuf) -> Self {
+        let mut state = Self::from_session(Session::preview(Board::default(), PathBuf::new()));
+        state.shell = shell::Shell::home(library);
+        state
+    }
+
     pub(super) fn startup() -> Self {
         if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp-window")) {
             let options = paida_service::Options::parse(std::env::args_os().skip(2), true)
@@ -46,19 +57,47 @@ impl Studio {
             return s;
         }
         if let Some(report) = std::env::var_os("PAIDA_SMOKE_REPORT") {
-            return Self::open_project(PathBuf::from(report).with_extension("project"))
+            return Self::open_sample(PathBuf::from(report).with_extension("project"))
                 .expect("open isolated validation project");
         }
-        if std::env::args_os().any(|a| a == "--snap") {
-            return Self::demo();
+        if let Some(path) = std::env::var_os("PAIDA_SAMPLE_DIR") {
+            if std::env::args_os().any(|a| a == "--snap") {
+                return Self::demo();
+            }
+            return Self::open_sample(path.into()).unwrap_or_else(|e| {
+                let mut state = Self::demo();
+                state.storage.error = Some(format!("示例打开失败 · {e}"));
+                state
+            });
         }
-        Self::open_project(path()).unwrap_or_else(|e| {
-            let mut state = Self::demo();
-            state.storage.error = Some(format!("项目无法打开 · 仅预览示例 · {e}"));
-            state
-        })
+        let mut studio = Self::home(library());
+        studio.shell.load_device();
+        let mut args = std::env::args_os().skip(1);
+        let dir = if args.next().as_deref() == Some(std::ffi::OsStr::new("--project")) {
+            args.next()
+        } else {
+            std::env::var_os("PAIDA_PROJECT_DIR")
+        };
+        if let Some(path) = dir
+            && let Err(message) = studio.switch_project(path.into())
+        {
+            studio.session.jobs.note(message);
+        }
+        studio
     }
+    /// Open a user project without touching fixtures or inferring a selection.
     pub fn open_project(dir: PathBuf) -> io::Result<Self> {
+        let mut session = Session::open(dir)?;
+        if !Project::exists_at(&session.root) {
+            session.flush()?;
+        }
+        let mut studio = Self::from_session(session);
+        studio.shell = shell::Shell::project(library());
+        studio.index_media();
+        Ok(studio)
+    }
+
+    pub fn open_sample(dir: PathBuf) -> io::Result<Self> {
         let project = Project::open(dir)?;
         let mut s = Self::demo();
         if let Some(board) = project.load()? {
@@ -95,50 +134,68 @@ impl Studio {
             }
             project.save(&s.session.board)?;
         }
-        for node in s.session.board.nodes.values() {
-            for clip in node.roll.iter() {
-                if project
-                    .root
-                    .join(clip.poster())
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file())
-                {
-                    s.posters.ready.insert(clip.file.clone());
-                }
-                if !project.root.join(&clip.file).is_file() {
-                    s.missing.insert(clip.file.clone());
-                }
-            }
-        }
         s.draft = panel::Draft::new(&s.session.board, s.session.selected.first().copied());
         s.session.root = project.root.clone();
         s.session.storage.project = Some(Arc::new(project));
+        s.index_media();
         Ok(s)
     }
 
-    pub fn switch_project(&mut self, dir: PathBuf) -> Result<(), String> {
+    fn index_media(&mut self) {
+        (self.posters.ready, self.missing) = transition::media_index(&self.session);
+    }
+
+    fn ready_to_replace(&mut self) -> Result<(), String> {
+        if self.transition.is_some() {
+            return Err("正在切换项目".into());
+        }
         if self.bridge.inbox.is_some() || self.bridge.from_cli {
             return Err("请断开当前项目的 MCP 连接后再切换".into());
         }
-        if self.busy() || self.lab.expanded {
+        if self.busy() || self.lab.expanded || self.gen_ui.visible() {
             return Err("请先完成当前编辑或任务".into());
         }
+        self.sync_text();
+        Ok(())
+    }
+
+    fn replace(&mut self, mut next: Self) {
+        if self.shell.enabled {
+            std::mem::swap(&mut next.shell, &mut self.shell);
+        }
+        next.shell.bind(
+            next.session
+                .storage
+                .project
+                .as_ref()
+                .map(|p| p.root.clone()),
+        );
+        if let Some(w) = self.waker.clone() {
+            super::setup(&mut next, w);
+        }
+        *self = next;
+    }
+
+    pub fn switch_project(&mut self, dir: PathBuf) -> Result<(), String> {
         if !Project::exists_at(&dir) {
             return Err("请选择包含 episodes 的拍嗒项目文件夹".into());
         }
-        if dir.canonicalize().ok().as_ref() == Some(&self.session.root) {
+        if let Some(project) = self.session.storage.project.as_ref()
+            && let Ok(canonical) = dir.canonicalize()
+            && Some(canonical) == project.root.canonicalize().ok()
+        {
+            self.shell.home_visible = false;
             return Ok(());
         }
-        if self.session.storage.project.is_some() {
+        self.ready_to_replace()?;
+        if self.session.is_saving() || self.session.storage.error.is_some() {
             self.flush().map_err(|_| "当前项目保存失败，已保留原画布")?;
         }
-        let mut other = Self::open_project(dir).map_err(|e| format!("项目未打开 · {e}"))?;
-        if let Some(w) = self.waker.clone() {
-            super::setup(&mut other, w);
-        }
-        *self = other;
+        let other = Self::open_project(dir).map_err(|e| format!("项目未打开 · {e}"))?;
+        self.replace(other);
         Ok(())
     }
+
     pub(super) fn choose_folder(&mut self, tx: &mut Tx) {
         tx.open_folder(
             rune::FileDialogOptions {
@@ -148,7 +205,7 @@ impl Studio {
             |s: &mut Studio, answer, tx| {
                 match answer {
                     Ok(Some(paths)) => {
-                        if let Err(e) = s.switch_project(paths) {
+                        if let Err(e) = s.begin_open(paths) {
                             s.session.jobs.note(e)
                         }
                     }
@@ -175,13 +232,12 @@ impl Studio {
                 self.missing.remove(&clip.file);
             }
         }
-        if !self.session.choose(id, take) {
-            return false;
-        }
-        self.deck.stop();
-        self.reconcile();
-        self.compare = None;
-        true
+        self.edit(paida_service::Operation::Choose(
+            paida_service::operations::Choose {
+                node_id: id,
+                take_id: take,
+            },
+        ))
     }
     pub fn flush(&mut self) -> io::Result<()> {
         self.sync_text();

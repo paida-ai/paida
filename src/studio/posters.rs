@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn leaving_a_legacy_take_before_its_preview_is_ready_cancels_the_hover() {
         let root = std::env::temp_dir().join(format!("paida-legacy-{}", crate::project::uid()));
-        let mut studio = Studio::open_project(root.clone()).unwrap();
+        let mut studio = Studio::open_sample(root.clone()).unwrap();
         let source = PathBuf::from("samples/window.mp4");
         let poster = root.join(source.with_extension("poster.png"));
         std::fs::remove_file(&poster).unwrap();

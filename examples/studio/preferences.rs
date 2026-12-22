@@ -8,7 +8,7 @@ const SECTIONS: [(usize, &str, &str); 5] = [
     (1, "lock", "MCP 权限"),
     (3, "question", "关于拍嗒"),
 ];
-pub fn show(s: &Desk, mut page: El, w: f32, h: f32) -> El {
+pub fn show(s: &Desk, page: El, w: f32, h: f32) -> El {
     let choice = if let Dialog::Settings(k) = s.dialog {
         Some(k)
     } else {
@@ -17,10 +17,8 @@ pub fn show(s: &Desk, mut page: El, w: f32, h: f32) -> El {
     let open = choice.is_some();
     let k = choice.unwrap_or(s.motion.last_settings);
     let t = s.motion.settings.read(open);
-    let ww = (w - if w < 1000. { 32. } else { 84. }).min(1192.);
-    let hh = (h - if h < 695. { 38. } else { 102. }).min(788.);
-    let x = (w - ww) / 2.;
-    let y = (h - hh) / 2. + (1. - t) * 13.;
+    let frame = paida_ui::dialog::Dialog::settings([w, h], t);
+    let (ww, hh) = (frame.width, frame.height);
     let side = if ww < 968. { 165. } else { 202. };
     let content = match k {
         0 => provider_form::view(s, ww - side, hh),
@@ -28,12 +26,8 @@ pub fn show(s: &Desk, mut page: El, w: f32, h: f32) -> El {
         3 => about(ww - side),
         _ => controls(s, ww - side, hh, k),
     };
-    let mut window = rect(x, y, ww, hh, radius::WINDOW, SURF)
-        .key("app-popup")
-        .role("dialog")
-        .label("偏好设置")
-        .elevation(WINDOW_SHADOW)
-        .clip_rounded(radius::WINDOW)
+    let window = frame
+        .surface("app-popup", "偏好设置")
         .child(sections(s, k, side, hh))
         .child(content.absolute(side, 0.))
         .child(
@@ -46,21 +40,8 @@ pub fn show(s: &Desk, mut page: El, w: f32, h: f32) -> El {
                 |s| s.dismiss(),
             )
             .absolute(ww - space::MD - metrics::HIT, space::MD),
-        )
-        .child(
-            box_at(0., 0., ww, hh)
-                .border(space::HAIR, c(OUTLINE))
-                .radius(radius::WINDOW),
-        )
-        .layer_opacity(t)
-        .scale(0.983 + 0.017 * t);
-    window = if open {
-        window.modal(true, |s: &mut Desk| s.dismiss())
-    } else {
-        window.inert()
-    };
-    page = page.child(box_at(0., 0., w, h).fill(c(SCRIM).alpha(appearance::dim(0.62, 0.29) * t)));
-    page.child(window)
+        );
+    frame.show(page, window, open, |s: &mut Desk| s.dismiss())
 }
 fn sections(s: &Desk, k: usize, w: f32, h: f32) -> El {
     let mut panel = rect(0., 0., w, h, 0., PANEL_QUIET)
@@ -273,9 +254,7 @@ fn toggle(
     disabled: bool,
     run: impl Fn(&mut Desk) + 'static,
 ) -> El {
-    let row = hit(key, name, w, 82., run)
-        .role("switch")
-        .checked(on)
+    paida_ui::controls::switch(key, name, [w, 82.], on, !disabled, move |s, _| run(s))
         .child(caption(name, font::CONTROL, font::MEDIUM, INK).absolute(0., 11.))
         .child(
             label(info, font::CAPTION, LESS)
@@ -283,30 +262,7 @@ fn toggle(
                 .wrap()
                 .absolute(0., 39.),
         )
-        .child(
-            rect(
-                w - 38.,
-                24.,
-                38.,
-                22.,
-                11.,
-                if on { ACTION.normal } else { PRESSED },
-            )
-            .child(rect(
-                if on { 18. } else { 2. },
-                2.,
-                18.,
-                18.,
-                9.,
-                if on { ON_PRIMARY } else { PANEL },
-            )),
-        )
-        .child(border(0., 81., w, 1.));
-    if disabled {
-        row.layer_opacity(0.49).inert()
-    } else {
-        row
-    }
+        .child(border(0., 81., w, 1.))
 }
 fn appearance_pane(s: &Desk, w: f32, h: f32) -> El {
     let pad = space::XXL;

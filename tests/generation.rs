@@ -9,7 +9,7 @@ use std::{
 #[test]
 fn late_video_arrives_at_original_node_even_after_creating_a_second_one() {
     let path = std::env::temp_dir().join(format!("paida-late-{}", std::process::id()));
-    let mut s = Studio::open_project(path.clone()).unwrap();
+    let mut s = Studio::open_sample(path.clone()).unwrap();
     let original = 3;
     s.import_media(
         Some(original),
@@ -35,7 +35,7 @@ fn late_video_arrives_at_original_node_even_after_creating_a_second_one() {
 #[test]
 fn stopping_an_idle_job_is_not_added_as_a_new_take() {
     let path = std::env::temp_dir().join(format!("paida-stop-{}", std::process::id()));
-    let mut s = Studio::open_project(path.clone()).unwrap();
+    let mut s = Studio::open_sample(path.clone()).unwrap();
     assert!(!s.stop_generation(3));
     assert!(!s.busy());
     assert_eq!(s.board.get(3).unwrap().roll.len(), 2);
