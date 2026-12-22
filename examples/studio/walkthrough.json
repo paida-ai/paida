@@ -1,0 +1,33 @@
+{
+  "events": [
+    {"t":1.2,"key":"recent-0"},
+    {"t":2.5,"type":"drag","key":"group-0","dx":22,"dy":25,"dur":0.68},
+    {"t":3.55,"key":"node-pick-11"},
+    {"t":4.1,"key":"play-11"},
+    {"t":5.08,"key":"zoom-11"},
+    {"t":6.1,"key":"close-zoom"},
+    {"t":6.8,"key":"compare-node-11"},
+    {"t":8.1,"key":"use-take-1"},
+    {"t":8.94,"key":"join-screen"},
+    {"t":10.14,"key":"stage-0"},
+    {"t":11.6,"key":"stage-1"},
+    {"t":13.2,"key":"stage-2"},
+    {"t":14.44,"key":"choose-episode-0"},
+    {"t":15.72,"key":"view-1"},
+    {"t":16.9,"key":"tile-2"},
+    {"t":17.89,"key":"version-1"},
+    {"t":18.71,"key":"compare"},
+    {"t":19.91,"key":"adopt"},
+    {"t":20.6,"key":"suggestion-1"},
+    {"t":21.42,"key":"submit-chat"},
+    {"t":22.58,"key":"check-proposal"},
+    {"t":23.9,"key":"dismiss-modal"},
+    {"t":24.21,"key":"stage-3"},
+    {"t":25.68,"key":"export"},
+    {"t":26.63,"key":"deliver-2"},
+    {"t":27.36,"key":"check-export"},
+    {"t":28.85,"key":"dismiss-modal"},
+    {"t":29.26,"key":"tab-Canvas(0)"},
+    {"t":30.2,"key":"fixed-home"}
+  ]
+}
