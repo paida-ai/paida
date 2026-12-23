@@ -9,7 +9,8 @@ use std::{
 pub(super) struct Parked {
     pub session: Session,
     shelf: shell::Shelf,
-    posters: HashSet<PathBuf>,
+    work: shell::Workspace,
+    posters: posters::Posters,
     missing: HashSet<PathBuf>,
 }
 
@@ -42,8 +43,10 @@ impl Documents {
                 changed |= item.session.collect_media();
                 copies.ready.append(&mut item.session.jobs.ready_projects);
                 item.posters
+                    .ready
                     .extend(item.session.jobs.ready_posters.drain(..));
             }
+            changed |= item.posters.collect();
             if item.session.is_saving() && item.session.storage_tick() {
                 index.sync(&item.session);
                 changed = true;
@@ -53,6 +56,9 @@ impl Documents {
             }
         }
         changed
+    }
+    pub(in crate::studio) fn parked_stage(&self, path: &Path) -> Option<shell::Stage> {
+        self.parked.get(path).map(|doc| doc.work.stage)
     }
     pub fn get(&self, path: &Path) -> Option<&Session> {
         self.parked.get(path).map(|p| &p.session)
@@ -76,9 +82,14 @@ impl Documents {
     pub(super) fn resume(&mut self, path: &Path) -> Option<Studio> {
         let tab = self.parked.remove(path)?;
         let mut studio = Studio::from_session(tab.session);
-        studio.posters.ready = tab.posters;
+        studio.posters = tab.posters;
         studio.missing = tab.missing;
         studio.shell.shelf = tab.shelf;
+        studio.shell.work = tab.work;
+        studio
+            .draft
+            .input
+            .set_return_inserts_newline(studio.shell.work.stage == shell::Stage::Script);
         Some(studio)
     }
 }
@@ -97,6 +108,9 @@ impl Studio {
         if self.shell.enabled {
             self.shell.desk.remove(close);
             self.shell.index.sync(&self.session);
+            let mut work = std::mem::take(&mut self.shell.work);
+            self.shell.work = std::mem::take(&mut next.shell.work);
+            work.suspend();
             let mut shelf = std::mem::take(&mut self.shell.shelf);
             self.shell.shelf = std::mem::take(&mut next.shell.shelf);
             if self.session.storage.project.is_some() && !close.contains(&self.session.root) {
@@ -106,7 +120,8 @@ impl Studio {
                     Parked {
                         session: std::mem::take(&mut self.session),
                         shelf,
-                        posters: std::mem::take(&mut self.posters.ready),
+                        work,
+                        posters: self.posters.park(),
                         missing: std::mem::take(&mut self.missing),
                     },
                 );
@@ -125,9 +140,17 @@ impl Studio {
         );
         next.session.copy_library = Some(next.shell.library.clone());
         next.covered = self.covered;
-        if let Some(w) = self.waker.clone() {
-            super::super::setup(&mut next, w);
+        // These resources belong to the window. Keep the existing wake source
+        // and image cache, but never carry the previous document's access grants.
+        std::mem::swap(&mut next.pictures, &mut self.pictures);
+        next.waker = self.waker.take();
+        next.session.wake = next.waker.clone();
+        next.probe = self.probe.take();
+        #[cfg(feature = "software-preview")]
+        {
+            next.software = self.software.take();
         }
+        next.start_remote();
         *self = next;
     }
 }

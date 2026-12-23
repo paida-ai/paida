@@ -185,6 +185,7 @@ impl Studio {
         };
         match self.advance(&mut step) {
             Ok(true) => {
+                self.complete_intent();
                 if let Some(old) = step.relocate {
                     self.shell.relocated(old, self.session.root.clone());
                 }
@@ -195,6 +196,7 @@ impl Studio {
                 false
             }
             Err(error) => {
+                self.abort_intent();
                 self.session.jobs.note(error);
                 true
             }

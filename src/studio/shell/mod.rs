@@ -3,10 +3,16 @@ mod assets;
 pub(super) use assets::Shelf;
 mod context;
 mod device;
+mod director;
 mod gallery;
 mod home;
+pub(super) mod hub;
+mod room;
+pub(in crate::studio) use room::{Stage, Workspace};
 mod preferences;
 mod projects;
+#[cfg(test)]
+mod regression;
 mod rename;
 mod start;
 mod strip;
@@ -31,6 +37,9 @@ pub(super) struct Shell {
     pub enabled: bool,
     pub home_visible: bool,
     pub library: PathBuf,
+    pub work: Workspace,
+    hub: hub::Hub,
+    illustrations: paida_ui::illustrations::Atlas,
     pub appearance: Appearance,
     pub preferences: bool,
     pub(super) home_collapsed: bool,
@@ -69,6 +78,18 @@ pub(super) struct Shell {
     cue_start: Option<f64>,
     elapsed: f32,
 }
+/// Rune's hit flag marks native overlay input, but does not consume pointer
+/// events in dead space. A backing below the panel controls keeps the hidden
+/// canvas from responding to clicks, context menus, wheel and pinch.
+fn panel_backing(w: f32, h: f32) -> El {
+    scrim(w, h).on_drag(|_: &mut Studio, _, _| {})
+}
+pub(super) fn scrim(w: f32, h: f32) -> El {
+    box_at(0., 0., w, h)
+        .on_secondary_press_local(|_: &mut Studio, _, _| {})
+        .on_wheel(|_: &mut Studio, _, _| true)
+        .on_magnify(|_: &mut Studio, _, _| true)
+}
 impl Window for Studio {
     fn hints(&mut self) -> &mut Hints {
         &mut self.shell.hints
@@ -83,6 +104,7 @@ impl Shell {
     pub fn home(library: PathBuf) -> Self {
         Self {
             enabled: true,
+            hub: hub::Hub::init(),
             home_visible: true,
             library,
             ..Default::default()
@@ -91,6 +113,7 @@ impl Shell {
     pub fn project(library: PathBuf) -> Self {
         Self {
             enabled: true,
+            hub: hub::Hub::init(),
             library,
             ..Default::default()
         }
@@ -123,7 +146,11 @@ impl Shell {
         self.elapsed = 0.;
     }
     pub fn blocking(&self) -> bool {
-        self.preferences || self.popup.is_some() || self.name.open() || self.projects.is_some()
+        self.preferences
+            || self.hub.dialog.is_some()
+            || self.popup.is_some()
+            || self.name.open()
+            || self.projects.is_some()
     }
     pub fn reduce_motion(&self) -> bool {
         self.reduce
@@ -148,6 +175,7 @@ impl Shell {
     }
     pub fn reset_hover(&mut self) {
         self.hot = None;
+        self.hub.hover = None;
         self.launch_hover = false;
         self.tool = None;
         self.strip = Default::default();
@@ -166,6 +194,8 @@ impl Shell {
         changed |= self.poll_preferences(tx);
         changed |= self.poll_name(clock);
         changed |= self.gallery.tick(clock, self.reduce);
+        changed |= self.hub.tick(clock, self.reduce);
+        changed |= self.work.tick(clock, self.reduce);
         if let Some(menu) = &mut self.projects {
             changed |= menu.poll(clock, self.reduce);
         }
@@ -186,9 +216,9 @@ impl Shell {
         changed |= self
             .settings
             .step(clock, self.preferences, duration::DIALOG, self.reduce);
-        changed |=
-            self.home_rail
-                .step(clock, self.home_collapsed, duration::MENU, self.reduce);
+        changed |= self
+            .home_rail
+            .step(clock, self.home_collapsed, duration::MENU, self.reduce);
         changed |=
             self.history_rail
                 .step(clock, self.history_collapsed, duration::MENU, self.reduce);
@@ -210,8 +240,14 @@ impl Studio {
     pub(super) fn project_title(&self) -> String {
         self.title_for(&self.session.root)
     }
+    pub(super) fn close_assets(&mut self) {
+        self.shell.shelf.hide();
+    }
     fn go_home(&mut self) {
         self.sync_text();
+        self.shell.work.suspend();
+        self.shell.shelf.suspend();
+        self.shell.popup = None;
         self.gen_ui.close_page();
         self.deck.stop();
         self.reconcile();
@@ -234,6 +270,9 @@ impl Studio {
         if !self.shell.enabled {
             return false;
         }
+        if self.shell.hub.dialog.is_some() {
+            return self.dialog_key(key, tx);
+        }
         if self.shell.name.open() {
             return self.name_key(key, tx);
         }
@@ -246,8 +285,27 @@ impl Studio {
         if self.shell.preferences {
             return self.preferences_key(key, tx);
         }
+        if !self.shell.home_visible && self.gen_ui.page().is_none() {
+            if self.shell.shelf.takes_priority(key)
+                && let Some(handled) = self.shell.shelf.key(key)
+            {
+                if handled {
+                    tx.instant();
+                }
+                return handled;
+            }
+            if key.key == Key::Escape && tx.focused() == Some("node-prompt") {
+                self.sync_text();
+                tx.blur();
+                tx.instant();
+                return true;
+            }
+        }
         if self.tab_key(key, tx) {
             return true;
+        }
+        if let Some(handled) = self.work_key(key, tx) {
+            return handled;
         }
         if self.shell.home_visible
             && let Some(handled) = self.library_key(key, tx)
@@ -292,18 +350,21 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
         } else if s.shell.home_visible {
             home::view(s, w, h)
         } else {
-            let content = super::workspace(s, w, h, insets);
-            assets::show(s, w, h, content)
+            room::view(s, w, h, insets)
         };
         body = body.child(strip::view(s, w, insets));
         if !s.shell.home_visible && s.gen_ui.page().is_none() {
-            body = super::bridge::menu(s, w, h, body);
+            if s.shell.work.stage == Stage::Canvas {
+                body = assets::popover(s, w, h, body);
+            }
+            body = super::bridge::overlay(s, w, h, metrics::TITLE_BAR + space::MD - 2., body);
         } else if s.tasks_menu {
             let hy = metrics::TITLE_BAR + space::MD - 2.;
             body = super::tasks::overlay(s, w, h, hy, body);
         }
         if !s.shell.home_visible
             && s.gen_ui.page().is_none()
+            && s.shell.work.stage == Stage::Canvas
             && let Some(overlay) = s.editor_overlay(w, h)
         {
             body = body.child(overlay);
@@ -314,7 +375,8 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
         if let Some(menu) = &s.shell.projects {
             body = body.child(projects::overlay(s, menu, w, h, cx));
         }
-        rename::overlay(s, body, w, h)
+        let body = rename::overlay(s, body, w, h);
+        hub::overlay(s, body, w, h)
     };
     if s.project_transition_pending() {
         let mut shield = box_at(0., 0., w, h)

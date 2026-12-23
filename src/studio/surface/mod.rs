@@ -82,6 +82,9 @@ impl Studio {
             self.editor.group_rename = None;
         }
         self.draft = panel::Draft::new(&self.session.board, self.session.selected.first().copied());
+        self.draft
+            .input
+            .set_return_inserts_newline(self.shell.work.stage == shell::Stage::Script);
     }
     pub fn undo(&mut self) {
         self.edit(Operation::Undo(Empty {}));

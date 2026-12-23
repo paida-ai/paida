@@ -16,8 +16,8 @@ const WIDTH: f32 = 212.;
 const BOTTOM_TOOLBAR_RESERVE: f32 = 88.;
 
 /// Reserved right-side panel width (0 when no right drawer is expanded).
-fn right_panel_width(_s: &Studio) -> f32 {
-    0.
+fn right_panel_width(s: &Studio, w: f32) -> f32 {
+    w - director::Layout::new(s, w).inner
 }
 
 #[derive(Clone, Copy)]
@@ -120,7 +120,14 @@ impl Studio {
         self.sync_text();
         self.session.selected.clear();
         self.after_edit();
-        self.open_target_popup(if direct { Target::Create } else { Target::Blank }, at);
+        self.open_target_popup(
+            if direct {
+                Target::Create
+            } else {
+                Target::Blank
+            },
+            at,
+        );
     }
     pub(crate) fn open_node_popup(&mut self, id: Id, at: Point) {
         self.sync_text();
@@ -171,26 +178,33 @@ impl Studio {
     }
     fn run_menu_action(&mut self, action: Entry, world: Point, tx: &mut Tx) {
         match action {
-            Entry::Text | Entry::Image | Entry::Video => {
+            Entry::Text | Entry::Image | Entry::Video | Entry::Sound | Entry::Note => {
                 let kind = match action {
-                    Entry::Text => Kind::Text,
+                    Entry::Text | Entry::Note | Entry::Sound => Kind::Text,
                     Entry::Image => Kind::Image,
                     _ => Kind::Video,
                 };
                 let [w, h] = kind.default_size();
                 let name = match kind {
+                    Kind::Text if action == Entry::Sound => "对白与声音",
+                    Kind::Text if action == Entry::Note => "便签",
                     Kind::Text => "文本",
                     Kind::Image => "图片",
                     Kind::Video => "视频",
                 };
                 self.create_node(kind, [world[0] - w * 0.5, world[1] - h * 0.5], name.into());
             }
+            Entry::Subject => self.show_dialog(hub::Dialog::Subject),
+            Entry::Timeline => self.enter_stage(Stage::Edit),
+            Entry::Scene => self.choose_tool(hub::Tool::Scene, tx),
+            Entry::Assets => self.shell.open_assets(),
             Entry::Import => self.pick(None, tx),
             Entry::Template => self.open_templates(),
             Entry::Paste => self.paste_clipboard(),
             Entry::Fit => self.fit(),
             Entry::Redo => self.redo(),
             Entry::Undo => self.undo(),
+            Entry::Mention(id) => self.show_director(Some(id)),
             Entry::Copy => self.copy_selection(),
             Entry::Clone => self.clone_ids(self.session.selected.clone()),
             Entry::Group => self.group_selection(),
@@ -308,7 +322,7 @@ impl Studio {
 pub(super) fn overlay(s: &Studio, menu: Popup, w: f32, h: f32) -> El {
     let [px, py] = menu.at;
     let count = 1 + usize::from(menu.sub.is_some());
-    let usable_w = (w - right_panel_width(s) - space::XS).max(WIDTH + space::MD);
+    let usable_w = (w - right_panel_width(s, w) - space::XS).max(WIDTH + space::MD);
     let max_bottom = (h - BOTTOM_TOOLBAR_RESERVE - space::XS).max(160.);
     let (base, step) = menu::columns(px, usable_w, WIDTH, count);
     let mut layer =
@@ -320,7 +334,7 @@ pub(super) fn overlay(s: &Studio, menu: Popup, w: f32, h: f32) -> El {
                 tx.instant();
             })
             .key_layer(Studio::popup_key)
-            .child(box_at(0., 0., w, h).key("dismiss-menu").on_press(
+            .child(super::scrim(w, h).key("dismiss-menu").on_press(
                 |s: &mut Studio, tx: &mut Tx| {
                     s.shell.popup = None;
                     tx.instant();
@@ -346,7 +360,11 @@ pub(super) fn overlay(s: &Studio, menu: Popup, w: f32, h: f32) -> El {
         let separators = (0..rows.len())
             .filter(|&i| entries::section_before(menu.target, level, i))
             .count();
-        let height = y + rows.len() as f32 * metrics::COMMAND + separators as f32 * space::XS;
+        let fixed = y + separators as f32 * space::XS;
+        let pitch =
+            ((max_bottom - 52. - fixed) / rows.len().max(1) as f32).clamp(30., metrics::COMMAND);
+        let row_h = (pitch - 2.).min(metrics::ROW);
+        let height = fixed + rows.len() as f32 * pitch;
         let x = base + step * level as f32;
         top = top.clamp(52., (max_bottom - height).max(52.));
         let mut panel = menu::panel(
@@ -368,7 +386,7 @@ pub(super) fn overlay(s: &Studio, menu: Popup, w: f32, h: f32) -> El {
             let mut row = menu::item(
                 id,
                 &title,
-                [WIDTH - space::XS, metrics::ROW],
+                [WIDTH - space::XS, row_h],
                 enabled,
                 menu.hot[level] == Some(i),
                 move |s: &mut Studio, tx| s.menu_entry(level, i, tx),
@@ -391,13 +409,25 @@ pub(super) fn overlay(s: &Studio, menu: Popup, w: f32, h: f32) -> El {
                 tx.instant();
             })
             .child(
-                txt(&title, font::BODY, tone, if !drawing.is_empty() || matches!(entry, Entry::SetGroupColor(..)) { 34. } else { space::SM }, 9.)
-                    .max_w(WIDTH - 84.)
-                    .single_line()
-                    .truncate(),
+                txt(
+                    &title,
+                    font::BODY,
+                    tone,
+                    if !drawing.is_empty() || matches!(entry, Entry::SetGroupColor(..)) {
+                        34.
+                    } else {
+                        space::SM
+                    },
+                    (row_h - 18.) * 0.5,
+                )
+                .max_w(WIDTH - 84.)
+                .single_line()
+                .truncate(),
             );
             if let Entry::SetGroupColor(_, color) = entry {
-                let swatch = color.and_then(|idx| TAGS.get(idx as usize).copied()).unwrap_or(PAPER);
+                let swatch = color
+                    .and_then(|idx| TAGS.get(idx as usize).copied())
+                    .unwrap_or(PAPER);
                 row = row.child(
                     el().size(12., 12.)
                         .radius(6.)
@@ -406,7 +436,7 @@ pub(super) fn overlay(s: &Studio, menu: Popup, w: f32, h: f32) -> El {
                         .absolute(space::SM, 12.),
                 );
             } else if !drawing.is_empty() {
-                row = row.child(icon(drawing, 16., tone).absolute(space::SM, 10.));
+                row = row.child(icon(drawing, 16., tone).absolute(space::SM, (row_h - 16.) * 0.5));
             }
             if entry.submenu().is_some() {
                 row = row.child(icon("right", 14., LESS).absolute(WIDTH - 35., 11.));
@@ -416,11 +446,11 @@ pub(super) fn overlay(s: &Studio, menu: Popup, w: f32, h: f32) -> El {
                     font::CAPTION,
                     if enabled { LESS } else { LABEL.disabled },
                     WIDTH - 24. - shortcut.chars().count() as f32 * 6.5,
-                    9.,
+                    (row_h - 18.) * 0.5,
                 ));
             }
             panel = panel.child(row.absolute(space::XXS, y));
-            y += metrics::COMMAND;
+            y += pitch;
         }
         layer = layer.child(panel);
     }

@@ -300,6 +300,7 @@ jobs:
           cargo build --release --locked --features verify
           python tools/capture-states.py
       - name: Verify real desktop, component boundaries and MCP handoff
+        if: "!cancelled() && steps.built.outcome == 'success'"
         run: |
           python -X utf8 tools/check-boundaries.py
           python -X utf8 tools/check-workbench.py
@@ -318,6 +319,21 @@ jobs:
           python -X utf8 tools/check-recovery.py "$PAIDA_TEST_EXE" --desktop --evidence evidence/recovery-mcp.json
           cargo build --release --locked --manifest-path crates/Cargo.toml --bin paida-service
           python -X utf8 tools/check-http.py --binary "crates/target/release/paida-service$suffix"
+      - name: Offline pilot gates, two candidates and Studio 11 in both themes
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
+        run: |
+          set -eo pipefail
+          suffix=
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
+          mkdir -p evidence/studio-11
+          python -X utf8 tools/test-pilot-11.py
+          python -X utf8 tools/check-pilot-loopback.py "$PAIDA_TEST_EXE" --evidence evidence/pilot.json
+          python -X utf8 tools/record-studio11.py "target/release/paida$suffix" evidence/studio-11
+      - name: Windows native playback of both external candidates
+        if: "!cancelled() && runner.os == 'Windows' && steps.desktop.outcome == 'success'"
+        shell: bash
+        run: python -X utf8 tools/studio11_fixture.py "$PAIDA_TEST_EXE" --evidence evidence/live-windows.json
       - name: Check all rendered gray frames from cover through playback
         if: "!cancelled() && steps.built.outcome == 'success'"
         run: |

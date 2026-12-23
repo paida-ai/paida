@@ -143,6 +143,14 @@ fn the_smallest_window_keeps_prompt_and_generation_controls_reachable() {
                 "overlap between view-controls and {id}"
             );
         }
+        let [left, top, width, height] = app.presented("agent-on").unwrap().0;
+        for id in ["pick-provider", "generate", "edit-panel"] {
+            let [x, y, w, h] = app.presented(id).unwrap().0;
+            assert!(
+                left + width <= x || x + w <= left || top + height <= y || y + h <= top,
+                "director covers {id}"
+            );
+        }
         click(&mut app, "generate");
         assert!(app.find("review-generation").is_some());
         assert!(!app.state.busy());

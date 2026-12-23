@@ -4,6 +4,8 @@ pub mod controls;
 pub mod dialog;
 pub mod glyph;
 mod hints;
+pub mod illustrations;
+pub mod landing;
 pub mod menu;
 pub mod motion;
 pub mod paint;

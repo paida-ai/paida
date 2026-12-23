@@ -161,7 +161,7 @@ impl Studio {
         let width = if editable {
             max_width
         } else {
-            (paida_ui::tabs::measure(&label) + space::MD)
+            (paida_ui::tabs::measure(&label) + space::MD + space::XXS)
                 .ceil()
                 .clamp(44., max_width)
         };

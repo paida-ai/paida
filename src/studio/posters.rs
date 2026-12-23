@@ -52,6 +52,12 @@ impl Upgrade {
 }
 
 impl Posters {
+    /// Keep the migration queue and requested set together across tab changes.
+    /// Do not retain decoded image handles for a parked project.
+    pub fn park(&mut self) -> Self {
+        self.pinned.get_mut().clear();
+        std::mem::take(self)
+    }
     pub fn collect(&mut self) -> bool {
         let Some(worker) = self.worker.get() else {
             return false;

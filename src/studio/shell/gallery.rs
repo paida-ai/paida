@@ -7,7 +7,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 mod cards;
+mod categories;
 pub(super) use cards::thumb;
+use categories::Category;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Filter {
@@ -49,6 +51,8 @@ pub(super) const TIMES: &[(u32, &str)] = &[
 #[derive(Default)]
 pub(super) struct Gallery {
     pub open: bool,
+    category: Category,
+    subject_page: usize,
     search: bool,
     input: TextEdit,
     pub filter: Filter,
@@ -131,12 +135,13 @@ impl Gallery {
 impl Studio {
     pub(super) fn show_library(&mut self) {
         self.shell.gallery.open = true;
+        self.shell.gallery.category = Category::Boards;
         self.shell.reset_hover();
         for path in &self.shell.recent {
             self.shell.index.request(path.clone());
         }
     }
-    fn search_library(&mut self, tx: &mut Tx) {
+    pub(super) fn search_library(&mut self, tx: &mut Tx) {
         self.show_library();
         self.shell.gallery.search = true;
         tx.focus("project-search", false);
@@ -235,10 +240,17 @@ fn filter_bar(s: &Studio, left: f32, w: f32) -> El {
 }
 pub(super) fn view(s: &Studio, page: El, left: f32, width: f32, h: f32) -> El {
     let gallery = &s.shell.gallery;
+    if gallery.category != Category::Boards {
+        return categories::secondary(s, page, left, width, h, gallery.category);
+    }
     let progress = gallery.reveal.at();
     let updating = s.shell.index.reading() || s.shell.copies.pending() || s.shell.name.open();
     let mut page = page
-        .child(title("项目库", font::TITLE, left + space::SM, 69.).key("library-nav"))
+        .child(categories::bar(
+            s,
+            left,
+            width - 210. - progress * ((width - 232.).min(296.) - 42.),
+        ))
         .child(filter_bar(s, left, width));
     let right = left + width;
     let field_width = (width - 232.).min(296.);
@@ -382,6 +394,15 @@ pub(super) fn view(s: &Studio, page: El, left: f32, width: f32, h: f32) -> El {
     ))
 }
 
+pub(super) fn recent_height(s: &Studio, w: f32) -> f32 {
+    if s.shell.hub.history {
+        return 286.;
+    }
+    let cols = ((w + space::MD) / (180. + space::MD)).floor().max(2.) as usize;
+    let cw = (w - space::MD * (cols - 1) as f32) / cols as f32;
+    60. + s.shell.recent.len().clamp(1, 10).div_ceil(cols) as f32
+        * ((cw / metrics::COVER_ASPECT).round() + 54.)
+}
 pub(super) fn recent(s: &Studio, page: El, left: f32, y: f32, w: f32, h: f32) -> El {
     let page = page
         .child(
@@ -390,10 +411,21 @@ pub(super) fn recent(s: &Studio, page: El, left: f32, y: f32, w: f32, h: f32) ->
                 "最近项目",
                 80.,
                 metrics::ROW,
-                true,
-                |s: &mut Studio, _| s.go_home(),
+                !s.shell.hub.history,
+                |s: &mut Studio, _| s.shell.hub.history = false,
             )
             .absolute(left, y),
+        )
+        .child(
+            controls::select(
+                "recent-chats",
+                "最近手记",
+                82.,
+                metrics::ROW,
+                s.shell.hub.history,
+                |s: &mut Studio, _| s.shell.hub.history = true,
+            )
+            .absolute(left + 88., y),
         )
         .child(
             controls::action(
@@ -410,6 +442,9 @@ pub(super) fn recent(s: &Studio, page: El, left: f32, y: f32, w: f32, h: f32) ->
             .absolute(left + w - 78., y),
         );
     let top = y + metrics::ROW + space::MD;
+    if s.shell.hub.history {
+        return page.child(hub::recent_notes(s, w, h - top).absolute(left, top));
+    }
     if s.shell.recent.is_empty() {
         return page.child(
             controls::action(

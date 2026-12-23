@@ -25,8 +25,8 @@ mod tasks;
 use crate::canvas::{Board, Kind};
 use crate::video::{Clip, Deck, Mode, Target};
 use rune::{
-    AppSpec, Cursor, Cx, El, ImageCache, Key, KeyEvent, Phase, Player, PlayerState,
-    SurfaceFit, TextStyle, Tx, Waker, el,
+    AppSpec, Cursor, Cx, El, ImageCache, Key, KeyEvent, Phase, Player, PlayerState, SurfaceFit,
+    TextStyle, Tx, Waker, el,
 };
 use std::{
     path::PathBuf,
@@ -264,6 +264,7 @@ fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
     media_change |= s.title_tick(tx);
     media_change |= s.shell.poll(clock, tx);
     media_change |= s.collect_media();
+    media_change |= s.poll_intake(tx);
     media_change |= s.copies_tick(tx);
     media_change |= s.gen_ui_poll(clock, reduce, tx);
     media_change |= s.editor_poll(clock, reduce, tx);
@@ -390,15 +391,18 @@ fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return !matches!(e.key, Key::Tab | Key::Enter);
     }
-    if s.editor_blocking() && s.editor_key(e, tx) {
-        return true;
+    if s.editor_blocking() {
+        return s.editor_key(e, tx);
     }
     if s.shell_key(e, tx) {
         return true;
     }
+    if s.shell.blocking() || s.shell.home_visible || s.writing_field(tx) {
+        return false;
+    }
     if matches!(
         tx.focused(),
-        Some("node-prompt" | "library-search" | "project-name" | "project-search")
+        Some("node-prompt" | "library-search" | "project-name" | "project-search" | "group-name")
     ) || s.draft.input.focused
     {
         return false;
@@ -493,7 +497,9 @@ fn workspace(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El {
     {
         return root.child(movie(s, t, w, h, true).absolute(0., 0.));
     }
-    if let Some(compare) = playback::compare_view(s, w, h, insets, el().size(w, h).fill(c(tone::BG))) {
+    if let Some(compare) =
+        playback::compare_view(s, w, h, insets, el().size(w, h).fill(c(tone::BG)))
+    {
         return compare;
     }
     let content = lab::status(s, w, h, root.child(surface::draw(s, w, h)));

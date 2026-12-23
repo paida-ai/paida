@@ -62,6 +62,10 @@ PY
   elif [[ -z "${PAIDA_WINDOW_DRIVER:-}" ]]; then
     "${runner[@]}" cargo test --release --features verify --locked --test color -- --ignored --nocapture 2>&1 | tee "$PAIDA_EVIDENCE/$backend-color.log" || status=1
   fi
+  if [[ -n "${PAIDA_TEST_EXE:-}" && -z "${PAIDA_WINDOW_DRIVER:-}" ]]; then
+    "${runner[@]}" python3 -X utf8 tools/studio11_fixture.py "$PAIDA_TEST_EXE" \
+      --evidence "$PAIDA_EVIDENCE/live-$backend.json" || status=1
+  fi
   if [[ "${PAIDA_TIMING:-no}" == yes ]]; then
     RUNE_CPU_FIRST=off "${runner[@]}" python3 tools/native-trace.py --passive 2>&1 | tee "$PAIDA_EVIDENCE/$backend-timing.log" || status=1
   fi

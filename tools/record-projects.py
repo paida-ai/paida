@@ -251,7 +251,7 @@ def main():
     menu = library + [point(0.97, 707, 222, button="secondary")]
     activate = [act(0.65, "project-tab-1"), wait(1.12)]
     steps = {
-        "recent": ([point(0.95, 394, 574, type="move")], ["recent-0", "recent-4"]),
+        "recent": ([dict(act(0.95, "recent-0"), type="move")], ["recent-0", "recent-4"]),
         "library": (
             library + [point(1.1, 673, 223, type="move")],
             ["library-grid", "star-0", "star-2", "library-create"],

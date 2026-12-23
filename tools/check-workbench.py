@@ -302,24 +302,21 @@ def presentation(executable, root):
 
 
 def keyboard(executable, root):
+    order = [
+        "brand-home", "side-toggle", "nav-home", "nav-explore", "nav-tools",
+        "nav-library", "nav-create-image", "nav-create-video", "nav-studio",
+        "nav-edit", "service-settings", "preferences",
+    ]
+    steps = [0.25 * (i + 1) for i in range(len(order))]
     pages = replay(
         executable,
         root,
-        [
-            key(0.24, "Tab"),
-            key(0.53, "Tab"),
-            key(0.86, "Tab"),
-            key(1.21, "Tab"),
-            key(1.56, "Tab"),
-            key(1.90, "Tab"),
-            key(2.24, "Tab"),
-            key(2.58, "Tab"),
-            key(2.82, "Enter"),
-        ],
-        [0.15, 0.45, 0.75, 1.08, 1.46, 1.78, 2.12, 2.46, 3.22],
+        [key(t, "Tab") for t in steps] + [key(steps[-1] + 0.25, "Enter")],
+        [0.12] + [t + 0.13 for t in steps] + [steps[-1] + 0.7],
     )
     assert lookup(pages[0], "new-canvas")["focusable"]
-    assert all(any(e.get("focusVisible") for e in page) for page in pages[1:8])
+    for expected, page in zip(order, pages[1:-1]):
+        assert lookup(page, expected).get("focusVisible"), expected
     assert lookup(pages[-1], "settings-view")
     print("OK  keyboard traversal and Enter activation reach the settings view")
 

@@ -27,6 +27,10 @@ pub mod font {
     pub const CONTROL: f32 = 14.;
     pub const SECTION: f32 = 16.;
     pub const TITLE: f32 = 18.;
+    pub const NAV: f32 = 13.5;
+    pub const LEAD: f32 = 15.;
+    pub const BRAND: f32 = 19.;
+    pub const HERO: f32 = 27.;
     pub const PAGE: f32 = 24.;
     pub const NORMAL: f32 = 410.;
     pub const MEDIUM: f32 = 520.;
@@ -34,14 +38,20 @@ pub mod font {
 }
 pub mod metrics {
     pub const TITLE_BAR: f32 = 44.;
+    pub const HOME_MAX: f32 = 1430.;
+    pub const HOME_THRESHOLD: f32 = 1080.;
+    pub const HOME_COMPACT: f32 = 210.;
+    pub const STUDIO_RAIL: f32 = 56.;
+    pub const STUDIO_HEAD: f32 = 64.;
+    pub const DOCK: [f32; 2] = [123., 36.];
     pub const HIT: f32 = 32.;
     pub const ROW: f32 = 36.;
     pub const COMMAND: f32 = 40.;
     pub const TOOL_ICON: f32 = 18.;
     pub const CANVAS_TOOLS: f32 = 48.;
     pub const VIEW_CONTROLS_BREAKPOINT: f32 = 780.;
-    pub const VIEW_CONTROLS: [f32; 2] = [221., 38.];
-    pub const VIEW_CONTROLS_COMPACT: [f32; 2] = [122., 70.];
+    pub const VIEW_CONTROLS: [f32; 2] = [320., 38.];
+    pub const VIEW_CONTROLS_COMPACT: [f32; 2] = [122., 102.];
     pub const ASSET_PANEL: f32 = 320.;
     pub const AGENT: f32 = 411.;
     pub const TAB_SPACING: f32 = 6.;

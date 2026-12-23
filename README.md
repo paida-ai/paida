@@ -1,12 +1,22 @@
-# 拍嗒 Paida · 桌面工作台 07
+# 拍嗒 Paida · 桌面工作台 11
 
 拍嗒是面向 AI 导演的单人桌面工作台。这个分支验证可替换的 Rune 界面、局部修改、全景场景、原生视频和独立项目服务。完整产品约定见[工作仓库](https://github.com/paida-ai/wrokspace)，首版发布要求见[视频节点 V1–V5](https://github.com/paida-ai/wrokspace/blob/main/docs/video-node.md)。
 
-**07 项目管理版** 运行 `python3 tools/paida-cargo.py run --locked --release`。从首页新建空白项目，或打开一份已有拍嗒目录。项目操作经过[命令入口](crates/paida-service/src/host.rs)，窗口使用[共享组件与外观](ui/README.md)。新项目默认空白，最近项目只显示本机工程。
+**11 工作台集成版** 运行 `python3 tools/paida-cargo.py run --locked --release`。从首页新建空白项目，或打开一份已有拍嗒目录。项目操作经过[命令入口](crates/paida-service/src/host.rs)，窗口使用[共享组件与外观](ui/README.md)。新项目默认空白，最近项目只显示本机工程。
 
 [桌面外壳评审样板 05](examples/studio/README.md)使用独立的 Rune 窗口，可从空画布双击创建节点、拉线添加视频、配置试拍、切换标签和比较回片，再进入短剧、分镜和剪辑。支持独立的图片和视频生成页、资产侧栏和[日夜主题](ui/tokens/README.md)。样板只保存外观选择，其他演示操作只在本次运行期间保留。
 
-07 是项目管理的迭代编号。内部包版本继续沿用 0.1.4。使用 `--projects` 可将 macOS 和 Linux 试用版单独输出到 `dist/Paida-Studio-07`。已有 06 目录可以直接打开。不要用旧版回写 07 项目，旧版保存时会忽略新增的显示名字段。
+11 是桌面工作台的迭代编号，内部包版本仍为 0.1.4。已有 06 至 10 的项目可以打开。老客户端可能忽略新字段，请保留副本。
+
+## 从剧本到选片
+
+- 在首页写想法、插入技能或引用素材，然后创建画布。也可在「短剧工作室」直接粘贴，或追加 UTF-8 编码的 TXT、Markdown、Fountain 剧本。单个文字节点最多 32 KiB，超限保留原稿。
+- 剧本和画布上的文字节点共享内容。制作资产库可搜索、多选、定位节点，浏览已打开项目或用户选定的文件夹。选择素材才会导入。切换项目后各自保留视图和未发送手记，关闭项目前请保存需要保留的手记。
+- 右键节点「添加到对话」或使用助手的 @ 按钮。保存会创建可撤回的本地文字节点并连好引用。未接入导演对话模型。生成图片、视频使用单独页面或项目里的生成操作，按服务预检和确认。
+- 从画布进入短剧工作室，选择左边的分镜或剪辑。可预览采用的镜头、导入素材、逐帧查看、放大、比较候选和手动选片。此阶段按视频节点顺序展示，尚未实现多轨剪辑、拖动重排、剪映工程导出或 3D 白模。
+- [11 使用指南与验证边界](https://github.com/paida-ai/wrokspace/blob/codex/studio-11/docs/studio/studio-11.md) · [两版实拍素材与离线回归](tests/fixtures/studio11/README.md)
+
+默认构建命令保持不变。macOS 可用 `PAIDA_DIST_DIR="$PWD/dist/Paida-Studio-11" bash tools/package-mac.sh` 指定产物目录。
 
 ## 找回和整理项目
 

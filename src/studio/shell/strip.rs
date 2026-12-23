@@ -146,6 +146,16 @@ fn item(s: &Studio, slot: Slot<TabId>, slots: &Rc<Vec<Slot<TabId>>>) -> El {
     let path = &s.shell.desk.order[i];
     let label = s.title_for(path);
     let live = path == &s.session.root;
+    let stage = if live {
+        s.shell.work.stage
+    } else {
+        s.shell.desk.parked_stage(path).unwrap_or_default()
+    };
+    let glyph = match stage {
+        Stage::Script | Stage::Shots => "clip",
+        Stage::Edit => "cut",
+        Stage::Canvas => "project-mark",
+    };
     let active = live && !s.shell.home_visible && s.gen_ui.page().is_none();
     let state = &s.shell.strip;
     let hover = state.over == Some(i);
@@ -238,7 +248,7 @@ fn item(s: &Studio, slot: Slot<TabId>, slots: &Rc<Vec<Slot<TabId>>>) -> El {
             }
             tx.instant();
         })
-        .child(icon("project-mark", 15., fg).absolute(9., 8.5))
+        .child(icon(glyph, 15., fg).absolute(9., 8.5))
         .child(
             box_at(30., 0., tw - 55., metrics::HIT)
                 .center_y()
@@ -375,12 +385,17 @@ pub(super) fn view(s: &Studio, w: f32, margin: ChromeInsets) -> El {
         .map(TabId::Project)
         .chain(s.gen_ui.open_tabs().iter().copied().map(TabId::Create))
         .collect();
-    let (slots, extra) = tabs::layout(&ids, active_id, x + 44., w - margin.trailing - 90., |id| {
-        match id {
-            TabId::Project(i) => s.title_for(&order[i]),
-            TabId::Create(mode) => creation_title(mode).to_owned(),
-        }
-    });
+    let (slots, extra) =
+        tabs::layout(
+            &ids,
+            active_id,
+            x + 44.,
+            w - margin.trailing - 90.,
+            |id| match id {
+                TabId::Project(i) => s.title_for(&order[i]),
+                TabId::Create(mode) => creation_title(mode).to_owned(),
+            },
+        );
     let slots = Rc::new(slots);
     let mut bar = tabs::strip(w).child(
         controls::tool(

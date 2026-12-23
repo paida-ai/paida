@@ -93,8 +93,8 @@ impl Pictures {
     pub fn new() -> Self {
         let images = rune::ImageCache::new(Arc::new(|| {}));
         let bytes: [&'static [u8]; 7] = [
-            include_bytes!("art/frames.png"),
-            include_bytes!("art/devkit.png"),
+            paida_ui::illustrations::FRAMES,
+            paida_ui::illustrations::TOOLS,
             include_bytes!("../../samples/window.poster.png"),
             include_bytes!("../../samples/turn.poster.png"),
             include_bytes!("../../samples/rain.jpg"),

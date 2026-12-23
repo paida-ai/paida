@@ -119,7 +119,7 @@ impl Studio {
     }
 }
 
-const ACTIONS: [(&str, &str, &str); 8] = [
+const MEDIA_ACTIONS: &[(&str, &str, &str)] = &[
     ("add-text", "text", "文本"),
     ("add-image", "image", "图片"),
     ("add-video", "video", "视频"),
@@ -130,15 +130,77 @@ const ACTIONS: [(&str, &str, &str); 8] = [
     ("delete", "trash", "删除选中节点"),
 ];
 
+const STUDIO_ACTIONS: &[(&str, &str, &str)] = &[
+    ("add-text", "text", "文本"),
+    ("add-image", "image", "图片"),
+    ("add-video", "video", "视频"),
+    ("add-sound", "audio", "对白与声音"),
+    ("timeline", "filmstrip", "时间线"),
+    ("subject", "person", "主体"),
+    ("image-scene", "cube", "图片转场景"),
+    ("more-tools", "toolkit", "更多"),
+    ("open-templates", "template", "工作流模板"),
+    ("tool-library", "folder", "资产库"),
+    ("import", "import", "上传"),
+];
+
+fn toggle_tool(key: &str, s: &mut Studio, tx: &mut Tx) {
+    use super::shell::{
+        Stage,
+        hub::{Dialog, Tool},
+    };
+    match key {
+        "add-text" => s.add_node(Kind::Text),
+        "add-image" => s.add_node(Kind::Image),
+        "add-video" => s.add_node(Kind::Video),
+        "add-sound" => s.choose_tool(Tool::Sound, tx),
+        "timeline" => s.enter_stage(Stage::Edit),
+        "subject" => s.show_dialog(Dialog::Subject),
+        "image-scene" => s.choose_tool(Tool::Scene, tx),
+        "more-tools" => s.show_dialog(Dialog::More),
+        "tool-library" => {
+            if s.shell.shelf.open {
+                s.close_assets();
+            } else {
+                s.shell.open_assets();
+            }
+        }
+        "open-templates" => s.open_templates(),
+        "import" => s.pick(None, tx),
+        "select" => s.editor.select_tool = true,
+        "hand" => s.editor.select_tool = false,
+        "delete" => s.delete_selection(),
+        _ => unreachable!("unknown canvas action"),
+    }
+}
+fn tool_style(s: &Studio, key: &str) -> Style {
+    match key {
+        "delete" if s.session.selected.is_empty() => Style::Disabled,
+        "select" if s.editor.select_tool => Style::Selected,
+        "hand" if !s.editor.select_tool => Style::Selected,
+        "tool-library" if s.shell.shelf.open => Style::Selected,
+        _ => Style::Plain,
+    }
+}
 fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
     let start = if s.shell.enabled {
         metrics::TITLE_BAR
     } else {
         0.
     };
-    let side = if h < 650. { 32. } else { 40. };
-    let rh = side * ACTIONS.len() as f32 + 40.;
-    let y = start + (h - start - rh - if h < 650. { 38. } else { 0. }) * 0.5;
+    let full = s.shell.enabled;
+    let actions = if full { STUDIO_ACTIONS } else { MEDIA_ACTIONS };
+    let (side, rh, y) = if full {
+        let top = start + 58.;
+        let bottom = if h < 700. { h - 120. } else { h - 62. };
+        let side = ((bottom - top - 46.) / 11.).clamp(24., 40.);
+        let rh = 11. * side + 46.;
+        (side, rh, top + ((bottom - top - rh) / 2.).max(0.))
+    } else {
+        let side = if h < 650. { 32. } else { 40. };
+        let rh = side * actions.len() as f32 + 40.;
+        (side, rh, (h - rh - if h < 650. { 38. } else { 0. }) * 0.5)
+    };
     let reveal = s.shell.palette.at();
     let mut labels = if reveal > 0.001 {
         paida_ui::palette([left + space::SM, y, metrics::CANVAS_TOOLS, rh], reveal)
@@ -168,41 +230,32 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
             tx.instant();
         });
     }
-    for (i, (key, drawing, name)) in ACTIONS.into_iter().enumerate() {
-        if i == 3 || i == 5 {
+    let mut gap = 0.;
+    for (i, &(key, drawing, name)) in actions.iter().enumerate() {
+        if (full && i == 8) || (!full && (i == 3 || i == 5)) {
+            let skip = if full { 14. } else { 6. };
+            gap += skip + 2.;
             tools = tools.child(
-                el().size(22., 6.)
+                el().size(22., skip)
                     .center()
                     .child(el().size(22., 1.).fill(c(tone::EDGE))),
             );
         }
-        let disabled = i == 7 && s.session.selected.is_empty();
-        let active = i == 5 && s.editor.select_tool || i == 6 && !s.editor.select_tool;
-        let style = if disabled {
-            Style::Disabled
-        } else if active {
-            Style::Selected
-        } else {
-            Style::Plain
-        };
-        let item = kit::tool(
+        let style = tool_style(s, key);
+        let disabled = matches!(style, Style::Disabled);
+        let mut item = kit::tool(
             key,
             drawing,
             name,
             side,
             side,
             style,
-            move |s: &mut Studio, tx| match i {
-                0 => s.add_node(Kind::Text),
-                1 => s.add_node(Kind::Image),
-                2 => s.add_node(Kind::Video),
-                3 => s.open_templates(),
-                4 => s.pick(None, tx),
-                5 => s.editor.select_tool = true,
-                6 => s.editor.select_tool = false,
-                _ => s.delete_selection(),
-            },
+            move |s: &mut Studio, tx| toggle_tool(key, s, tx),
         );
+        if matches!(key, "subject" | "more-tools") {
+            item = item
+                .child(glyph("arrowtip", 8., tone::MUTED).absolute(side - 7., (side - 8.) / 2.));
+        }
         let item = if s.shell.enabled {
             item.on_hover_change(move |s: &mut Studio, over, tx| {
                 if over {
@@ -221,14 +274,7 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
             } else {
                 tone::MUTED
             };
-            let skip = if i >= 5 {
-                16.
-            } else if i >= 3 {
-                8.
-            } else {
-                0.
-            };
-            let top = 19. + i as f32 * (side + 2.) + skip + (side - 17.) / 2.;
+            let top = 19. + i as f32 * (side + 2.) + gap + (side - 17.) / 2.;
             labels = labels.child(
                 label(name, font::CAPTION, tint)
                     .key(format!("palette-label-{i}"))
@@ -274,6 +320,7 @@ fn zoom_bar(s: &Studio, left: f32, w: f32, h: f32) -> El {
     let undo = history("undo", "撤销", s.can_undo(), false);
     let redo = history("redo", "重做", s.can_redo(), true);
     let zoom = row()
+        .key("zoom-actions")
         .gap(2.)
         .items_center()
         .child(kit::tool(
@@ -320,19 +367,57 @@ fn zoom_bar(s: &Studio, left: f32, w: f32, h: f32) -> El {
         Style::Plain,
         |s: &mut Studio, _| s.fit(),
     );
+    let mut modes = row().key("pointer-actions").gap(2.).items_center();
+    if s.shell.enabled {
+        for &(key, ic, name) in &MEDIA_ACTIONS[5..] {
+            modes = modes.child(kit::tool(
+                key,
+                ic,
+                name,
+                30.,
+                30.,
+                tool_style(s, key),
+                move |s: &mut Studio, tx| toggle_tool(key, s, tx),
+            ));
+        }
+    }
     let tools = if w - left < metrics::VIEW_CONTROLS_BREAKPOINT {
-        let actions = row().gap(12.).child(undo).child(redo).child(fit);
-        col().gap(2.).child(actions).child(zoom)
+        let actions = row()
+            .key("history-actions")
+            .gap(12.)
+            .child(undo)
+            .child(redo)
+            .child(fit);
+        col()
+            .gap(2.)
+            .items_center()
+            .child(modes)
+            .child(actions)
+            .child(zoom)
     } else {
         row()
             .items_center()
             .gap(2.)
+            .child(modes)
+            .child(
+                el().key("history-divider")
+                    .size(1., 14.)
+                    .fill(c(tone::EDGE)),
+            )
             .child(undo)
             .child(redo)
-            .child(el().size(1., 14.).fill(c(tone::EDGE)))
+            .child(el().key("zoom-divider").size(1., 14.).fill(c(tone::EDGE)))
             .child(zoom)
             .child(fit)
     };
+    let (width, height) = if s.shell.enabled {
+        (width, height)
+    } else if w - left < metrics::VIEW_CONTROLS_BREAKPOINT {
+        (122., 72.)
+    } else {
+        (226., height)
+    };
+    let y = if s.shell.enabled { y } else { h - height - 14. };
     tools
         .key("view-controls")
         .size(width, height)

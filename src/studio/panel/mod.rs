@@ -55,8 +55,11 @@ impl Studio {
         let selection = self.current();
         if self.draft.owner != selection {
             self.draft = Draft::new(&self.session.board, selection);
-            return true;
+            dirty = true;
         }
+        self.draft
+            .input
+            .set_return_inserts_newline(self.shell.work.stage == shell::Stage::Script);
         dirty
     }
     fn current(&self) -> Option<Id> {
@@ -70,18 +73,33 @@ impl Studio {
             paida_service::operations::One { node_id: source },
         ));
     }
+    /// A native picker may finish after cmd-tab, a file-open event, or a
+    /// project switch. Node IDs have no meaning outside the initiating tab.
+    fn accepts_picker(&mut self, source: &std::path::Path) -> bool {
+        if self.session.root == source && !self.project_transition_pending() {
+            return true;
+        }
+        self.session.jobs.note("项目已切换，本次未导入素材");
+        false
+    }
     pub(super) fn pick(&mut self, node: Option<Id>, tx: &mut Tx) {
+        let source = self.session.root.clone();
         let options = FileDialogOptions {
             title: "将素材放入拍嗒画布".into(),
             ..Default::default()
         };
-        tx.open_files(options, move |s: &mut Studio, result, tx| match result {
-            Ok(Some(files)) => {
-                s.import_paths(node, &files);
-                tx.wake_after(Duration::from_millis(50));
+        tx.open_files(options, move |s: &mut Studio, result, tx| {
+            if !s.accepts_picker(&source) {
+                return;
             }
-            Ok(None) => {}
-            Err(e) => s.session.jobs.note(format!("选择文件失败：{e}")),
+            match result {
+                Ok(Some(files)) => {
+                    s.import_paths(node, &files);
+                    tx.wake_after(Duration::from_millis(50));
+                }
+                Ok(None) => {}
+                Err(e) => s.session.jobs.note(format!("选择文件失败：{e}")),
+            }
         });
     }
     pub(super) fn import_paths(&mut self, node: Option<Id>, paths: &[PathBuf]) {
@@ -214,8 +232,7 @@ fn tools(n: &Node, pending_count: usize, recoverable_count: usize) -> El {
                 |s, _| s.delete_selection(),
             ));
     }
-    if n.kind == Kind::Video && (!n.roll.is_empty() || pending_count > 0 || recoverable_count > 0)
-    {
+    if n.kind == Kind::Video && (!n.roll.is_empty() || pending_count > 0 || recoverable_count > 0) {
         bar = bar.child(act(
             &format!("video-takes-{id}"),
             &format!("候选 ({})", n.roll.len()),
@@ -337,6 +354,16 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     };
     let pw = nw.clamp(372., 640.).min(w - limit - 14.);
     let px = (cx - pw * 0.5).clamp(limit, (w - pw - 14.).max(limit));
+    // Reserve the floating conversation button in both the compact and full
+    // layouts. In particular a 840 x 560 window can have the shelf open,
+    // view controls on the left and the generation button on the right.
+    let [dock_w, dock_h] = tone::metrics::DOCK;
+    let py = if s.shell.enabled && !s.shell.work.assistant && px + pw + tone::space::XL > w - dock_w
+    {
+        py.min(h - ph - dock_h - tone::space::XL)
+    } else {
+        py
+    };
     let mut panel = shell()
         .key("edit-panel")
         .size(pw, ph)
@@ -384,13 +411,17 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                     "plus",
                     "添加参考素材",
                     false,
-                    move |_, tx| {
+                    move |studio, tx| {
+                        let source = studio.session.root.clone();
                         tx.open_files(
                             FileDialogOptions {
                                 title: "添加参考素材并连接到节点".into(),
                                 ..Default::default()
                             },
                             move |s: &mut Studio, result, tx| {
+                                if !s.accepts_picker(&source) {
+                                    return;
+                                }
                                 match result {
                                     Ok(Some(files)) => {
                                         for file in files {

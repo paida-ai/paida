@@ -170,7 +170,7 @@ def switching(exe, root, theme):
 def library(exe, root, theme):
     original = state(root)["recent"][0]
     events = [
-        point(0.55, 350, 569, button="secondary"),
+        dict(act(0.55, "recent-0"), button="secondary"),
         act(0.94, "card-rename"),
         paste(1.44, "剧" * 51),
         key(1.84, "Escape"),

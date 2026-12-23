@@ -23,7 +23,10 @@ pub(super) fn sanitize_text(raw: &str) -> String {
         .filter(|w| !w.is_empty())
         .map(|token| {
             let trimmed = token.trim_matches(|c: char| {
-                matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}')
+                matches!(
+                    c,
+                    '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}'
+                )
             });
             let lower = trimmed.to_ascii_lowercase();
             if lower.starts_with("http://")
@@ -174,15 +177,24 @@ impl Studio {
 
     pub(super) fn focus_task_node(&mut self, id: u64) {
         let Some(node) = self.session.board.get(id) else {
-            self.session.jobs.note("原节点已不存在，可作为新节点导入恢复结果");
+            self.session
+                .jobs
+                .note("原节点已不存在，可作为新节点导入恢复结果");
             return;
         };
-        let center = [node.pos[0] + node.size[0] * 0.5, node.pos[1] + node.size[1] * 0.5];
+        let center = [
+            node.pos[0] + node.size[0] * 0.5,
+            node.pos[1] + node.size[1] * 0.5,
+        ];
         let zoom = self.session.board.view.zoom.max(0.45);
         let vp = self.session.viewport;
-        let target = [vp.origin[0] + vp.size[0] * 0.5, vp.origin[1] + vp.size[1] * 0.5];
+        let target = [
+            vp.origin[0] + vp.size[0] * 0.5,
+            vp.origin[1] + vp.size[1] * 0.5,
+        ];
         self.session.board.view.zoom = zoom;
-        self.session.board.view.offset = [target[0] - center[0] * zoom, target[1] - center[1] * zoom];
+        self.session.board.view.offset =
+            [target[0] - center[0] * zoom, target[1] - center[1] * zoom];
         self.session.selected = vec![id];
         self.session.changed();
         self.sync_text();
@@ -251,7 +263,9 @@ fn task_title(s: &Studio, r: &Receipt) -> String {
         return node.title.clone();
     }
     match r.kind {
-        Some("video") | Some("image_to_video") | Some("first_last_frame")
+        Some("video")
+        | Some("image_to_video")
+        | Some("first_last_frame")
         | Some("reference_to_video") => "视频节点（已删除）".into(),
         Some("image") | Some("edit") | Some("inpaint") | Some("panorama") => {
             "图片节点（已删除）".into()
@@ -465,10 +479,14 @@ fn running_card(
                 ),
         )
         .child(
-            label(format!("{meta} · {status_line}"), tone::font::MICRO, tone::BLUE)
-                .single_line()
-                .max_w(cw - 20.)
-                .truncate_fade(),
+            label(
+                format!("{meta} · {status_line}"),
+                tone::font::MICRO,
+                tone::BLUE,
+            )
+            .single_line()
+            .max_w(cw - 20.)
+            .truncate_fade(),
         )
         .child(actions)
 }
@@ -692,7 +710,12 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, root: El) -> El
         );
     } else {
         if rec_total > 0 {
-            list = list.child(section_head("待核对与恢复", rec_total, tone::WARNING, inner_w));
+            list = list.child(section_head(
+                "待核对与恢复",
+                rec_total,
+                tone::WARNING,
+                inner_w,
+            ));
             for r in canvas_rec {
                 list = list.child(recoverable_card(
                     s,
@@ -739,10 +762,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, root: El) -> El
                 ));
             }
             if let Some(job) = standalone_run {
-                let prog = job
-                    .percent
-                    .map(|p| format!(" {p}%"))
-                    .unwrap_or_default();
+                let prog = job.percent.map(|p| format!(" {p}%")).unwrap_or_default();
                 list = list.child(running_card(
                     job.journal_id,
                     format!("独立生成 · {}", trim(&job.prompt, 18)),
@@ -755,7 +775,12 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, root: El) -> El
             }
         }
         if done_total > 0 {
-            list = list.child(section_head("最近完成 / 失败", done_total, tone::MUTED, inner_w));
+            list = list.child(section_head(
+                "最近完成 / 失败",
+                done_total,
+                tone::MUTED,
+                inner_w,
+            ));
             for r in canvas_done {
                 list = list.child(finished_card(
                     r.task_id,
@@ -791,8 +816,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, root: El) -> El
     }
 
     root.child(
-        el().size(w, h)
-            .absolute(0., 0.)
+        super::shell::scrim(w, h)
             .fill(c(tone::SHADE).alpha(0.20))
             .on_press(|s: &mut Studio, tx: &mut Tx| {
                 s.tasks_menu = false;

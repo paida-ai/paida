@@ -207,7 +207,7 @@ impl Studio {
 }
 
 pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
-    use super::controls::{glyph, shell};
+    use super::controls::glyph;
     use rune::row;
     let live = s.bridge.inbox.is_some();
     let accent = if live { tone::BLUE } else { tone::LESS };
@@ -216,7 +216,7 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
     } else {
         21.
     };
-    let mut root = root
+    let root = root
         .child(super::tasks::menu_button(s, w - 271., header_y))
         .child(
             row()
@@ -275,6 +275,16 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
                     tx.instant();
                 }),
         );
+    if s.shell.enabled {
+        return root;
+    }
+    overlay(s, w, h, header_y, root)
+}
+
+/// Draw the dismiss surface above all sibling panels, including the assistant.
+pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, mut root: El) -> El {
+    use super::controls::shell;
+    let live = s.bridge.inbox.is_some();
     if s.tasks_menu {
         return super::tasks::overlay(s, w, h, header_y, root);
     }
@@ -282,8 +292,7 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
         return root;
     }
     root = root.child(
-        el().size(w, h)
-            .absolute(0., 0.)
+        super::shell::scrim(w, h)
             .fill(c(tone::SHADE).alpha(0.20))
             .on_press(|s: &mut Studio, tx: &mut Tx| {
                 s.bridge.menu = false;

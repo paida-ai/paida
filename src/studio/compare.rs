@@ -80,11 +80,7 @@ fn mode_button(key: &str, text: &str, active: bool, enabled: bool, grid: bool) -
         ));
     if enabled {
         btn.cursor(Cursor::Pointer)
-            .hover(c(if active {
-                tone::PANEL
-            } else {
-                tone::ROW.hover
-            }))
+            .hover(c(if active { tone::PANEL } else { tone::ROW.hover }))
             .on_press(move |s: &mut Studio, tx: &mut Tx| {
                 if s.compare_grid != grid {
                     s.compare_grid = grid;
@@ -116,9 +112,11 @@ fn top_bar(
         20.
     };
     let trail_pad = if s.shell.enabled {
-        insets
-            .trailing
-            .max(if cfg!(target_os = "windows") { 184. } else { 20. })
+        insets.trailing.max(if cfg!(target_os = "windows") {
+            184.
+        } else {
+            20.
+        })
     } else {
         20.
     };
@@ -139,10 +137,15 @@ fn top_bar(
         sub.push_str(&format!(" · {recoverable} 项待核对"));
     }
     let can_switch = total >= 2;
+    let return_to = match s.shell.work.stage {
+        shell::Stage::Shots => "返回分镜",
+        shell::Stage::Edit => "返回剪辑",
+        _ => "返回画布",
+    };
     let back_btn = row()
         .key("close-history")
         .button_role()
-        .label("返回画布")
+        .label(return_to)
         .size(back_w, 32.)
         .radius(16.)
         .gap(5.)
@@ -153,7 +156,12 @@ fn top_bar(
         .press(c(tone::ROW.pressed))
         .cursor(Cursor::Pointer)
         .child(glyph("back", 14., tone::SECONDARY))
-        .child(caption("返回画布", tone::font::BODY, tone::font::MEDIUM, tone::INK))
+        .child(caption(
+            return_to,
+            tone::font::BODY,
+            tone::font::MEDIUM,
+            tone::INK,
+        ))
         .on_press(|s: &mut Studio, tx: &mut Tx| {
             s.compare = None;
             s.compare_grid = false;
@@ -194,21 +202,13 @@ fn top_bar(
         .radius(16.)
         .gap(5.)
         .center()
-        .fill(c(if can_retake {
-            tone::BLUE
-        } else {
-            tone::SLOT
-        }))
+        .fill(c(if can_retake { tone::BLUE } else { tone::SLOT }))
         .cursor(if can_retake {
             Cursor::Pointer
         } else {
             Cursor::Default
         })
-        .hover(c(if can_retake {
-            tone::LINK
-        } else {
-            tone::SLOT
-        }))
+        .hover(c(if can_retake { tone::LINK } else { tone::SLOT }))
         .child(glyph(
             "star",
             14.,
@@ -247,10 +247,15 @@ fn top_bar(
                 .gap(2.)
                 .absolute(title_x, 12.)
                 .child(
-                    caption(node_title, tone::font::SECTION, tone::font::MEDIUM, tone::INK)
-                        .single_line()
-                        .max_w(title_max_w)
-                        .truncate_fade(),
+                    caption(
+                        node_title,
+                        tone::font::SECTION,
+                        tone::font::MEDIUM,
+                        tone::INK,
+                    )
+                    .single_line()
+                    .max_w(title_max_w)
+                    .truncate_fade(),
                 )
                 .child(
                     label(
@@ -292,9 +297,7 @@ fn placeholder_card(
             "任务中断或状态待确认，请前往任务中心执行只读核对（不会重发）",
         )
     } else if pending > 0 {
-        let p = progress_pct
-            .map(|v| format!(" · {v}%"))
-            .unwrap_or_default();
+        let p = progress_pct.map(|v| format!(" · {v}%")).unwrap_or_default();
         (
             format!("生成中 {pending} 路{p}"),
             tone::BLUE,
@@ -341,7 +344,12 @@ fn placeholder_card(
                 .hover(c(tone::ROW.hover))
                 .cursor(Cursor::Pointer)
                 .child(glyph("task", 14., tone::SECONDARY))
-                .child(caption("打开任务中心", tone::font::BODY, tone::font::MEDIUM, tone::INK))
+                .child(caption(
+                    "打开任务中心",
+                    tone::font::BODY,
+                    tone::font::MEDIUM,
+                    tone::INK,
+                ))
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
                     s.compare = None;
                     s.compare_grid = false;
@@ -371,7 +379,12 @@ fn placeholder_card(
             .fill(c(tone::ACCENT_SOFT))
             .hover_fill(c(tone::ACCENT_ACTIVE))
             .center()
-            .child(caption("再试一版", tone::font::BODY, tone::font::MEDIUM, tone::BLUE)),
+            .child(caption(
+                "再试一版",
+                tone::font::BODY,
+                tone::font::MEDIUM,
+                tone::BLUE,
+            )),
         );
     }
     el().size(cw, ch)
@@ -589,9 +602,7 @@ fn ab_view(
                 )
                 .absolute(start_x, y - 30.),
             )
-            .child(
-                placeholder_card(id, cw, ch, pending, recoverable, pct).absolute(start_x, y),
-            );
+            .child(placeholder_card(id, cw, ch, pending, recoverable, pct).absolute(start_x, y));
     }
 
     // Right slot: compared candidate or placeholder card
@@ -871,13 +882,7 @@ fn grid_view(
     root
 }
 
-pub(super) fn view(
-    s: &Studio,
-    w: f32,
-    h: f32,
-    insets: rune::ChromeInsets,
-    root: El,
-) -> Option<El> {
+pub(super) fn view(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets, root: El) -> Option<El> {
     let (id, index) = s.compare?;
     let node = s.session.board.get(id)?;
     let pending = s.session.jobs.pending_count(id);

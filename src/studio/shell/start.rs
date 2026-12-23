@@ -1,12 +1,8 @@
 use super::*;
 use crate::canvas::Kind;
 
-/// These pictures are illustrations, never project assets.
-fn stamp(index: usize, x: f32, y: f32, w: f32, h: f32, r: f32) -> El {
-    welcome::landscape(matches!(index, 15 | 10), w, h, r).absolute(x, y)
-}
-
 pub(crate) fn empty(s: &Studio, w: f32, h: f32) -> El {
+    let stamp = |index, x, y, ww, hh, r| s.poster_art(index, ww, hh, r).absolute(x, y);
     let left = s.shell.left(w);
     let avail_w = w - left;
     let (field, cursor) = s
@@ -45,12 +41,17 @@ pub(crate) fn empty(s: &Studio, w: f32, h: f32) -> El {
         .child(txt("创建节点", font::SECTION, LESS, cx + 43., y - 81.));
 
     let cards = [
-        ("导入本机素材", "选择本机图片或视频"),
+        ("连接本地文件夹", "直连文件夹，素材随取即用"),
         ("从模板开始", "挑选模板，自由编辑"),
         ("创建角色", "用图片节点设计角色"),
     ];
     for (i, (title, foot)) in cards.into_iter().enumerate() {
         let t = s.shell.cards[i].at();
+        let heading = if i == 0 && cw < 146. {
+            "本地文件夹"
+        } else {
+            title
+        };
         let art = match i {
             0 => welcome::folder(t, stamp),
             1 => welcome::links(t, stamp),
@@ -62,7 +63,7 @@ pub(crate) fn empty(s: &Studio, w: f32, h: f32) -> El {
             cw,
             ch,
             move |s: &mut Studio, tx| match i {
-                0 => s.pick(None, tx),
+                0 => s.link_folder(hub::Source::Canvas, tx),
                 1 => s.open_templates(),
                 _ => {
                     let [w, h] = s.editor.viewport.get();
@@ -80,7 +81,7 @@ pub(crate) fn empty(s: &Studio, w: f32, h: f32) -> El {
             }
             tx.instant();
         });
-        let card = welcome::card(control, i, title, foot, art, t, [cw, ch]);
+        let card = welcome::card(control, i, heading, foot, art, t, [cw, ch]);
         layer = layer.child(card.absolute(start_x + (cw + gap) * i as f32, y));
     }
     layer

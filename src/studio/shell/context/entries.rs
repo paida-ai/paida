@@ -26,6 +26,12 @@ pub(super) enum Entry {
     Text,
     Image,
     Video,
+    Sound,
+    Timeline,
+    Subject,
+    Scene,
+    Note,
+    Assets,
     Import,
     Template,
     Paste,
@@ -36,6 +42,7 @@ pub(super) enum Entry {
     Clone,
     Group,
     Ungroup(Id),
+    Mention(Id),
     SubmenuRefs(Id),
     SubmenuDeps(Id),
     JumpNode(Id),
@@ -55,6 +62,7 @@ pub(super) enum Entry {
 
 pub(super) const BLANK: &[Entry] = &[
     Entry::SubmenuCreate,
+    Entry::Assets,
     Entry::Import,
     Entry::Template,
     Entry::Paste,
@@ -62,8 +70,29 @@ pub(super) const BLANK: &[Entry] = &[
     Entry::Redo,
     Entry::Undo,
 ];
-pub(super) const CREATE: &[Entry] = &[Entry::Text, Entry::Image, Entry::Video];
-pub(super) const DIRECT: &[Entry] = &[Entry::Text, Entry::Image, Entry::Video, Entry::Import];
+pub(super) const CREATE: &[Entry] = &[
+    Entry::Text,
+    Entry::Image,
+    Entry::Video,
+    Entry::Sound,
+    Entry::Timeline,
+    Entry::Subject,
+    Entry::Scene,
+    Entry::Note,
+];
+pub(super) const DIRECT: &[Entry] = &[
+    Entry::Text,
+    Entry::Image,
+    Entry::Video,
+    Entry::Sound,
+    Entry::Timeline,
+    Entry::Subject,
+    Entry::Scene,
+    Entry::Note,
+    Entry::Template,
+    Entry::Assets,
+    Entry::Import,
+];
 pub(super) const MULTI: &[Entry] = &[
     Entry::Group,
     Entry::Clone,
@@ -81,6 +110,7 @@ pub(super) fn single_entries(s: &Studio, id: Id) -> Vec<Entry> {
         Entry::Group,
         Entry::SubmenuRefs(id),
         Entry::SubmenuDeps(id),
+        Entry::Mention(id),
     ];
     if let Some(gid) = s.board.group_of(id) {
         rows.push(Entry::Ungroup(gid));
@@ -93,7 +123,10 @@ pub(super) fn multi_entries(s: &Studio) -> Vec<Entry> {
     let mut rows = MULTI.to_vec();
     if let Some(&first) = s.session.selected.first()
         && let Some(gid) = s.board.group_of(first)
-        && s.session.selected.iter().all(|&id| s.board.group_of(id) == Some(gid))
+        && s.session
+            .selected
+            .iter()
+            .all(|&id| s.board.group_of(id) == Some(gid))
     {
         rows.insert(6, Entry::Ungroup(gid));
     }
@@ -153,8 +186,8 @@ pub(super) fn section_before(target: Target, level: usize, index: usize) -> bool
         return false;
     }
     match target {
-        Target::Blank => matches!(index, 1 | 3 | 5),
-        Target::Create => index == 3,
+        Target::Blank => matches!(index, 1 | 3 | 4),
+        Target::Create => index == CREATE.len(),
         Target::Single(_) => matches!(index, 3 | 5),
         Target::Multi => matches!(index, 3 | 6),
         Target::Group(_) => matches!(index, 2 | 4),
@@ -175,41 +208,124 @@ impl Entry {
 
     pub(super) fn spec(self, s: &Studio) -> (String, String, &'static str, &'static str) {
         let cmd = |mac: &'static str, other: &'static str| {
-            if cfg!(target_os = "macos") { mac } else { other }
+            if cfg!(target_os = "macos") {
+                mac
+            } else {
+                other
+            }
         };
         match self {
             Self::SubmenuCreate => ("submenu-create".into(), "新建节点".into(), "", ""),
             Self::Text => ("create-text".into(), "文本".into(), "text", "T"),
             Self::Image => ("create-image".into(), "图片".into(), "image", "I"),
             Self::Video => ("create-video".into(), "视频".into(), "video", "N"),
+            Self::Sound => ("create-sound".into(), "对白与声音".into(), "audio", ""),
+            Self::Timeline => ("create-timeline".into(), "时间线".into(), "filmstrip", ""),
+            Self::Subject => ("create-subject".into(), "主体".into(), "person", ""),
+            Self::Scene => ("create-scene".into(), "图片转场景".into(), "cube", ""),
+            Self::Note => ("create-note".into(), "便签".into(), "book", ""),
+            Self::Assets => ("menu-assets".into(), "从资产库选择".into(), "folder", ""),
             Self::Import => ("menu-import".into(), "本地上传".into(), "import", ""),
             Self::Template => ("menu-template".into(), "从模板开始".into(), "template", ""),
-            Self::Paste => ("menu-paste".into(), "粘贴".into(), "copy", cmd("⌘ V", "Ctrl V")),
+            Self::Paste => (
+                "menu-paste".into(),
+                "粘贴".into(),
+                "copy",
+                cmd("⌘ V", "Ctrl V"),
+            ),
             Self::Fit => ("menu-fit".into(), "适应全部".into(), "fit", "⇧ 1"),
-            Self::Redo => ("menu-redo".into(), "重做".into(), "redo", cmd("⇧ ⌘ Z", "Ctrl ⇧ Z")),
-            Self::Undo => ("menu-undo".into(), "撤销".into(), "undo", cmd("⌘ Z", "Ctrl Z")),
-            Self::Copy => ("menu-copy".into(), "复制".into(), "copy", cmd("⌘ C", "Ctrl C")),
-            Self::Clone => ("menu-clone".into(), "克隆副本".into(), "copy", cmd("⌘ D", "Ctrl D")),
-            Self::Group => ("menu-group".into(), "编组".into(), "group", cmd("⌘ G", "Ctrl G")),
-            Self::Ungroup(_) => ("menu-ungroup".into(), "解组".into(), "ungroup", cmd("⇧ ⌘ G", "Ctrl ⇧ G")),
-            Self::SubmenuRefs(_) => ("submenu-refs".into(), "本节点引用了谁".into(), "connections", ""),
-            Self::SubmenuDeps(_) => ("submenu-deps".into(), "谁引用了本节点".into(), "connections", ""),
+            Self::Redo => (
+                "menu-redo".into(),
+                "重做".into(),
+                "redo",
+                cmd("⇧ ⌘ Z", "Ctrl ⇧ Z"),
+            ),
+            Self::Undo => (
+                "menu-undo".into(),
+                "撤销".into(),
+                "undo",
+                cmd("⌘ Z", "Ctrl Z"),
+            ),
+            Self::Mention(_) => ("menu-mention".into(), "添加到对话".into(), "at", ""),
+            Self::Copy => (
+                "menu-copy".into(),
+                "复制".into(),
+                "copy",
+                cmd("⌘ C", "Ctrl C"),
+            ),
+            Self::Clone => (
+                "menu-clone".into(),
+                "克隆副本".into(),
+                "copy",
+                cmd("⌘ D", "Ctrl D"),
+            ),
+            Self::Group => (
+                "menu-group".into(),
+                "编组".into(),
+                "group",
+                cmd("⌘ G", "Ctrl G"),
+            ),
+            Self::Ungroup(_) => (
+                "menu-ungroup".into(),
+                "解组".into(),
+                "ungroup",
+                cmd("⇧ ⌘ G", "Ctrl ⇧ G"),
+            ),
+            Self::SubmenuRefs(_) => (
+                "submenu-refs".into(),
+                "本节点引用了谁".into(),
+                "connections",
+                "",
+            ),
+            Self::SubmenuDeps(_) => (
+                "submenu-deps".into(),
+                "谁引用了本节点".into(),
+                "connections",
+                "",
+            ),
             Self::JumpNode(id) => {
                 let title = s.board.get(id).map(|n| n.title.as_str()).unwrap_or("节点");
-                (format!("menu-jump-{id}"), format!("{} (#{id})", title), "focus", "")
+                (
+                    format!("menu-jump-{id}"),
+                    format!("{} (#{id})", title),
+                    "focus",
+                    "",
+                )
             }
             Self::EmptyHint(upstream) => (
                 "menu-empty-rel".into(),
-                if upstream { "暂无上游引用" } else { "暂无下游引用" }.into(),
+                if upstream {
+                    "暂无上游引用"
+                } else {
+                    "暂无下游引用"
+                }
+                .into(),
                 "",
                 "",
             ),
             Self::AlignLeft => ("menu-align-left".into(), "左对齐".into(), "align-left", ""),
             Self::AlignTop => ("menu-align-top".into(), "顶对齐".into(), "align-top", ""),
-            Self::TidyGrid => ("menu-tidy".into(), "整理网格".into(), "tidy", cmd("⌥ ⇧ F", "Alt ⇧ F")),
-            Self::RenameGroup(_) => ("menu-group-rename".into(), "重命名编组".into(), "pencil", ""),
-            Self::SubmenuGroupColor(_) => ("submenu-group-color".into(), "标记颜色".into(), "palette", ""),
-            Self::SetGroupColor(_, None) => ("menu-group-color-none".into(), "无颜色".into(), "", ""),
+            Self::TidyGrid => (
+                "menu-tidy".into(),
+                "整理网格".into(),
+                "tidy",
+                cmd("⌥ ⇧ F", "Alt ⇧ F"),
+            ),
+            Self::RenameGroup(_) => (
+                "menu-group-rename".into(),
+                "重命名编组".into(),
+                "pencil",
+                "",
+            ),
+            Self::SubmenuGroupColor(_) => (
+                "submenu-group-color".into(),
+                "标记颜色".into(),
+                "palette",
+                "",
+            ),
+            Self::SetGroupColor(_, None) => {
+                ("menu-group-color-none".into(), "无颜色".into(), "", "")
+            }
             Self::SetGroupColor(_, Some(i)) => (
                 format!("menu-group-color-{i}"),
                 format!("色标 {}", i + 1),
@@ -221,8 +337,18 @@ impl Entry {
             Self::DeleteSelection => ("menu-delete".into(), "删除".into(), "trash", "⌫"),
             Self::DisconnectLink(_, _) => ("menu-unlink".into(), "断开连线".into(), "unlink", "⌫"),
             Self::LocateNode(_, src) => (
-                if src { "menu-locate-from" } else { "menu-locate-to" }.into(),
-                if src { "定位源节点" } else { "定位目标节点" }.into(),
+                if src {
+                    "menu-locate-from"
+                } else {
+                    "menu-locate-to"
+                }
+                .into(),
+                if src {
+                    "定位源节点"
+                } else {
+                    "定位目标节点"
+                }
+                .into(),
                 "focus",
                 "",
             ),
@@ -234,7 +360,11 @@ impl Entry {
             Self::Undo => s.can_undo(),
             Self::Redo => s.can_redo(),
             Self::Fit => !s.board.nodes.is_empty(),
-            Self::Paste => s.editor.clipboard.iter().any(|id| s.board.get(*id).is_some()),
+            Self::Paste => s
+                .editor
+                .clipboard
+                .iter()
+                .any(|id| s.board.get(*id).is_some()),
             Self::EmptyHint(_) => false,
             _ => true,
         }
