@@ -102,9 +102,61 @@ fn reference<const W: usize, const H: usize>(
         .collect()
 }
 
+/// The desktop readback and the decoder run independently. The *first*
+/// post-preroll request can be issued at the exact end timestamp of the
+/// pending zero-frame readback. A slow compositor can still return the
+/// zero-frame picture on that boundary. Check that single, contiguous
+/// duplicate against frame zero, never against a later moving picture.
+///
+/// This is deliberately exact. All 17 RGB triplets (including the motion
+/// marker), dimensions and color description must agree, and a distinct
+/// later picture must already have been observed. No extra frame tolerance,
+/// no nearest-frame search outside the normal window, no skipped samples.
+fn held_boundary(samples: &[Value], opening: &[Value]) -> Option<usize> {
+    let first = samples.get(1)?;
+    let later = samples.get(2)?;
+    let edge = first["readback_pts"].as_f64()?;
+    if first["pts"].as_f64() != Some(0.)
+        || first["preroll"] != true
+        || edge <= 0.
+        || edge >= 0.8
+        || first["rgb"].as_array()?.len() != 17
+        || first["color"].is_null()
+        || later["pts"].as_f64()? < 0.8
+        || later["rgb"] == first["rgb"]
+    {
+        return None;
+    }
+    let (idx, picture) = opening
+        .iter()
+        .enumerate()
+        .find(|(_, v)| v["pts"].as_f64().is_some_and(|pts| pts > 0.))?;
+    let readback = picture["readback_pts"].as_f64()?;
+    if picture["preroll"] != false
+        || picture["pts"].as_f64() != Some(edge)
+        || readback < edge
+        || readback >= 0.8
+        || picture["size"] != first["size"]
+        || picture["color"] != first["color"]
+        || picture["rgb"] != first["rgb"]
+    {
+        return None;
+    }
+    // Once the decoder has moved on, never excuse a frozen or repeated
+    // picture by calling it part of the preroll.
+    if opening[idx + 1..]
+        .iter()
+        .any(|v| v["pts"].as_f64().is_some_and(|at| at > edge) && v["rgb"] == first["rgb"])
+    {
+        return None;
+    }
+    Some(samples.len() + idx)
+}
+
 pub fn measure<const W: usize, const H: usize>(path: &Path, inspection: &Value) -> Vec<Value> {
     let samples = inspection["samples"].as_array().unwrap();
     let opening = inspection["opening"].as_array().unwrap();
+    let held = held_boundary(samples, opening);
     let size = &samples[0]["size"];
     let movie = reference::<W, H>(
         path,
@@ -119,7 +171,8 @@ pub fn measure<const W: usize, const H: usize>(path: &Path, inspection: &Value) 
         .map(|(index, sample)| {
             let start = sample["pts"].as_f64().unwrap_or(0.);
             let end = sample["readback_pts"].as_f64().unwrap_or(start).max(start);
-            let still = index < 2 || sample["preroll"] == true || sample["pts"].is_null();
+            let retained=held==Some(index);
+            let still = index < 2 || sample["preroll"] == true || sample["pts"].is_null()||retained;
             let (from, to) = if still {
                 (0, 0)
             } else {
@@ -144,7 +197,46 @@ pub fn measure<const W: usize, const H: usize>(path: &Path, inspection: &Value) 
                 })
                 .min()
                 .unwrap();
-            json!({"from":from,"to":to,"frame":n,"max":peak,"mean":f64::from(sum)/48.})
+            json!({"from":from,"to":to,"frame":n,"max":peak,"mean":f64::from(sum)/48., "held_at_handoff":retained,"request_pts":sample["pts"],"readback_pts":sample["readback_pts"]})
         })
         .collect()
+}
+
+#[test]
+fn startup_boundary_accepts_only_one_exact_initial_picture() {
+    let zero = json!({"preroll":true,"color":"video","pts":0.0,"readback_pts":2./24.,"rgb":vec![[8,16,32];17],"size":[576,336]});
+    let mut later = zero.clone();
+    later["pts"] = json!(1.0);
+    later["preroll"] = json!(false);
+    later["rgb"][0] = json!([200, 180, 160]);
+    let mut sample = zero.clone();
+    sample["pts"] = zero["readback_pts"].clone();
+    sample["readback_pts"] = json!(0.25);
+    sample["preroll"] = json!(false);
+    let samples = vec![zero.clone(), zero.clone(), later.clone()];
+    let check = |v: Value| held_boundary(&samples, &[v]);
+    assert_eq!(check(sample.clone()), Some(3));
+    for at in 0..17 {
+        let mut off = sample.clone();
+        off["rgb"][at][2] = json!(31);
+        assert_eq!(check(off), None, "changed pixel {at}");
+    }
+    for (key, value) in [
+        ("pts", json!(3. / 24.)),
+        ("color", json!("different")),
+        ("size", json!([512, 288])),
+        ("readback_pts", json!(1.0)),
+    ] {
+        let mut changed = sample.clone();
+        changed[key] = value;
+        assert_eq!(check(changed), None);
+    }
+    let mut stalled = sample.clone();
+    stalled["pts"] = json!(0.25);
+    assert_eq!(held_boundary(&samples, &[sample.clone(), stalled]), None);
+    assert_eq!(held_boundary(&samples, &[later, sample.clone()]), None);
+    assert_eq!(
+        held_boundary(&[zero.clone(), zero.clone(), zero], &[sample]),
+        None
+    );
 }
