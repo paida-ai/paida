@@ -8,9 +8,9 @@ use paida::{
 };
 use serde_json::Value;
 use std::{
-    fs,
+    fs::{self, File},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -173,11 +173,57 @@ fn master_swatches(input: &Path, case: &str) -> Vec<[u8; 3]> {
         .collect()
 }
 
+const ALL_CASES: [&str; 12] = [
+    "gray",
+    "hover",
+    "color",
+    "bt709",
+    "srgb",
+    "full",
+    "hd",
+    "hd601",
+    "hd709",
+    "proxy",
+    "legacy",
+    "generated",
+];
+
+fn code_hex(code: Option<i32>) -> Option<String> {
+    code.map(|c| format!("0x{:08X}", c as u32))
+}
+
+fn stderr_tail(text: &str, max_lines: usize) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn selected_cases(raw: Option<&str>) -> Vec<&'static str> {
+    let Some(spec) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return ALL_CASES.to_vec();
+    };
+    let cases: Vec<&'static str> = spec
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|name| {
+            ALL_CASES
+                .iter()
+                .copied()
+                .find(|&known| known == name)
+                .unwrap_or_else(|| panic!("unknown PAIDA_COLOR_CASES entry: {name}"))
+        })
+        .collect();
+    assert!(!cases.is_empty(), "PAIDA_COLOR_CASES selected no cases");
+    cases
+}
+
 fn readback(case: &str) -> Value {
     let dir = std::env::temp_dir().join(format!("paida-color-{}", project::uid()));
     fs::create_dir(&dir).unwrap();
     let temp = Sandbox(dir);
     let report = temp.0.join("card.json");
+    let stderr_path = temp.0.join("stderr.log");
     let root = report.with_extension("project");
     fixture(&root, case);
     let input = root.join(MEDIA).join("swatches.mp4");
@@ -187,6 +233,8 @@ fn readback(case: &str) -> Value {
             fs::read(input.with_extension("jpg")).unwrap(),
         )
     });
+    let stderr_file = File::create(&stderr_path).unwrap();
+    let marks = std::env::var_os("RUNE_MARKS").unwrap_or_else(|| "1".into());
     let mut app = Command::new(
         std::env::var_os("PAIDA_TEST_EXE").unwrap_or_else(|| env!("CARGO_BIN_EXE_paida").into()),
     )
@@ -195,25 +243,42 @@ fn readback(case: &str) -> Value {
         if case == "hover" { "hover" } else { "1" },
     )
     .env("PAIDA_SMOKE_REPORT", &report)
+    .env("RUNE_MARKS", marks)
+    .stderr(Stdio::from(stderr_file))
     .spawn()
     .unwrap();
     let started = Instant::now();
+    let mut timed_out = false;
     while app.try_wait().unwrap().is_none() {
         if started.elapsed() > Duration::from_secs(95) {
+            timed_out = true;
             let _ = app.kill();
-            let _ = app.wait();
-            panic!("{case}: readback timed out");
+            break;
         }
         sleep(Duration::from_millis(80));
     }
     let status = app.wait().unwrap();
+    let stderr_bytes = fs::read(&stderr_path).unwrap_or_default();
+    let stderr_text = String::from_utf8_lossy(&stderr_bytes);
+    if !stderr_text.is_empty() {
+        eprint!("{stderr_text}");
+    }
     let bytes = fs::read(&report).unwrap_or_default();
-    if !status.success() || bytes.is_empty() {
-        // Record exit status and sample availability separately so a process
-        // failure cannot be mistaken for a measured pixel mismatch.
+    if timed_out || !status.success() || bytes.is_empty() {
+        // Record exit status, unsigned hex NTSTATUS/exit code, stderr tail,
+        // and sample availability separately so a process failure cannot be
+        // mistaken for a measured pixel mismatch.
+        let code = status.code();
+        let hex = code_hex(code);
         let details = serde_json::json!({
-            "case":case, "exit":status.to_string(), "code":status.code(),
-            "report_bytes":bytes.len(), "report":serde_json::from_slice::<Value>(&bytes).ok(),
+            "case": case,
+            "timed_out": timed_out,
+            "exit": status.to_string(),
+            "code": code,
+            "code_hex": hex,
+            "report_bytes": bytes.len(),
+            "report": serde_json::from_slice::<Value>(&bytes).ok(),
+            "stderr_tail": stderr_tail(&stderr_text, 64),
         });
         if let Some(dir) = std::env::var_os("PAIDA_EVIDENCE") {
             fs::create_dir_all(&dir).unwrap();
@@ -223,8 +288,11 @@ fn readback(case: &str) -> Value {
             )
             .unwrap();
         }
+        if timed_out {
+            panic!("{case}: readback timed out");
+        }
         panic!(
-            "{case}: readback process {status}, {} report bytes",
+            "{case}: readback process {status} (code_hex={hex:?}), {} report bytes",
             bytes.len()
         );
     }
@@ -259,21 +327,9 @@ fn readback(case: &str) -> Value {
 #[test]
 #[ignore = "requires a native display and local FFmpeg tools"]
 fn poster_first_video_frame_and_running_video_agree() {
+    let filter = std::env::var("PAIDA_COLOR_CASES").ok();
     let mut failures = vec![];
-    for case in [
-        "gray",
-        "hover",
-        "color",
-        "bt709",
-        "srgb",
-        "full",
-        "hd",
-        "hd601",
-        "hd709",
-        "proxy",
-        "legacy",
-        "generated",
-    ] {
+    for case in selected_cases(filter.as_deref()) {
         let result = readback(case);
         assert!(result["error"].is_null(), "{case}: {}", result["error"]);
         assert_eq!(
@@ -368,4 +424,16 @@ fn poster_first_video_frame_and_running_video_agree() {
         }
     }
     assert!(failures.is_empty(), "poster / frame mismatch: {failures:?}");
+}
+
+#[test]
+fn readback_diagnostics_format_hex_and_tail_lines() {
+    assert_eq!(code_hex(Some(-1073741819)), Some("0xC0000005".into()));
+    assert_eq!(code_hex(Some(-1073740791)), Some("0xC0000409".into()));
+    assert_eq!(code_hex(Some(1)), Some("0x00000001".into()));
+    assert_eq!(code_hex(None), None);
+    assert_eq!(stderr_tail("a\nb\nc\nd\n", 2), vec!["c", "d"]);
+    assert_eq!(selected_cases(None).len(), 12);
+    assert_eq!(selected_cases(Some("proxy")), vec!["proxy"]);
+    assert_eq!(selected_cases(Some("gray, proxy")), vec!["gray", "proxy"]);
 }

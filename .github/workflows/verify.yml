@@ -15,6 +15,10 @@ on:
         description: "Repeat the Windows 1080p window probe three times"
         type: boolean
         default: false
+      repeat_color:
+        description: "Repeat the Windows proxy swatch readback 30 times"
+        type: boolean
+        default: false
       pan_comparison:
         description: "Compare a fixed viewport path with CPU painting and WARP"
         type: boolean
@@ -273,6 +277,24 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release --features verify --locked --test color -- --ignored --nocapture 2>&1 | tee evidence/windows-color.log
+      - name: Repeat Windows proxy swatch readback 30 times
+        if: "!cancelled() && inputs.repeat_color && runner.os == 'Windows' && steps.built.outcome == 'success'"
+        timeout-minutes: 25
+        shell: bash
+        env:
+          PAIDA_COLOR_CASES: proxy
+          RUNE_MARKS: '1'
+        run: |
+          set -o pipefail
+          status=0
+          mkdir -p evidence/repeat-color
+          for ((trial=1; trial<=30; trial++)); do
+            export PAIDA_EVIDENCE="evidence/repeat-color/trial-$trial"
+            mkdir -p "$PAIDA_EVIDENCE"
+            echo "=== repeat_color trial $trial/30 ==="
+            cargo test --release --features verify --locked --test color -- --ignored --nocapture 2>&1 | tee "$PAIDA_EVIDENCE/proxy.log" || status=1
+          done
+          exit "$status"
       - name: Windows media playback
         if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
         env:
