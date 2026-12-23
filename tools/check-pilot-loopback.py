@@ -167,6 +167,10 @@ def build_isolated_env(root: Path, key: str) -> tuple[Path, dict[str, str]]:
     env.update(api.isolated_env(root))
     env["LOCALAPPDATA"] = str(device / "localappdata")
     env["PAIDA_LIBRARY_DIR"] = str(device / "library")
+    # Force the legacy Windows pipe encoding in the pilot subprocess on all
+    # platforms. Its Chinese input and the escaped workflow tokens must both
+    # survive an actual submit and a read-only reopen.
+    env["PYTHONIOENCODING"] = "cp1252"
     env[ENV_KEY_NAME] = key
     return device, env
 

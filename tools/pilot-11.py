@@ -689,7 +689,10 @@ def validate_args(args: argparse.Namespace) -> tuple[str | None, ReferenceImage 
     require(args.seconds is None or args.seconds > 0, "seconds must be a positive integer", GateError)
     prompt_value: str | None = None
     if args.prompt_stdin:
-        prompt_value = sys.stdin.read().strip()
+        try:
+            prompt_value = sys.stdin.read().strip()
+        except UnicodeDecodeError:
+            raise GateError("prompt on stdin must be UTF-8") from None
         require(bool(prompt_value), "--prompt-stdin received empty prompt", GateError)
     elif args.prompt is not None:
         prompt_value = args.prompt.strip()
@@ -732,6 +735,11 @@ def validate_args(args: argparse.Namespace) -> tuple[str | None, ReferenceImage 
 
 
 def main(argv: list[str] | None = None) -> int:
+    # The MCP client and its callers use UTF-8. A redirected Windows pipe
+    # otherwise inherits the legacy console codepage and corrupts CJK prompts.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is not None and not stream.isatty() and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="strict")
     args = parse_args(argv)
     redactor = Redactor()
     redactor.add_path(args.binary)

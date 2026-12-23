@@ -5,8 +5,12 @@ on:
       platform:
         description: "Limit this manual verification to one platform"
         type: choice
-        options: [all, linux, windows, windows-capture, windows-studio, windows-pilot, windows-cpu-preview, linux-cpu-preview]
+        options: [all, linux, windows, windows-capture, windows-studio, windows-pilot, windows-color, windows-cpu-preview, linux-cpu-preview]
         default: all
+      windows_package_run:
+        description: "Optional successful packaged-media run on this branch for Windows pilot validation"
+        type: string
+        required: false
       timing:
         description: "Record native presentation timings in addition to the CPU test"
         type: boolean
@@ -139,16 +143,57 @@ jobs:
     needs: source-limit
     if: inputs.platform == 'windows-studio' || inputs.platform == 'windows-pilot'
     runs-on: windows-2025
-    timeout-minutes: 6
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
       - name: Windows pilot guardrails and transport fixtures
         run: python -X utf8 tools/test-pilot-11.py -v
+      - name: Require a same-branch, same-repository Windows release
+        if: inputs.windows_package_run != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.windows_package_run }}
+        run: |
+          set -eo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e '
+            .head_repository.full_name == env.GITHUB_REPOSITORY and
+            .head_branch == env.GITHUB_REF_NAME and
+            .event == "workflow_dispatch" and
+            .path == ".github/workflows/packaged-media.yml" and
+            .conclusion == "success"'
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: inputs.windows_package_run != ''
+        with:
+          name: Paida-Windows-x64
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.windows_package_run }}
+      - name: Run both preflight and candidate recovery with the packaged executable
+        if: inputs.windows_package_run != ''
+        shell: pwsh
+        run: |
+          Expand-Archive dist/Paida-win-x64.zip -DestinationPath install
+          New-Item -Type Directory -Force -Path evidence | Out-Null
+          (Get-FileHash install/Paida.exe).Hash | Set-Content evidence/paida.txt
+          python -X utf8 tools/check-pilot-loopback.py install/Paida.exe --evidence evidence/pilot.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 tools/check-pilot-loopback.py install/Paida.exe --live --evidence evidence/pilot-live.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always() && inputs.windows_package_run != ''
+        with:
+          name: windows-pilot
+          path: evidence/
+          retention-days: 5
   capture-windows:
     needs: source-limit
-    if: inputs.platform == 'windows-capture' || inputs.platform == 'windows-studio'
+    if: contains(fromJSON('["windows-capture","windows-studio","windows-color"]'), inputs.platform)
     runs-on: windows-2025
     timeout-minutes: 65
     env:
@@ -194,6 +239,14 @@ jobs:
       - name: Capture the project library for the same comparison
         if: "!cancelled() && inputs.platform == 'windows-studio' && steps.harness.outcome == 'success'"
         run: python -X utf8 tools/record-projects.py target/release/paida.exe evidence/projects
+      - name: Check all 14 Windows swatches independently
+        if: inputs.platform == 'windows-color'
+        shell: bash
+        run: |
+          set -eo pipefail
+          export PAIDA_EVIDENCE="$PWD/evidence"
+          mkdir -p evidence
+          cargo test --locked --release --features verify --test color -- --ignored --nocapture 2>&1 | tee evidence/windows-color.log
       - name: Compare default and serialized DX12 pipeline startup
         if: inputs.platform == 'windows-capture'
         shell: bash
@@ -213,12 +266,12 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: ${{ inputs.platform == 'windows-capture' && 'canvas-startup' || 'windows-studio' }}
+          name: ${{ inputs.platform == 'windows-capture' && 'canvas-startup' || inputs.platform }}
           path: evidence/
           retention-days: 5
   verify:
     needs: source-limit
-    if: "!endsWith(inputs.platform, '-cpu-preview') && inputs.platform != 'windows-capture' && inputs.platform != 'windows-studio' && inputs.platform != 'windows-pilot'"
+    if: contains(fromJSON('["all","linux","windows"]'), inputs.platform)
     name: Native Rune · ${{ matrix.os }}
     strategy:
       fail-fast: false
