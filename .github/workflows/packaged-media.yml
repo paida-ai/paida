@@ -7,6 +7,14 @@ on:
         type: choice
         options: [all, macos, macos-26, windows, linux, linux-arm64]
         default: all
+      macos_package_run:
+        description: Optional same-branch Mac image run ID when a fresh host was unavailable
+        type: string
+        required: false
+      macos_dmg_sha256:
+        description: Required SHA-256 of the exact DMG when selecting an existing Mac image
+        type: string
+        required: false
       linux_package_run:
         description: Optional prior successful run ID to retest the same Linux package on this branch
         type: string
@@ -38,7 +46,7 @@ jobs:
   mac:
     needs: source-limit
     name: Package Apple Silicon
-    if: inputs.target == 'all' || inputs.target == 'macos' || inputs.target == 'macos-26'
+    if: inputs.macos_package_run == '' && (inputs.target == 'all' || inputs.target == 'macos' || inputs.target == 'macos-26')
     runs-on: ${{ inputs.target == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 100
     steps:
@@ -73,9 +81,15 @@ jobs:
 
   clean-mac:
     name: Verify installed Mac image on a fresh host
-    needs: mac
+    needs: [source-limit, mac]
+    if: >-
+      !cancelled() && needs.source-limit.result == 'success' && (needs.mac.result == 'success' ||
+      (inputs.macos_package_run != '' && (inputs.target == 'macos' || inputs.target == 'macos-26')))
+    permissions:
+      contents: read
+      actions: read
     runs-on: ${{ inputs.target == 'macos-26' && 'macos-26' || 'macos-15' }}
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -84,10 +98,48 @@ jobs:
             tools
             samples
             tests/fixtures/studio11
+      - name: Require a successful same-branch Mac build and a pinned image digest
+        if: inputs.macos_package_run != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.macos_package_run }}
+          IMAGE_SHA: ${{ inputs.macos_dmg_sha256 }}
+        run: |
+          set -eo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$IMAGE_SHA" =~ ^[a-f0-9]{64}$ ]] || exit 2
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e '
+            .head_repository.full_name == env.GITHUB_REPOSITORY and
+            .head_branch == env.GITHUB_REF_NAME and
+            .event == "workflow_dispatch" and
+            .path == ".github/workflows/packaged-media.yml"' || exit 3
+          # A host allocation timeout can cancel the overall run after a
+          # successful build. Verify the producer job itself before reuse.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs?filter=all&per_page=100" | jq -e '
+            any(.jobs[]; .name == "Package Apple Silicon" and .conclusion == "success")' || exit 4
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
           name: Paida-macOS-arm64
           path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.macos_package_run || github.run_id }}
+      - name: Check the selected disk image before mounting
+        shell: bash
+        env:
+          IMAGE_SHA: ${{ inputs.macos_dmg_sha256 }}
+          SOURCE_RUN: ${{ inputs.macos_package_run }}
+        run: |
+          set -eo pipefail
+          images=(dist/*.dmg)
+          [[ ${#images[@]} == 1 && -f "${images[0]}" && ! -L "${images[0]}" ]] || exit 2
+          actual="$(shasum -a 256 "${images[0]}" | cut -d' ' -f1)"
+          if [[ -n "$SOURCE_RUN" || -n "$IMAGE_SHA" ]]; then
+            [[ "$actual" == "$IMAGE_SHA" ]] || { echo "Disk image checksum mismatch" >&2; exit 3; }
+          fi
+          mkdir -p evidence
+          jq -n --arg sha "$actual" --arg run "${SOURCE_RUN:-$GITHUB_RUN_ID}" \
+            --arg macos "$(sw_vers -productVersion)" \
+            '{sha256:$sha, source_run:$run, host_version:$macos}' > evidence/disk-image.json
       - name: Copy to a new location and disallow Homebrew and networking
         run: |
           mkdir -p evidence
