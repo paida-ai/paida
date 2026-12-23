@@ -111,20 +111,8 @@ impl Tabs {
 }
 // Width includes 30 pt leading content and a reserved close target. Neither hover nor
 // activation changes the strip's metrics. Long CJK titles shrink before short ones.
-const GAP: f32 = 6.;
-fn title_len(s: &str) -> f32 {
-    s.chars()
-        .map(|c| match c {
-            ' ' => 3.8,
-            '-' | '·' => 5.,
-            _ if c.is_ascii() => 7.5,
-            _ => 13.,
-        })
-        .sum()
-}
-fn width(name: &str) -> f32 {
-    (title_len(name) + 70.).ceil().clamp(135., 246.)
-}
+use paida_ui::tabs::{measure as title_len, position};
+type Slot = paida_ui::tabs::Slot<Page>;
 fn caption_tab(name: Page, fg: Swatch) -> El {
     if matches!(name, Page::Drama(_)) {
         let path=Shape::new().stroke_svg("M3 10V19Q3 21 5 21H19Q21 21 21 19V10ZM3 10L2 6Q2 5 4 4.8L18 2Q20 1.5 20.5 3L21 6ZM7 4L10 8.5M14 3L17 7",1.55,LineCap::Round,c(fg));
@@ -143,69 +131,6 @@ fn caption_tab(name: Page, fg: Swatch) -> El {
         .size(15., 15.);
     }
     icon(name.icon(), 15., fg)
-}
-#[derive(Clone, Copy)]
-struct Slot {
-    page: Page,
-    x: f32,
-    w: f32,
-}
-impl Slot {
-    fn middle(self) -> f32 {
-        self.x + self.w / 2.
-    }
-    fn end(self) -> f32 {
-        self.x + self.w
-    }
-}
-fn slots(s: &Desk, start: f32, max_end: f32) -> (Vec<Slot>, bool) {
-    let available = (max_end - start).max(108.);
-    let limit = ((available + GAP) / (90. + GAP)).floor().max(1.) as usize;
-    let count = s.tabs.order.len().min(limit);
-    if count == 0 {
-        return (vec![], false);
-    }
-    let hot = s
-        .tabs
-        .order
-        .iter()
-        .position(|p| *p == s.tabs.active)
-        .unwrap_or(0);
-    let start_at = (hot + 1).saturating_sub(count);
-    let shown = &s.tabs.order[start_at..start_at + count];
-    let mut ws = shown
-        .iter()
-        .map(|p| width(&s.tab_name(*p)))
-        .collect::<Vec<_>>();
-    let room = available - (count - 1) as f32 * GAP;
-    // Cap wider titles at the largest common width that fits.
-    let mut cap = room / count as f32;
-    for _ in 0..count {
-        let remaining = ws.iter().filter(|v| **v > cap).count();
-        if remaining == 0 {
-            break;
-        }
-        let fitted = ws.iter().filter(|v| **v <= cap).sum::<f32>();
-        cap = (room - fitted) / remaining as f32;
-    }
-    let mut x = start;
-    let mut list = vec![];
-    for (p, w) in shown.iter().zip(ws.iter_mut()) {
-        let w = w.min(cap).floor();
-        list.push(Slot { page: *p, x, w });
-        x += w + GAP;
-    }
-    (list, s.tabs.order.len() > count)
-}
-fn position(slots: &[Slot], key: Page, dx: f32) -> Option<usize> {
-    let hot = slots.iter().find(|q| q.page == key)?;
-    let middle = hot.middle() + dx;
-    Some(
-        slots
-            .iter()
-            .filter(|q| q.page != key && q.middle() < middle)
-            .count(),
-    )
 }
 fn item(s: &Desk, slot: Slot, slots: &std::rc::Rc<Vec<Slot>>) -> El {
     let Slot {
@@ -325,7 +250,13 @@ pub fn view(s: &Desk, w: f32, margin: ChromeInsets) -> El {
     let x = margin
         .leading
         .max(if cfg!(target_os = "macos") { 90. } else { 12. });
-    let (slots, extra) = slots(s, x + 44., w - margin.trailing - 96.);
+    let (slots, extra) = paida_ui::tabs::layout(
+        &s.tabs.order,
+        Some(s.tabs.active),
+        x + 44.,
+        w - margin.trailing - 96.,
+        |p| s.tab_name(p),
+    );
     let slots = std::rc::Rc::new(slots);
     let mut strip = paida_ui::tabs::strip(w)
         .child(
@@ -345,22 +276,7 @@ pub fn view(s: &Desk, w: f32, margin: ChromeInsets) -> El {
         );
     let hide = |p: Page| p == s.tabs.active || Some(p) == s.tabs.over;
     let mut moving = None;
-    let mut preview = slots.to_vec();
-    if let Some((p, dx)) = s.tabs.moving
-        && dx.abs() >= 4.
-        && let Some(index) = preview.iter().position(|q| q.page == p)
-        && let Some(to) = position(&preview, p, dx)
-    {
-        let hot = preview.remove(index);
-        preview.insert(to, hot);
-        let mut left = x + 44.;
-        for q in &mut preview {
-            if q.page != p {
-                q.x = left
-            }
-            left += q.w + GAP;
-        }
-    }
+    let preview = paida_ui::tabs::preview(&slots, s.tabs.moving);
     if slots.first().is_none_or(|k| !hide(k.page)) {
         strip = strip.child(rect(x + 40., 16., 1., 12., 0., SELECTED).key("home-separator"));
     }

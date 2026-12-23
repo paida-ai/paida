@@ -1,12 +1,21 @@
-# 拍嗒 Paida · 桌面工作台 06
+# 拍嗒 Paida · 桌面工作台 07
 
 拍嗒是面向 AI 导演的单人桌面工作台。这个分支验证可替换的 Rune 界面、局部修改、全景场景、原生视频和独立项目服务。完整产品约定见[工作仓库](https://github.com/paida-ai/wrokspace)，首版发布要求见[视频节点 V1–V5](https://github.com/paida-ai/wrokspace/blob/main/docs/video-node.md)。
 
-**06 工程版** 运行 `python3 tools/paida-cargo.py run --locked --release`。从首页新建空白项目，或打开一份已有拍嗒目录。项目操作经过[命令入口](crates/paida-service/src/host.rs)，窗口使用[共享组件与外观](ui/README.md)。本轮只接通创作工作台的基础，不会在新项目里写入内置样片。
+**07 项目管理版** 运行 `python3 tools/paida-cargo.py run --locked --release`。从首页新建空白项目，或打开一份已有拍嗒目录。项目操作经过[命令入口](crates/paida-service/src/host.rs)，窗口使用[共享组件与外观](ui/README.md)。新项目默认空白，最近项目只显示本机工程。
 
 [桌面外壳评审样板 05](examples/studio/README.md)使用独立的 Rune 窗口，可从空画布双击创建节点、拉线添加视频、配置试拍、切换标签和比较回片，再进入短剧、分镜和剪辑。支持独立的图片和视频生成页、资产侧栏和[日夜主题](ui/tokens/README.md)。样板只保存外观选择，其他演示操作只在本次运行期间保留。
 
-06 是这轮工程整合的编号。内部包版本继续沿用 0.1.4。macOS 独立试用包的文件名是 `Paida06.app`，Linux 的独立包名是 `paida-studio-06`。macOS 可执行下方的 `--foundation` 打包命令。Linux 在完成标准的带媒体构建后，可用 `bash tools/package-linux.sh --foundation`。两者都输出到 `dist/Paida-Studio-06`。
+07 是项目管理的迭代编号。内部包版本继续沿用 0.1.4。使用 `--projects` 可将 macOS 和 Linux 试用版单独输出到 `dist/Paida-Studio-07`。已有 06 目录可以直接打开。不要用旧版回写 07 项目，旧版保存时会忽略新增的显示名字段。
+
+## 找回和整理项目
+
+- 首页「最近项目」按打开顺序排列。点「查看全部」进入项目库，可以按名称搜索、收藏、筛选时间，或按修改时间、创建时间、最近打开和名称排序。在缩略图上右键或点标题旁的「…」展开操作。
+- 画布左上角点名称直接改名，点箭头切换项目。回车或离开标题会提交有效名称，Esc 放弃。项目库里用「修改名称」对话框。显示名最多 50 个字，随工程保存。目录名和素材路径保持原样。
+- 标签可以拖动排序。右键可关闭当前、其他或右侧标签页。按 Ctrl + Tab 循环切换，配合 Shift 反向切换。Command / Ctrl 加 T 新建画布，加 W 关闭项目，加 Shift + T 恢复刚才关闭的标签，加 0 回到首页。按 1 至 8 切到对应标签，9 切到最后一个，数字键也需同时按 Command / Ctrl。
+- 切换项目会保留原来的选区、视野、撤销历史和未完成任务，并停掉播放。项目写入锁一直保留到关掉标签。生成或复制尚未完成的项目不能关闭。已开启 MCP 连接时先断开，再切换项目。
+- 启动时恢复上次的标签顺序，只有上次正在看的项目立即取得编辑锁。关闭「设置 → 启动时恢复项目标签」可从首页开始。会话恢复不恢复连接、生成授权或撤销栈。已移动的项目可从卡片菜单「重新定位项目」选取新目录。
+- 「复制项目」将当前画布、所有候选和引用的素材放进文稿下的 `Paida/项目副本 N`，不包含配置、密钥和未引用文件。复制会占用额外磁盘空间。「从列表移除」只整理本机记录。再次打开原目录即可回到列表。
 
 ## 现有的 0.1.4 验证包
 
@@ -43,10 +52,11 @@
 
 ## 外部助手和独立部署
 
-右上角的 MCP 开关默认关闭。打开后将地址和令牌分别配置到可信客户端，使用 Streamable HTTP。勾选的写入、素材读取及外部生成权限只针对当前项目。关闭连接后令牌失效。
+右上角的 MCP 开关默认关闭。打开后将地址和令牌分别配置到可信客户端，使用 Streamable HTTP。勾选的写入、素材读取、复制项目及外部生成权限只针对当前项目。关闭连接后令牌失效。
 
 - `--mcp --project <目录>` 启动无窗口标准输入输出服务。`--mcp-window` 使用同一个桌面窗口接收命令。
 - 默认只读。可单独开启 `--write` 与 `--read-media`，允许生成时使用 `--write --allow-generation`，每次发起生成需再传 `confirm: true`。桌面 MCP 开关可直接连接已经打开的项目，不要在另一个进程重复打开同一个目录。
+- `canvas_state.project_title` 是保存的显示名。旧工程没有该字段时返回 null。只有写连接可用 `project_rename`，参数是 `title` 和可选的 `if_revision`。复制还需允许读素材，并由宿主预先指定目标库，例如 `--write --read-media --copy-to /absolute/library`。随后可调用 `project_duplicate`，传入可选的 `title`，用 `task_get` 轮询任务。工具不能传入目录、切换工程或枚举本机最近项目。
 - [共享 Rust 工作区](crates)中的 `paida-core` 管理画布、文件、任务和编辑，`paida-generation` 负责接入外部生成服务，`paida-service` 提供操作清单、MCP 和 HTTP。三个模块都不依赖 Rune。独立部署见[服务仓库](https://github.com/paida-ai/server/tree/codex/cloud-service)和[接口用法](https://github.com/paida-ai/wrokspace/blob/main/docs/project-service.md)。
 
 开发时可单独编译无窗口服务并在临时项目中验证操作。以下验证视频导入的命令在开发环境寻找 FFmpeg 和 FFprobe。客户端和服务镜像自带对应工具。
@@ -104,7 +114,7 @@ python3 tools/check-http.py --binary crates/target/release/paida-service
 
 [手动打包流程](.github/workflows/packaged-media.yml)把编译和干净环境验收放在不同的主机上。构建入口在 [tools/media](tools/media)，锁定下载地址和 SHA-256。第一次构建需要网络，后续可以用本地缓存。每个安装包附带对应的未修改源码、编译脚本与许可文本，详见[组件声明](tools/media/NOTICE.txt)。
 
-- Mac 开发机需安装 Rust stable、Xcode 命令行工具、pkg-config、Meson 1.4 以上和 Ninja。执行 `bash tools/package-mac.sh --foundation` 在 `dist/Paida-Studio-06` 生成本机临时签名的 `Paida06.app` 与 DMG。常规构建仍使用 `bash tools/package-mac.sh`。
+- Mac 开发机需安装 Rust stable、Xcode 命令行工具、pkg-config、Meson 1.4 以上和 Ninja。执行 `bash tools/package-mac.sh --projects` 在 `dist/Paida-Studio-07` 生成本机临时签名的 `Paida07.app` 与 DMG。常规构建仍使用 `bash tools/package-mac.sh`。
 - Linux 构建依赖见 [ci-deps.sh](tools/media/ci-deps.sh)。执行 `python3 tools/media/build.py --platform linux`，再以 `python3 tools/paida-cargo.py build --locked --release --features bundled-media,software-preview` 编译，最后执行 `bash tools/package-linux.sh`。
 - Windows 的 FFmpeg 辅助程序在 Linux x64 用 MinGW-w64 编译。将 `target/media-runtime/windows/media` 原样复制到 Windows 构建机，配置 Rust、Python、Visual Studio C++ 工具与 NSIS 后运行 `tools/package-windows.ps1`。脚本静态链接 VC 运行库，并检查主程序和两个工具的 DLL 依赖。
 
@@ -170,7 +180,7 @@ python3 tools/paida-cargo.py test --release --locked --features verify --test re
 
 Windows 独立实验先运行 `python tools/prepare-media-qa.py --windows-software`，编译时使用 `cargo --config target/windows-qa/paths.toml build --release --locked --features software-preview`。实验启动脚本同时设置 `PAIDA_CPU_PREVIEW=1` 和 `RUNE_VIDEO_DECODE=software`。两者同时启用时，跳过等待不会出现的 D3D 呈现设备。默认硬件路径保持不变。
 
-Ubuntu 24.04 桌面用户可完整解压便携包。直接运行大写开头的 `Paida` 使用标准路径，运行同目录的 `software-preview.sh` 使用 CPU 绘制。06 的 DEB 安装版可使用 `paida-studio-06-cpu`。标准 DEB 安装版也可以通过 `paida-preview-cpu` 启动。两种启动方式共用本地项目，请一次只打开一个。
+Ubuntu 24.04 桌面用户可完整解压便携包。直接运行大写开头的 `Paida` 使用标准路径，运行同目录的 `software-preview.sh` 使用 CPU 绘制。使用 `bash tools/package-linux.sh --projects` 生成的 07 版 DEB 安装后可用 `paida-studio-07-cpu`。标准 DEB 安装版也可以通过 `paida-preview-cpu` 启动。两种启动方式共用本地项目，同一个项目请只用一个窗口编辑。
 
 ## 开发规范
 

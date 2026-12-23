@@ -65,6 +65,14 @@ pub const TAB: StateColors = StateColors {
     disabled: DIM,
     focus: FOCUS,
 };
+pub const PROJECT: StateColors = StateColors {
+    normal: BG,
+    hover: PROJECT_HOVER,
+    active: PROJECT_HOVER,
+    pressed: PRESSED,
+    disabled: PROJECT_EMPTY,
+    focus: FOCUS,
+};
 pub const LABEL: StateColors = StateColors {
     normal: LESS,
     hover: INK,

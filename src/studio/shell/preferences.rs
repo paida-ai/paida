@@ -160,6 +160,31 @@ pub(super) fn overlay(s: &Studio, page: El, w: f32, h: f32) -> El {
             )
             .absolute(x + span - 42., 336.),
         );
+    let y = (dh - 119.).min(412.);
+    body = body
+        .child(border(x, y - 18., span, space::HAIR))
+        .child(title("启动时恢复项目标签", font::CONTROL, x, y))
+        .child(txt(
+            "恢复标签顺序和上次位置，其他项目点开时再加载",
+            font::CAPTION,
+            LESS,
+            x,
+            y + 26.,
+        ))
+        .child(
+            controls::switch(
+                "restore-tabs",
+                "启动时恢复项目标签",
+                [42., 24.],
+                !s.shell.skip_restore,
+                true,
+                |s: &mut Studio, _| {
+                    s.shell.skip_restore = !s.shell.skip_restore;
+                    s.shell.save_device();
+                },
+            )
+            .absolute(x + span - 42., y + 8.),
+        );
     if s.shell.save_error {
         body = body.child(txt(
             "偏好未能写入本机，本次窗口仍然生效",

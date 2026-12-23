@@ -10,8 +10,13 @@ if [[ "${1:-}" == --foundation ]]; then
     bundle=Paida06.app
     default_dest="$default_dest/Paida-Studio-06"
     shift
+elif [[ "${1:-}" == --projects ]]; then
+    profile=projects
+    bundle=Paida07.app
+    default_dest="$default_dest/Paida-Studio-07"
+    shift
 fi
-if (($#)); then echo 'Usage: bash tools/package-mac.sh [--foundation]' >&2; exit 2; fi
+if (($#)); then echo 'Usage: bash tools/package-mac.sh [--foundation|--projects]' >&2; exit 2; fi
 dest="${PAIDA_DIST_DIR:-$default_dest}"
 mkdir -p "$dest"
 dest="$(cd "$dest" && pwd)"
@@ -56,6 +61,9 @@ info=dict(CFBundleExecutable="Paida",CFBundleIconFile="Paida.icns",CFBundlePacka
 if sys.argv[3] == "foundation":
     info.update(CFBundleIdentifier="ai.paida.studio.foundation06", CFBundleName="Paida 06",
                 CFBundleDisplayName="拍嗒 06", CFBundleVersion="6")
+elif sys.argv[3] == "projects":
+    info.update(CFBundleIdentifier="ai.paida.studio.projects07", CFBundleName="Paida 07",
+                CFBundleDisplayName="拍嗒 07", CFBundleVersion="7")
 with (app/"Contents"/"Info.plist").open('wb') as fp:plistlib.dump(info,fp)
 PY
 plutil -lint "$app/Contents/Info.plist"
@@ -65,6 +73,7 @@ mkdir "$stage/volume"
 mv "$app" "$stage/volume/"
 ln -s /Applications "$stage/volume/Applications"
 if [[ "$profile" == foundation ]]; then version="06"; fi
+if [[ "$profile" == projects ]]; then version="07"; fi
 dmg="Paida-$version-$(uname -m).dmg"
 hdiutil create -quiet -volname "Paida $version" -srcfolder "$stage/volume" -format UDZO "$stage/$dmg"
 hdiutil verify "$stage/$dmg" > /dev/null

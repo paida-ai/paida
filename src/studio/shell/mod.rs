@@ -1,10 +1,15 @@
-//! Production navigation state. The project belongs to Session, not to a tab.
+//! Production window state. Each live project retains one Session.
 mod assets;
+pub(super) use assets::Shelf;
 mod context;
 mod device;
+mod gallery;
 mod home;
 mod preferences;
+mod projects;
+mod rename;
 mod start;
+mod strip;
 pub(super) use start::empty;
 
 use super::Studio;
@@ -28,13 +33,19 @@ pub(super) struct Shell {
     pub library: PathBuf,
     pub appearance: Appearance,
     pub preferences: bool,
+    name: rename::Rename,
     waiting: Option<std::time::Instant>,
     show_notice: bool,
     launch: Slide,
     launch_hover: bool,
-    shelf: assets::Shelf,
+    pub shelf: Shelf,
+    pub desk: super::storage::Documents,
+    pub index: super::storage::Index,
+    pub copies: super::storage::Copies,
     popup: Option<context::Popup>,
     recent: Vec<PathBuf>,
+    favorites: std::collections::BTreeSet<PathBuf>,
+    skip_restore: bool,
     device: Option<PathBuf>,
     save_error: bool,
     reduce: bool,
@@ -44,7 +55,9 @@ pub(super) struct Shell {
     hot: Option<usize>,
     pub tool: Option<usize>,
     pub palette: Slide,
-    over_tab: bool,
+    strip: strip::Strip,
+    gallery: gallery::Gallery,
+    projects: Option<projects::Panel>,
     ready: bool,
     art: OnceCell<(Pixels, Pixels)>,
     cue_start: Option<f64>,
@@ -55,7 +68,7 @@ impl Window for Studio {
         &mut self.shell.hints
     }
     fn before_action(&mut self) {
-        self.shell.over_tab = false;
+        self.shell.strip.over = None;
         self.shell.hot = None;
     }
 }
@@ -76,12 +89,23 @@ impl Shell {
             ..Default::default()
         }
     }
+    pub fn remember_project(&mut self, path: PathBuf) {
+        self.recent.retain(|p| p != &path);
+        self.index.request(path.clone());
+        self.recent.insert(0, path);
+    }
+    pub fn reveal(&mut self, path: PathBuf) {
+        self.home_visible = false;
+        self.remember_project(path);
+        self.reset_hover();
+        self.save_device();
+    }
     pub fn bind(&mut self, path: Option<PathBuf>) {
         self.home_visible = path.is_none();
+        self.desk.bind(path.clone());
         if let Some(path) = path {
-            self.recent.retain(|p| p != &path);
-            self.recent.insert(0, path);
-            self.recent.truncate(12);
+            self.reveal(path);
+        } else {
             self.save_device();
         }
         self.reset_hover();
@@ -89,15 +113,14 @@ impl Shell {
         self.popup = None;
         self.settings.snap(0.);
         self.cards = Default::default();
-        self.shelf = Default::default();
         self.cue_start = None;
         self.elapsed = 0.;
     }
     pub fn blocking(&self) -> bool {
-        self.preferences || self.popup.is_some()
+        self.preferences || self.popup.is_some() || self.name.open() || self.projects.is_some()
     }
     pub fn hide_intro(&self) -> bool {
-        self.popup.is_some_and(|popup| popup.hide_intro())
+        self.popup.is_some()
     }
     pub fn clear_hints(&mut self) {
         self.hints.clear();
@@ -118,7 +141,8 @@ impl Shell {
         self.hot = None;
         self.launch_hover = false;
         self.tool = None;
-        self.over_tab = false;
+        self.strip = Default::default();
+        self.gallery.hover = None;
         self.hints.clear();
     }
     pub fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
@@ -128,7 +152,14 @@ impl Shell {
                 tx.set_color_scheme(appearance::native(self.appearance));
             }
         }
-        let mut changed = self.hints.poll(clock, self.reduce, tx);
+        let mut changed = self.desk.tick(tx, &mut self.index, &mut self.copies);
+        changed |= self.index.tick(tx);
+        changed |= self.poll_name(clock);
+        changed |= self.gallery.tick(clock, self.reduce);
+        if let Some(menu) = &mut self.projects {
+            changed |= menu.poll(clock, self.reduce);
+        }
+        changed |= self.hints.poll(clock, self.reduce, tx);
         changed |= self
             .palette
             .step(clock, self.tool.is_some(), duration::TOOL, self.reduce);
@@ -161,12 +192,7 @@ impl Shell {
 }
 impl Studio {
     pub(super) fn project_title(&self) -> String {
-        self.session
-            .root
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
+        self.title_for(&self.session.root)
     }
     fn go_home(&mut self) {
         self.sync_text();
@@ -175,6 +201,10 @@ impl Studio {
         self.compare = None;
         self.bridge.menu = false;
         self.shell.home_visible = true;
+        for path in &self.shell.recent {
+            self.shell.index.request(path.clone());
+        }
+        self.shell.save_device();
         self.shell.reset_hover();
     }
     fn create_workspace(&mut self) {
@@ -186,6 +216,12 @@ impl Studio {
         if !self.shell.enabled {
             return false;
         }
+        if self.shell.name.open() {
+            return self.name_key(key, tx);
+        }
+        if self.shell.projects.is_some() {
+            return self.project_key(key, tx);
+        }
         if self.shell.popup.is_some() {
             return self.popup_key(key, tx);
         }
@@ -196,6 +232,14 @@ impl Studio {
                 tx.instant();
             }
             return !matches!(key.key, Key::Tab | Key::Enter);
+        }
+        if self.tab_key(key, tx) {
+            return true;
+        }
+        if self.shell.home_visible
+            && let Some(handled) = self.library_key(key, tx)
+        {
+            return handled;
         }
         if !self.shell.home_visible
             && let Some(handled) = self.shell.shelf.key(key)
@@ -234,22 +278,20 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
             let content = super::workspace(s, w, h);
             assets::show(s, w, h, content)
         };
-        let x = insets.leading.max(if cfg!(target_os = "macos") {
-            90.
-        } else {
-            space::SM
-        });
-        body = body.child(home::strip(s, w, x));
+        body = body.child(strip::view(s, w, insets));
         if !s.shell.home_visible {
             body = super::bridge::menu(s, w, h, body);
         }
         if let Some(menu) = s.shell.popup {
             body = body.child(context::overlay(s, menu, w, h));
         }
+        if let Some(menu) = &s.shell.projects {
+            body = body.child(projects::overlay(s, menu, w, h, cx));
+        }
         if s.shell.preferences || s.shell.settings.at() > 0. {
             body = preferences::overlay(s, body, w, h);
         }
-        body
+        rename::overlay(s, body, w, h)
     };
     if s.project_transition_pending() {
         let mut shield = box_at(0., 0., w, h)

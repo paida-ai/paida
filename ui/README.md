@@ -28,6 +28,7 @@ python3 tools/paida-cargo.py test --locked --release --workspace --features veri
 cargo test --locked --release --manifest-path crates/Cargo.toml
 python3 tools/paida-cargo.py test --locked --example studio --features verify
 python3 tools/paida-cargo.py build --locked --release --features verify --bin paida
+python3 tools/check-projects.py
 python3 tools/check-workbench.py
 python3 tools/check-playback-color.py --theme light
 python3 tools/check-playback-color.py --theme dark

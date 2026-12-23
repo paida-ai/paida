@@ -95,6 +95,15 @@ pub const GRID: Swatch = Swatch::pair(0xacafb8, 0x585e67);
 pub const STICKY: Swatch = Swatch::pair(0x43391d, 0xffefba);
 pub const NOTE_INK: Swatch = Swatch::pair(0xffde94, 0x604b1d);
 
+// Project library and local title editor.
+pub const NAME_DIALOG: Swatch = Swatch::pair(0x2d2d2d, 0xffffff);
+pub const NAME_ENTRY: Swatch = Swatch::pair(0x3d3d3d, 0xf2f2f2);
+pub const PROJECT_EMPTY: Swatch = Swatch::pair(0x232323, 0xedeff1);
+pub const PROJECT_HOVER: Swatch = Swatch::pair(0x252525, 0xe9eaec);
+pub const PROJECT_DOT: Swatch = Swatch::pair(0x383838, 0xdedede);
+pub const FAVORITE_INK: Swatch = Swatch::pair(0xffca59, 0xa46100);
+pub const MEDIA_FAVORITE: Swatch = Swatch::fixed(0xffd25a);
+
 pub const HOME_HEADER: Swatch = Swatch::pair(0x131313, 0xebedef);
 pub const HOME_SHEET: Swatch = Swatch::pair(0x212121, 0xffffff);
 pub const HOME_INPUT: Swatch = Swatch::pair(0x1c1c1d, 0xffffff);

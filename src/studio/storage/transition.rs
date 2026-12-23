@@ -1,25 +1,27 @@
-//! Serialize navigation with saves and MCP revocation. A worker prepares only
-//! data, never a Rune model. Wait for the old session's pending save before
-//! opening another directory. A failed open leaves the live session untouched.
+//! Resolve the incoming project before any outgoing tab is closed.
+//! A worker prepares data only. No media player or Rune view crosses threads.
 use super::*;
 use std::{
     collections::HashSet,
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
-pub(in crate::studio) enum Transition {
-    Saving(Destination),
-    Reading(Receiver<Result<Prepared, String>>),
+pub(in crate::studio) struct Transition {
+    target: Destination,
+    closing: Vec<PathBuf>,
+    relocate: Option<PathBuf>,
+    reading: Option<Receiver<Result<Prepared, String>>>,
 }
 
-pub(in crate::studio) enum Destination {
+enum Destination {
     New(PathBuf),
     Existing(PathBuf),
     Home,
+    Keep,
 }
 
-pub(in crate::studio) enum Prepared {
-    ExistingTab,
+enum Prepared {
+    Live(PathBuf),
     Project {
         session: Box<Session>,
         posters: HashSet<PathBuf>,
@@ -48,24 +50,21 @@ pub(super) fn media_index(session: &Session) -> (HashSet<PathBuf>, HashSet<PathB
     (posters, missing)
 }
 
-fn load(destination: Destination, current: Option<PathBuf>) -> Result<Prepared, String> {
-    let session = match destination {
-        Destination::New(parent) => {
-            Session::create_in(&parent).map_err(|e| format!("无法创建项目 · {e}"))?
+fn load(path: PathBuf, new: bool, known: Vec<PathBuf>) -> Result<Prepared, String> {
+    let session = if new {
+        Session::create_in(&path).map_err(|e| format!("无法创建项目 · {e}"))?
+    } else {
+        if !Project::exists_at(&path) {
+            return Err("找不到画布，请重新选择项目文件夹".into());
         }
-        Destination::Existing(dir) => {
-            if !Project::exists_at(&dir) {
-                return Err("找不到画布，请选择包含 episodes 的拍嗒项目文件夹".into());
-            }
-            if let Some(existing) = current
-                && let Ok(canonical) = dir.canonicalize()
-                && Some(canonical) == existing.canonicalize().ok()
-            {
-                return Ok(Prepared::ExistingTab);
-            }
-            Session::open(dir).map_err(|e| format!("项目未打开 · {e}"))?
+        if let Ok(actual) = path.canonicalize()
+            && let Some(existing) = known
+                .into_iter()
+                .find(|p| p.canonicalize().is_ok_and(|v| v == actual))
+        {
+            return Ok(Prepared::Live(existing));
         }
-        Destination::Home => unreachable!("closing requires no disk read"),
+        Session::open(path).map_err(|e| format!("项目未打开 · {e}"))?
     };
     let (posters, missing) = media_index(&session);
     Ok(Prepared::Project {
@@ -74,102 +73,210 @@ fn load(destination: Destination, current: Option<PathBuf>) -> Result<Prepared, 
         missing,
     })
 }
-
+fn settled(session: &mut Session) -> Result<bool, String> {
+    if session.is_saving() {
+        session.storage_tick();
+    }
+    if session.is_saving() {
+        return Ok(false);
+    }
+    if session.storage.error.is_some() {
+        return Err("项目保存失败，已保留原画布。请检查目录并重新保存".into());
+    }
+    Ok(true)
+}
 impl Studio {
-    fn start_change(&mut self, target: Destination) -> Result<(), String> {
+    fn start_change(&mut self, target: Destination, closing: Vec<PathBuf>) -> Result<(), String> {
         self.ready_to_replace()?;
+        for path in &closing {
+            if self.opened(path).is_some_and(Session::busy) {
+                return Err("有项目正在处理任务，完成后才能关闭".into());
+            }
+        }
+        self.session.save_soon();
+        for path in &closing {
+            if let Some(other) = self.shell.desk.get_mut(path) {
+                other.save_soon();
+            }
+        }
         self.shell.reset_hover();
-        self.transition = Some(Transition::Saving(target));
+        self.transition = Some(Transition {
+            target,
+            closing,
+            relocate: None,
+            reading: None,
+        });
         Ok(())
     }
-
     pub(in crate::studio) fn new_canvas(&mut self) -> Result<(), String> {
         if !self.shell.library.is_absolute() {
             return Err("找不到本机文稿目录，请先选择项目目录".into());
         }
-        self.start_change(Destination::New(self.shell.library.clone()))
+        self.start_change(Destination::New(self.shell.library.clone()), vec![])
     }
-
     pub(in crate::studio) fn close_project(&mut self) -> Result<(), String> {
-        self.start_change(Destination::Home)
+        let path = self.session.root.clone();
+        self.close_tabs(vec![path], None)
     }
-
-    pub fn begin_open(&mut self, path: PathBuf) -> Result<(), String> {
-        if !self.project_transition_pending()
-            && self
-                .storage
-                .project
-                .as_ref()
-                .is_some_and(|p| p.root == path)
-        {
-            self.shell.home_visible = false;
+    pub(in crate::studio) fn close_tabs(
+        &mut self,
+        paths: Vec<PathBuf>,
+        preferred: Option<PathBuf>,
+    ) -> Result<(), String> {
+        if paths.is_empty() {
             return Ok(());
         }
-        self.start_change(Destination::Existing(path))
+        let order = &self.shell.desk.order;
+        let target = if !paths.contains(&self.session.root) {
+            Destination::Keep
+        } else if self.shell.home_visible {
+            Destination::Home
+        } else {
+            let pos = order
+                .iter()
+                .position(|p| p == &self.session.root)
+                .unwrap_or_default();
+            let next = preferred
+                .filter(|p| order.contains(p) && !paths.contains(p))
+                .or_else(|| {
+                    order
+                        .iter()
+                        .skip(pos)
+                        .chain(order[..pos].iter().rev())
+                        .find(|p| !paths.contains(*p))
+                        .cloned()
+                });
+            next.map_or(Destination::Home, Destination::Existing)
+        };
+        self.start_change(target, paths)
     }
-
+    /// Repoint a missing bookmark only after the new project has opened.
+    /// Neither directory is renamed, merged or deleted.
+    pub fn begin_relocate(&mut self, old: PathBuf, new: PathBuf) -> Result<(), String> {
+        if self.opened(&old).is_some() {
+            return Err("请先关闭原位置的项目".into());
+        }
+        self.start_change(Destination::Existing(new), vec![])?;
+        self.transition.as_mut().unwrap().relocate = Some(old);
+        Ok(())
+    }
+    pub fn begin_open(&mut self, path: PathBuf) -> Result<(), String> {
+        if self.project_transition_pending() {
+            return Err("正在切换项目".into());
+        }
+        if self
+            .storage
+            .project
+            .as_ref()
+            .is_some_and(|p| p.root == path)
+        {
+            self.shell.reveal(path);
+            return Ok(());
+        }
+        self.start_change(Destination::Existing(path), vec![])
+    }
     pub fn project_transition_pending(&self) -> bool {
         self.transition.is_some()
     }
 
     pub fn poll_project_transition(&mut self) -> bool {
-        let Some(step) = self.transition.take() else {
+        let Some(mut step) = self.transition.take() else {
             return false;
         };
-        match step {
-            Transition::Saving(target) => {
-                self.session.storage_tick();
-                if self.session.is_saving() {
-                    self.transition = Some(Transition::Saving(target));
-                    return false;
+        match self.advance(&mut step) {
+            Ok(true) => {
+                if let Some(old) = step.relocate {
+                    self.shell.relocated(old, self.session.root.clone());
                 }
-                if self.session.storage.error.is_some() {
-                    self.session.jobs.note("当前项目保存失败，已保留原画布");
-                    return true;
-                }
-                if matches!(target, Destination::Home) {
-                    self.replace(Self::home(self.shell.library.clone()));
-                    return true;
-                }
-                let (sender, receiver) = mpsc::channel();
-                let wake = self.session.wake.clone();
-                let current = self.storage.project.as_ref().map(|p| p.root.clone());
-                let worker =
-                    std::thread::Builder::new()
-                        .name("paida-open".into())
-                        .spawn(move || {
-                            let _ = sender.send(load(target, current));
-                            if let Some(wake) = wake {
-                                wake()
-                            }
-                        });
-                match worker {
-                    Ok(_) => self.transition = Some(Transition::Reading(receiver)),
-                    Err(e) => self.session.jobs.note(format!("无法开始加载 · {e}")),
-                }
+                true
             }
-            Transition::Reading(receiver) => match receiver.try_recv() {
-                Ok(Ok(Prepared::ExistingTab)) => self.shell.home_visible = false,
+            Ok(false) => {
+                self.transition = Some(step);
+                false
+            }
+            Err(error) => {
+                self.session.jobs.note(error);
+                true
+            }
+        }
+    }
+
+    fn resume_tab(&mut self, path: &std::path::Path, closing: &[PathBuf]) -> Result<bool, String> {
+        if path == self.session.root {
+            self.shell.reveal(path.to_owned());
+        } else {
+            let mut next = self.shell.desk.resume(path).ok_or("项目已关闭")?;
+            next.session.services = self.session.services.clone();
+            self.install(next, closing);
+        }
+        Ok(true)
+    }
+    fn advance(&mut self, step: &mut Transition) -> Result<bool, String> {
+        if let Some(rx) = &step.reading {
+            return match rx.try_recv() {
+                Ok(Ok(Prepared::Live(path))) => self.resume_tab(&path, &step.closing),
                 Ok(Ok(Prepared::Project {
                     session,
                     posters,
                     missing,
                 })) => {
-                    let mut studio = Self::from_session(*session);
-                    studio.posters.ready = posters;
-                    studio.missing = missing;
-                    self.replace(studio);
+                    let mut next = Self::from_session(*session);
+                    next.posters.ready = posters;
+                    next.missing = missing;
+                    self.install(next, &step.closing);
+                    Ok(true)
                 }
-                Ok(Err(error)) => self.session.jobs.note(error),
-                Err(TryRecvError::Empty) => {
-                    self.transition = Some(Transition::Reading(receiver));
-                    return false;
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.session.jobs.note("项目加载中断，已保留原画布")
-                }
-            },
+                Ok(Err(message)) => Err(message),
+                Err(TryRecvError::Empty) => Ok(false),
+                Err(TryRecvError::Disconnected) => Err("项目加载中断，已保留原画布".into()),
+            };
         }
-        true
+        if !settled(&mut self.session)? {
+            return Ok(false);
+        }
+        for path in &step.closing {
+            if let Some(other) = self.shell.desk.get_mut(path)
+                && !settled(other)?
+            {
+                return Ok(false);
+            }
+        }
+        let (path, new) = match &step.target {
+            Destination::Keep => {
+                self.shell.desk.remove(&step.closing);
+                self.shell.save_device();
+                return Ok(true);
+            }
+            Destination::Home => {
+                self.install(Self::home(self.shell.library.clone()), &step.closing);
+                return Ok(true);
+            }
+            Destination::Existing(path) if self.shell.desk.get(path).is_some() => {
+                return self.resume_tab(path, &step.closing);
+            }
+            Destination::Existing(path) => (path.clone(), false),
+            Destination::New(parent) => (parent.clone(), true),
+        };
+        let (sender, rx) = mpsc::channel();
+        let wake = self.session.wake.clone();
+        let known = self
+            .shell
+            .desk
+            .order
+            .iter()
+            .filter(|p| self.opened(p).is_some())
+            .cloned()
+            .collect();
+        std::thread::Builder::new()
+            .name("paida-open".into())
+            .spawn(move || {
+                let _ = sender.send(load(path, new, known));
+                if let Some(wake) = wake {
+                    wake()
+                }
+            })
+            .map_err(|e| format!("无法开始加载 · {e}"))?;
+        step.reading = Some(rx);
+        Ok(false)
     }
 }

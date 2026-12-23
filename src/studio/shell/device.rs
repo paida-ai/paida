@@ -14,6 +14,19 @@ struct Device {
     appearance: String,
     reduce_motion: bool,
     recent: Vec<PathBuf>,
+    favorites: Vec<PathBuf>,
+    tabs: Vec<PathBuf>,
+    active: Option<PathBuf>,
+    // None on a pre-07 device.
+    restore_tabs: Option<bool>,
+}
+
+fn unique(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .into_iter()
+        .filter(|p| p.is_absolute() && seen.insert(p.clone()))
+        .collect()
 }
 
 fn file() -> Option<PathBuf> {
@@ -54,7 +67,7 @@ fn write(path: &Path, state: &Device) -> io::Result<()> {
 }
 
 impl Shell {
-    pub(crate) fn load_device(&mut self) {
+    pub(crate) fn load_device(&mut self) -> Option<PathBuf> {
         self.device = file();
         if let Some(device) = self.device.as_deref()
             && let Ok(raw) = fs::read(device)
@@ -62,15 +75,45 @@ impl Shell {
         {
             self.appearance = Appearance::parse(&state.appearance);
             self.reduce = state.reduce_motion;
-            self.recent = state
-                .recent
+            self.skip_restore = !state.restore_tabs.unwrap_or(true);
+            self.recent = unique(state.recent);
+            self.favorites = unique(state.favorites)
                 .into_iter()
-                .filter(|p| p.is_absolute())
-                .take(12)
+                .filter(|p| self.recent.contains(p))
                 .collect();
+            for path in &self.recent {
+                self.index.request(path.clone());
+            }
+            if !self.skip_restore {
+                self.desk.order = unique(state.tabs);
+                for path in &self.desk.order {
+                    self.index.request(path.clone());
+                }
+                return state.active.filter(|p| self.desk.order.contains(p));
+            }
         }
+        None
     }
-    pub(super) fn save_device(&mut self) {
+    pub(in crate::studio) fn relocated(&mut self, old: PathBuf, new: PathBuf) {
+        if old == new {
+            return;
+        }
+        self.recent.retain(|p| p != &old);
+        if self.favorites.remove(&old) {
+            self.favorites.insert(new.clone());
+        }
+        if self.desk.order.contains(&old) {
+            self.desk.order.retain(|p| p != &new);
+            if let Some(slot) = self.desk.order.iter_mut().find(|p| **p == old) {
+                *slot = new;
+            }
+        }
+        self.desk.closed.retain(|(p, _)| p != &old);
+        self.index.forget(&old);
+        self.save_device();
+    }
+
+    pub(in crate::studio) fn save_device(&mut self) {
         let Some(path) = self.device.as_deref() else {
             return;
         };
@@ -78,7 +121,64 @@ impl Shell {
             appearance: self.appearance.key().into(),
             reduce_motion: self.reduce,
             recent: self.recent.clone(),
+            favorites: self.favorites.iter().cloned().collect(),
+            tabs: if self.skip_restore {
+                vec![]
+            } else {
+                self.desk.order.clone()
+            },
+            active: if self.skip_restore || self.home_visible {
+                None
+            } else {
+                self.desk.active.clone()
+            },
+            restore_tabs: Some(!self.skip_restore),
         };
         self.save_error = write(path, &state).is_err();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn locating_a_moved_project_is_an_atomic_bookmark_change() {
+        let dir = std::env::temp_dir().join(format!("paida-relink-{}", crate::project::uid()));
+        fs::create_dir_all(&dir).unwrap();
+        let new = Studio::open_project(dir.join("新位置"))
+            .unwrap()
+            .root
+            .clone();
+        let dir = new.parent().unwrap().to_owned();
+        let mut app = Studio::home(dir.clone());
+        let old = dir.join("旧位置");
+        let other = dir.join("另一个");
+        app.shell.device = Some(dir.join("prefs.json"));
+        app.shell.recent = vec![old.clone(), other.clone()];
+        app.shell.favorites.insert(old.clone());
+        app.shell.desk.order = vec![old.clone(), other.clone()];
+        let settle = |s: &mut Studio| {
+            let start = std::time::Instant::now();
+            while s.project_transition_pending() {
+                s.poll_project_transition();
+                assert!(start.elapsed().as_secs() < 10);
+                std::thread::yield_now();
+            }
+        };
+        app.begin_relocate(old.clone(), dir.join("不存在")).unwrap();
+        settle(&mut app);
+        assert_eq!(app.shell.desk.order[0], old);
+        assert!(app.shell.favorites.contains(&old));
+        app.begin_relocate(old.clone(), new.clone()).unwrap();
+        settle(&mut app);
+        let data: Device =
+            serde_json::from_slice(&fs::read(dir.join("prefs.json")).unwrap()).unwrap();
+        assert_eq!(data.tabs, vec![new.clone(), other]);
+        assert_eq!(data.active.as_ref(), Some(&new));
+        assert_eq!(data.favorites, vec![new.clone()]);
+        assert_eq!(app.session.root, new);
+        assert!(!data.recent.contains(&old));
+        assert!(!old.exists());
+        drop(app);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

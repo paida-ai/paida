@@ -30,6 +30,7 @@ paida-ui = { path = "ui" }
 rune-media-surface = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367", optional = true, default-features = false, features = ["test-hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+jiff = { version = "1.1.1", default-features = false, features = ["tz-system", "tzdb-zoneinfo"] }
 
 [profile.dev]
 debug = 0

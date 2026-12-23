@@ -38,13 +38,16 @@ fn text_contrast_and_interaction_states_in_both_palettes() {
             (SUCCESS, SUCCESS_BG),
             (WARNING, WARNING_BG),
             (INK, SUBMENU.hover),
+            (INK, NAME_DIALOG),
+            (INK, NAME_ENTRY),
+            (INK, PROJECT_HOVER),
             (NOTE_INK, STICKY),
         ] {
             let (a, b) = (light(fg, dark), light(bg, dark));
             let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
             assert!(ratio >= 4.5, "{fg:?} on {bg:?}, dark={dark}, {ratio}");
         }
-        for pair in [TAB, ROW, ACTION, TOOL, FIELD, SUBMENU, TILE] {
+        for pair in [TAB, ROW, ACTION, TOOL, FIELD, SUBMENU, TILE, PROJECT] {
             assert_ne!(pair.normal.resolve(dark), pair.hover.resolve(dark));
             assert_ne!(pair.focus.resolve(dark), pair.disabled.resolve(dark));
             assert_ne!(pair.normal.resolve(dark), pair.pressed.resolve(dark));
@@ -58,6 +61,7 @@ fn text_contrast_and_interaction_states_in_both_palettes() {
         ON_MEDIA_SECONDARY,
         MEDIA_DIM,
         MEDIA_ACTIVE,
+        MEDIA_FAVORITE,
         MEDIA_WARNING,
     ]
     .into_iter()

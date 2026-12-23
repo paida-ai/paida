@@ -491,8 +491,10 @@ fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
     if s.project_transition_pending() {
         tx.wake_after(Duration::from_millis(40));
     }
+    media_change |= s.title_tick(tx);
     media_change |= s.shell.poll(clock, tx);
     media_change |= s.collect_media();
+    media_change |= s.copies_tick(tx);
     media_change |= s.services_tick(tx);
     media_change |= s.drain_bridge(tx);
     media_change |= s.picture_tick(tx);
@@ -617,7 +619,11 @@ fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.shell_key(e, tx) {
         return true;
     }
-    if matches!(tx.focused(), Some("node-prompt" | "library-search")) || s.draft.input.focused {
+    if matches!(
+        tx.focused(),
+        Some("node-prompt" | "library-search" | "project-name" | "project-search")
+    ) || s.draft.input.focused
+    {
         return false;
     }
     if e.is_command('o') {

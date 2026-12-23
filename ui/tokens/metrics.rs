@@ -44,6 +44,16 @@ pub mod metrics {
     pub const VIEW_CONTROLS_COMPACT: [f32; 2] = [122., 70.];
     pub const ASSET_PANEL: f32 = 320.;
     pub const AGENT: f32 = 411.;
+    pub const TAB_SPACING: f32 = 6.;
+    pub const TAB_MIN: f32 = 90.;
+    pub const TAB_NATURAL: f32 = 135.;
+    pub const TAB_MAX: f32 = 246.;
+    pub const PROJECT_MENU: f32 = 200.;
+    pub const PROJECT_LIST: f32 = 240.;
+    pub const RENAME_WIDTH: f32 = 456.;
+    pub const RENAME_COMPACT: f32 = 216.;
+    pub const RENAME_FULL: f32 = 250.;
+    pub const COVER_ASPECT: f32 = 16. / 9.;
     pub const HOME_RAIL: f32 = 260.;
     pub const RAIL_SMALL: f32 = 64.;
 }

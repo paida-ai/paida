@@ -7,15 +7,17 @@ en_name='Paida Preview'
 zh_name=拍嗒预览版
 archive=Paida-linux
 dest="$PWD/dist"
-if [[ "${1:-}" == --foundation ]]; then
-    package=paida-studio-06
-    en_name='Paida 06'
-    zh_name='拍嗒 06'
-    archive=Paida-06-linux
-    dest="$dest/Paida-Studio-06"
+if [[ "${1:-}" == --foundation || "${1:-}" == --projects ]]; then
+    edition=06
+    if [[ "$1" == --projects ]]; then edition=07; fi
+    package="paida-studio-$edition"
+    en_name="Paida $edition"
+    zh_name="拍嗒 $edition"
+    archive="Paida-$edition-linux"
+    dest="$dest/Paida-Studio-$edition"
     shift
 fi
-if (($#)); then echo 'Usage: bash tools/package-linux.sh [--foundation]' >&2; exit 2; fi
+if (($#)); then echo 'Usage: bash tools/package-linux.sh [--foundation|--projects]' >&2; exit 2; fi
 arch="$(dpkg --print-architecture)"
 case "$arch" in amd64|arm64) ;; *) exit 2 ;; esac
 version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"

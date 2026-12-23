@@ -9,7 +9,7 @@ use paida_service::{
 use rune::{Phase, SurfaceFit, TextEdit};
 const PAGE: usize = 24;
 
-pub(super) struct Shelf {
+pub(in crate::studio) struct Shelf {
     pub open: bool,
     slide: Slide,
     width: f32,
@@ -43,6 +43,12 @@ fn limit(w: f32) -> f32 {
 impl Shelf {
     fn width(&self, w: f32) -> f32 {
         self.width.min(limit(w))
+    }
+    pub(in crate::studio) fn suspend(&mut self) {
+        self.edge = false;
+        self.drag = false;
+        self.grip.snap(0.);
+        self.query.focused = false;
     }
     pub(super) fn poll(&mut self, clock: f64, reduce: bool) -> bool {
         let mut changed = self.slide.step(clock, self.open, duration::PANEL, reduce);
@@ -184,12 +190,7 @@ pub(super) fn show(s: &Studio, w: f32, h: f32, root: El) -> El {
         .clip_rounded(0.)
         .child(border(width - 1., 0., 1., height))
         .child(mark(24.).absolute(space::LG, 18.))
-        .child(
-            txt(s.project_title(), font::CONTROL, INK, 58., 20.)
-                .single_line()
-                .max_w(width - 118.)
-                .truncate_fade(),
-        )
+        .child(s.canvas_heading((width - 128.).max(92.)).absolute(52., 12.))
         .child(
             controls::tool(
                 "library-close",

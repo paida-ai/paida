@@ -1,6 +1,14 @@
 use super::*;
 use crate::project::Project;
 use std::io;
+mod documents;
+mod duplicate;
+pub(super) use duplicate::Copies;
+mod rename;
+pub(super) use rename::PendingRename;
+mod index;
+pub(super) use documents::Documents;
+pub(super) use index::Index;
 mod transition;
 pub(super) use transition::Transition;
 
@@ -71,16 +79,22 @@ impl Studio {
             });
         }
         let mut studio = Self::home(library());
-        studio.shell.load_device();
+        let restore = studio.shell.load_device();
         let mut args = std::env::args_os().skip(1);
         let dir = if args.next().as_deref() == Some(std::ffi::OsStr::new("--project")) {
             args.next()
         } else {
             std::env::var_os("PAIDA_PROJECT_DIR")
         };
-        if let Some(path) = dir
-            && let Err(message) = studio.switch_project(path.into())
-        {
+        // An explicit directory always takes precedence, including a failed open.
+        let launch = if let Some(path) = dir {
+            studio.switch_project(path.into())
+        } else if let Some(active) = restore {
+            studio.begin_open(active)
+        } else {
+            Ok(())
+        };
+        if let Err(message) = launch {
             studio.session.jobs.note(message);
         }
         studio
@@ -93,6 +107,8 @@ impl Studio {
         }
         let mut studio = Self::from_session(session);
         studio.shell = shell::Shell::project(library());
+        studio.shell.bind(Some(studio.session.root.clone()));
+        studio.session.copy_library = Some(studio.shell.library.clone());
         studio.index_media();
         Ok(studio)
     }
@@ -152,28 +168,11 @@ impl Studio {
         if self.bridge.inbox.is_some() || self.bridge.from_cli {
             return Err("请断开当前项目的 MCP 连接后再切换".into());
         }
-        if self.busy() || self.lab.expanded || self.gen_ui.visible() {
+        if self.lab.expanded || self.gen_ui.visible() {
             return Err("请先完成当前编辑或任务".into());
         }
         self.sync_text();
         Ok(())
-    }
-
-    fn replace(&mut self, mut next: Self) {
-        if self.shell.enabled {
-            std::mem::swap(&mut next.shell, &mut self.shell);
-        }
-        next.shell.bind(
-            next.session
-                .storage
-                .project
-                .as_ref()
-                .map(|p| p.root.clone()),
-        );
-        if let Some(w) = self.waker.clone() {
-            super::setup(&mut next, w);
-        }
-        *self = next;
     }
 
     pub fn switch_project(&mut self, dir: PathBuf) -> Result<(), String> {
@@ -188,11 +187,14 @@ impl Studio {
             return Ok(());
         }
         self.ready_to_replace()?;
+        if self.busy() {
+            return Err("请先完成当前任务".into());
+        }
         if self.session.is_saving() || self.session.storage.error.is_some() {
             self.flush().map_err(|_| "当前项目保存失败，已保留原画布")?;
         }
         let other = Self::open_project(dir).map_err(|e| format!("项目未打开 · {e}"))?;
-        self.replace(other);
+        self.install(other, &[]);
         Ok(())
     }
 
@@ -245,6 +247,9 @@ impl Studio {
     }
     pub(super) fn storage_tick(&mut self, tx: &mut Tx) -> bool {
         let changed = self.session.storage_tick();
+        if changed && self.shell.enabled && !self.session.is_saving() {
+            self.shell.index.request(self.session.root.clone());
+        }
         if self.session.is_saving() {
             tx.wake_after(Duration::from_millis(100));
         }

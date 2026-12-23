@@ -8,10 +8,6 @@ const WIDTH: f32 = 200.;
 #[derive(Clone, Copy, PartialEq)]
 enum Entry {
     Submenu,
-    New,
-    Open,
-    Save,
-    Close,
     Text,
     Image,
     Video,
@@ -27,9 +23,7 @@ enum Origin {
     #[default]
     Context,
     Create,
-    Project,
 }
-const PROJECT: &[Entry] = &[New, Open, Save, Close];
 const CONTEXT: &[Entry] = &[Submenu, Import, Fit, Redo, Undo];
 const NODES: &[Entry] = &[Text, Image, Video];
 const DIRECT: &[Entry] = &[Text, Image, Video, Import];
@@ -37,10 +31,6 @@ const DIRECT: &[Entry] = &[Text, Image, Video, Import];
 impl Entry {
     fn spec(self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
-            New => ("project-new", "新建画布", "add", ""),
-            Open => ("project-open", "打开项目", "folder", ""),
-            Save => ("project-save", "保存项目", "check", ""),
-            Close => ("project-close", "关闭项目", "close", ""),
             Submenu => ("submenu-create", "新建节点", "", ""),
             Text => ("create-text", "文本", "text", "T"),
             Image => ("create-image", "图片", "image", "I"),
@@ -91,13 +81,8 @@ pub(super) struct Popup {
 }
 
 impl Popup {
-    pub(super) fn hide_intro(self) -> bool {
-        self.origin != Origin::Project
-    }
     fn entries(self, level: usize) -> &'static [Entry] {
-        if self.origin == Origin::Project {
-            PROJECT
-        } else if self.origin == Origin::Create {
+        if self.origin == Origin::Create {
             DIRECT
         } else if level == 0 {
             CONTEXT
@@ -149,17 +134,6 @@ impl Popup {
     }
 }
 impl Studio {
-    pub(crate) fn project_menu(&mut self) {
-        self.sync_text();
-        self.shell.reset_hover();
-        let mut popup = Popup {
-            at: [48., 96.],
-            origin: Origin::Project,
-            ..Default::default()
-        };
-        popup.slide[0].snap(0.);
-        self.shell.popup = Some(popup);
-    }
     pub(crate) fn open_popup(&mut self, at: Point, direct: bool) {
         self.sync_text();
         self.session.selected.clear();
@@ -217,20 +191,6 @@ impl Studio {
             Undo => self.undo(),
             Redo => self.redo(),
             Import => self.pick(None, tx),
-            New => self.create_workspace(),
-            Open => self.choose_folder(tx),
-            Save => {
-                if self.edit(paida_service::Operation::Save(
-                    paida_service::operations::Empty {},
-                )) {
-                    self.session.jobs.note("项目已保存");
-                }
-            }
-            Close => {
-                if let Err(e) = self.close_project() {
-                    self.session.jobs.note(e)
-                }
-            }
             Submenu => unreachable!(),
         }
         tx.instant();

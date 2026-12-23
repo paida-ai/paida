@@ -15,6 +15,14 @@ pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
         name => name,
     };
     let d = match name {
+        "favorite" | "favorite-solid" => {
+            "M11.1 3.5Q12 1.8 12.9 3.5L15.3 8.05L20.15 8.85Q22 9.15 20.7 10.5L17.3 14.1L18 19.1Q18.2 21 16.55 20.15L12 18L7.45 20.15Q5.8 21 6 19.1L6.7 14.1L3.3 10.5Q2 9.15 3.85 8.85L8.7 8.05Z"
+        }
+        "refresh" => {
+            "M19.7 9A8.2 8.2 0 0 0 5 7.7L3.4 10M3.4 5V10H8.5M4.3 15A8.2 8.2 0 0 0 19 16.3L20.6 14M20.6 19V14H15.5"
+        }
+        "remove-item" => "M4 5.5H19.5M4 12H13M4 18.5H10M15 15L21 21M15 21L21 15",
+        "project-mark" => "M6.5 3V20.7M17.4 3V12M3 6.5H20.8M3 17.4H12.5",
         "pano" => {
             "M2.6 6.8Q12 10.1 21.4 6.8V17.2Q12 13.9 2.6 17.2ZM8.4 8Q6.9 12 8.4 16M15.6 8Q17.1 12 15.6 16M3 12H21"
         }
@@ -236,6 +244,12 @@ pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
     if matches!(name, "person" | "video" | "filmstrip" | "image" | "table") {
         path=path.stroke_svg("M8.1 3.5H15.9Q20.5 3.5 20.5 8.1V15.9Q20.5 20.5 15.9 20.5H8.1Q3.5 20.5 3.5 15.9V8.1Q3.5 3.5 8.1 3.5Z",weight,LineCap::Round,c(tone));
     }
+    if name == "project-mark" {
+        path = path.fill_svg(
+            "M17.5 12.1Q18 17 22.9 17.5Q18 18 17.5 22.9Q17 18 12.1 17.5Q17 17 17.5 12.1Z",
+            c(tone),
+        );
+    }
     if name == "image" {
         path = path.fill_svg(
             "M16.85 9.05A1.56 1.56 0 1 1 13.73 9.05A1.56 1.56 0 1 1 16.85 9.05Z",
@@ -244,7 +258,10 @@ pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
     }
     let path = if name == "video" {
         path.fill_svg("M9.8 8.95Q9.8 8.05 10.65 8.5L15.7 11.38Q16.65 12 15.7 12.62L10.65 15.5Q9.8 15.95 9.8 15.05Z",c(tone))
-    } else if matches!(name, "homeOn" | "play" | "stars" | "arrowtip" | "assistant") {
+    } else if matches!(
+        name,
+        "homeOn" | "favorite-solid" | "play" | "stars" | "arrowtip" | "assistant"
+    ) {
         path.fill_svg(d, c(tone))
     } else {
         path.stroke_svg(d, weight, LineCap::Round, c(tone))

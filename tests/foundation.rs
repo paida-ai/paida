@@ -93,11 +93,12 @@ fn home_creates_real_projects_without_overwriting_a_directory_or_leaking_a_grant
     click(&mut app, "new-canvas");
     assert!(app.state.board.nodes.is_empty());
     assert_ne!(first, app.state.root);
+    assert!(Studio::open_project(first.clone()).is_err());
+    drop(app);
     let original = Studio::open_project(first).unwrap();
     assert_eq!(original.board.nodes.len(), 1);
     assert!(occupied.read_dir().unwrap().next().is_none());
     drop(original);
-    drop(app);
     fs::remove_dir_all(root).unwrap();
 }
 

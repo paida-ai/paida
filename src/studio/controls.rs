@@ -342,7 +342,7 @@ pub(super) fn chrome(s: &Studio, w: f32, h: f32, root: El) -> El {
     } else {
         "雨夜来电".into()
     };
-    let tw = (name.chars().count() as f32 * 13. + 16.).min((w - 640.).clamp(100., 242.));
+    let tw = (w - 640.).clamp(100., 242.);
     let header = row()
         .items_center()
         .gap(space::XS)
@@ -352,31 +352,25 @@ pub(super) fn chrome(s: &Studio, w: f32, h: f32, root: El) -> El {
         .fill(c(tone::CANVAS_GLASS).alpha(0.95))
         .hit()
         .child(mark(24.))
-        .child(
+        .child(if s.shell.enabled {
+            s.canvas_heading(tw)
+        } else {
             kit::action(
                 "project-actions",
-                "项目菜单",
-                tw + 20.,
+                "打开项目",
+                tw,
                 metrics::ROW,
-                |s: &mut Studio, tx| {
-                    if s.shell.enabled {
-                        s.project_menu()
-                    } else {
-                        s.choose_folder(tx)
-                    }
-                },
+                |s: &mut Studio, tx| s.choose_folder(tx),
             )
-            .hover_fill(c(tone::TOOL.hover))
-            .radius(radius::ELEMENT)
             .child(
                 label(name, font::BODY, tone::INK)
                     .absolute(7., 8.)
-                    .max_w(tw - 8.)
+                    .max_w(tw - 18.)
                     .single_line()
                     .truncate_fade(),
             )
-            .child(glyph("drop", 15., tone::LESS).absolute(tw, 10.)),
-        )
+            .child(glyph("drop", 15., tone::LESS).absolute(tw - 16., 10.))
+        })
         .child(el().size(1., 14.).fill(c(tone::EDGE)))
         .child(kit::tool(
             "open-project",

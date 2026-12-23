@@ -19,6 +19,7 @@ impl Studio {
         let Some(options) = self.bridge.startup.take() else {
             return;
         };
+        self.session.copy_library = options.copy_library;
         self.bridge.access = options.access;
         self.bridge.from_cli = true;
         let (endpoint, rx) = Endpoint::new(options.access, self.session.wake.clone());
@@ -285,7 +286,7 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
         .label("MCP 本机连接")
         .modal(true, |s: &mut Studio| s.bridge.menu = false)
         .hit()
-        .size(340., if live { 314. } else { 275. })
+        .size(340., if live { 354. } else { 315. })
         .absolute(w - 360., header_y + 43.)
         .child(label("MCP 本机连接", 16., tone::INK).absolute(20., 16.))
         .child(
@@ -311,12 +312,15 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
         ("允许修改画布", access.write),
         ("允许读取素材", access.read_media),
         ("允许外部生成与传图", access.allow_generation),
+        ("允许复制到本机项目库", access.allow_copy),
     ]
     .into_iter()
     .enumerate()
     {
         let key = format!("mcp-right-{i}");
-        let blocked = live || i == 2 && !access.write;
+        let blocked = live
+            || (i == 2 && !access.write)
+            || (i == 3 && !(access.write && access.read_media && s.session.copy_library.is_some()));
         let line = paida_ui::controls::switch(
             key,
             name,
@@ -330,10 +334,17 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
                         flags.write = !flags.write;
                         if !flags.write {
                             flags.allow_generation = false;
+                            flags.allow_copy = false;
                         }
                     }
-                    1 => flags.read_media = !flags.read_media,
-                    _ => flags.allow_generation = !flags.allow_generation,
+                    1 => {
+                        flags.read_media = !flags.read_media;
+                        if !flags.read_media {
+                            flags.allow_copy = false;
+                        }
+                    }
+                    2 => flags.allow_generation = !flags.allow_generation,
+                    _ => flags.allow_copy = !flags.allow_copy,
                 }
             },
         )
@@ -346,13 +357,13 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
         });
     }
     if let Some(link) = &s.bridge.local {
-        panel = panel.child(label(&link.url, 12., tone::BLUE).absolute(20., 210.));
+        panel = panel.child(label(&link.url, 12., tone::BLUE).absolute(20., 250.));
         for (i, name) in ["复制地址", "复制令牌"].into_iter().enumerate() {
             panel = panel.child(
                 el().key(format!("mcp-copy-{i}"))
                     .button_role()
                     .label(name)
-                    .absolute(18. + 96. * i as f32, 253.)
+                    .absolute(18. + 96. * i as f32, 293.)
                     .size(89., 37.)
                     .center()
                     .radius(10.)
@@ -371,11 +382,11 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
         panel = panel.child(
             button("mcp-off", "关闭连接", 102., Studio::toggle_bridge)
                 .fill(c(tone::DANGER_BG))
-                .absolute(218., 256.),
+                .absolute(218., 296.),
         );
     } else if s.bridge.from_cli {
         panel = panel.child(
-            label("命令行连接 · 退出窗口后停止服务", 12., tone::SECONDARY).absolute(20., 226.),
+            label("命令行连接 · 退出窗口后停止服务", 12., tone::SECONDARY).absolute(20., 266.),
         );
     } else {
         panel = panel.child(
@@ -383,7 +394,7 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
                 .button_role()
                 .label("开启本机 MCP 服务")
                 .size(300., 38.)
-                .absolute(20., 215.)
+                .absolute(20., 255.)
                 .center()
                 .radius(11.)
                 .fill(c(tone::BLUE))

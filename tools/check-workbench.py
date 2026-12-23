@@ -279,9 +279,24 @@ def presentation(executable, root):
     assert lookup(menu, "project-open") and not lookup(saved, "project-save")
     device = json.loads((root / "device.json").read_text(encoding="utf8"))
     assert device["appearance"] == "system" and len(device["recent"]) >= 1
-    assert set(device) == {"appearance", "reduce_motion", "recent"}
-    [home] = replay(executable, root, [], [0.2], theme="dark")
-    assert lookup(home, "recent-0")
+    assert set(device) == {
+        "appearance",
+        "reduce_motion",
+        "recent",
+        "favorites",
+        "active",
+        "tabs",
+        "restore_tabs",
+    }
+    assert device["restore_tabs"] and device["active"] == device["tabs"][0]
+    restored, home = replay(
+        executable,
+        root,
+        [wait_for_canvas(0.31), act(0.79, "fixed-home")],
+        [0.61, 1.05],
+        theme="dark",
+    )
+    assert lookup(restored, "surface") and lookup(home, "recent-0")
     print(
         "OK  shared settings animation, theme persistence, grouped labels, tooltips and project menu"
     )
@@ -296,9 +311,10 @@ def keyboard(executable, root):
             key(0.53, "Tab"),
             key(0.86, "Tab"),
             key(1.21, "Tab"),
-            key(1.56, "Enter"),
+            key(1.56, "Tab"),
+            key(1.76, "Enter"),
         ],
-        [0.15, 0.45, 0.75, 1.08, 1.46, 1.98],
+        [0.15, 0.45, 0.75, 1.08, 1.46, 2.17],
     )
     assert lookup(pages[0], "new-canvas")["focusable"]
     assert all(any(e.get("focusVisible") for e in page) for page in pages[1:5])
@@ -391,9 +407,11 @@ def themes(executable, root):
 
 def narrow(executable, root):
     for viewport in ["840x560", "932x620"]:
+        folder = root / viewport
+        folder.mkdir()
         pages = replay(
             executable,
-            root,
+            folder,
             [
                 act(0.18, "new-canvas"),
                 wait_for_canvas(0.54),
@@ -439,13 +457,18 @@ def main():
         root = Path(tmp)
         project = editing(exe, root)
         handoff(exe, root, project)
-        corner(exe, root)
-        drawer(exe, root)
-        presentation(exe, root)
-        themes(exe, root)
-        keyboard(exe, root)
-        permissions(exe, root)
-        narrow(exe, root)
+        for scenario in (
+            corner,
+            drawer,
+            presentation,
+            themes,
+            keyboard,
+            permissions,
+            narrow,
+        ):
+            folder = root / scenario.__name__
+            folder.mkdir()
+            scenario(exe, folder)
 
 
 if __name__ == "__main__":

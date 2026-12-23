@@ -1,92 +1,7 @@
 use super::*;
 use paida_ui::appearance::Elevation;
-use rune::Cursor;
 
 const BAR: f32 = metrics::TITLE_BAR;
-
-pub(super) fn strip(s: &Studio, w: f32, x: f32) -> El {
-    let home = s.shell.home_visible;
-    let mut strip = tabs::strip(w).child(
-        controls::tool(
-            "fixed-home",
-            "home",
-            "首页",
-            metrics::HIT,
-            metrics::HIT,
-            Style::Plain,
-            |s: &mut Studio, _| s.go_home(),
-        )
-        .role("tab")
-        .a11y_selected(home)
-        .fill(c(if home { PAPER } else { TAB.normal }))
-        .absolute(x, 6.),
-    );
-    let mut pos = x + 44.;
-    if s.session.storage.project.is_some() {
-        let name = s.project_title();
-        let tw = (name.chars().count() as f32 * 13. + 68.).clamp(135., 246.);
-        let hover = s.shell.over_tab;
-        let fg = if !home || hover { INK } else { LESS };
-        let mut tab = tabs::tab("current-project", &name, pos, tw, !home, hover)
-            .on_hover_change(|s: &mut Studio, over, tx| {
-                s.shell.over_tab = over;
-                tx.instant();
-            })
-            .on_press(|s: &mut Studio, tx: &mut Tx| {
-                s.shell.home_visible = false;
-                s.shell.hints.clear();
-                tx.instant();
-            })
-            .child(icon("frame", 16., fg).absolute(9., 8.))
-            .child(
-                box_at(30., 0., tw - 58., metrics::HIT).center_y().child(
-                    caption(
-                        &name,
-                        font::BODY,
-                        if home { font::NORMAL } else { font::MEDIUM },
-                        fg,
-                    )
-                    .max_w(tw - 58.)
-                    .single_line()
-                    .truncate_fade(),
-                ),
-            );
-        if hover {
-            tab = tab.child(
-                controls::tool(
-                    "close-project",
-                    "close",
-                    "关闭项目",
-                    21.,
-                    21.,
-                    Style::Plain,
-                    |s: &mut Studio, _| {
-                        if let Err(e) = s.close_project() {
-                            s.session.jobs.note(e)
-                        }
-                    },
-                )
-                .absolute(tw - 26., 5.5),
-            );
-        } else if home {
-            strip = strip.child(border(pos - 4., 16., 1., 12.));
-        }
-        strip = strip.child(tab);
-        pos += tw + space::SM;
-    }
-    strip.child(
-        controls::tool(
-            "tab-create",
-            "add",
-            "新建画布",
-            metrics::HIT,
-            metrics::HIT,
-            Style::Plain,
-            |s: &mut Studio, _| s.create_workspace(),
-        )
-        .absolute(pos, 6.),
-    )
-}
 
 fn link(
     key: &str,
@@ -114,16 +29,39 @@ fn link(
         )
 }
 
-fn navigation(width: f32, h: f32) -> El {
+fn navigation(s: &Studio, width: f32, h: f32) -> El {
     let inside = width - space::XL;
     rect(0., BAR, width, h - BAR, 0., NAV)
         .child(mark(26.).absolute(space::LG, 22.))
         .child(title("拍嗒 AI", font::TITLE, 55., 22.))
         .child(
-            link("nav-home", "创作", "home", inside, true, |s, _| {
-                s.go_home()
-            })
+            link(
+                "nav-home",
+                "创作",
+                if s.shell.gallery.open {
+                    "home"
+                } else {
+                    "homeOn"
+                },
+                inside,
+                !s.shell.gallery.open,
+                |s, _| {
+                    s.shell.gallery.open = false;
+                    s.go_home()
+                },
+            )
             .absolute(space::SM, 72.),
+        )
+        .child(
+            link(
+                "nav-library",
+                "项目库",
+                "grid",
+                inside,
+                s.shell.gallery.open,
+                |s, _| s.show_library(),
+            )
+            .absolute(space::SM, 114.),
         )
         .child(
             link(
@@ -134,9 +72,9 @@ fn navigation(width: f32, h: f32) -> El {
                 false,
                 |s, tx| s.choose_folder(tx),
             )
-            .absolute(space::SM, 114.),
+            .absolute(space::SM, 156.),
         )
-        .child(border(space::LG, 166., width - 40., 1.))
+        .child(border(space::LG, 208., width - 40., 1.))
         .child(
             link(
                 "service-settings",
@@ -146,7 +84,7 @@ fn navigation(width: f32, h: f32) -> El {
                 false,
                 |s, _| s.configure(),
             )
-            .absolute(space::SM, 182.),
+            .absolute(space::SM, 224.),
         )
         .child(
             link(
@@ -246,7 +184,13 @@ pub(super) fn view(s: &Studio, w: f32, h: f32) -> El {
         .size(w, h)
         .key("home-view")
         .fill(c(BG))
-        .child(navigation(rail, h));
+        .child(navigation(s, rail, h));
+    let margin = if w < 1060. { space::XL } else { 44. };
+    let inside = w - rail - 2. * margin;
+    if s.shell.gallery.open {
+        page = gallery::view(s, page, rail + margin, inside, h);
+        return super::super::panel::notice(s, w, h, page);
+    }
     let width = (w - rail - 80.).min(920.);
     let left = (w + rail - width) * 0.5;
     let top = BAR + ((h - BAR) * 0.13).clamp(42., 126.);
@@ -261,83 +205,6 @@ pub(super) fn view(s: &Studio, w: f32, h: f32) -> El {
         .child(header)
         .child(hero(s, width, hh).absolute(left, top + 74.));
     let y = top + 74. + hh + space::XXL;
-    page = page.child(title("最近项目", font::SECTION, left, y));
-    let mut rows = rune::col()
-        .key("recent-projects")
-        .absolute(left, y + 40.)
-        .size(width, (h - y - 64.).max(66.))
-        .scroll(rune::ScrollSpec {
-            stick_bottom: false,
-        })
-        .gap(space::XS)
-        .clip_rounded(radius::MENU);
-    if s.shell.recent.is_empty() {
-        rows = rows.child(
-            controls::action(
-                "browse-project",
-                "打开已有项目",
-                width,
-                70.,
-                |s: &mut Studio, tx| s.choose_folder(tx),
-            )
-            .radius(radius::MENU)
-            .fill(c(HOME_CARD))
-            .hover_fill(c(ROW.hover))
-            .child(icon("folder", 21., LESS).absolute(space::LG, 24.))
-            .child(txt("打开已有项目", font::CONTROL, INK, 56., 15.))
-            .child(txt(
-                "从本机选择拍嗒项目文件夹",
-                font::CAPTION,
-                MUTED,
-                56.,
-                38.,
-            ))
-            .child(icon("right", 16., SUBTLE).absolute(width - 36., 27.)),
-        );
-    }
-    for (i, path) in s.shell.recent.iter().enumerate() {
-        let active = &s.session.root == path;
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let target = path.clone();
-        let mut line = controls::action(
-            format!("recent-{i}"),
-            format!("打开 {name}"),
-            width,
-            72.,
-            move |s: &mut Studio, _| {
-                if let Err(e) = s.begin_open(target.clone()) {
-                    s.session.jobs.note(e)
-                }
-            },
-        )
-        .radius(radius::MENU)
-        .shrink_by(0.)
-        .fill(c(HOME_CARD))
-        .cursor(Cursor::Pointer)
-        .hover_fill(c(ROW.hover))
-        .press_fill(c(ROW.pressed))
-        .child(
-            rect(space::MD, space::MD, 40., 40., radius::CONTROL, HOME_ICON)
-                .center()
-                .child(icon("frame", 21., BLUE)),
-        )
-        .child(
-            txt(name.as_ref(), font::CONTROL, INK, 70., 14.)
-                .single_line()
-                .max_w(width - 190.)
-                .truncate_fade(),
-        )
-        .child(
-            txt(path.display().to_string(), font::CAPTION, MUTED, 70., 39.)
-                .single_line()
-                .max_w(width - 146.)
-                .truncate_fade(),
-        )
-        .child(icon("right", 16., SUBTLE).absolute(width - 38., 28.));
-        if active {
-            line = line.child(txt("已打开", font::CAPTION, BLUE, width - 96., 27.))
-        }
-        rows = rows.child(line);
-    }
-    super::super::panel::notice(s, w, h, page.child(rows))
+    page = gallery::recent(s, page, rail + margin, y, inside, h);
+    super::super::panel::notice(s, w, h, page)
 }
