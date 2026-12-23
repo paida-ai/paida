@@ -3,6 +3,9 @@ use super::controls::{glyph, icon, shell};
 use super::*;
 use crate::canvas::{Id, Node};
 use rune::{FileDialogOptions, TextEdit, row, text_input};
+
+mod multi;
+
 pub(super) struct Draft {
     pub owner: Option<Id>,
     pub input: TextEdit,
@@ -245,6 +248,9 @@ fn tools(n: &Node, pending: bool) -> El {
 pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     if s.moving_nodes() {
         return stage;
+    }
+    if s.session.selected.len() >= 2 {
+        return multi::toolbar(s, w, h, stage);
     }
     let Some(id) = s.current() else {
         return stage;

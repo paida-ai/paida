@@ -7,6 +7,7 @@ pub mod project;
 pub mod render;
 pub mod session;
 pub mod storage;
+pub mod template;
 pub mod video;
 pub use session::Session;
 pub mod imagery;

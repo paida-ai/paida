@@ -1,0 +1,330 @@
+//! Local file imports, chunked uploads, and position-aware attachment onto the board.
+use super::{Destination, Origin, ResultMedia};
+use crate::{
+    Session,
+    canvas::{Id, Kind, Point},
+    media::inspect_video,
+    project::{import_file, uid},
+    session::Change,
+};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
+
+fn valid_point(p: Point) -> bool {
+    p.iter().all(|v| v.is_finite() && v.abs() <= 10_000_000.)
+}
+
+fn new_destination(target: Option<Id>, position: Option<Point>) -> Result<Destination, String> {
+    if let Some(id) = target {
+        return Ok(Destination::Into(id));
+    }
+    match position {
+        Some(pos) if valid_point(pos) => Ok(Destination::NewAt(pos)),
+        Some(_) => Err("落点位置超出画布范围".into()),
+        None => Ok(Destination::New),
+    }
+}
+
+impl Session {
+    pub fn import_reference(&mut self, input_for: Id, path: PathBuf) -> Result<(), String> {
+        if !self
+            .board
+            .get(input_for)
+            .is_some_and(|n| matches!(n.kind, Kind::Video | Kind::Image))
+        {
+            return Err("请先选择目标图片或视频节点".into());
+        }
+        self.import_to(Destination::ReferenceFor(input_for), path, None)
+            .map(drop)
+    }
+    pub fn import_media(&mut self, target: Option<Id>, file: PathBuf) -> Result<(), String> {
+        self.queue_import(target, file).map(drop)
+    }
+    pub fn queue_import(&mut self, target: Option<Id>, file: PathBuf) -> Result<Id, String> {
+        self.queue_import_at(target, file, None)
+    }
+    pub fn queue_import_at(
+        &mut self,
+        target: Option<Id>,
+        file: PathBuf,
+        position: Option<Point>,
+    ) -> Result<Id, String> {
+        self.import_to(new_destination(target, position)?, file, None)
+    }
+    /// Transport callers supply media bytes, never a path on the service host.
+    pub fn upload(
+        &mut self,
+        target: Option<Id>,
+        extension: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Id, String> {
+        self.upload_at(target, extension, bytes, None)
+    }
+    pub fn upload_at(
+        &mut self,
+        target: Option<Id>,
+        extension: &str,
+        bytes: Vec<u8>,
+        position: Option<Point>,
+    ) -> Result<Id, String> {
+        let ext = extension.to_ascii_lowercase();
+        if !matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "mp4" | "m4v" | "mov" | "webm" | "mkv"
+        ) || bytes.is_empty()
+            || bytes.len() > 16 * 1024 * 1024
+        {
+            return Err("请选择 16 MiB 以内的常用图片或视频".into());
+        }
+        let dest = new_destination(target, position)?;
+        let rel = PathBuf::from(crate::project::MEDIA).join(format!("{}.{ext}", uid()));
+        self.import_to(dest, rel, Some(Origin::Bytes(bytes)))
+    }
+    pub fn start_upload_at(
+        &mut self,
+        target: Option<Id>,
+        extension: &str,
+        total: u64,
+        position: Option<Point>,
+    ) -> Result<Id, String> {
+        if target.is_none() && position.is_some_and(|p| !valid_point(p)) {
+            return Err("落点位置超出画布范围".into());
+        }
+        let id = self.start_upload(target, extension, total)?;
+        self.upload_positions
+            .retain(|upload_id, _| self.uploads.contains_key(upload_id));
+        if target.is_none()
+            && let Some(pos) = position
+        {
+            self.upload_positions.insert(id, pos);
+        }
+        Ok(id)
+    }
+    pub fn finish_upload(&mut self, id: Id) -> Result<Id, String> {
+        let part = self.uploads.get(&id).ok_or("未找到上传记录")?;
+        if part.total != part.written {
+            return Err("上传尚未完成".into());
+        }
+        if self.jobs.waiting.len() >= 8 {
+            return Err("请稍后再提交".into());
+        }
+        let position = self.upload_positions.remove(&id);
+        let item = self.uploads.remove(&id).unwrap();
+        let ext = item
+            .path
+            .extension()
+            .and_then(|s| s.to_str())
+            .ok_or("没有文件格式")?;
+        let rel = PathBuf::from(crate::project::MEDIA).join(format!("{}.{ext}", uid()));
+        let dest = new_destination(item.target, position)?;
+        self.import_to(dest, rel, Some(Origin::Stream(item)))
+    }
+    fn import_to(
+        &mut self,
+        target: Destination,
+        file: PathBuf,
+        upload: Option<Origin>,
+    ) -> Result<Id, String> {
+        if self.storage.project.is_none() {
+            return Err("示例项目只读".into());
+        }
+        if self.jobs.waiting.len() >= 8 {
+            return Err("请等本批素材导入完成".into());
+        }
+        let root = self.root.clone();
+        let img = file
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| matches!(x.to_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp"));
+        if let Destination::Into(id) = target {
+            let kind = self.board.get(id).ok_or("找不到导入目标")?.kind;
+            if img && self.jobs.waiting(id) {
+                return Err("此图片已有处理任务".into());
+            }
+            if kind != if img { Kind::Image } else { Kind::Video } {
+                return Err("素材类型不匹配".into());
+            }
+        }
+        self.jobs.note("正在导入素材");
+        let task = uid();
+        self.jobs.start(
+            task,
+            Arc::new(AtomicBool::new(false)),
+            target,
+            self.wake.clone(),
+            move || {
+                if !img {
+                    crate::media::check_helpers()?;
+                }
+                let rel = if let Some(Origin::Stream(part)) = upload {
+                    part.publish(&root, &file)?;
+                    file
+                } else if let Some(Origin::Bytes(bytes)) = upload {
+                    use std::io::Write;
+                    let path = root.join(&file);
+                    let mut out =
+                        std::fs::File::create_new(&path).map_err(|_| "无法在项目中创建素材")?;
+                    if out.write_all(&bytes).and_then(|_| out.sync_all()).is_err() {
+                        drop(out);
+                        let _ = std::fs::remove_file(&path);
+                        return Err("素材写入失败".into());
+                    }
+                    file
+                } else {
+                    import_file(&root, &file).map_err(|e| e.to_string())?
+                };
+                if img {
+                    let src = crate::imagery::load(&root.join(&rel))?;
+                    Ok(ResultMedia::Still(
+                        rel,
+                        crate::imagery::display_size(src.width(), src.height(), 288.),
+                    ))
+                } else {
+                    inspect_video(&root, rel, uid()).map(ResultMedia::Video)
+                }
+            },
+        );
+        Ok(task)
+    }
+    pub(super) fn attach(
+        &mut self,
+        target: Destination,
+        media: ResultMedia,
+    ) -> Result<(Id, Option<Id>, &'static str), String> {
+        if let ResultMedia::Generated(data) = media {
+            return self.publish_generation(*data);
+        }
+        let kind = match &media {
+            ResultMedia::Copy(_) | ResultMedia::Generated(_) => unreachable!(),
+            ResultMedia::Still(..) | ResultMedia::Derived(..) => Kind::Image,
+            ResultMedia::Video(_) => Kind::Video,
+        };
+        if let ResultMedia::Derived(data, origin) = media {
+            let source = target.node().ok_or("缺少来源")?;
+            let n = self
+                .node(source)
+                .map_err(|_| "来源节点已删除，文件保留在项目素材中")?;
+            if n.image.as_ref() != Some(&data.recipe.source) {
+                return Err("原图已更换，结果保存在项目素材中，未连接到新图".into());
+            }
+            let pos = self.beside(source, data.size)?;
+            let id = self.board.add(Kind::Image, pos, data.title);
+            let mut node = self.node(id)?.clone();
+            node.image = Some(data.image);
+            node.recipe = Some(data.recipe);
+            node.generation = origin;
+            node.size = data.size;
+            node.prompt = data.prompt;
+            self.board.put(node);
+            self.board.connect(source, id);
+            self.record(Change::Remove(vec![id]));
+            if self.selected.as_slice() == [source] {
+                self.selected = vec![id];
+            }
+            return Ok((id, None, "已生成独立节点，原图保留"));
+        }
+        let id = if let Some(id) = target.node() {
+            self.node(id)
+                .map_err(|_| "目标已移除，素材已保存在项目目录")?;
+            if let Destination::ReferenceFor(owner) = target {
+                self.link_import(owner, &media)
+            } else {
+                id
+            }
+        } else if let Destination::NewAt(anchor) = target {
+            let name = if kind == Kind::Image {
+                "参考图"
+            } else {
+                "视频"
+            };
+            let [w, h] = kind.default_size();
+            let title = format!("{name} {:02}", self.board.cursor() + 1);
+            self.create(kind, [anchor[0] - w * 0.5, anchor[1] - h * 0.5], &title, "")?
+        } else {
+            self.create_centered(
+                kind,
+                self.board.view.world(self.viewport.center()),
+                if kind == Kind::Image {
+                    "参考图"
+                } else {
+                    "视频"
+                },
+            )?
+        };
+        let before = self.node(id)?.clone();
+        let result = match media {
+            ResultMedia::Copy(_) | ResultMedia::Derived(..) | ResultMedia::Generated(_) => {
+                unreachable!()
+            }
+            ResultMedia::Still(path, size) => {
+                let mut node = before.clone();
+                node.image = Some(path);
+                node.recipe = None;
+                node.generation = None;
+                node.size = size;
+                self.board.put(node);
+                (id, None, "图片已导入")
+            }
+            ResultMedia::Video(clip) => {
+                let count = before.roll.len();
+                if count == 0 {
+                    let mut n = before.clone();
+                    let aspect = clip.width as f32 / clip.height as f32;
+                    let w = 426_f32.min(430. * aspect);
+                    n.size = [w, w / aspect];
+                    self.board.put(n);
+                }
+                self.jobs.ready_posters.push(clip.file.clone());
+                let take = clip.id;
+                if !self.board.receive(id, clip) {
+                    return Err("候选未加入，原版本保留".into());
+                }
+                (
+                    id,
+                    Some(take),
+                    if count == 0 {
+                        "回片已就绪"
+                    } else {
+                        "新候选已加入 · 点击右上角比较"
+                    },
+                )
+            }
+        };
+        if matches!(target, Destination::Into(_) | Destination::Generate(_)) {
+            self.record(Change::Replace(Box::new(before)));
+        }
+        self.changed();
+        Ok(result)
+    }
+    fn link_import(&mut self, owner: Id, media: &ResultMedia) -> Id {
+        let source = &self.board.nodes[&owner];
+        let (kind, size, title) = match media {
+            ResultMedia::Still(_, size) => (Kind::Image, *size, "参考图"),
+            ResultMedia::Copy(_) | ResultMedia::Derived(..) | ResultMedia::Generated(_) => {
+                unreachable!()
+            }
+            ResultMedia::Video(v) => {
+                let ratio = v.width as f32 / v.height as f32;
+                let width = 426_f32.min(430. * ratio);
+                (Kind::Video, [width, width / ratio], "参考视频")
+            }
+        };
+        let x = source.pos[0] - size[0] - 110.;
+        let y = source.pos[1] + (source.size[1] - size[1]) * 0.5;
+        let pos = (0..=self.board.nodes.len() + 1)
+            .flat_map(|i| [i as f32, -(i as f32)])
+            .map(|i| [x, y + i * (size[1] + 68.)])
+            .find(|[x, y]| {
+                self.board
+                    .in_rect([x - 22., y - 40.], [x + size[0] + 22., y + size[1] + 20.])
+                    .is_empty()
+            })
+            .unwrap_or([x, y]);
+        let new_id = self.board.add(kind, pos, title);
+        self.board.connect(new_id, owner);
+        self.record(Change::Remove(vec![new_id]));
+        new_id
+    }
+}

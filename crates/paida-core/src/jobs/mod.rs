@@ -1,53 +1,51 @@
 //! Background work belongs to the session, never to the selected widget.
 use crate::{
     Session,
-    canvas::Kind,
+    canvas::{Id, Kind, Point},
+    project::uid,
     session::{Change, Wake},
     video::Clip,
 };
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::Arc,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
     time::Instant,
 };
 
-use crate::{
-    canvas::Id,
-    media::inspect_video,
-    project::{import_file, uid},
-};
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
-    sync::mpsc::{self, Receiver, Sender},
-    thread,
-};
+mod import;
 
-enum Origin {
+pub(crate) enum Origin {
     Bytes(Vec<u8>),
     Stream(crate::transfer::Upload),
 }
-enum ResultMedia {
+pub(crate) enum ResultMedia {
     Copy(PathBuf),
     Generated(Box<crate::render::Generated>),
     Video(Clip),
     Still(PathBuf, [f32; 2]),
     Derived(Box<crate::imagery::Output>, Option<crate::render::Origin>),
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Destination {
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Destination {
     Copy,
     New,
+    NewAt(Point),
     Into(Id),
     ReferenceFor(Id),
     Generate(Id),
     Picture(Id),
 }
 impl Destination {
-    fn node(self) -> Option<Id> {
+    pub(crate) fn node(self) -> Option<Id> {
         match self {
-            Self::New | Self::Copy => None,
+            Self::New | Self::NewAt(_) | Self::Copy => None,
             Self::Into(n) | Self::ReferenceFor(n) | Self::Generate(n) | Self::Picture(n) => Some(n),
         }
     }
@@ -73,8 +71,8 @@ pub struct Jobs {
     sender: Sender<Done>,
     receiver: Receiver<Done>,
     milestones: (Sender<Milestone>, Receiver<Milestone>),
-    waiting: BTreeMap<Id, (Destination, Arc<AtomicBool>)>,
-    receipts: VecDeque<Receipt>,
+    pub(crate) waiting: BTreeMap<Id, (Destination, Arc<AtomicBool>)>,
+    pub(crate) receipts: VecDeque<Receipt>,
     pub ready_projects: Vec<PathBuf>,
     pub ready_posters: Vec<PathBuf>,
     workers: BTreeMap<Id, thread::JoinHandle<()>>,
@@ -143,7 +141,7 @@ impl Jobs {
             false
         }
     }
-    fn start(
+    pub(crate) fn start(
         &mut self,
         id: Id,
         stop: Arc<AtomicBool>,
@@ -227,138 +225,6 @@ impl Session {
     pub fn media_message(&self) -> &str {
         &self.jobs.message
     }
-    pub fn import_reference(&mut self, input_for: Id, path: PathBuf) -> Result<(), String> {
-        if !self
-            .board
-            .get(input_for)
-            .is_some_and(|n| matches!(n.kind, Kind::Video | Kind::Image))
-        {
-            return Err("请先选择目标图片或视频节点".into());
-        }
-        self.import_to(Destination::ReferenceFor(input_for), path, None)
-            .map(drop)
-    }
-    pub fn import_media(&mut self, target: Option<Id>, file: PathBuf) -> Result<(), String> {
-        self.queue_import(target, file).map(drop)
-    }
-    pub fn queue_import(&mut self, target: Option<Id>, file: PathBuf) -> Result<Id, String> {
-        self.import_to(
-            target.map_or(Destination::New, Destination::Into),
-            file,
-            None,
-        )
-    }
-    /// Transport callers supply media bytes, never a path on the service host.
-    pub fn upload(
-        &mut self,
-        target: Option<Id>,
-        extension: &str,
-        bytes: Vec<u8>,
-    ) -> Result<Id, String> {
-        let ext = extension.to_ascii_lowercase();
-        if !matches!(
-            ext.as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "mp4" | "m4v" | "mov" | "webm" | "mkv"
-        ) || bytes.is_empty()
-            || bytes.len() > 16 * 1024 * 1024
-        {
-            return Err("请选择 16 MiB 以内的常用图片或视频".into());
-        }
-        let rel = PathBuf::from(crate::project::MEDIA).join(format!("{}.{ext}", uid()));
-        self.import_to(
-            target.map_or(Destination::New, Destination::Into),
-            rel,
-            Some(Origin::Bytes(bytes)),
-        )
-    }
-    pub fn finish_upload(&mut self, id: Id) -> Result<Id, String> {
-        let part = self.uploads.get(&id).ok_or("未找到上传记录")?;
-        if part.total != part.written {
-            return Err("上传尚未完成".into());
-        }
-        if self.jobs.waiting.len() >= 8 {
-            return Err("请稍后再提交".into());
-        }
-        let item = self.uploads.remove(&id).unwrap();
-        let ext = item
-            .path
-            .extension()
-            .and_then(|s| s.to_str())
-            .ok_or("没有文件格式")?;
-        let rel = PathBuf::from(crate::project::MEDIA).join(format!("{}.{ext}", uid()));
-        self.import_to(
-            item.target.map_or(Destination::New, Destination::Into),
-            rel,
-            Some(Origin::Stream(item)),
-        )
-    }
-    fn import_to(
-        &mut self,
-        target: Destination,
-        file: PathBuf,
-        upload: Option<Origin>,
-    ) -> Result<Id, String> {
-        if self.storage.project.is_none() {
-            return Err("示例项目只读".into());
-        }
-        if self.jobs.waiting.len() >= 8 {
-            return Err("请等本批素材导入完成".into());
-        }
-        let root = self.root.clone();
-        let img = file
-            .extension()
-            .and_then(|x| x.to_str())
-            .is_some_and(|x| matches!(x.to_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp"));
-        if let Destination::Into(id) = target {
-            let kind = self.board.get(id).ok_or("找不到导入目标")?.kind;
-            if img && self.jobs.waiting(id) {
-                return Err("此图片已有处理任务".into());
-            }
-            if kind != if img { Kind::Image } else { Kind::Video } {
-                return Err("素材类型不匹配".into());
-            }
-        }
-        self.jobs.note("正在导入素材");
-        let task = uid();
-        self.jobs.start(
-            task,
-            Arc::new(AtomicBool::new(false)),
-            target,
-            self.wake.clone(),
-            move || {
-                if !img {
-                    crate::media::check_helpers()?;
-                }
-                let rel = if let Some(Origin::Stream(part)) = upload {
-                    part.publish(&root, &file)?;
-                    file
-                } else if let Some(Origin::Bytes(bytes)) = upload {
-                    use std::io::Write;
-                    let path = root.join(&file);
-                    let mut out =
-                        std::fs::File::create_new(&path).map_err(|_| "无法在项目中创建素材")?;
-                    if out.write_all(&bytes).and_then(|_| out.sync_all()).is_err() {
-                        drop(out);
-                        let _ = std::fs::remove_file(&path);
-                        return Err("素材写入失败".into());
-                    }
-                    file
-                } else {
-                    import_file(&root, &file).map_err(|e| e.to_string())?
-                };
-                if img {
-                    let src = crate::imagery::load(&root.join(&rel))?;
-                    Ok(ResultMedia::Still(
-                        rel,
-                        crate::imagery::display_size(src.width(), src.height(), 288.),
-                    ))
-                } else {
-                    inspect_video(&root, rel, uid()).map(ResultMedia::Video)
-                }
-            },
-        );
-        Ok(task)
-    }
     pub fn generate(
         &mut self,
         id: Id,
@@ -401,7 +267,6 @@ impl Session {
             false
         }
     }
-
     pub fn collect_media(&mut self) -> bool {
         let mut changed = false;
         while let Ok((id, stage)) = self.jobs.milestones.1.try_recv() {
@@ -479,140 +344,6 @@ impl Session {
         }
         changed
     }
-    fn attach(
-        &mut self,
-        target: Destination,
-        media: ResultMedia,
-    ) -> Result<(Id, Option<Id>, &'static str), String> {
-        if let ResultMedia::Generated(data) = media {
-            return self.publish_generation(*data);
-        }
-        let kind = match &media {
-            ResultMedia::Copy(_) | ResultMedia::Generated(_) => unreachable!(),
-            ResultMedia::Still(..) => Kind::Image,
-            ResultMedia::Derived(..) => Kind::Image,
-            ResultMedia::Video(_) => Kind::Video,
-        };
-        if let ResultMedia::Derived(data, origin) = media {
-            let source = target.node().ok_or("缺少来源")?;
-            let n = self
-                .node(source)
-                .map_err(|_| "来源节点已删除，文件保留在项目素材中")?;
-            if n.image.as_ref() != Some(&data.recipe.source) {
-                return Err("原图已更换，结果保存在项目素材中，未连接到新图".into());
-            }
-            let pos = self.beside(source, data.size)?;
-            let id = self.board.add(Kind::Image, pos, data.title);
-            let mut node = self.node(id)?.clone();
-            node.image = Some(data.image);
-            node.recipe = Some(data.recipe);
-            node.generation = origin;
-            node.size = data.size;
-            node.prompt = data.prompt;
-            self.board.put(node);
-            self.board.connect(source, id);
-            self.record(Change::Remove(vec![id]));
-            if self.selected.as_slice() == [source] {
-                self.selected = vec![id];
-            }
-            return Ok((id, None, "已生成独立节点，原图保留"));
-        }
-        let id = if let Some(id) = target.node() {
-            self.node(id)
-                .map_err(|_| "目标已移除，素材已保存在项目目录")?;
-            if let Destination::ReferenceFor(owner) = target {
-                self.link_import(owner, &media)
-            } else {
-                id
-            }
-        } else {
-            self.create_centered(
-                kind,
-                self.board.view.world(self.viewport.center()),
-                if kind == Kind::Image {
-                    "参考图"
-                } else {
-                    "视频"
-                },
-            )?
-        };
-        let before = self.node(id)?.clone();
-        let result = match media {
-            ResultMedia::Copy(_) | ResultMedia::Derived(..) | ResultMedia::Generated(_) => {
-                unreachable!()
-            }
-            ResultMedia::Still(path, size) => {
-                let mut node = before.clone();
-                node.image = Some(path);
-                node.recipe = None;
-                node.generation = None;
-                node.size = size;
-                self.board.put(node);
-                (id, None, "图片已导入")
-            }
-            ResultMedia::Video(clip) => {
-                let count = before.roll.len();
-                if count == 0 {
-                    let mut n = before.clone();
-                    let aspect = clip.width as f32 / clip.height as f32;
-                    let w = 426_f32.min(430. * aspect);
-                    n.size = [w, w / aspect];
-                    self.board.put(n);
-                }
-                self.jobs.ready_posters.push(clip.file.clone());
-                let take = clip.id;
-                if !self.board.receive(id, clip) {
-                    return Err("候选未加入，原版本保留".into());
-                }
-                (
-                    id,
-                    Some(take),
-                    if count == 0 {
-                        "回片已就绪"
-                    } else {
-                        "新候选已加入 · 点击右上角比较"
-                    },
-                )
-            }
-        };
-        if matches!(target, Destination::Into(_) | Destination::Generate(_)) {
-            self.record(Change::Replace(Box::new(before)));
-        }
-        self.changed();
-        Ok(result)
-    }
-    fn link_import(&mut self, owner: Id, media: &ResultMedia) -> Id {
-        let source = &self.board.nodes[&owner];
-        let (kind, size, title) = match media {
-            ResultMedia::Still(_, size) => (Kind::Image, *size, "参考图"),
-            ResultMedia::Copy(_) | ResultMedia::Derived(..) | ResultMedia::Generated(_) => {
-                unreachable!()
-            }
-            ResultMedia::Video(v) => {
-                let ratio = v.width as f32 / v.height as f32;
-                let width = 426_f32.min(430. * ratio);
-                (Kind::Video, [width, width / ratio], "参考视频")
-            }
-        };
-        let x = source.pos[0] - size[0] - 110.;
-        let y = source.pos[1] + (source.size[1] - size[1]) * 0.5;
-        let pos = (0..=self.board.nodes.len() + 1)
-            .flat_map(|i| [i as f32, -(i as f32)])
-            .map(|i| [x, y + i * (size[1] + 68.)])
-            .find(|[x, y]| {
-                self.board
-                    .in_rect([x - 22., y - 40.], [x + size[0] + 22., y + size[1] + 20.])
-                    .is_empty()
-            })
-            .unwrap_or([x, y]);
-        let new_id = self.board.add(kind, pos, title);
-        self.board.connect(new_id, owner);
-        self.record(Change::Remove(vec![new_id]));
-        new_id
-    }
-}
-
-impl Session {
     pub fn derive_image(
         &mut self,
         source_id: Id,

@@ -2,12 +2,15 @@
 //! Gestures stay local to their view until commit. History contains deltas,
 //! never decoded frames or full project snapshots.
 use crate::{
-    canvas::{Board, Frame, Id, Kind, Node, Point},
+    canvas::{Board, Frame, Group, Id, Kind, Node, Point},
     jobs::Jobs,
     project::{self, Project},
     storage::Storage,
 };
-use std::{io, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
+
+mod ops;
+pub use ops::CloneResult;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 pub type Result<T> = std::result::Result<T, String>;
@@ -21,7 +24,8 @@ pub struct Session {
     pub storage: Storage,
     pub jobs: Jobs,
     pub services: crate::generation::Catalogue,
-    pub(crate) uploads: std::collections::BTreeMap<Id, crate::transfer::Upload>,
+    pub(crate) uploads: BTreeMap<Id, crate::transfer::Upload>,
+    pub(crate) upload_positions: BTreeMap<Id, Point>,
     pub revision: u64,
     pub dirty: bool,
     pub wake: Option<Wake>,
@@ -40,6 +44,7 @@ pub(crate) enum Change {
     Main(Id, u64),
     Replace(Box<Node>),
     Text(Id, String, String),
+    GroupState(Vec<(Id, Option<Group>)>),
     Group(Vec<Change>),
 }
 
@@ -66,6 +71,7 @@ impl Session {
             jobs: Jobs::new(),
             services: Default::default(),
             uploads: Default::default(),
+            upload_positions: Default::default(),
             revision: project::uid(),
             dirty: false,
             wake: None,
@@ -135,7 +141,7 @@ impl Session {
             self.undo.remove(0);
         }
     }
-    fn apply(&mut self, change: Change) -> Change {
+    pub(super) fn apply(&mut self, change: Change) -> Change {
         match change {
             Change::Title(name) => {
                 Change::Title(std::mem::replace(&mut self.board.project_title, name))
@@ -205,6 +211,17 @@ impl Session {
                     std::mem::swap(&mut n.prompt, &mut prompt);
                 }
                 Change::Text(id, title, prompt)
+            }
+            Change::GroupState(mut entries) => {
+                for (gid, state) in &mut entries {
+                    let prev = match state.take() {
+                        Some(group) => self.board.groups.insert(*gid, group),
+                        None => self.board.groups.remove(gid),
+                    };
+                    *state = prev;
+                }
+                entries.reverse();
+                Change::GroupState(entries)
             }
             Change::Group(group) => {
                 Change::Group(group.into_iter().rev().map(|c| self.apply(c)).collect())
@@ -361,12 +378,20 @@ impl Session {
         if ids.is_empty() {
             return Err("未指定节点".into());
         }
-        for &id in ids {
+        let unique: std::collections::BTreeSet<Id> = ids.iter().copied().collect();
+        for &id in &unique {
             self.node(id)?;
         }
-        let change = self.apply(Change::Remove(ids.to_vec()));
-        self.record(change);
-        Ok(())
+        let ordered: Vec<Id> = unique.iter().copied().collect();
+        self.transaction(|s| {
+            let group_delta = s.detach_members_delta(&unique);
+            if !group_delta.is_empty() {
+                s.record(Change::GroupState(group_delta));
+            }
+            let inverse = s.apply(Change::Remove(ordered));
+            s.record(inverse);
+            Ok(())
+        })
     }
     pub fn link(&mut self, a: Id, b: Id, connect: bool) -> Result<()> {
         self.node(a)?;
@@ -413,6 +438,6 @@ impl Session {
         Err("右侧画布空间不足，请先移动原节点".into())
     }
 }
-fn valid(p: Point) -> bool {
+pub(super) fn valid(p: Point) -> bool {
     p.iter().all(|v| v.is_finite() && v.abs() <= 10_000_000.)
 }
