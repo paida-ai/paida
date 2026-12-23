@@ -145,6 +145,8 @@ impl Probe {
                         "take":take, "frame":frame, "pts":at,
                         "preview_pts":a.preview_pts,
                         "cpu_pictures":count,
+                        "bounds":bounds,
+                        "scale":pixels.scale,
                         "size":[pixels.width, pixels.height],
                         "rgb":color::swatches(&pixels),
                     }));

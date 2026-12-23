@@ -161,6 +161,8 @@ impl Probe {
                             "preroll": preroll,
                             "color": color,
                             "rgb": rgb,
+                            "bounds": bounds,
+                            "scale": pixels.scale,
                             "size": [pixels.width, pixels.height]
                         });
                         if intermediate {

@@ -164,6 +164,78 @@ mod tests {
     }
 
     #[test]
+    fn pausing_preserves_the_remaining_startup_budget_for_play_and_preview() {
+        for resume in [PlayerAction::Play, PlayerAction::Preview] {
+            let mut s = Studio::demo();
+            let t = Target { node: 3, take: 1 };
+            request(&mut s, t, PlayerAction::Play);
+            s.linux_start = Attempt::Reopened;
+            let spent = Duration::from_millis(950);
+            s.preroll = Some(Instant::now() - spent);
+            s.waiting_for_draw = true;
+            request(&mut s, t, PlayerAction::Pause);
+            assert!(!s.waiting_for_draw);
+            assert!(s.preroll.is_none());
+            assert!(s.paused_preroll.unwrap() >= spent);
+            assert!(!s.recover_linux_start(Instant::now() + Duration::from_secs(35)));
+            request(&mut s, t, resume);
+            let start = s
+                .preroll
+                .expect("the resumed reader still needs its first frame");
+            assert!(start.elapsed() >= spent);
+            assert!(s.paused_preroll.is_none());
+            assert!(s.recover_linux_start(start + FAIL_AFTER));
+            assert!(s.linux_start.timed_out(t));
+        }
+    }
+
+    #[test]
+    fn presentation_for_a_covered_window_cannot_unlock_a_later_frame() {
+        let mut s = Studio::demo();
+        let t = Target { node: 3, take: 1 };
+        request(&mut s, t, PlayerAction::Play);
+        let began = Instant::now() - Duration::from_secs(2);
+        s.preroll = Some(began);
+        s.waiting_for_draw = true;
+        s.set_covered(true);
+        assert!(!s.finish_preroll(began, true));
+        assert_eq!(s.preroll, Some(began));
+        s.covered = Some(Instant::now() - Duration::from_secs(1));
+        s.set_covered(false);
+        let resumed = s.preroll.unwrap();
+        assert!(resumed > began);
+        assert!(!s.waiting_for_draw);
+        s.waiting_for_draw = true;
+        assert!(!s.finish_preroll(began, true));
+        assert!(s.waiting_for_draw);
+        assert!(s.finish_preroll(resumed, false));
+        assert!(!s.waiting_for_draw);
+        assert_eq!(s.preroll, Some(resumed));
+        s.waiting_for_draw = true;
+        assert!(s.finish_preroll(resumed, true));
+        assert!(s.preroll.is_none());
+    }
+
+    #[test]
+    fn removing_a_take_clears_the_decoder_and_startup_diagnostics() {
+        let mut s = Studio::demo();
+        let t = Target { node: 3, take: 2 };
+        request(&mut s, t, PlayerAction::Preview);
+        s.linux_start = Attempt::Reopened;
+        s.preroll = Some(Instant::now());
+        s.waiting_for_draw = true;
+        s.board.remove(t.node).unwrap();
+        s.reconcile();
+        let status = request(&mut s, t, PlayerAction::Status);
+        assert_eq!(status["mode"], "Idle");
+        assert!(status.get("local_reopens").is_none());
+        assert!(s.preroll.is_none());
+        assert!(s.player.is_none());
+        assert!(!s.waiting_for_draw);
+        assert!(s.last_state.is_none());
+    }
+
+    #[test]
     fn covered_or_awaiting_display_is_not_a_decoder_timeout() {
         let mut s = Studio::demo();
         let t = Target { node: 3, take: 1 };

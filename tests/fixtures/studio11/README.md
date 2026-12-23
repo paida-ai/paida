@@ -23,6 +23,8 @@ python3 tools/paida-cargo.py test --release --locked --features verify --test co
 - 色彩测试重建预览和封面，先跑 14 组检查。对原片按时间戳匹配预览，核对 16 处色块、运动标记及切换时的连续画面。另在同一窗口走 A → B → A，每次都在第 24 帧定位，前进一帧再后退，核对 9 次实际读回与两段源视频的差异。备用候选始终不替换主视频。
 - 只看单条回片可以设 `PAIDA_COLOR_CASES=tram-a`。指定分组会跳过跨候选验证。保存报告可设置 `PAIDA_EVIDENCE` 指向空目录。Windows 仅有软件适配器时用 `--features verify,software-preview` 验证自动切换，加 `PAIDA_TEST_REQUIRE_CPU=1` 会在缺少实际软件帧时判定失败。
 
+- 复测分数缩放时，可同时设 `PAIDA_COLOR_FRACTIONAL=1` 和 `PAIDA_COLOR_CASES=tram-a,tram-b`。探针记录每帧的逻辑边界、显示比例、实际裁切尺寸和 17 个采样点。换算时按像素中心回到视频纹理，不能把向外取整后多出的部分当作画面。裁切不完整或测试过程中比例发生变化时，保留原始读回并报错。
+
 ## 外部服务预检
 
 ```sh

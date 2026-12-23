@@ -51,6 +51,14 @@ fn fixture(root: &Path, case: &str) {
             node.roll.receive(clip);
         }
         project.board.put(node);
+        if std::env::var_os("PAIDA_COLOR_FRACTIONAL").is_some() {
+            let zoom = if case == "tram-b" {
+                569.1289 / 576.
+            } else {
+                530.4 / 576.
+            };
+            project.board.view.zoom_at([1132., 650.], zoom);
+        }
         project.flush().unwrap();
         return;
     }
@@ -334,6 +342,13 @@ fn readback(case: &str) -> Value {
         );
     }
     let mut result: Value = serde_json::from_slice(&bytes).unwrap();
+    if let Some(path) = std::env::var_os("PAIDA_EVIDENCE") {
+        let raw = PathBuf::from(path).join("readbacks");
+        fs::create_dir_all(&raw).unwrap();
+        let backend =
+            std::env::var("RUNE_UNIX_BACKEND").unwrap_or_else(|_| std::env::consts::OS.into());
+        fs::write(raw.join(format!("{backend}-{case}.json")), &bytes).unwrap();
+    }
     if case == "audition" {
         if result["error"].is_null() {
             let measured = pixel_reference::audition(&root.join(MEDIA), &result["inspection"]);

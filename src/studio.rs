@@ -58,6 +58,7 @@ pub struct Studio {
     #[cfg(any(target_os = "linux", test))]
     linux_start: linux_start::Attempt,
     waiting_for_draw: bool,
+    paused_preroll: Option<Duration>,
     last_fast_seek: Option<Instant>,
     pictures: ImageCache,
     snapshot: bool,
@@ -206,6 +207,7 @@ impl Studio {
             #[cfg(any(target_os = "linux", test))]
             linux_start: linux_start::Attempt::default(),
             waiting_for_draw: false,
+            paused_preroll: None,
             last_fast_seek: None,
             snapshot: std::env::args_os().any(|arg| arg == "--snap"),
             pictures: ImageCache::new(Arc::new(|| {})),
@@ -338,18 +340,9 @@ fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
                 if p.presented_time().is_some() && !s.waiting_for_draw {
                     s.waiting_for_draw = true;
                     tx.after_presented(move |s: &mut Studio, result, tx| {
-                        if s.preroll != Some(began) {
-                            return;
+                        if s.finish_preroll(began, result.is_presented()) {
+                            tx.instant();
                         }
-                        s.waiting_for_draw = false;
-                        if result.is_presented()
-                            && let Some((_, p)) = &s.player
-                        {
-                            s.preroll = None;
-                            p.play();
-                            s.show_controls(false);
-                        }
-                        tx.instant();
                     });
                     return true;
                 }

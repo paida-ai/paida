@@ -17,6 +17,9 @@ impl Studio {
                 return;
             }
             self.covered = Some(Instant::now());
+            // The old presentation may be delivered after the window has
+            // been hidden. A visible window must request its own callback.
+            self.waiting_for_draw = false;
             self.deck.cancel_pending();
             if self.deck.mode() == Mode::Preview {
                 self.deck.stop();
@@ -29,22 +32,46 @@ impl Studio {
                 probe.uncovered(since.elapsed());
             }
             if let Some(t) = self.preroll.as_mut() {
-                *t += since.elapsed();
+                *t += since.max(*t).elapsed();
             }
             self.reconcile();
         }
     }
+    pub(super) fn finish_preroll(&mut self, began: Instant, presented: bool) -> bool {
+        if self.preroll != Some(began) || !self.waiting_for_draw || self.covered.is_some() {
+            return false;
+        }
+        self.waiting_for_draw = false;
+        if presented
+            && matches!(self.deck.mode(), Mode::Playing | Mode::Preview)
+            && let Some((_, p)) = &self.player
+        {
+            self.preroll = None;
+            p.play();
+            self.show_controls(false);
+        }
+        true
+    }
+
+    fn release_player(&mut self) {
+        if let Some((_, player)) = self.player.take() {
+            player.pause();
+        }
+        self.preroll = None;
+        self.paused_preroll = None;
+        self.waiting_for_draw = false;
+        self.last_state = None;
+        self.last_fast_seek = None;
+        self.scrub = None;
+        #[cfg(any(target_os = "linux", test))]
+        {
+            self.linux_start = Default::default();
+        }
+    }
+
     pub(super) fn reconcile(&mut self) {
         let Some(target) = self.deck.active() else {
-            #[cfg(any(target_os = "linux", test))]
-            {
-                self.linux_start = Default::default();
-            }
-            self.preroll = None;
-            if let Some((_, p)) = self.player.take() {
-                p.pause();
-            }
-            self.last_state = None;
+            self.release_player();
             return;
         };
         let Some(c) = self
@@ -54,7 +81,7 @@ impl Studio {
             .and_then(|n| n.roll.clip(target.take))
         else {
             self.deck.stop();
-            self.player = None;
+            self.release_player();
             return;
         };
         if self.player.as_ref().map(|(t, _)| *t) != Some(target) {
@@ -68,6 +95,8 @@ impl Studio {
             if let Some((_, p)) = self.player.take() {
                 p.pause();
             }
+            self.paused_preroll = None;
+            self.waiting_for_draw = false;
             // A rapid hover on an old take must not open its original file
             // while the matching color-converted preview is being prepared.
             if self.preparing_preview(c) {
@@ -77,7 +106,6 @@ impl Studio {
             }
             let player = Player::file(crate::media::playback_path(&self.session.root, c));
             self.last_fast_seek = None;
-            self.waiting_for_draw = false;
             self.preroll = None;
             if let Some(waker) = self.waker.clone() {
                 player.set_waker(waker);
@@ -106,10 +134,23 @@ impl Studio {
             p.set_muted(self.deck.muted());
             p.set_looping(self.deck.mode() == Mode::Preview);
             match self.deck.mode() {
-                Mode::Playing | Mode::Preview if self.preroll.is_none() => p.play(),
-                Mode::Playing | Mode::Preview => (),
+                Mode::Playing | Mode::Preview => {
+                    if let Some(elapsed) = self.paused_preroll.take() {
+                        // Pause before the first presentation preserves both the
+                        // remaining budget and the identity of this attempt.
+                        self.preroll = Some(Instant::now() - elapsed);
+                        if self.waker.is_some() {
+                            p.preload();
+                        }
+                    } else if self.preroll.is_none() {
+                        p.play();
+                    }
+                }
                 _ => {
-                    self.preroll = None;
+                    if let Some(began) = self.preroll.take() {
+                        self.paused_preroll = Some(began.elapsed());
+                    }
+                    self.waiting_for_draw = false;
                     p.pause();
                 }
             }
@@ -136,7 +177,14 @@ impl Studio {
         self.pointer_on_controls = near_bottom;
     }
     pub(super) fn seek_media(&mut self, t: Target, at: f64, rough: bool) {
-        let Some(p) = self.player_for(t) else { return };
+        let Some((target, p)) = self.player.as_ref() else {
+            return;
+        };
+        if *target != t {
+            return;
+        }
+        // Seeking has its own target frame. Do not resume waiting for frame 0.
+        self.paused_preroll = None;
         if cfg!(target_os = "windows") && self.waker.is_some() {
             // A software Media Foundation reader can shut its source down
             // during an in-place seek (MF_E_SHUTDOWN). Supply

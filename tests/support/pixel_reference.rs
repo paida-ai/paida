@@ -56,13 +56,59 @@ fn pixel<const W: usize, const H: usize>(frame: &[u8], u: f64, v: f64, rgb_first
     )
 }
 
+// Rune rounds the capture outwards to include partial device pixels. The
+// texture still occupies the original rectangle. Inverse-map the centres
+// of the sampled pixels into that rectangle, not the larger readback buffer.
+#[derive(Debug, Copy, Clone, PartialEq)]
+struct Axis {
+    count: usize,
+    offset: f64,
+    extent: f64,
+}
+
+impl Axis {
+    fn new(origin: f32, length: f32, scale: f32, count: usize) -> Self {
+        assert!(length > 0. && scale > 0. && origin >= 0.);
+        let start = origin * scale;
+        let end = (origin + length) * scale;
+        assert_eq!(
+            (end.ceil() - start.floor()) as usize,
+            count,
+            "clipped readback"
+        );
+        Self {
+            count,
+            offset: f64::from(start - start.floor()),
+            extent: f64::from(length * scale),
+        }
+    }
+
+    fn uv(self, position: usize, denominator: usize) -> f64 {
+        let index = position * self.count / denominator;
+        (index as f64 + 0.5 - self.offset) / self.extent
+    }
+}
+
+fn axes(sample: &Value) -> [Axis; 2] {
+    let bounds = &sample["bounds"];
+    let scale = sample["scale"].as_f64().expect("missing capture scale") as f32;
+    std::array::from_fn(|i| {
+        let count = sample["size"][i].as_u64().unwrap() as usize;
+        assert!(count >= if i == 0 { 160 } else { 90 });
+        Axis::new(
+            bounds[i].as_f64().unwrap() as f32,
+            bounds[i + 2].as_f64().unwrap() as f32,
+            scale,
+            count,
+        )
+    })
+}
+
 fn reference<const W: usize, const H: usize>(
     path: &Path,
-    w: usize,
-    h: usize,
+    [horizontal, vertical]: [Axis; 2],
     rgb_first: bool,
 ) -> Vec<Vec<[u8; 3]>> {
-    assert!(w >= 160 && h >= 90);
     let clip = Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)
@@ -92,8 +138,8 @@ fn reference<const W: usize, const H: usize>(
             let mut colors = Vec::with_capacity(16);
             for y in [78, 202] {
                 for x in (36..576).step_by(72) {
-                    let u = ((x * w / 576) as f64 + 0.5) / w as f64;
-                    let v = ((y * h / 324) as f64 + 0.5) / h as f64;
+                    let u = horizontal.uv(x, 576);
+                    let v = vertical.uv(y, 324);
                     colors.push(pixel::<W, H>(frame, u, v, rgb_first));
                 }
             }
@@ -184,11 +230,13 @@ pub fn measure<const W: usize, const H: usize>(path: &Path, inspection: &Value) 
         "opening timestamps regressed or returned to preroll"
     );
     let held = held_boundary(samples, opening);
-    let size = &samples[0]["size"];
+    let crop = axes(&samples[0]);
+    for row in samples.iter().chain(opening) {
+        assert_eq!(axes(row), crop, "viewport changed during handoff");
+    }
     let movie = reference::<W, H>(
         path,
-        size[0].as_u64().unwrap() as usize,
-        size[1].as_u64().unwrap() as usize,
+        crop,
         inspection["cpu_pictures"].as_u64().is_some_and(|n| n > 0),
     );
     samples
@@ -243,18 +291,17 @@ pub fn measure<const W: usize, const H: usize>(path: &Path, inspection: &Value) 
 /// take as well catches a stale image even when the input reference is similar.
 pub fn audition(folder: &Path, inspection: &Value) -> Value {
     let steps = inspection["steps"].as_array().unwrap();
-    let size = &steps[0]["size"];
+    let crop = axes(&steps[0]);
     let clips = ["tram-a", "tram-b"].map(|name| {
         reference::<768, 448>(
             &folder.join(format!("{name}.preview.mp4")),
-            size[0].as_u64().unwrap() as usize,
-            size[1].as_u64().unwrap() as usize,
+            crop,
             steps[0]["cpu_pictures"].as_u64().is_some_and(|n| n > 0),
         )
     });
     let mut out = Vec::new();
     for sample in steps {
-        assert_eq!(size, &sample["size"]);
+        assert_eq!(crop, axes(sample), "viewport changed during frame stepping");
         let slot = sample["take"].as_u64().unwrap() as usize - 1;
         let frame = sample["frame"].as_u64().unwrap() as usize;
         let delta = |which: usize| {
@@ -281,6 +328,26 @@ pub fn audition(folder: &Path, inspection: &Value) -> Value {
         }));
     }
     Value::Array(out)
+}
+
+#[test]
+fn inverse_map_fractional_capture_uses_the_texture_origin() {
+    let baseline = Axis::new(503., 576., 2., 1152);
+    assert_eq!(baseline.uv(36, 576), 72.5 / 1152.);
+    // Origin 7.25 and width 4.5 points occupy 10 device pixels at 2x,
+    // with half a pixel of padding at either end.
+    let edge = Axis::new(7.25, 4.5, 2., 10);
+    assert_eq!(edge.uv(0, 10), 0.);
+    assert_eq!(edge.uv(9, 10), 1.);
+    let camera = Axis::new(552.82153, 530.4, 2., 1062);
+    let texture_x = camera.uv(108, 576) * camera.extent + camera.offset;
+    assert!((texture_x - 199.5).abs() < 1e-7);
+}
+
+#[test]
+#[should_panic(expected = "clipped readback")]
+fn clipped_capture_cannot_be_declared_color_accurate() {
+    Axis::new(300.25, 400., 2., 799);
 }
 
 #[test]
