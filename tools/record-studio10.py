@@ -66,6 +66,8 @@ def sha256_hex(data: bytes) -> str:
 
 def project_key_for(project: Path) -> str:
     resolved = str(project.resolve())
+    if os.name == "nt" and not resolved.startswith("\\\\?\\"):
+        resolved = "\\\\?\\" + resolved
     return sha256_hex(resolved.encode("utf8"))[:16]
 
 
