@@ -246,8 +246,8 @@ jobs:
           python tools/capture-states.py
       - name: Verify real desktop, component boundaries and MCP handoff
         run: |
-          python tools/check-boundaries.py
-          python tools/check-workbench.py
+          python -X utf8 tools/check-boundaries.py
+          python -X utf8 tools/check-workbench.py
       - name: Verify project library, restore and multi-tab interactions in both appearances
         if: "!cancelled() && steps.built.outcome == 'success'"
         shell: bash

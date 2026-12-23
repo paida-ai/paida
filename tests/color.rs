@@ -206,8 +206,29 @@ fn readback(case: &str) -> Value {
         }
         sleep(Duration::from_millis(80));
     }
-    assert!(app.wait().unwrap().success());
-    let mut result: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    let status = app.wait().unwrap();
+    let bytes = fs::read(&report).unwrap_or_default();
+    if !status.success() || bytes.is_empty() {
+        // Record exit status and sample availability separately so a process
+        // failure cannot be mistaken for a measured pixel mismatch.
+        let details = serde_json::json!({
+            "case":case, "exit":status.to_string(), "code":status.code(),
+            "report_bytes":bytes.len(), "report":serde_json::from_slice::<Value>(&bytes).ok(),
+        });
+        if let Some(dir) = std::env::var_os("PAIDA_EVIDENCE") {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                PathBuf::from(dir).join(format!("readback-exit-{case}.json")),
+                serde_json::to_vec_pretty(&details).unwrap(),
+            )
+            .unwrap();
+        }
+        panic!(
+            "{case}: readback process {status}, {} report bytes",
+            bytes.len()
+        );
+    }
+    let mut result: Value = serde_json::from_slice(&bytes).unwrap();
     if case != "generated" {
         result["master"] = serde_json::json!(master_swatches(&input, case));
     } else if result["error"].is_null() {

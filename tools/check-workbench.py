@@ -172,7 +172,7 @@ def handoff(executable, root, project):
     )
     assert "blocked" not in raw and "过期编辑" not in raw and "appearance" not in raw
     print(
-        "OK  desktop → read-only MCP → authorized edit → desktop, stale writes denied"
+        "OK  desktop -> read-only MCP -> authorized edit -> desktop, stale writes denied"
     )
 
 
