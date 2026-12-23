@@ -249,6 +249,7 @@ pub(super) fn player_key(s: &mut Studio, e: &KeyEvent) -> bool {
         Key::Escape if s.deck.expanded() => s.deck.collapse(),
         Key::Escape if s.compare.is_some() => {
             s.compare = None;
+            s.compare_grid = false;
             s.deck.stop();
             s.reconcile();
         }
@@ -280,82 +281,6 @@ pub(super) fn player_key(s: &mut Studio, e: &KeyEvent) -> bool {
     true
 }
 
-pub(super) fn compare_view(s: &Studio, w: f32, h: f32, mut root: El) -> Option<El> {
-    let (id, index) = s.compare?;
-    let node = s.session.board.get(id)?;
-    let main = node.roll.main()?;
-    if node.roll.len() <= 1 {
-        return None;
-    }
-    let n = node.roll.len() - 1;
-    let other = node
-        .roll
-        .iter()
-        .filter(|c| c.id != main.id)
-        .nth(index % n)
-        .unwrap();
-    let cw = ((w - 100.) * 0.5).min((h - 160.) * 16. / 9.);
-    let ch = cw * 9. / 16.;
-    let x = (w - 2. * cw - 20.) / 2.;
-    let y = (h - ch) / 2.;
-    for (slot, clip) in [main, other].into_iter().enumerate() {
-        let dx = x + slot as f32 * (cw + 20.);
-        let target = Target {
-            node: id,
-            take: clip.id,
-        };
-        root = root
-            .child(movie(s, target, cw, ch, false).absolute(dx, y))
-            .child(
-                label(
-                    if slot == 0 {
-                        "当前主视频".to_string()
-                    } else {
-                        format!("候选  {} / {}", index % n + 1, n)
-                    },
-                    16.,
-                    tone::INK,
-                )
-                .absolute(dx, y - 38.),
-            );
-    }
-    let chosen = other.id;
-    Some(
-        root.child(
-            button("close-history", "返回画布", 100., |s| {
-                s.compare = None;
-                s.deck.stop();
-                s.reconcile();
-            })
-            .absolute(x, y + ch + 22.),
-        )
-        .child(
-            button("prev-take", "上一版", 84., move |s| {
-                s.compare = Some((id, (index + n - 1) % n));
-                s.deck.stop();
-                s.reconcile();
-            })
-            .absolute(w / 2. - 88., y + ch + 22.),
-        )
-        .child(
-            button("next-take", "下一版", 84., move |s| {
-                s.compare = Some((id, (index + 1) % n));
-                s.deck.stop();
-                s.reconcile();
-            })
-            .absolute(w / 2. + 4., y + ch + 22.),
-        )
-        .child(
-            button(
-                format!("choose-{id}-{chosen}"),
-                "设为主视频",
-                118.,
-                move |s| {
-                    s.choose(id, chosen);
-                },
-            )
-            .fill(c(tone::ACCENT_SOFT))
-            .absolute(w - x - 118., y + ch + 22.),
-        ),
-    )
+pub(super) fn compare_view(s: &Studio, w: f32, h: f32, root: El) -> Option<El> {
+    super::compare::view(s, w, h, root)
 }

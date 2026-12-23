@@ -143,8 +143,9 @@ fn act(key: &str, cap: &str, ico: &str, f: impl Fn(&mut Studio, &mut Tx) + 'stat
             f(s, tx);
         })
 }
-fn tools(n: &Node, pending: bool) -> El {
+fn tools(n: &Node, pending_count: usize, recoverable_count: usize) -> El {
     let id = n.id;
+    let pending = pending_count > 0;
     let mut bar = row()
         .items_center()
         .gap(3.)
@@ -213,6 +214,20 @@ fn tools(n: &Node, pending: bool) -> El {
                 |s, _| s.delete_selection(),
             ));
     }
+    if n.kind == Kind::Video && (!n.roll.is_empty() || pending_count > 0 || recoverable_count > 0)
+    {
+        bar = bar.child(act(
+            &format!("video-takes-{id}"),
+            &format!("候选 ({})", n.roll.len()),
+            "compare",
+            move |s, _| {
+                s.compare = Some((id, 0));
+                s.compare_grid = false;
+                s.deck.stop();
+                s.reconcile();
+            },
+        ));
+    }
     if n.kind != Kind::Text {
         bar = bar.child(act(
             "replace",
@@ -266,6 +281,10 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
         return stage;
     }
     let cx = x + nw / 2.;
+    let pending_count = s.session.jobs.pending_count(id);
+    let recoverable_count = s.session.jobs.recoverable_for(id).len();
+    let show_video_takes =
+        n.kind == Kind::Video && (!n.roll.is_empty() || pending_count > 0 || recoverable_count > 0);
     let tools_width = if n.camera().is_some() {
         286.
     } else if n.image.is_some() {
@@ -273,7 +292,9 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     } else if n.kind == Kind::Text {
         150.
     } else if n.roll.is_empty() && n.image.is_none() {
-        240.
+        if show_video_takes { 346. } else { 240. }
+    } else if show_video_takes {
+        428.
     } else {
         314.
     };
@@ -295,7 +316,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     } else {
         (bar_left.max(321.).min(w - tools_width - 12.), 14.)
     };
-    stage = stage.child(tools(n, s.session.jobs.generating(id).is_some()).absolute(bar_x, bar_y));
+    stage = stage.child(tools(n, pending_count, recoverable_count).absolute(bar_x, bar_y));
     if n.kind == Kind::Image && n.image.is_some() {
         return stage;
     }

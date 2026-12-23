@@ -100,7 +100,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
     }
 
     let top = 173. + 21. * t;
-    if cs.history.is_empty() && cs.active_job.is_none() && !small {
+    if cs.history.is_empty() && cs.active_job.is_none() && cs.recoverable.is_empty() && !small {
         rail = rail.child(txt("暂无历史创作", font::CAPTION, SUBTLE, 20., top).layer_opacity(fade));
     }
 
@@ -114,6 +114,39 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
             stick_bottom: false,
         })
         .clip_rounded(0.);
+
+    if !cs.recoverable.is_empty() {
+        let count = cs.recoverable.len();
+        let mut cell = controls::action(
+            "creation-recoverable-open",
+            &format!("待核对 {count} 项"),
+            (w - 24.).max(36.),
+            44.,
+            |s: &mut Studio, _| {
+                s.bridge.menu = false;
+                s.tasks_menu = true;
+                s.tasks_filter_node = None;
+            },
+        )
+        .radius(radius::CONTROL)
+        .fill(c(WARNING_BG))
+        .hover_fill(c(ROW.hover))
+        .child(
+            rect(5., 7., 30., 30., radius::SMALL, WARNING_BG)
+                .center()
+                .child(icon("warning", 15., WARNING)),
+        );
+        if !small {
+            cell = cell.child(
+                label(format!("待核对 · {count} 项"), font::BODY, WARNING)
+                    .single_line()
+                    .max_w((w - 84.).max(20.))
+                    .truncate_fade()
+                    .absolute(44., 12.),
+            );
+        }
+        list = list.child(el().size(w, 44.).shrink_by(0.).child(cell.absolute(12., 0.)));
+    }
 
     if let Some(job) = &cs.active_job {
         let jid = job.id;

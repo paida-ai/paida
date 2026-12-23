@@ -7,6 +7,7 @@ mod movie;
 use movie::movie;
 mod bridge;
 mod commands;
+mod compare;
 mod controls;
 mod lab;
 
@@ -20,10 +21,11 @@ mod shell;
 mod software;
 mod storage;
 mod surface;
+mod tasks;
 use crate::canvas::{Board, Kind};
 use crate::video::{Clip, Deck, Mode, Target};
 use rune::{
-    AppSpec, Color, Cursor, Cx, El, ImageCache, Key, KeyEvent, Phase, Player, PlayerState,
+    AppSpec, Cursor, Cx, El, ImageCache, Key, KeyEvent, Phase, Player, PlayerState,
     SurfaceFit, TextStyle, Tx, Waker, el,
 };
 use std::{
@@ -64,6 +66,9 @@ pub struct Studio {
     controls_dimmed: bool,
     pointer_on_controls: bool,
     pub compare: Option<(u64, usize)>,
+    pub compare_grid: bool,
+    pub tasks_menu: bool,
+    pub tasks_filter_node: Option<u64>,
 }
 impl std::ops::Deref for Studio {
     type Target = Session;
@@ -207,6 +212,9 @@ impl Studio {
             controls_dimmed: false,
             pointer_on_controls: false,
             compare: None,
+            compare_grid: false,
+            tasks_menu: false,
+            tasks_filter_node: None,
         }
     }
 
@@ -366,6 +374,14 @@ fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.lab.owns_keys() {
         return s.picture_key(e, tx);
+    }
+    if s.tasks_menu {
+        if e.key == Key::Escape {
+            s.tasks_menu = false;
+            s.tasks_filter_node = None;
+            tx.instant();
+        }
+        return !matches!(e.key, Key::Tab | Key::Enter);
     }
     if s.bridge.menu {
         if e.key == Key::Escape {

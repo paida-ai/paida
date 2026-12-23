@@ -216,7 +216,10 @@ impl Studio {
         self.deck.stop();
         self.reconcile();
         self.compare = None;
+        self.compare_grid = false;
         self.bridge.menu = false;
+        self.tasks_menu = false;
+        self.tasks_filter_node = None;
         self.shell.home_visible = true;
         self.shell.index.sync(&self.session);
         self.shell.save_device();
@@ -295,6 +298,9 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
         body = body.child(strip::view(s, w, insets));
         if !s.shell.home_visible && s.gen_ui.page().is_none() {
             body = super::bridge::menu(s, w, h, body);
+        } else if s.tasks_menu {
+            let hy = metrics::TITLE_BAR + space::MD - 2.;
+            body = super::tasks::overlay(s, w, h, hy, body);
         }
         if !s.shell.home_visible
             && s.gen_ui.page().is_none()

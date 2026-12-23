@@ -507,25 +507,35 @@ def check(command, root, server):
         client.denied("image_generate", node_id=a, service_id="wait", confirm=True, prompt=TEXT)
         client.call("task_cancel", task_id=tid)
 
-        def end_state(task_id):
+        def end_receipt(task_id):
             stop = time.monotonic() + 12
             while time.monotonic() < stop:
                 d = client.call("task_get", task_id=task_id)
                 expect_private(d)
                 if d["status"] not in ["running", "stopping"]:
-                    return d["status"]
+                    return d
                 time.sleep(0.03)
             raise AssertionError("task remained pending")
 
+        stopped = end_receipt(tid)
         expect(
-            end_state(tid) == "cancelled" and server.calls["/custom/cancel/slow-only"] == 1,
-            "cancel not scoped",
+            stopped["status"] == "needs_reconciliation"
+            and stopped.get("recoverable") is True
+            and server.calls["/custom/cancel/slow-only"] == 1,
+            f"cancel not scoped: {stopped}",
         )
         for driver in ["bad", "noauth", "unapproved", "late", "limited", "redirect", "reflected"]:
             ticket = client.call(
                 "image_generate", node_id=a, prompt=TEXT, service_id=driver, confirm=True
             )
-            expect(end_state(ticket["task_id"]) == "failed", "bad output accepted")
+            outcome = end_receipt(ticket["task_id"])
+            if driver == "late":
+                expect(
+                    outcome["status"] == "needs_reconciliation" and outcome.get("recoverable") is True,
+                    f"late task lost reconciliation state: {outcome}",
+                )
+            else:
+                expect(outcome["status"] == "failed", f"bad output accepted ({driver}): {outcome}")
             expect(server.calls["/custom/" + driver] == 1, "duplicate paid request")
         client.call("project_save")
         expect(client.call("media_read", node_id=a)["data_base64"] == prior, "source changed")
@@ -575,7 +585,8 @@ def check(command, root, server):
             media_import media_read media_upload node_create node_duplicate node_get node_update
             nodes_arrange nodes_clone nodes_connect nodes_delete nodes_disconnect nodes_group
             nodes_move nodes_reconnect nodes_ungroup panorama_capture panorama_create panorama_view
-            project_rename project_save task_cancel task_get video_choose video_generate
+            project_rename project_save task_cancel task_dismiss task_get task_list task_reconcile
+            video_choose video_generate
         """.split())
         if "--mcp-window" in command:
             expected.add("video_player")

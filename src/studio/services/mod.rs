@@ -12,6 +12,7 @@ mod settings;
 mod submit;
 mod widgets;
 
+pub(in crate::studio) use creation::HistoryStatus;
 use form::{Auth, Field, Form};
 pub(super) use settings::{providers_pane, settings_view};
 use submit::Review;
@@ -51,8 +52,8 @@ pub(super) struct Services {
     pub provider_search: TextEdit,
     pub provider_filter: usize,
     pub preset_menu: bool,
-    pub settings_search: TextEdit,
-    creation: creation::CreationState,
+    pub(in crate::studio) settings_search: TextEdit,
+    pub(in crate::studio) creation: creation::CreationState,
 }
 
 impl Default for Services {
@@ -143,7 +144,7 @@ impl Studio {
             }
             return Some(false);
         }
-        if self.shell.preferences {
+        if self.shell.preferences || self.tasks_menu {
             return None;
         }
         if self.gen_ui.page().is_some() {

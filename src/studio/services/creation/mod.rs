@@ -15,13 +15,14 @@ use paida_generation::{
 };
 use rune::TextEdit;
 use std::{
+    collections::BTreeMap,
     fs,
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool, mpsc::Receiver},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CreatePopover {
+pub(in crate::studio) enum CreatePopover {
     Mode,
     Model,
     Ratio,
@@ -31,7 +32,7 @@ pub(super) enum CreatePopover {
 }
 
 #[derive(Clone)]
-pub(super) struct RefItem {
+pub(in crate::studio) struct RefItem {
     #[allow(dead_code)]
     pub id: u64,
     #[allow(dead_code)]
@@ -40,7 +41,7 @@ pub(super) struct RefItem {
 }
 
 #[derive(Clone)]
-pub(super) struct HistoryEntry {
+pub(in crate::studio) struct HistoryEntry {
     pub id: u64,
     pub mode: CreateMode,
     pub prompt: String,
@@ -58,14 +59,15 @@ pub(super) struct HistoryEntry {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HistoryStatus {
+pub(in crate::studio) enum HistoryStatus {
     Succeeded,
     Failed,
     Cancelled,
 }
 
-pub(super) struct ActiveJob {
+pub(in crate::studio) struct ActiveJob {
     pub id: u64,
+    pub journal_id: u64,
     pub mode: CreateMode,
     pub prompt: String,
     pub service_id: String,
@@ -78,7 +80,19 @@ pub(super) struct ActiveJob {
     pub external_id: Option<String>,
 }
 
-pub(super) struct CreationState {
+#[derive(Clone)]
+pub(in crate::studio) struct StandaloneRecoverable {
+    pub task_id: u64,
+    pub mode: CreateMode,
+    pub capability: Capability,
+    pub prompt: String,
+    pub service_id: String,
+    pub model_id: String,
+    pub external_id: String,
+    pub message: String,
+}
+
+pub(in crate::studio) struct CreationState {
     pub mode: CreateMode,
     pub prompt: TextEdit,
     pub model_search: TextEdit,
@@ -99,6 +113,9 @@ pub(super) struct CreationState {
     pub history: Vec<HistoryEntry>,
     pub selected_history: Option<u64>,
     pub active_job: Option<ActiveJob>,
+    pub recoverable: Vec<StandaloneRecoverable>,
+    pub recovering: BTreeMap<u64, (Arc<AtomicBool>, Receiver<runner::RecoverEvent>)>,
+    pub standalone_loaded: bool,
     pub confirm_open: bool,
     pub status: String,
     pub error: Option<String>,
@@ -135,6 +152,9 @@ impl Default for CreationState {
             history: Vec::new(),
             selected_history: None,
             active_job: None,
+            recoverable: Vec::new(),
+            recovering: BTreeMap::new(),
+            standalone_loaded: false,
             confirm_open: false,
             status: String::new(),
             error: None,
@@ -374,11 +394,29 @@ impl Studio {
     pub(in crate::studio) fn open_creation(&mut self, mode: CreateMode) {
         self.sync_text();
         self.bridge.menu = false;
+        self.tasks_menu = false;
+        self.tasks_filter_node = None;
         self.deck.stop();
         self.reconcile();
+        self.ensure_standalone_journal_loaded();
         self.gen_ui.creation.sidebar_open = !self.shell.history_collapsed;
         self.gen_ui.creation.set_mode(mode);
         self.gen_ui.open_page(mode);
+    }
+
+    pub(in crate::studio) fn ensure_standalone_journal_loaded(&mut self) {
+        if !self.gen_ui.creation.standalone_loaded {
+            self.gen_ui.creation.standalone_loaded = true;
+            runner::load_standalone_journal(self);
+        }
+    }
+
+    pub(in crate::studio) fn reconcile_standalone_task(&mut self, task_id: u64) {
+        runner::start_standalone_reconcile(self, task_id);
+    }
+
+    pub(in crate::studio) fn dismiss_standalone_task(&mut self, task_id: u64) {
+        runner::dismiss_standalone(self, task_id);
     }
 
     pub(super) fn begin_creation_review(&mut self) {
@@ -447,7 +485,7 @@ impl Studio {
         }
     }
 
-    pub(super) fn stop_creation_job(&mut self) {
+    pub(in crate::studio) fn stop_creation_job(&mut self) {
         if let Some(job) = &mut self.gen_ui.creation.active_job {
             job.stop.store(true, std::sync::atomic::Ordering::Release);
             job.stage = "正在停止等待，外部任务请自行核对".into();

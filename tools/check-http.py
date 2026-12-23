@@ -1,4 +1,5 @@
 """Test the same project through Streamable HTTP MCP and the UI-independent API."""
+
 import argparse
 import json
 import os
@@ -9,8 +10,11 @@ import tempfile
 import urllib.error
 import urllib.request
 
-service=__import__('check-service')
-expect=service.expect
+service = __import__("check-service")
+expect = service.expect
+
+READ_ONLY_TOOLS = {"canvas_state", "node_get", "task_get", "task_list"}
+
 
 class HTTP:
     def __init__(self, address, token):
@@ -18,88 +22,249 @@ class HTTP:
         self.token = token
         self.session = None
         self.counter = 0
-        self.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    def request(self,path, data=None, deny=None, **overrides):
-        headers={"Authorization":"Bearer "+self.token,"Content-Type":"application/json",
-            "Accept":"application/json, text/event-stream"}
-        if self.session:headers['Mcp-Session-Id']=self.session
-        if self.counter>1:headers['MCP-Protocol-Version']=service.VERSION
-        headers.update(overrides)
-        req=urllib.request.Request(self.address+path, data=json.dumps(data).encode() if data is not None else None,headers=headers)
-        try:
-            with self.opener.open(req,timeout=20) as response:
-                expect(deny is None,"unexpected access")
-                if response.headers.get("mcp-session-id"):self.session=response.headers.get("mcp-session-id")
-                body=response.read()
-                if response.headers.get_content_type()=='text/event-stream':
-                    body=next((line[5:].strip() for line in body.splitlines()
-                               if line.startswith(b'data:') and line[5:].strip().startswith(b'{')),b'')
-                return json.loads(body)if body else {}
-        except urllib.error.HTTPError as error:
-            if error.code==deny:return
-            raise RuntimeError(f"{path}: {error.code} {error.read(200)!r}")from error
-    def rpc(self,method,args,notify=False):
-        self.counter+=1
-        body={"jsonrpc":"2.0","method":method,"params":args}
-        if not notify:body["id"]=self.counter
-        value=self.request("/mcp",body)
-        if not notify:
-            expect("result"in value,value)
-            return value["result"]
-    def call(self,name,**args):
-        r=self.rpc("tools/call",{"name":name,"arguments":args})
-        expect(not r.get('isError'),r["content"])
-        return r['structuredContent']
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-def verify(address,token):
-    c=HTTP(address,token)
-    for path in ['/mcp','/v1/operations']:
-        c.request(path,deny=401,Authorization="Bearer invalid")
-        c.request(path,deny=403,Origin='https://unsupported.invalid')
-        c.request(path,deny=403,Host='unsupported.invalid')
-    expect(c.rpc('initialize',service.INIT)['protocolVersion']==service.VERSION,"version mismatch")
-    c.rpc("notifications/initialized",{},True)
-    sdk=c.rpc('tools/list',{})['tools']
-    via_http=c.request('/v1/operations')['operations']
-    expect({t['name']:t['inputSchema']for t in sdk}=={t['name']:t['input_schema'] for t in via_http},"schema mismatch")
-    created=c.request('/v1/operations/node_create',dict(position=[12,23],kind="text",title="远程导演"))
-    node=created["node_id"]
-    reader=c.call("node_get",node_id=node)
-    expect(reader["title"]=="远程导演","REST and MCP diverged")
-    c.call("nodes_move",node_ids=[node],delta=[30,7],if_revision=created['revision'])
-    after=c.request('/v1/operations/node_get',dict(node_id=node))
-    expect(after['position']==[42,30],"move lost")
-    c.request('/v1/operations/nodes_delete',dict(node_ids=[node],if_revision=created['revision']),deny=422)
-    c.request('/v1/operations/node_get',dict(node_id=node))
+    def request(self, path, data=None, deny=None, **overrides):
+        headers = {
+            "Authorization": "Bearer " + self.token,
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        if self.session:
+            headers["Mcp-Session-Id"] = self.session
+        if self.counter > 1:
+            headers["MCP-Protocol-Version"] = service.VERSION
+        headers.update(overrides)
+        req = urllib.request.Request(
+            self.address + path,
+            data=json.dumps(data).encode("utf8") if data is not None else None,
+            headers=headers,
+        )
+        try:
+            with self.opener.open(req, timeout=20) as response:
+                expect(deny is None, f"{path}: unexpected access")
+                if response.headers.get("mcp-session-id"):
+                    self.session = response.headers.get("mcp-session-id")
+                body = response.read()
+                if response.headers.get_content_type() == "text/event-stream":
+                    body = next(
+                        (
+                            line[5:].strip()
+                            for line in body.splitlines()
+                            if line.startswith(b"data:") and line[5:].strip().startswith(b"{")
+                        ),
+                        b"",
+                    )
+                return json.loads(body) if body else {}
+        except urllib.error.HTTPError as error:
+            if error.code == deny:
+                return None
+            raise RuntimeError(f"{path}: {error.code} {error.read(200)!r}") from error
+
+    def rpc(self, method, args, notify=False, unlisted=False):
+        self.counter += 1
+        body = {"jsonrpc": "2.0", "method": method, "params": args}
+        if not notify:
+            body["id"] = self.counter
+        value = self.request("/mcp", body)
+        if not notify:
+            if unlisted:
+                expect(value.get("error", {}).get("code") == -32602, f"expected -32602, got {value}")
+                return None
+            expect("result" in value, value)
+            return value["result"]
+        return None
+
+    def initialize(self):
+        expect(self.rpc("initialize", service.INIT)["protocolVersion"] == service.VERSION, "version mismatch")
+        self.rpc("notifications/initialized", {}, True)
+        sdk = self.rpc("tools/list", {})["tools"]
+        via_http = self.request("/v1/operations")["operations"]
+        sdk_map = {t["name"]: t["inputSchema"] for t in sdk}
+        http_map = {t["name"]: t["input_schema"] for t in via_http}
+        expect(sdk_map == http_map, "schema mismatch between /mcp and /v1/operations")
+        return sdk_map
+
+    def call(self, name, **args):
+        r = self.rpc("tools/call", {"name": name, "arguments": args})
+        expect(not r.get("isError"), r.get("content"))
+        return r["structuredContent"]
+
+
+def check_security_gates(c):
+    for path in ["/mcp", "/v1/operations"]:
+        c.request(path, deny=401, Authorization="Bearer invalid")
+        c.request(path, deny=403, Origin="https://unsupported.invalid")
+        c.request(path, deny=403, Host="unsupported.invalid")
+
+
+def verify(address, token, expect_tools=None):
+    c = HTTP(address, token)
+    check_security_gates(c)
+    schemas = c.initialize()
+    if expect_tools is not None:
+        expect(set(schemas) == expect_tools, f"tool mismatch: {sorted(set(schemas) ^ expect_tools)}")
+    expect("task_list" in schemas, "task_list missing from published schemas")
+    mcp_tasks = c.call("task_list", include_completed=True)
+    rest_tasks = c.request("/v1/operations/task_list", {"include_completed": True})
+    expect(
+        isinstance(mcp_tasks.get("tasks"), list)
+        and isinstance(rest_tasks.get("tasks"), list)
+        and mcp_tasks["recoverable_count"] == rest_tasks["recoverable_count"],
+        "task_list diverged between MCP and REST",
+    )
+    created = c.request("/v1/operations/node_create", dict(position=[12, 23], kind="text", title="远程导演"))
+    node = created["node_id"]
+    reader = c.call("node_get", node_id=node)
+    expect(reader["title"] == "远程导演", "REST and MCP diverged")
+    c.call("nodes_move", node_ids=[node], delta=[30, 7], if_revision=created["revision"])
+    after = c.request("/v1/operations/node_get", dict(node_id=node))
+    expect(after["position"] == [42, 30], "move lost")
+    c.request("/v1/operations/nodes_delete", dict(node_ids=[node], if_revision=created["revision"]), deny=422)
+    c.request("/v1/operations/node_get", dict(node_id=node))
     c.call("canvas_undo")
-    expect(c.request('/v1/operations/node_get',dict(node_id=node))['position']==[12,23],"history diverged")
-    print('Shared MCP/HTTP project verified',len(sdk),'published schemas, authorization, host/origin, stale write and undo OK')
+    expect(c.request("/v1/operations/node_get", dict(node_id=node))["position"] == [12, 23], "history undo diverged")
+    c.request("/v1/operations/canvas_redo", {})
+    expect(c.call("node_get", node_id=node)["position"] == [42, 30], "history redo diverged")
+    c.call("canvas_undo")
+    c.request("/v1/operations/canvas_undo", {})
+    if "task_dismiss" in schemas:
+        res = c.request("/v1/operations/task_dismiss", {"task_id": 999999})
+        expect(res["dismissed"] is False, res)
+    return len(schemas), sorted(schemas)
+
+
+def verify_readonly(address, token):
+    c = HTTP(address, token)
+    check_security_gates(c)
+    schemas = c.initialize()
+    expect(set(schemas) == READ_ONLY_TOOLS, f"readonly tools mismatch: {sorted(schemas)}")
+    listed = c.call("task_list")
+    expect(isinstance(listed["tasks"], list) and listed["recoverable_count"] == 0, listed)
+    rest_listed = c.request("/v1/operations/task_list", {})
+    expect(rest_listed["recoverable_count"] == 0, rest_listed)
+    for blocked, payload in [
+        ("node_create", {"kind": "text", "position": [0, 0]}),
+        ("task_reconcile", {"task_id": 1}),
+        ("task_dismiss", {"task_id": 1}),
+    ]:
+        c.rpc("tools/call", {"name": blocked, "arguments": payload}, unlisted=True)
+        c.request(f"/v1/operations/{blocked}", payload, deny=422)
+    return len(schemas)
+
+
+def run_server(binary, project, flags, env, fn):
+    child = subprocess.Popen(
+        [str(binary.absolute()), "--http", "127.0.0.1:0", "--project", str(project), *flags],
+        env=env,
+        cwd=project.parent,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf8",
+    )
+    try:
+        line = service.read_stream(child.stderr).get(timeout=20)
+        expect(line and line.startswith("Paida HTTP "), str(line))
+        return fn("http://" + line.strip().split()[-1])
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+                raise
+
+
+def base_env(root, token):
+    device = root / "device-state"
+    device.mkdir(exist_ok=True, parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PAIDA_")}
+    env.update(
+        PAIDA_ACCESS_TOKEN=token,
+        PAIDA_TASK_JOURNAL_PATH=str(device / "tasks.json"),
+        PAIDA_RECEIPTS_PATH=str(device / "receipts.json"),
+        PAIDA_NO_KEYCHAIN="1",
+        HOME=str(device),
+        XDG_CONFIG_HOME=str(device / "xdg"),
+        APPDATA=str(device / "appdata"),
+        USERPROFILE=str(device),
+    )
+    return env
+
+
+def write_dummy_gen_config(root):
+    cfg = {
+        "version": 1,
+        "services": [
+            {
+                "id": "mock-vid",
+                "name": "mock-vid",
+                "driver": "openai",
+                "base_url": "http://127.0.0.1:1/v1",
+                "model": "mock-motion-v1",
+                "capabilities": ["video"],
+                "credential": {"env": "PAIDA_QA_KEY"},
+            }
+        ],
+        "defaults": {"video": "mock-vid"},
+    }
+    path = root / "generation.json"
+    path.write_text(json.dumps(cfg), encoding="utf8")
+    return path
+
 
 def main():
-    parser=argparse.ArgumentParser()
-    group=parser.add_mutually_exclusive_group(required=True)
-    group.add_argument('--binary',type=Path)
-    group.add_argument('--url')
-    args=parser.parse_args()
+    parser = argparse.ArgumentParser()
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--binary", type=Path)
+    group.add_argument("--url")
+    args = parser.parse_args()
     if args.url:
-        verify(args.url,os.environ['PAIDA_ACCESS_TOKEN'])
+        count, names = verify(args.url, os.environ["PAIDA_ACCESS_TOKEN"])
+        print("Shared MCP/HTTP project verified", count, "schemas OK")
         return
-    with tempfile.TemporaryDirectory(prefix='Paida HTTP ')as d:
-        token=secrets.token_urlsafe(40)
-        env={k:v for k,v in os.environ.items() if not k.startswith("PAIDA_")}
-        env['PAIDA_ACCESS_TOKEN']=token
-        cmd=[str(args.binary.absolute()),'--http','127.0.0.1:0','--project',str(Path(d)/'test'),'--write']
-        child=subprocess.Popen(cmd,env=env,cwd=d,stderr=subprocess.PIPE,text=True)
-        try:
-            line=service.read_stream(child.stderr).get(timeout=20)
-            expect(line and line.startswith('Paida HTTP '),str(line))
-            verify('http://'+line.strip().split()[-1],token)
-        finally:
-            if child.poll() is None:
-                child.terminate()
-                try:child.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
-                    raise
-if __name__=='__main__':main()
+    with tempfile.TemporaryDirectory(prefix="Paida HTTP ") as d:
+        root = Path(d)
+        project = root / "test"
+        token = secrets.token_urlsafe(40)
+        env = base_env(root, token)
+
+        write_count, write_names = run_server(
+            args.binary, project, ["--write"], env,
+            lambda url: verify(url, token),
+        )
+        expect("task_list" in write_names and "task_dismiss" in write_names, write_names)
+        expect("task_reconcile" not in write_names, "task_reconcile leaked without --allow-generation")
+        expect(write_count in (34, 35), f"unexpected write tool count: {write_count}")
+
+        ro_count = run_server(
+            args.binary, project, [], env,
+            lambda url: verify_readonly(url, token),
+        )
+        expect(ro_count == 4, ro_count)
+
+        gen_env = dict(env)
+        gen_env["PAIDA_GENERATION_CONFIG"] = str(write_dummy_gen_config(root))
+        gen_env["PAIDA_QA_KEY"] = "dummy-unused-key"
+        gen_count, gen_names = run_server(
+            args.binary, project, ["--write", "--allow-generation"], gen_env,
+            lambda url: verify(url, token),
+        )
+        expect(
+            {"task_list", "task_dismiss", "task_reconcile"}.issubset(gen_names),
+            f"missing task ops in generation mode: {gen_names}",
+        )
+        expect(gen_count in (39, 40), f"unexpected write+generation tool count: {gen_count}")
+
+        print(
+            "Shared MCP/HTTP verified: readonly=", ro_count,
+            "write=", write_count,
+            "write+generation=", gen_count,
+            "schemas, auth, host/origin, stale write, undo/redo OK",
+        )
+
+
+if __name__ == "__main__":
+    main()

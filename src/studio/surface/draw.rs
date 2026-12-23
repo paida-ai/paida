@@ -253,40 +253,75 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 );
             }
         }
-        if nw > 154. && s.session.jobs.waiting(id) {
+        let is_waiting = s.session.jobs.waiting(id);
+        let rec_count = s.session.jobs.recoverable_for(id).len();
+        if nw > 154. && is_waiting {
+            let pending_n = s.session.jobs.pending_count(id);
             let generating = s
                 .session
                 .jobs
                 .generating(id)
                 .and_then(|task| s.session.jobs.receipt(task));
-            let progress = generating
-                .and_then(|r| r.percent)
-                .map(|n| format!("生成中 {n}%"));
+            let badge_text = if s
+                .session
+                .jobs
+                .picture_task()
+                .is_some_and(|(_, source)| id == source)
+            {
+                "正在制作".to_owned()
+            } else if pending_n > 1 {
+                if let Some(p) = generating.and_then(|r| r.percent) {
+                    format!("生成中 {pending_n} 项 · {p}%")
+                } else {
+                    format!("生成中 {pending_n} 项")
+                }
+            } else if let Some(r) = generating {
+                r.percent
+                    .map(|n| format!("生成中 {n}%"))
+                    .unwrap_or_else(|| "正在生成".to_owned())
+            } else {
+                "正在导入".to_owned()
+            };
+            let bw = (badge_text.chars().count() as f32 * 9.5 + 34.).clamp(100., (nw - 20.).max(100.));
             page = page.child(
                 rune::row()
                     .key(format!("working-{id}"))
-                    .size(104., 27.)
+                    .size(bw, 27.)
                     .radius(13.5)
                     .absolute(x + 10., y + 10.)
                     .fill(c(tone::MEDIA).alpha(0.91))
                     .center()
                     .gap(6.)
                     .child(el().size(6., 6.).radius(3.).fill(c(tone::MEDIA_ACTIVE)))
-                    .child(label(
-                        if s.session
-                            .jobs
-                            .picture_task()
-                            .is_some_and(|(_, source)| id == source)
-                        {
-                            "正在制作"
-                        } else if generating.is_some() {
-                            progress.as_deref().unwrap_or("正在生成")
-                        } else {
-                            "正在导入"
-                        },
-                        12.,
-                        tone::ON_MEDIA,
-                    )),
+                    .child(label(badge_text, 12., tone::ON_MEDIA)),
+            );
+        }
+        if nw > 154. && rec_count > 0 {
+            let rtext = format!("待核对 {rec_count}");
+            let rw = (rtext.chars().count() as f32 * 10.5 + 26.).max(86.);
+            let ry = y + if is_waiting { 42. } else { 10. };
+            page = page.child(
+                rune::row()
+                    .key(format!("reconcile-badge-{id}"))
+                    .button_role()
+                    .label(format!("打开待核对任务（{rec_count} 项）"))
+                    .size(rw, 26.)
+                    .radius(13.)
+                    .absolute(x + 10., ry)
+                    .fill(c(tone::WARNING_BG))
+                    .border(1., c(tone::WARNING))
+                    .hover(c(tone::ROW.hover))
+                    .cursor(Cursor::Pointer)
+                    .center()
+                    .gap(5.)
+                    .child(el().size(6., 6.).radius(3.).fill(c(tone::WARNING)))
+                    .child(label(rtext, 12., tone::WARNING))
+                    .on_press(move |s: &mut Studio, tx: &mut Tx| {
+                        s.bridge.menu = false;
+                        s.tasks_menu = true;
+                        s.tasks_filter_node = Some(id);
+                        tx.instant();
+                    }),
             );
         }
         if nw > 100. {

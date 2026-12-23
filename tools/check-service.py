@@ -15,6 +15,7 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 VERSION="2025-11-25"
 INIT={"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"paida-check","version":"1"}}
+READ_ONLY_TOOLS={"node_get","canvas_state","task_get","task_list"}
 def expect(ok, detail):
     if not ok:
         raise RuntimeError(detail)
@@ -98,11 +99,26 @@ def start(command,project,flags,extra_env=None):
             raise
         expect(p.returncode==0,f"exit {p.returncode}")
 
+def isolated_env(root):
+    device=root/"device-state"
+    device.mkdir(exist_ok=True,parents=True)
+    return {
+        "PAIDA_TASK_JOURNAL_PATH":str(device/"tasks.json"),
+        "PAIDA_RECEIPTS_PATH":str(device/"receipts.json"),
+        "PAIDA_NO_KEYCHAIN":"1",
+        "HOME":str(device),
+        "XDG_CONFIG_HOME":str(device/"xdg"),
+        "APPDATA":str(device/"appdata"),
+        "USERPROFILE":str(device),
+    }
+
 def exercise(command,project,live,media):
     copies=project.parent / "copies"
-    with start(command,project,["--write","--read-media","--copy-to",str(copies.absolute())]) as c:
+    env=isolated_env(project.parent)
+    with start(command,project,["--write","--read-media","--copy-to",str(copies.absolute())],env) as c:
         tools=c.initialize()
-        expect("video_generate" not in tools and ("video_player" in tools)==live,tools)
+        expect("video_generate" not in tools and "task_reconcile" not in tools,tools)
+        expect({"task_list","task_dismiss"}.issubset(tools) and ("video_player" in tools)==live,tools)
         state=c.call("canvas_state")
         base=len(state['nodes'])
         c.denied("project_rename",title="   ")
@@ -158,7 +174,19 @@ def exercise(command,project,live,media):
         c.call("canvas_undo")
         expect(c.call("canvas_state")["total"]==base+2,"template single undo failed")
         raw=(ROOT/"samples/tram.jpg").read_bytes()
-        c.task("media_import",node_id=y,extension="jpg",data_base64=base64.b64encode(raw).decode())
+        import_task=c.task("media_import",node_id=y,extension="jpg",data_base64=base64.b64encode(raw).decode())
+        listed=c.call("task_list",include_completed=True)
+        expect(any(t["task_id"]==import_task["task_id"] for t in listed["tasks"]),"task_list missing import")
+        expect(listed["recoverable_count"]==0,"unexpected recoverable task")
+        active_only=c.call("task_list",include_completed=False)
+        expect(all(t["task_id"]!=import_task["task_id"] for t in active_only["tasks"]),"completed task leaked")
+        rec_only=c.call("task_list",recoverable_only=True)
+        expect(rec_only["tasks"]==[] and rec_only["recoverable_count"]==0,"recoverable filter")
+        dismissed=c.call("task_dismiss",task_id=import_task["task_id"])
+        expect(dismissed["dismissed"] is True and dismissed["task_id"]==import_task["task_id"],"task_dismiss")
+        after_dismiss=c.call("task_list",include_completed=True)
+        expect(all(t["task_id"]!=import_task["task_id"] for t in after_dismiss["tasks"]),"dismissed task remained")
+        c.denied("task_get",task_id=import_task["task_id"])
         c.denied("panorama_create",node_id=y,method="extend",prompt="night")
         c.denied("media_import",extension="../invalid",data_base64="QQ==")
         c.denied("image_retouch",node_id=y,mode="inpaint",strokes=[],prompt="street")
@@ -198,11 +226,39 @@ def exercise(command,project,live,media):
             expect(not c.call("task_cancel",task_id=info["task_id"])["stopping"],"completed task cancelled")
             c.denied("media_upload",transfer=dict(step="finish",upload_id=upload))
             expect(base64.b64decode(c.call("media_read",node_id=video)['data_base64'])==audio,"corrupt video")
-            c.call("video_choose",node_id=video,take_id=info["take_id"])
+            take1=info["take_id"]
+            c.call("video_choose",node_id=video,take_id=take1)
             if live:
-                c.call("video_player",node_id=video,action="play")
-                c.call("video_player",action="pause")
-                c.call("video_player",action="stop")
+                second=(ROOT/"samples/turn.mp4").read_bytes()
+                alt=c.task("media_import",node_id=video,extension="mp4",data_base64=base64.b64encode(second).decode())
+                take2=alt["take_id"]
+                vnode=c.call("node_get",node_id=video)
+                expect(len(vnode["takes"])==2 and vnode["main_take"]==take1,"second take altered main")
+                c.call("video_choose",node_id=video,take_id=take2)
+                c.call("video_choose",node_id=video,take_id=take1)
+                r=c.call("video_player",node_id=video,take_id=take1,action="play")
+                expect(r["mode"]=="Playing",r)
+                r=c.call("video_player",action="pause")
+                expect(r["mode"]=="Paused",r)
+                r=c.call("video_player",action="seek",seconds=0.5)
+                expect(r["mode"]=="Paused",r)
+                r=c.call("video_player",action="next_frame")
+                r=c.call("video_player",action="previous_frame")
+                muted_before=r["muted"]
+                r=c.call("video_player",action="toggle_mute")
+                expect(r["muted"]!=muted_before,r)
+                r=c.call("video_player",action="expand")
+                expect(r["expanded"] is True,r)
+                r=c.call("video_player",action="collapse")
+                expect(r["expanded"] is False,r)
+                r=c.call("video_player",node_id=video,take_id=take2,action="compare")
+                expect(r["comparing"] is True,r)
+                r=c.call("video_player",action="close_compare")
+                expect(r["comparing"] is False,r)
+                r=c.call("video_player",action="status")
+                expect("mode" in r and "comparing" in r,r)
+                r=c.call("video_player",action="stop")
+                expect(r["node_id"] is None and r["comparing"] is False,r)
         c.call("project_save")
         c.denied("project_duplicate",path=str(project))
         c.task("project_duplicate",title="蓝调 · 副本")
@@ -215,11 +271,18 @@ def exercise(command,project,live,media):
     return {"tools":len(tools),"successful_tools":sorted(c.successful),"scene_id":scene,"lens":lens,"shot_id":shot,"video":media}
 
 def reopen(command,project,result):
-    with start(command,project,[]) as c:
+    with start(command,project,[],isolated_env(project.parent)) as c:
         tools=c.initialize()
-        expect(tools=={"node_get","canvas_state","task_get"},tools)
-        for name,args in [("project_rename",{"title":"只读"}),("project_duplicate",{})]:
+        expect(tools==READ_ONLY_TOOLS,tools)
+        for name,args in [
+            ("project_rename",{"title":"只读"}),
+            ("project_duplicate",{}),
+            ("task_reconcile",{"task_id":1}),
+            ("task_dismiss",{"task_id":1}),
+        ]:
             c.send("tools/call",{"name":name,"arguments":args},unlisted=True)
+        listed=c.call("task_list")
+        expect(isinstance(listed["tasks"],list) and listed["recoverable_count"]==0,listed)
         expect(c.call("canvas_state")["project_title"]=="车站 / 蓝调","lost project title")
         q=c.call("node_get",node_id=result['scene_id'])
         expect(q['recipe']['camera']==result['lens'],"lost camera")
@@ -243,6 +306,6 @@ def main():
         if args.live:result["live"]=True
         if args.evidence:
             args.evidence.parent.mkdir(exist_ok=True,parents=True)
-            args.evidence.write_text(json.dumps(result,indent=2)+"\n")
+            args.evidence.write_text(json.dumps(result,indent=2)+"\n",encoding="utf8")
         print("Paida MCP verified",result)
 if __name__=="__main__":main()

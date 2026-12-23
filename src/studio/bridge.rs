@@ -74,6 +74,7 @@ impl Studio {
                         && (self.shell.blocking()
                             || self.editor_blocking()
                             || self.gen_ui.visible()
+                            || self.tasks_menu
                             || self.lab.expanded
                             || self.moving_nodes()
                             || self.lab.navigating()
@@ -216,6 +217,7 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
         21.
     };
     let mut root = root
+        .child(super::tasks::menu_button(s, w - 271., header_y))
         .child(
             row()
                 .key("service-settings")
@@ -233,6 +235,8 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
                 .child(glyph("star", 15., tone::BLUE))
                 .child(label("生成服务", 13., tone::SECONDARY))
                 .on_press(|s: &mut Studio, tx: &mut Tx| {
+                    s.tasks_menu = false;
+                    s.tasks_filter_node = None;
                     s.configure();
                     tx.instant();
                 }),
@@ -265,10 +269,15 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
                 .child(glyph("link", 16., accent))
                 .child(label("MCP", 12., accent))
                 .on_press(|s: &mut Studio, tx: &mut Tx| {
+                    s.tasks_menu = false;
+                    s.tasks_filter_node = None;
                     s.bridge.menu = !s.bridge.menu;
                     tx.instant();
                 }),
         );
+    if s.tasks_menu {
+        return super::tasks::overlay(s, w, h, header_y, root);
+    }
     if !s.bridge.menu {
         return root;
     }

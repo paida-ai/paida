@@ -109,6 +109,7 @@ impl Studio {
         studio.shell = shell::Shell::project(library());
         studio.shell.bind(Some(studio.session.root.clone()));
         studio.session.copy_library = Some(studio.shell.library.clone());
+        studio.ensure_standalone_journal_loaded();
         studio.index_media();
         Ok(studio)
     }
