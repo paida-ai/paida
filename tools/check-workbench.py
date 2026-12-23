@@ -368,15 +368,16 @@ def themes(executable, root):
             act(1.36, "appearance-day"),
             act(1.88, "appearance-night"),
             act(2.32, "appearance-system"),
-            act(2.78, "reduce-motion"),
-            act(3.19, "dismiss-modal"),
-            act(3.65, "open-assets"),
+            act(2.78, "settings-sec-preferences"),
+            act(3.10, "reduce-motion"),
+            act(3.50, "dismiss-modal"),
+            act(3.96, "open-assets"),
         ]
         before, day, night, follow, board, panel = replay(
             executable,
             folder,
             events,
-            [0.67, 1.74, 2.19, 2.67, 3.39, 3.84],
+            [0.67, 1.74, 2.19, 2.67, 3.72, 4.16],
             theme=system,
         )
         for tile in ["surface", "window-tabs", "canvas-tools"]:
