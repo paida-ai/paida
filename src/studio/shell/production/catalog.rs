@@ -260,10 +260,17 @@ fn thumbnail(s: &Studio, node: &Node, w: f32, h: f32) -> El {
     tile = tile
         .child(icon(glyph, font::SECTION, LESS).absolute(space::SM, space::SM))
         .child(txt(category, font::CAPTION, LESS, 36., 11.));
+    let preview = node
+        .prompt
+        .split_whitespace()
+        .take(64)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let lines = ((h - 54.) / font::TITLE).floor().max(1.) as usize;
     tile.child(
-        label(trim(node.prompt.trim(), 64), font::BODY, LESS)
+        label(trim(&preview, 112), font::BODY, LESS)
             .max_w(w - 28.)
-            .wrap()
+            .max_lines(lines)
             .absolute(14., 42.),
     )
 }

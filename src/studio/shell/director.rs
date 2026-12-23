@@ -302,6 +302,7 @@ fn content(s: &Studio, w: f32, h: f32) -> El {
                     s.shell.work.floating.reading = Some(id);
                 },
             )
+            .shrink_by(0.)
             .radius(radius::MENU)
             .fill(c(CARD))
             .hover(c(ROW.hover))
@@ -310,7 +311,7 @@ fn content(s: &Studio, w: f32, h: f32) -> El {
             .child(
                 label(text, font::BODY, LESS)
                     .max_w(w - 34.)
-                    .wrap()
+                    .max_lines(2)
                     .absolute(16., 40.),
             );
             log = log.child(card);

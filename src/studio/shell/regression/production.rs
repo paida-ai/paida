@@ -610,3 +610,29 @@ fn unplayed_filter_tracks_the_current_take_and_regular_filters_are_separate() {
         assert_eq!(ui.state.shell.active_shelf().filter_summary(), "文本");
     });
 }
+
+#[test]
+fn long_asset_prompts_scroll_inside_the_panel_with_two_complete_lines() {
+    for &size in WINDOWS {
+        run(size, size.0 < 1100., |ui| {
+            blank(ui);
+            click(ui, "start-asset-0-1");
+            let field = rect(ui, "node-prompt-scroll-1");
+            assert!((field[3] - 2. * metrics::PROMPT_LINE).abs() < 0.6);
+            separate(ui, "node-prompt-scroll-1", "generate");
+            separate(ui, "edit-panel", "production-dock");
+            separate(ui, "edit-panel", "node-body-1");
+            let selection = ui.state.session.selected.clone();
+            let eye = ui.state.board.view;
+            ui.pointer_down(field[0] + 12., field[1] + 15.);
+            ui.pointer_up(field[0] + 12., field[1] + 15.);
+            ui.ime(Ime::Commit("雨天的车站。".repeat(45)));
+            step(ui);
+            assert_eq!(ui.state.session.selected, selection);
+            assert_eq!(ui.state.board.view, eye);
+            assert!(ui.state.draft.input.text.contains("雨天的车站。"));
+            assert!(rect(ui, "node-prompt")[3] > field[3]);
+            separate(ui, "node-prompt-scroll-1", "generate");
+        });
+    }
+}

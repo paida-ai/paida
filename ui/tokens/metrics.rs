@@ -47,6 +47,7 @@ pub mod metrics {
     pub const HIT: f32 = 32.;
     pub const ROW: f32 = 36.;
     pub const COMMAND: f32 = 40.;
+    pub const PROMPT_LINE: f32 = super::font::LEAD * 1.25;
     pub const TOOL_ICON: f32 = 18.;
     pub const CANVAS_TOOLS: f32 = 48.;
     pub const VIEW_CONTROLS_BREAKPOINT: f32 = 780.;

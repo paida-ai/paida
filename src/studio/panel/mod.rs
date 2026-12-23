@@ -343,7 +343,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     let ph = if n.kind == Kind::Text {
         81.
     } else if compact {
-        124.
+        136.
     } else {
         164.
     };
@@ -452,7 +452,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
         panel = services::generate_control(s, n, pw, ph, panel);
     }
     let y = if n.kind == Kind::Text {
-        15.
+        11.
     } else if compact {
         44.
     } else {
@@ -465,10 +465,12 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     };
     // Rune text inputs grow with composition and multi-line pastes. Clip
     // and scroll in the editor rather than spilling onto the next card.
+    // Reserve whole rows above the provider and generate buttons. Longer
+    // prompts remain scrollable instead of showing a slice of another row.
     let field_h = if n.kind == Kind::Text {
-        ph - y - 12.
+        tone::metrics::PROMPT_LINE * 3.
     } else {
-        ph - y - 52.
+        tone::metrics::PROMPT_LINE * 2.
     };
     let field_w = pw - 34.;
     let input = text_input(
