@@ -314,7 +314,7 @@ pub(super) fn render(f: &Form, w: f32) -> El {
                             .color(c(INK))
                             .placeholder("输入模型 ID，如 gpt-image-1", c(PLACEHOLDER))
                             .caret(c(BLUE), c(SELECTION))
-                            .size((input_w - 20.).max(40.), 19.),
+                            .size((input_w - 20.).max(40.), 16.),
                         ),
                 )
                 .child(widgets::solid_action(

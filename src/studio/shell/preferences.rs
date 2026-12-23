@@ -448,7 +448,7 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
                     .color(c(INK))
                     .placeholder("搜索设置", c(PLACEHOLDER))
                     .caret(c(BLUE), c(SELECTION))
-                    .size((item_w - 42.).max(40.), 19.),
+                    .size((item_w - 42.).max(40.), 16.),
                 ),
         );
 

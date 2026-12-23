@@ -228,7 +228,7 @@ pub(super) fn popover_layer(
                             .color(c(INK))
                             .placeholder("搜索模型或供应商…", c(PLACEHOLDER))
                             .caret(c(BLUE), c(SELECTION))
-                            .size((pw - 56.).max(40.), 19.),
+                            .size((pw - 56.).max(40.), 16.),
                     ),
             );
             let mut list = rune::col()

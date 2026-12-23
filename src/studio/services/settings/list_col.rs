@@ -96,7 +96,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
             .color(c(INK))
             .placeholder("筛选供应商…", c(PLACEHOLDER))
             .caret(c(BLUE), c(SELECTION))
-            .size((w - 38.).max(40.), 17.),
+            .size((w - 38.).max(40.), 14.5),
         );
 
     let list_top = 42.;
