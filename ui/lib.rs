@@ -7,6 +7,7 @@ mod hints;
 pub mod menu;
 pub mod motion;
 pub mod paint;
+pub mod scenes;
 pub mod splitter;
 pub mod tabs;
 pub mod tokens;

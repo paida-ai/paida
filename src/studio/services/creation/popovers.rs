@@ -1,11 +1,12 @@
 //! Popovers for standalone Creation dock: mode, searchable 2-row models,
 //! 3-section ratio/res/WxH, horizontal count bar, duration, and canvas refs.
+//! Uses neutral `SLOT`/`LAYER` fills and reserves `ACCENT_SOFT`+`BLUE` for active states.
 use super::super::{CreateMode, widgets};
-use super::{CreatePopover, RefItem, resolve_selection};
+use super::{CreatePopover, RefItem, input::Anchors, resolve_selection};
 use crate::studio::Studio;
 use paida_generation::ModelModality;
-use paida_ui::{appearance::Elevation, controls::ButtonExt, glyph::icon, paint::*, tokens::*};
-use rune::{Cursor, El, TextStyle, Tx, el, row, text_input};
+use paida_ui::{appearance::Elevation, controls, glyph::icon, paint::*, tokens::*};
+use rune::{El, TextStyle, Tx, el, row, text_input};
 
 const RATIOS: &[(&str, f32, f32)] = &[
     ("智能", 14., 14.),
@@ -18,6 +19,46 @@ const RATIOS: &[(&str, f32, f32)] = &[
     ("3:2", 15., 10.),
     ("21:9", 18., 8.),
 ];
+
+fn soft_chip(
+    key: &str,
+    name: &str,
+    w: f32,
+    h: f32,
+    active: bool,
+    act: impl Fn(&mut Studio) + 'static,
+) -> El {
+    controls::action(key, name, w, h, move |s: &mut Studio, _| act(s))
+        .radius(radius::ELEMENT)
+        .fill(c(if active { ACCENT_SOFT } else { SLOT }))
+        .hover_fill(c(if active { ACCENT_ACTIVE } else { ROW.hover }))
+        .center()
+        .child(
+            caption(
+                name,
+                font::CAPTION,
+                if active { font::MEDIUM } else { font::NORMAL },
+                if active { BLUE } else { LESS },
+            )
+            .truncate(),
+        )
+}
+
+fn soft_row(
+    key: &str,
+    name: &str,
+    w: f32,
+    h: f32,
+    act: impl Fn(&mut Studio, &mut Tx) + 'static,
+) -> El {
+    controls::action(key, name, w, h, act)
+        .radius(radius::ELEMENT)
+        .fill(c(LAYER))
+        .hover_fill(c(ROW.hover))
+        .press_fill(c(ROW.pressed))
+        .center()
+        .child(label(name, font::BODY, INK).truncate())
+}
 
 fn add_demo_png_ref(s: &mut Studio, node_id: u64, title: String) {
     let Some(path) = s
@@ -44,27 +85,36 @@ fn add_demo_png_ref(s: &mut Studio, node_id: u64, title: String) {
     cs.popover = None;
 }
 
-
+#[allow(clippy::too_many_arguments)]
 pub(super) fn popover_layer(
     s: &Studio,
     pop: CreatePopover,
     dx: f32,
     dy: f32,
     dock_w: f32,
-    area_w: f32,
-    h: f32,
+    win_w: f32,
+    win_h: f32,
+    anchors: Anchors,
 ) -> El {
     let cs = &s.gen_ui.creation;
     let backdrop = el()
-        .size(area_w, h)
+        .size(win_w, win_h)
         .absolute(0., 0.)
         .on_press(|s: &mut Studio, tx: &mut Tx| {
             s.gen_ui.creation.popover = None;
             tx.instant();
         });
+    let clamp_x = |raw: f32, pw: f32| raw.clamp(12., (win_w - pw - 12.).max(12.));
     let panel = match pop {
         CreatePopover::Mode => {
-            let mut p = pop_box("create-popover-mode", dx + 16., dy - 94., 164., 86.);
+            let pw = 164.;
+            let mut p = pop_box(
+                "create-popover-mode",
+                clamp_x(dx + anchors.mode, pw),
+                (dy - 94.).max(12.),
+                pw,
+                86.,
+            );
             for (i, (m, name, ic)) in [
                 (CreateMode::Image, "图片生成", "image"),
                 (CreateMode::Video, "视频生成", "video"),
@@ -74,40 +124,45 @@ pub(super) fn popover_layer(
             {
                 let active = cs.mode == m;
                 p = p.child(
-                    row()
-                        .key(format!("create-pick-mode-{i}"))
-                        .label(name)
-                        .button_role()
-                        .size(148., 34.)
-                        .absolute(8., 8. + i as f32 * 36.)
-                        .px(10.)
-                        .gap(8.)
-                        .items_center()
-                        .radius(radius::ELEMENT)
-                        .fill(c(if active { ACCENT_SOFT } else { MENU }))
-                        .hover(c(HOVER))
-                        .cursor(Cursor::Pointer)
-                        .child(icon(ic, 15., if active { BLUE } else { INK }))
-                        .child(label(name, font::BODY, if active { BLUE } else { INK }))
-                        .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                            s.gen_ui.creation.set_mode(m);
-                            tx.instant();
-                        }),
+                    controls::action(
+                        format!("create-pick-mode-{i}"),
+                        name,
+                        148.,
+                        34.,
+                        move |s: &mut Studio, _| s.gen_ui.creation.set_mode(m),
+                    )
+                    .radius(radius::ELEMENT)
+                    .fill(c(if active { ACCENT_SOFT } else { MENU }))
+                    .hover_fill(c(SUBMENU.hover))
+                    .child(
+                        row()
+                            .size(148., 34.)
+                            .px(10.)
+                            .gap(8.)
+                            .items_center()
+                            .child(icon(ic, 15., if active { BLUE } else { INK }))
+                            .child(label(name, font::BODY, if active { BLUE } else { INK })),
+                    )
+                    .absolute(8., 8. + i as f32 * 36.),
                 );
             }
             p
         }
-        // Tweak 3: Searchable 2-row rich Model Picker popover with capability chips
         CreatePopover::Model => {
             let pw = 340_f32.min(dock_w);
             let ph = 320_f32.min(dy - 24.).max(180.);
-            let mut p = pop_box("create-popover-model", dx + 126., (dy - ph - 8.).max(12.), pw, ph);
+            let mut p = pop_box(
+                "create-popover-model",
+                clamp_x(dx + anchors.model, pw),
+                (dy - ph - 8.).max(12.),
+                pw,
+                ph,
+            );
             p = p.child(
                 el().size(pw - 20., 32.)
                     .absolute(10., 10.)
                     .radius(radius::ELEMENT)
                     .fill(c(INPUT))
-                    .border(space::HAIR, c(EDGE))
                     .child(
                         text_input(&cs.model_search, TextStyle::new(font::BODY, font::NORMAL))
                             .key("model-search")
@@ -159,42 +214,42 @@ pub(super) fn popover_layer(
                     let active = current
                         .as_ref()
                         .is_some_and(|(s_id, m_id)| s_id == &sid && m_id == &model.id);
-                    let mut item = el()
-                        .key(format!("create-model-opt-{count}"))
-                        .label(model.display_name().to_owned())
-                        .button_role()
-                        .size(pw - 20., 46.)
-                        .absolute(10., ry)
-                        .radius(radius::ELEMENT)
-                        .fill(c(if active { ACCENT_SOFT } else { CARD }))
-                        .hover(c(HOVER))
-                        .cursor(Cursor::Pointer)
-                        .child(
-                            el().size(28., 28.)
-                                .absolute(8., 9.)
-                                .radius(radius::SMALL)
-                                .fill(c(PAPER))
-                                .center()
-                                .child(icon("model", 15., BLUE)),
+                    let mut item = controls::action(
+                        format!("create-model-opt-{count}"),
+                        model.display_name().to_owned(),
+                        pw - 20.,
+                        46.,
+                        move |s: &mut Studio, _| {
+                            s.gen_ui.creation.select_model(sid.clone(), &m_clone);
+                        },
+                    )
+                    .radius(radius::ELEMENT)
+                    .fill(c(if active { ACCENT_SOFT } else { LAYER }))
+                    .hover_fill(c(if active { ACCENT_ACTIVE } else { ROW.hover }))
+                    .child(
+                        el().size(28., 28.)
+                            .absolute(8., 9.)
+                            .radius(radius::SMALL)
+                            .fill(c(SLOT))
+                            .center()
+                            .child(icon("model", 15., if active { BLUE } else { LESS })),
+                    )
+                    .child(
+                        caption(
+                            model.display_name(),
+                            font::BODY,
+                            font::MEDIUM,
+                            if active { BLUE } else { INK },
                         )
-                        .child(
-                            caption(
-                                model.display_name(),
-                                font::BODY,
-                                font::MEDIUM,
-                                if active { BLUE } else { INK },
-                            )
-                            .size(pw - 96., 18.)
-                            .absolute(44., 5.)
-                            .truncate(),
-                        );
+                        .size(pw - 96., 18.)
+                        .absolute(44., 5.)
+                        .truncate(),
+                    );
                     let mut cx = 44.;
                     for tag in model.chip_tags().into_iter().take(3) {
                         let tw = (tag.chars().count() as f32 * 9.5 + 12.).max(28.);
                         if cx + tw < pw - 50. {
-                            item = item.child(
-                                widgets::badge_chip(&tag, LESS, PAPER).absolute(cx, 24.),
-                            );
+                            item = item.child(widgets::badge_chip(&tag, LESS, SLOT).absolute(cx, 24.));
                             cx += tw + 4.;
                         }
                     }
@@ -206,10 +261,7 @@ pub(super) fn popover_layer(
                     if active {
                         item = item.child(icon("check", 15., BLUE).absolute(pw - 44., 15.));
                     }
-                    p = p.child(item.on_press(move |s: &mut Studio, tx: &mut Tx| {
-                        s.gen_ui.creation.select_model(sid.clone(), &m_clone);
-                        tx.instant();
-                    }));
+                    p = p.child(item.absolute(10., ry));
                     ry += 50.;
                     count += 1;
                 }
@@ -218,7 +270,7 @@ pub(super) fn popover_layer(
                 p = p
                     .child(label("没有匹配的可用模型", font::BODY, LESS).absolute(14., 64.))
                     .child(
-                        widgets::secondary("create-open-providers", "前往配置供应商", pw - 24., 32., |s, _| {
+                        soft_row("create-open-providers", "前往配置供应商", pw - 24., 32., |s, _| {
                             s.gen_ui.creation.popover = None;
                             s.open_settings(super::super::SettingsSection::Providers);
                         })
@@ -227,49 +279,52 @@ pub(super) fn popover_layer(
             }
             p
         }
-        // Tweak 4: 3-section Ratio / Resolution / Custom W×H popover
         CreatePopover::Ratio => {
             let pw = 408_f32.min(dock_w);
-            let mut p = pop_box("create-popover-ratio", dx + 180., (dy - 214.).max(12.), pw, 206.);
+            let mut p = pop_box(
+                "create-popover-ratio",
+                clamp_x(dx + anchors.ratio, pw),
+                (dy - 214.).max(12.),
+                pw,
+                206.,
+            );
             p = p.child(label("画面比例", font::DETAIL, LESS).absolute(14., 10.));
             let cell_w = (pw - 28.) / RATIOS.len() as f32;
             for (i, (ratio_name, rw, rh)) in RATIOS.iter().enumerate() {
                 let active = cs.params.aspect_ratio.as_deref() == Some(*ratio_name);
                 let name = (*ratio_name).to_owned();
                 p = p.child(
-                    el().key(format!("create-ratio-{i}"))
-                        .label(name.clone())
-                        .button_role()
-                        .size(cell_w - 2., 48.)
-                        .absolute(14. + i as f32 * cell_w, 28.)
-                        .radius(radius::SMALL)
-                        .fill(c(if active { ACCENT_SOFT } else { CARD }))
-                        .border(space::HAIR, c(if active { BLUE } else { EDGE }))
-                        .hover(c(HOVER))
-                        .cursor(Cursor::Pointer)
-                        .child(
-                            el().size(*rw, *rh)
-                                .absolute((cell_w - 2. - rw) * 0.5, (24. - rh) * 0.5 + 4.)
-                                .radius(2.)
-                                .border(1.2, c(if active { BLUE } else { SECONDARY })),
-                        )
-                        .child(
-                            center(
-                                *ratio_name,
-                                font::DETAIL,
-                                if active { BLUE } else { SECONDARY },
-                                cell_w - 2.,
-                                18.,
-                            )
-                            .absolute(0., 28.),
-                        )
-                        .on_press(move |s: &mut Studio, tx: &mut Tx| {
+                    controls::action(
+                        format!("create-ratio-{i}"),
+                        name.clone(),
+                        cell_w - 2.,
+                        48.,
+                        move |s: &mut Studio, _| {
                             s.gen_ui.creation.params.aspect_ratio = Some(name.clone());
-                            tx.instant();
-                        }),
+                        },
+                    )
+                    .radius(radius::SMALL)
+                    .fill(c(if active { ACCENT_SOFT } else { SLOT }))
+                    .hover_fill(c(if active { ACCENT_ACTIVE } else { ROW.hover }))
+                    .child(
+                        el().size(*rw, *rh)
+                            .absolute((cell_w - 2. - rw) * 0.5, (24. - rh) * 0.5 + 4.)
+                            .radius(2.)
+                            .border(1.2, c(if active { BLUE } else { SECONDARY })),
+                    )
+                    .child(
+                        center(
+                            *ratio_name,
+                            font::DETAIL,
+                            if active { BLUE } else { SECONDARY },
+                            cell_w - 2.,
+                            18.,
+                        )
+                        .absolute(0., 28.),
+                    )
+                    .absolute(14. + i as f32 * cell_w, 28.),
                 );
             }
-            // Section 2: resolution segmented bar
             p = p.child(label("清晰度档位", font::DETAIL, LESS).absolute(14., 86.));
             let res_opts: Vec<String> = resolve_selection(s)
                 .map(|(_, m)| m.resolutions)
@@ -286,7 +341,7 @@ pub(super) fn popover_layer(
                     || (res_name == "自定义" && cs.params.resolution.is_none());
                 let val = res_name.clone();
                 p = p.child(
-                    widgets::small_chip(
+                    soft_chip(
                         &format!("create-res-{i}"),
                         &res_name,
                         sw - 4.,
@@ -303,7 +358,6 @@ pub(super) fn popover_layer(
                     .absolute(14. + i as f32 * sw, 104.),
                 );
             }
-            // Section 3: W [1536] [lock/unlock] H [1536] PX
             p = p
                 .child(label("自定义尺寸（像素）", font::DETAIL, LESS).absolute(14., 142.))
                 .child(label("W", font::CAPTION, LESS).absolute(14., 168.))
@@ -311,7 +365,7 @@ pub(super) fn popover_layer(
                     &mut s.gen_ui.creation.custom_w
                 }))
                 .child(
-                    widgets::icon_btn(
+                    controls::tool(
                         "create-dim-lock",
                         if cs.lock_aspect { "lock" } else { "unlock" },
                         if cs.lock_aspect {
@@ -319,8 +373,14 @@ pub(super) fn popover_layer(
                         } else {
                             "未锁定宽高比"
                         },
-                        cs.lock_aspect,
-                        |s, _| {
+                        metrics::HIT,
+                        metrics::HIT,
+                        if cs.lock_aspect {
+                            controls::Style::Selected
+                        } else {
+                            controls::Style::Plain
+                        },
+                        |s: &mut Studio, _| {
                             s.gen_ui.creation.lock_aspect = !s.gen_ui.creation.lock_aspect;
                         },
                     )
@@ -332,7 +392,7 @@ pub(super) fn popover_layer(
                 }))
                 .child(label("PX", font::CAPTION, LESS).absolute(298., 168.))
                 .child(
-                    widgets::small_chip("create-dim-apply", "应用", 64., 30., false, |s| {
+                    soft_chip("create-dim-apply", "应用", 64., 30., false, |s| {
                         s.gen_ui.creation.sync_custom_dims();
                         s.gen_ui.creation.popover = None;
                     })
@@ -340,15 +400,20 @@ pub(super) fn popover_layer(
                 );
             p
         }
-        // Tweak 5: Compact horizontal count segmented bar (1..8)
         CreatePopover::Count => {
             let pw = 312.;
-            let mut p = pop_box("create-popover-count", (dx + dock_w - 360.).max(dx + 16.), dy - 56., pw, 48.);
+            let mut p = pop_box(
+                "create-popover-count",
+                clamp_x(dx + anchors.count - 40., pw),
+                (dy - 56.).max(12.),
+                pw,
+                48.,
+            );
             let bw = (pw - 16.) / 8.;
             for n in 1..=8u32 {
                 let active = cs.params.count == n;
                 p = p.child(
-                    widgets::small_chip(
+                    soft_chip(
                         &format!("create-count-{n}"),
                         &n.to_string(),
                         bw - 3.,
@@ -370,11 +435,17 @@ pub(super) fn popover_layer(
                 .filter(|d| !d.is_empty())
                 .unwrap_or_else(|| vec![4, 5, 8, 10]);
             let pw = (durs.len() as f32 * 56. + 16.).clamp(140., 360.);
-            let mut p = pop_box("create-popover-duration", dx + 260., dy - 56., pw, 48.);
+            let mut p = pop_box(
+                "create-popover-duration",
+                clamp_x(dx + anchors.duration, pw),
+                (dy - 56.).max(12.),
+                pw,
+                48.,
+            );
             let bw = (pw - 16.) / durs.len() as f32;
             for (i, secs) in durs.into_iter().enumerate() {
                 p = p.child(
-                    widgets::small_chip(
+                    soft_chip(
                         &format!("create-dur-{secs}"),
                         &format!("{secs}s"),
                         bw - 4.,
@@ -393,7 +464,13 @@ pub(super) fn popover_layer(
         CreatePopover::CanvasRef => {
             let pw = 292.;
             let ph = 220.;
-            let mut p = pop_box("create-popover-refs", dx + 18., (dy - ph - 8.).max(12.), pw, ph);
+            let mut p = pop_box(
+                "create-popover-refs",
+                clamp_x(dx + anchors.refs, pw),
+                (dy - ph - 8.).max(12.),
+                pw,
+                ph,
+            );
             p = p.child(label("从当前画布选择参考图", font::DETAIL, LESS).absolute(12., 10.));
             let imgs: Vec<_> = s
                 .session
@@ -408,7 +485,7 @@ pub(super) fn popover_layer(
                 let nid = n.id;
                 let ntitle = n.title.clone();
                 p = p.child(
-                    widgets::secondary(
+                    soft_row(
                         &format!("create-pick-ref-{nid}"),
                         &format!("@{ntitle}"),
                         pw - 24.,
@@ -421,12 +498,11 @@ pub(super) fn popover_layer(
             }
             if ry == 32. {
                 p = p.child(
-                    label("当前活动画布暂无图片节点", font::CAPTION, MUTED)
-                        .absolute(12., 48.),
+                    label("当前活动画布暂无图片节点", font::CAPTION, MUTED).absolute(12., 48.),
                 );
             }
             p.child(
-                widgets::secondary("create-pick-local", "从本机选择图片…", pw - 24., 32., |s, tx| {
+                soft_row("create-pick-local", "从本机选择图片…", pw - 24., 32., |s, tx| {
                     s.gen_ui.creation.popover = None;
                     tx.open_files(
                         rune::FileDialogOptions {
@@ -469,7 +545,7 @@ fn pop_box(key: &str, x: f32, y: f32, w: f32, h: f32) -> El {
         .absolute(x, y)
         .radius(radius::MENU)
         .fill(c(MENU))
-        .border(space::HAIR, c(OUTLINE))
+        .border(space::HAIR, c(EDGE_SOFT))
         .elevation(POPOVER_SHADOW)
 }
 
@@ -485,7 +561,6 @@ fn dim_box(
         .absolute(x, y)
         .radius(radius::SMALL)
         .fill(c(INPUT))
-        .border(space::HAIR, c(EDGE))
         .child(
             text_input(val, TextStyle::new(font::CAPTION, font::NORMAL))
                 .key(key)
