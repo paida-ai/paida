@@ -23,11 +23,11 @@ use std::{
 
 // Minimal valid 1x1 RGB PNG (67 bytes).
 const TINY_PNG: &[u8] = &[
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
-    0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
-    0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8,
-    0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00,
-    0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
 fn tmp_dir(tag: &str) -> PathBuf {
@@ -102,7 +102,11 @@ fn click(rt: &mut Runtime<Studio>, key: &str) {
     rt.frame(0.02);
 }
 
-fn step_until(rt: &mut Runtime<Studio>, limit: Duration, mut done: impl FnMut(&mut Runtime<Studio>) -> bool) {
+fn step_until(
+    rt: &mut Runtime<Studio>,
+    limit: Duration,
+    mut done: impl FnMut(&mut Runtime<Studio>) -> bool,
+) {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         rt.state.poll_project_transition();
@@ -187,10 +191,8 @@ fn test_catalogue(img_url: String, vid_url: String) -> Catalogue {
 fn three_column_settings_dual_theme_search_and_presets() {
     let lib = tmp_dir("settings");
     let mut studio = Studio::home(lib.clone());
-    studio.session.services = test_catalogue(
-        "http://127.0.0.1:9".into(),
-        "http://127.0.0.1:9".into(),
-    );
+    studio.session.services =
+        test_catalogue("http://127.0.0.1:9".into(), "http://127.0.0.1:9".into());
     let mut rt = Runtime::new(studio, view, (1360., 850.), Env::new(true, 1.));
     for _ in 0..4 {
         rt.frame(0.05);
@@ -303,7 +305,13 @@ fn standalone_creation_preflight_mock_http_handoff_and_no_auto_retry() {
 
     // 3-section ratio/res/custom WxH popover.
     click(&mut rt, "create-ratio-btn");
-    for k in ["create-ratio-0", "create-res-0", "create-dim-w", "create-dim-h", "create-dim-lock"] {
+    for k in [
+        "create-ratio-0",
+        "create-res-0",
+        "create-dim-w",
+        "create-dim-h",
+        "create-dim-lock",
+    ] {
         assert!(rt.find(k).is_some(), "missing {k}");
     }
     click(&mut rt, "create-dim-apply");
@@ -344,10 +352,8 @@ fn standalone_creation_preflight_mock_http_handoff_and_no_auto_retry() {
     rt.state.flush().unwrap();
 
     // Ensure project JSON never contains provider URLs or service identifiers.
-    let canvas_json = fs::read_to_string(
-        project_root.join("episodes/ep01/canvases/main.canvas.json"),
-    )
-    .unwrap();
+    let canvas_json =
+        fs::read_to_string(project_root.join("episodes/ep01/canvases/main.canvas.json")).unwrap();
     assert!(!canvas_json.contains(&img_url));
     assert!(!canvas_json.contains(&vid_url));
     assert!(!canvas_json.contains("mock-img"));
@@ -369,4 +375,75 @@ fn standalone_creation_preflight_mock_http_handoff_and_no_auto_retry() {
 
     drop(rt);
     let _ = fs::remove_dir_all(lib);
+}
+
+#[test]
+fn standalone_comfyui_binds_the_seed_that_preflight_promises() {
+    let lib = tmp_dir("comfy-seed");
+    let seeds = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = seeds.clone();
+    let url = mock_server(move |req| {
+        if req.starts_with("POST /prompt ") {
+            let body = req.split_once("\r\n\r\n").unwrap().1;
+            let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+            let seed = parsed["prompt"]["7"]["inputs"]["noise_seed"].as_u64();
+            seen.lock().unwrap().push(seed);
+            return (
+                200,
+                "application/json",
+                br#"{"prompt_id":"paida11"}"#.to_vec(),
+            );
+        }
+        if req.starts_with("GET /history/paida11 ") {
+            return (200,"application/json",br#"{"paida11":{"status":{"completed":true},"outputs":{"8":{"images":[{"filename":"clip.png","type":"output","subfolder":""}]}}}}"#.to_vec());
+        }
+        if req.starts_with("GET /view?") {
+            return (200, "image/png", TINY_PNG.to_vec());
+        }
+        (404, "application/json", b"{}".to_vec())
+    });
+    let mut profile = Profile::new(Driver::Comfyui, "comfy-11".into());
+    profile.name = "本机工作流".into();
+    profile.base_url = url;
+    profile.capabilities = vec![Capability::Image];
+    profile.poll_ms = 125;
+    profile.workflow = Some(
+        paida_generation::Workflow::import(serde_json::json!({
+            "graph":{
+                "1":{"class_type":"CLIPTextEncode","inputs":{"text":"{{prompt}}"}},
+                "7":{"class_type":"RandomNoise","inputs":{"noise_seed":"{{seed}}"}},
+                "8":{"class_type":"SaveImage","inputs":{"images":["7",0]}}
+            },
+            "output_node":"8"
+        }))
+        .unwrap(),
+    );
+    let mut state = Studio::home(lib.clone());
+    state.session.services = Catalogue::new(Settings {
+        version: 1,
+        services: vec![profile],
+        defaults: [(Capability::Image, "comfy-11".to_owned())]
+            .into_iter()
+            .collect(),
+    })
+    .unwrap();
+    let mut rt = Runtime::new(state, view, (1370., 932.), Env::new(true, 1.));
+    rt.frame(0.02);
+    click(&mut rt, "nav-create-image");
+    click(&mut rt, "create-prompt");
+    rt.ime(Ime::Commit("海边车站".into()));
+    rt.frame(0.02);
+    click(&mut rt, "create-send-btn");
+    assert!(rt.find("create-confirm-dialog").is_some());
+    assert!(seeds.lock().unwrap().is_empty(), "no POST during preflight");
+    click(&mut rt, "create-confirm-send");
+    step_until(&mut rt, Duration::from_secs(8), |rt| {
+        rt.find("create-result-1").is_some()
+    });
+    let received = seeds.lock().unwrap();
+    assert_eq!(received.len(), 1, "exactly one confirmed workflow");
+    assert!(received[0].is_some_and(|v| v < 2147483647));
+    assert!(rt.find("create-to-canvas-1").is_some());
+    drop(rt);
+    fs::remove_dir_all(lib).unwrap();
 }

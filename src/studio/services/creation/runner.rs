@@ -129,6 +129,11 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
         None
     };
     let model_id = model.id.clone();
+    let journal_id = paida_core::project::uid();
+    // Match canvas submissions. Bind the seed once after explicit confirmation
+    // and reuse it in the workflow, idempotency key and recovery journal.
+    let seed = (profile.driver != paida_generation::Driver::Openai)
+        .then_some((journal_id % 2_147_483_647) as u32);
     let idem = idempotency_key(
         &profile.id,
         &model_id,
@@ -136,7 +141,7 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
         &prompt,
         params.dimensions.or(profile.size),
         params.seconds.or(profile.seconds),
-        None,
+        seed,
         &images,
     );
     let extras = RequestExtras {
@@ -149,7 +154,6 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
     };
     let id = cs.next_id;
     cs.next_id += 1;
-    let journal_id = paida_core::project::uid();
     cs.confirm_open = false;
     cs.error = None;
     cs.error_kind = None;
@@ -174,7 +178,7 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
             account_hash: None,
             idempotency_key: extras.idempotency_key.clone(),
             prompt: prompt.clone(),
-            seed: None,
+            seed,
             originals: Vec::new(),
             prior: None,
             previous_prompt: String::new(),
@@ -197,7 +201,7 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
         prompt: prompt.clone(),
         dimensions: params.dimensions,
         seconds: params.seconds,
-        seed: None,
+        seed,
         images,
         mask: None,
     };
@@ -296,7 +300,11 @@ pub(super) fn load_standalone_journal(s: &mut Studio) {
     let now = now_epoch_s();
     let mut dirty = false;
     let mut recovered = Vec::new();
-    let ids: Vec<u64> = journal.standalone().into_iter().map(|e| e.task_id).collect();
+    let ids: Vec<u64> = journal
+        .standalone()
+        .into_iter()
+        .map(|e| e.task_id)
+        .collect();
     for id in ids {
         let Some(entry) = journal.get_mut(id) else {
             continue;
