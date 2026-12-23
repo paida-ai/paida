@@ -12,10 +12,12 @@ import json
 import os
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -216,7 +218,98 @@ def clone_project(src: Path, dst: Path):
     shutil.copytree(src, dst)
 
 
-def run_script(exe: Path, folder: Path, theme: str, scale: int, events: list[dict], extra: list[str], timeout=120):
+def _paeth(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    return b if pb <= pc else c
+
+
+def read_png_rgb(path: Path) -> tuple[int, int, int, bytes]:
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"not a PNG: {path}"
+    pos, width, height, color_type = 8, 0, 0, 0
+    idat = bytearray()
+    while pos < len(data):
+        length, kind = struct.unpack_from(">I4s", data, pos)
+        chunk = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            width, height, bit_depth, color_type, comp, flt, interlace = struct.unpack(">IIBBBBB", chunk)
+            assert bit_depth == 8 and color_type in (2, 6), (path.name, bit_depth, color_type)
+            assert comp == 0 and flt == 0 and interlace == 0, (path.name, comp, flt, interlace)
+        elif kind == b"IDAT":
+            idat.extend(chunk)
+        elif kind == b"IEND":
+            break
+    bpp = 4 if color_type == 6 else 3
+    stride = width * bpp
+    raw = zlib.decompress(bytes(idat))
+    out = bytearray(height * stride)
+    prev = bytearray(stride)
+    idx = 0
+    for y in range(height):
+        flt = raw[idx]
+        idx += 1
+        row = bytearray(raw[idx : idx + stride])
+        idx += stride
+        if flt == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif flt == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif flt == 3:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif flt == 4:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                up_left = prev[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + _paeth(left, prev[i], up_left)) & 0xFF
+        elif flt != 0:
+            raise AssertionError(f"unsupported PNG filter {flt} in {path.name}")
+        start = y * stride
+        out[start : start + stride] = row
+        prev = row
+    return width, height, bpp, bytes(out)
+
+
+def assert_non_blank_regions(png_path: Path, tree: list[dict], scale: int, regions: list[str], stderr: str):
+    if not regions:
+        return
+    width, height, bpp, buf = read_png_rgb(png_path)
+    stride = width * bpp
+    tail = stderr[-800:].strip()
+    for target in regions:
+        node = lookup(tree, target)
+        assert node is not None, f"{png_path.name}: missing element {target!r}\n{tail}"
+        x, y, rw, rh = node["rect"]
+        inset = 2 * scale
+        x0 = max(0, int(round(x * scale)) + inset)
+        y0 = max(0, int(round(y * scale)) + inset)
+        x1 = min(width, int(round((x + rw) * scale)) - inset)
+        y1 = min(height, int(round((y + rh) * scale)) - inset)
+        assert x1 > x0 and y1 > y0, f"{png_path.name}: empty crop for {target!r} ({node['rect']})\n{tail}"
+        colors: set[tuple[int, int, int]] = set()
+        for py in range(y0, y1):
+            base = py * stride
+            for px in range(x0, x1):
+                off = base + px * bpp
+                colors.add((buf[off], buf[off + 1], buf[off + 2]))
+                if len(colors) >= 8:
+                    break
+            if len(colors) >= 8:
+                break
+        assert len(colors) >= 8, (
+            f"{png_path.name}: blank region {target!r} crop=({x0},{y0},{x1},{y1}) "
+            f"unique_rgb={len(colors)} (<8)\n{tail}"
+        )
+
+
+def run_script(exe: Path, folder: Path, theme: str, scale: int, events: list[dict], extra: list[str], timeout=120) -> tuple[str, str]:
     script = folder / "script.json"
     script.write_text(json.dumps({"events": events}), encoding="utf8")
     cmd = [
@@ -227,15 +320,21 @@ def run_script(exe: Path, folder: Path, theme: str, scale: int, events: list[dic
     if res.returncode:
         tail = (res.stdout[-600:] + "\n" + res.stderr[-800:]).strip()
         raise RuntimeError(f"paida exited {res.returncode}: {tail}")
+    return res.stdout, res.stderr
 
 
-def snap_scene(exe: Path, dest: Path, folder: Path, theme: str, scale: int, name: str, events: list[dict], checks: list[str], at_t: float):
+def snap_scene(
+    exe: Path, dest: Path, folder: Path, theme: str, scale: int, name: str,
+    events: list[dict], checks: list[str], at_t: float, non_blank: list[str] | None = None,
+):
     out_png = dest / f"{theme}-{name}.png"
     tree_path = folder / f"tree-{theme}-{name}.json"
-    run_script(exe, folder, theme, scale, events, ["--at", f"{at_t:.2f}", "--snap", str(out_png), "--tree", str(tree_path)], timeout=90)
+    _, stderr = run_script(exe, folder, theme, scale, events, ["--at", f"{at_t:.2f}", "--snap", str(out_png), "--tree", str(tree_path)], timeout=90)
     tree = json.loads(tree_path.read_text(encoding="utf8"))["elements"]
     for k in checks:
         assert has_match(tree, k), (theme, name, k)
+    if non_blank:
+        assert_non_blank_regions(out_png, tree, scale, non_blank, stderr)
     if name == "context":
         panel = lookup(tree, "menu-panel-0")["rect"]
         assert panel[1] + panel[3] <= 932 - 88, ("menu overlaps bottom bar", panel)
@@ -289,11 +388,17 @@ def capture_all(exe: Path, dest: Path, folder: Path, empty_src: Path, board_src:
                 {"t": 1.85, "type": "move", "key": "create-to-canvas-1", "wait_s": 12},
             ], ["creation-page", "creation-tab-video", "create-audio-toggle", "create-duration-btn", "create-result-1", "create-to-canvas-1", "create-send-btn"], 2.30),
         ]
+        non_blank_map = {
+            "home": ["recent-0"],
+            "settings": ["service-entry-0", "cfg-card-scroll"],
+            "create-image": ["create-model-opt-0", "create-prompt-viewport"],
+            "create-video": ["creation-history-list", "create-prompt-viewport"],
+        }
         for name, active, evs, checks, at_t in scenes:
             reset_prefs(folder, [board], [board], active)
             if name in ("empty", "templates"):
                 reset_prefs(folder, [empty], [empty], empty)
-            snap_scene(exe, dest, folder, theme, scale, name, evs, checks, at_t)
+            snap_scene(exe, dest, folder, theme, scale, name, evs, checks, at_t, non_blank_map.get(name))
 
 
 def make_glider(events: list[dict], start: tuple[float, float] = (640.0, 440.0)):

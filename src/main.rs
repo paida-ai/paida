@@ -4,6 +4,16 @@
 )]
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("RUNE_SPATIAL_NODES").is_none() {
+        // Work around Rune 31baa59 Windows D3D12 WARP blank `.scroll(ScrollSpec)`
+        // (`SpatialNode`) viewports on Frame 1 monolithic `uber.fs.dxbc`.
+        // CPU-baked scroll clipping (`RUNE_SPATIAL_NODES=0`) is pixel-identical.
+        // SAFETY: single-threaded process entry before any threads or Rune state exist.
+        unsafe {
+            std::env::set_var("RUNE_SPATIAL_NODES", "0");
+        }
+    }
     #[cfg(feature = "bundled-media")]
     {
         paida::media::use_packaged_tools().expect("无法初始化内置媒体工具");
