@@ -150,7 +150,50 @@ pub(super) fn popover_layer(
         }
         CreatePopover::Model => {
             let pw = 340_f32.min(dock_w);
-            let ph = 320_f32.min(dy - 24.).max(180.);
+            let max_h = 320_f32.min(dy - 24.).max(140.);
+            let query = cs.model_search.text.trim().to_ascii_lowercase();
+            let modality = match cs.mode {
+                CreateMode::Image => ModelModality::Image,
+                CreateMode::Video => ModelModality::Video,
+            };
+            let current = resolve_selection(s).map(|(pr, m)| (pr.id.clone(), m.id));
+            let groups: Vec<_> = s
+                .session
+                .services
+                .profiles()
+                .iter()
+                .filter(|pr| pr.enabled)
+                .filter_map(|profile| {
+                    let models: Vec<_> = profile
+                        .effective_models()
+                        .into_iter()
+                        .filter(|m| {
+                            m.modality == modality
+                                || m.capabilities
+                                    .iter()
+                                    .any(|c| c.video() == (modality == ModelModality::Video))
+                        })
+                        .filter(|m| {
+                            query.is_empty()
+                                || m.display_name().to_ascii_lowercase().contains(&query)
+                                || m.id.to_ascii_lowercase().contains(&query)
+                                || profile.name.to_ascii_lowercase().contains(&query)
+                        })
+                        .collect();
+                    (!models.is_empty()).then_some((profile, models))
+                })
+                .collect();
+            let count: usize = groups.iter().map(|(_, ms)| ms.len()).sum();
+            let content_h = if count == 0 {
+                142.
+            } else {
+                let rows_h: f32 = groups
+                    .iter()
+                    .map(|(_, ms)| 20. + ms.len() as f32 * 50. + 4.)
+                    .sum();
+                50. + rows_h + 6.
+            };
+            let ph = content_h.clamp(140., max_h);
             let mut p = pop_box(
                 "create-popover-model",
                 clamp_x(dx + anchors.model, pw),
@@ -175,47 +218,29 @@ pub(super) fn popover_layer(
                             .absolute(8., 4.),
                     ),
             );
-            let query = cs.model_search.text.trim().to_ascii_lowercase();
-            let modality = match cs.mode {
-                CreateMode::Image => ModelModality::Image,
-                CreateMode::Video => ModelModality::Video,
-            };
-            let current = resolve_selection(s).map(|(pr, m)| (pr.id.clone(), m.id));
-            let mut ry = 50.;
-            let mut count = 0usize;
-            for profile in s.session.services.profiles().iter().filter(|pr| pr.enabled) {
-                let models: Vec<_> = profile
-                    .effective_models()
-                    .into_iter()
-                    .filter(|m| {
-                        m.modality == modality
-                            || m.capabilities
-                                .iter()
-                                .any(|c| c.video() == (modality == ModelModality::Video))
-                    })
-                    .filter(|m| {
-                        query.is_empty()
-                            || m.display_name().to_ascii_lowercase().contains(&query)
-                            || m.id.to_ascii_lowercase().contains(&query)
-                            || profile.name.to_ascii_lowercase().contains(&query)
-                    })
-                    .collect();
-                if models.is_empty() || ry + 22. > ph - 8. {
-                    continue;
-                }
-                p = p.child(label(&profile.name, font::DETAIL, LESS).absolute(14., ry));
-                ry += 18.;
+            let mut list = rune::col()
+                .size(pw, (ph - 50.).max(40.))
+                .absolute(0., 50.)
+                .gap(4.)
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                })
+                .clip_rounded(0.);
+            let mut idx = 0usize;
+            for (profile, models) in groups {
+                list = list.child(
+                    el().size(pw, 16.)
+                        .shrink_by(0.)
+                        .child(label(&profile.name, font::DETAIL, LESS).absolute(14., 0.)),
+                );
                 for model in models {
-                    if ry + 50. > ph - 8. {
-                        break;
-                    }
                     let sid = profile.id.clone();
                     let m_clone = model.clone();
                     let active = current
                         .as_ref()
                         .is_some_and(|(s_id, m_id)| s_id == &sid && m_id == &model.id);
                     let mut item = controls::action(
-                        format!("create-model-opt-{count}"),
+                        format!("create-model-opt-{idx}"),
                         model.display_name().to_owned(),
                         pw - 20.,
                         46.,
@@ -224,13 +249,13 @@ pub(super) fn popover_layer(
                         },
                     )
                     .radius(radius::ELEMENT)
-                    .fill(c(if active { ACCENT_SOFT } else { LAYER }))
+                    .fill(c(if active { ACCENT_SOFT } else { MENU }))
                     .hover_fill(c(if active { ACCENT_ACTIVE } else { ROW.hover }))
                     .child(
                         el().size(28., 28.)
                             .absolute(8., 9.)
                             .radius(radius::SMALL)
-                            .fill(c(SLOT))
+                            .fill(c(if active { SLOT } else { LAYER }))
                             .center()
                             .child(icon("model", 15., if active { BLUE } else { LESS })),
                     )
@@ -261,9 +286,8 @@ pub(super) fn popover_layer(
                     if active {
                         item = item.child(icon("check", 15., BLUE).absolute(pw - 44., 15.));
                     }
-                    p = p.child(item.absolute(10., ry));
-                    ry += 50.;
-                    count += 1;
+                    list = list.child(el().size(pw, 46.).shrink_by(0.).child(item.absolute(10., 0.)));
+                    idx += 1;
                 }
             }
             if count == 0 {
@@ -276,6 +300,8 @@ pub(super) fn popover_layer(
                         })
                         .absolute(12., 94.),
                     );
+            } else {
+                p = p.child(list);
             }
             p
         }

@@ -411,10 +411,10 @@ def film_generation09(exe: Path, dest: Path, folder: Path, board_src: Path, base
     events: list[dict] = []
     glide = make_glider(events, (640.0, 460.0))
 
-    tap(events, glide, 1.05, 228, 901, "preferences", 0.50)
-    tap(events, glide, 2.30, 118, 286, "settings-providers", 0.50)
-    tap(events, glide, 2.95, 1210, 78, "cfg-preset-open", 0.40)
-    tap(events, glide, 3.45, 685, 620, "cfg-add-blank", 0.35)
+    tap(events, glide, 1.05, 227, 901, "preferences", 0.50)
+    tap(events, glide, 2.30, 118, 294, "settings-providers", 0.50)
+    tap(events, glide, 2.95, 1206, 101, "cfg-preset-open", 0.40)
+    tap(events, glide, 3.45, 1083, 505, "cfg-add-blank", 0.35)
     events += [
         act(3.90, "cfg-name"), {"t": 4.05, "type": "paste", "text": "本机模拟服务"},
         act(4.45, "cfg-model"), {"t": 4.60, "type": "paste", "text": "mock-vision-v1"},
@@ -424,15 +424,16 @@ def film_generation09(exe: Path, dest: Path, folder: Path, board_src: Path, base
         act(7.45, "cfg-test"), act(8.25, "cfg-fetch-models"),
         {"t": 8.75, "type": "move", "key": "catalog-add-1", "wait_s": 10},
         act(9.35, "catalog-add-1"), act(9.95, "model-edit-0"),
-        act(10.45, "model-mod-1"), act(10.95, "model-audio-3"),
+        point(10.20, 931, 554, type="scroll", dy=-420, dur=0.25),
+        act(10.65, "model-mod-1"), act(11.10, "model-audio-3"),
     ]
-    tap(events, glide, 11.75, 1140, 212, "cfg-save", 0.45)
-    tap(events, glide, 12.95, 92, 68, "settings-back", 0.40)
-    tap(events, glide, 13.60, 220, 22, "project-tab-0", 0.40)
+    tap(events, glide, 11.80, 1125, 186, "cfg-save", 0.45)
+    tap(events, glide, 12.95, 118, 69, "settings-back", 0.40)
+    tap(events, glide, 13.60, 227, 22, "project-tab-0", 0.40)
     events.append({"t": 14.05, "type": "move", "key": "surface", "wait_s": 10})
-    tap(events, glide, 14.65, 108, 22, "fixed-home", 0.35)
-    tap(events, glide, 15.35, 120, 259, "nav-create-image", 0.35)
-    tap(events, glide, 16.25, 580, 884, "create-model-btn", 0.40)
+    tap(events, glide, 14.65, 106, 22, "fixed-home", 0.35)
+    tap(events, glide, 15.35, 130, 259, "nav-create-image", 0.35)
+    tap(events, glide, 16.25, 606, 876, "create-model-btn", 0.40)
     events += [
         act(17.25, "create-model-opt-0"), act(17.95, "create-ratio-btn"),
         act(18.80, "create-ratio-3"), act(19.20, "create-dim-apply"),
@@ -440,25 +441,26 @@ def film_generation09(exe: Path, dest: Path, folder: Path, board_src: Path, base
         act(20.50, "create-prompt"),
         {"t": 20.70, "type": "paste", "text": "雨夜站台镜头缓缓推进"},
     ]
-    tap(events, glide, 21.35, 1185, 884, "create-send-btn", 0.45)
-    tap(events, glide, 22.45, 855, 610, "create-confirm-send", 0.40)
+    tap(events, glide, 21.35, 1184, 876, "create-send-btn", 0.45)
+    tap(events, glide, 22.45, 835, 599, "create-confirm-send", 0.40)
     events.append({"t": 22.90, "type": "move", "key": "create-to-canvas-1", "wait_s": 12})
-    tap(events, glide, 23.80, 1110, 668, "create-to-canvas-1", 0.45)
-    tap(events, glide, 24.85, 220, 22, "current-project", 0.40)
+    tap(events, glide, 23.80, 1116, 617, "create-to-canvas-1", 0.45)
+    tap(events, glide, 24.85, 227, 22, "current-project", 0.40)
     events += [
         {"t": 25.25, "type": "move", "key": "surface", "wait_s": 10},
         act(25.75, "fit"),
     ]
     tap(events, glide, 26.55, 1338, 73, "preferences", 0.45)
-    tap(events, glide, 27.10, 118, 220, "settings-sec-appearance", 0.30)
+    tap(events, glide, 27.10, 118, 224, "settings-sec-appearance", 0.30)
     tap(events, glide, 27.65, 720, 260, "appearance-day", 0.35)
-    tap(events, glide, 28.30, 92, 68, "settings-back", 0.30)
+    tap(events, glide, 28.30, 118, 69, "settings-back", 0.30)
     glide(28.85, 685, 470, 0.35)
 
     stages = {
         0.5: "home-view", 1.6: "settings-view", 2.6: "providers-settings-pane",
-        9.1: "cfg-fetch-models", 15.7: "creation-page", 16.7: "create-popover-model",
-        18.4: "create-popover-ratio", 21.9: "create-confirm-dialog", 23.3: "create-to-canvas-1",
+        9.1: "cfg-fetch-models", 10.9: "model-audio-3", 15.7: "creation-page",
+        16.7: "create-popover-model", 18.4: "create-popover-ratio",
+        21.9: "create-confirm-dialog", 23.3: "create-to-canvas-1",
         25.5: "surface", 27.0: "settings-view", 28.6: "surface",
     }
     verify_film(exe, folder, events, 29, stages, dest / "generation-09.mp4")
