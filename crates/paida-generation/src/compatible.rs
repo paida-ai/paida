@@ -226,3 +226,42 @@ async fn extract(w: &Wire<'_>, v: &Value) -> Result<Vec<u8>> {
     }
     Err("未收到有效素材，请检查接口返回格式".into())
 }
+
+pub async fn recover(
+    w: &Wire<'_>,
+    id: &str,
+    state: &Value,
+) -> std::result::Result<Option<Vec<u8>>, GenError> {
+    let status = state["status"].as_str().unwrap_or("").to_ascii_lowercase();
+    match status.as_str() {
+        "completed" | "succeeded" | "success" | "done" => {
+            w.mark_succeeded();
+            if has_media(state) {
+                let bytes = extract(w, state)
+                    .await
+                    .map_err(|m| GenError::unknown("download_failed", m))?;
+                return Ok(Some(bytes));
+            }
+            let content_req = w
+                .get(&format!("/v1/videos/{id}/content"))
+                .map_err(|m| GenError::unknown("invalid_path", m))?;
+            let bytes = w
+                .fetch(content_req)
+                .await
+                .map_err(|m| GenError::unknown("download_failed", m))?;
+            Ok(Some(bytes))
+        }
+        "failed" | "error" | "canceled" | "cancelled" | "expired" | "rejected" => {
+            w.mark_failed();
+            Err(GenError::unknown("remote_failed", "外部任务已失败或取消"))
+        }
+        _ if has_media(state) => {
+            w.mark_succeeded();
+            let bytes = extract(w, state)
+                .await
+                .map_err(|m| GenError::unknown("download_failed", m))?;
+            Ok(Some(bytes))
+        }
+        _ => Ok(None),
+    }
+}

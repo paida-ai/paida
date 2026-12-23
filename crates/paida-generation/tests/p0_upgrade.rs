@@ -468,5 +468,103 @@ fn mock_http_covers_idempotency_error_classes_receipt_recovery_and_probe() {
     let after = ReceiptStore::load(&receipts_file);
     assert_eq!(after.get("vid-svc", "job_123").unwrap().status, ReceiptStatus::Succeeded);
 
+    // Inline media recovery on OpenAI/Tela must extract b64_json without hitting /content.
+    let (inline_url, _) = mock_server(|_, head, _| {
+        let first_line = head.lines().next().unwrap_or("");
+        assert!(first_line.starts_with("GET /v1/videos/job_inline "), "unexpected {first_line}");
+        (
+            200,
+            "application/json",
+            vec![],
+            br#"{"id":"job_inline","status":"succeeded","b64_json":"SU5MSU5F"}"#.to_vec(),
+        )
+    });
+    let mut ip = vp.clone();
+    ip.base_url = inline_url.clone();
+    let irec = Receipt {
+        external_id: "job_inline".into(),
+        account_hash: paida_generation::account_hash(&inline_url, "Authorization", "none"),
+        ..rec.clone()
+    };
+    assert_eq!(
+        recover_receipt(&ip, &irec, &AtomicBool::new(false)).unwrap().unwrap(),
+        b"INLINE"
+    );
+
+    // Custom driver recovery uses poll_path, status, completed, and result_base64 (no POST).
+    let (curl, _) = mock_server(|_, head, _| {
+        let first_line = head.lines().next().unwrap_or("");
+        assert!(first_line.starts_with("GET /jobs/c_42 "), "unexpected {first_line}");
+        (
+            200,
+            "application/json",
+            vec![],
+            br#"{"data":{"state":"ready","b64":"Q1VTVE9N"}}"#.to_vec(),
+        )
+    });
+    let mut cp = Profile::new(Driver::Custom, "custom-rec".into());
+    cp.name = "Custom".into();
+    cp.base_url = curl.clone();
+    cp.capabilities = vec![Capability::Video];
+    cp.http = Some(
+        serde_json::from_value(json!({
+            "submit_path": "/jobs",
+            "poll_path": "/jobs/{id}",
+            "status": "/data/state",
+            "completed": ["ready"],
+            "result_base64": "/data/b64",
+            "body": {"prompt": "{{prompt}}"}
+        }))
+        .unwrap(),
+    );
+    let crec = Receipt {
+        external_id: "c_42".into(),
+        service_id: "custom-rec".into(),
+        driver: Driver::Custom,
+        account_hash: paida_generation::account_hash(&curl, "Authorization", "none"),
+        ..rec.clone()
+    };
+    assert_eq!(
+        recover_receipt(&cp, &crec, &AtomicBool::new(false)).unwrap().unwrap(),
+        b"CUSTOM"
+    );
+
+    // ComfyUI driver recovery uses /history/{id} and /view (no POST).
+    let (furl, _) = mock_server(|_, head, _| {
+        let first_line = head.lines().next().unwrap_or("");
+        assert!(first_line.starts_with("GET "), "comfy recovery must never POST: {first_line}");
+        if first_line.starts_with("GET /view?") {
+            (200, "image/png", vec![], b"COMFY_PNG".to_vec())
+        } else {
+            (
+                200,
+                "application/json",
+                vec![],
+                br#"{"p_7":{"status":{"status_str":"success","completed":true},"outputs":{"9":{"images":[{"filename":"out.png","subfolder":"","type":"output"}]}}}}"#.to_vec(),
+            )
+        }
+    });
+    let mut fp = Profile::new(Driver::Comfyui, "comfy-rec".into());
+    fp.name = "Comfy".into();
+    fp.base_url = furl.clone();
+    fp.capabilities = vec![Capability::Image];
+    fp.workflow = Some(
+        paida_generation::Workflow::import(json!({
+            "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "x"}}
+        }))
+        .unwrap(),
+    );
+    let frec = Receipt {
+        external_id: "p_7".into(),
+        service_id: "comfy-rec".into(),
+        driver: Driver::Comfyui,
+        account_hash: paida_generation::account_hash(&furl, "Authorization", "none"),
+        ..rec.clone()
+    };
+    assert_eq!(
+        recover_receipt(&fp, &frec, &AtomicBool::new(false)).unwrap().unwrap(),
+        b"COMFY_PNG"
+    );
+
     let _ = fs::remove_dir_all(receipts_file.parent().unwrap());
 }

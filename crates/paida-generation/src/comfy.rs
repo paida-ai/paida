@@ -351,3 +351,79 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
             .map_err(|m| GenError::unknown("download_failed", m));
     }
 }
+
+pub async fn recover(
+    w: &Wire<'_>,
+    id: &str,
+    history: &Value,
+) -> std::result::Result<Option<Vec<u8>>, GenError> {
+    let wf = w
+        .p
+        .workflow
+        .as_ref()
+        .ok_or_else(|| GenError::rejected("missing_workflow", "没有指定工作流"))?;
+    let Some(job) = history.get(id) else {
+        return Ok(None);
+    };
+    let state = job["status"]["status_str"].as_str().unwrap_or("");
+    if matches!(
+        state,
+        "error" | "failed" | "interrupted" | "cancelled" | "canceled"
+    ) {
+        w.mark_failed();
+        return Err(GenError::unknown("remote_failed", "ComfyUI 工作流执行失败或已停止"));
+    }
+    if job["status"]["completed"] == false {
+        return Ok(None);
+    }
+    let outputs = job["outputs"]
+        .as_object()
+        .ok_or_else(|| GenError::unknown("no_output", "ComfyUI 任务没有输出"))?;
+    let mut files = Vec::new();
+    for (node, out) in outputs {
+        if wf.output_node.as_ref().is_some_and(|v| v != node) {
+            continue;
+        }
+        for field in ["videos", "gifs", "images"] {
+            for asset in out[field].as_array().into_iter().flatten() {
+                let Some(name) = asset["filename"].as_str() else {
+                    continue;
+                };
+                let kind = asset["type"].as_str().unwrap_or("output");
+                if kind != "output" && !(kind == "temp" && wf.output_node.is_some()) {
+                    continue;
+                }
+                let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
+                if matches!(
+                    ext.as_str(),
+                    "mp4" | "mov" | "webm" | "m4v" | "mkv" | "jpg" | "jpeg" | "png" | "webp"
+                ) {
+                    files.push((node, name, asset["subfolder"].as_str().unwrap_or(""), kind));
+                }
+            }
+        }
+    }
+    let &(node, name, folder, kind) = files.first().ok_or_else(|| {
+        GenError::unknown(
+            "no_matching_output",
+            "没有匹配的 ComfyUI 输出，请检查保存节点或输出编号",
+        )
+    })?;
+    if files.iter().any(|(other, _, _, _)| *other != node) {
+        return Err(GenError::unknown(
+            "multiple_outputs",
+            "工作流有多个结果节点，请在配置指定 output_node",
+        ));
+    }
+    safe_path(name, folder).map_err(|m| GenError::unknown("invalid_output_name", m))?;
+    w.mark_succeeded();
+    let req = w
+        .get("/view")
+        .map_err(|m| GenError::unknown("invalid_path", m))?
+        .query(&[("filename", name), ("subfolder", folder), ("type", kind)]);
+    let bytes = w
+        .fetch(req)
+        .await
+        .map_err(|m| GenError::unknown("download_failed", m))?;
+    Ok(Some(bytes))
+}

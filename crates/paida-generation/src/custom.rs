@@ -332,3 +332,43 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
         }
     }
 }
+
+pub async fn recover(
+    w: &Wire<'_>,
+    id: &str,
+    state: &Value,
+) -> std::result::Result<Option<Vec<u8>>, GenError> {
+    let m = w
+        .p
+        .http
+        .as_ref()
+        .ok_or_else(|| GenError::rejected("missing_mapping", "缺少 HTTP 映射"))?;
+    if let Some(status) = state.pointer(&m.status).and_then(template::text_id) {
+        if m.failed.iter().any(|v| v.eq_ignore_ascii_case(&status)) {
+            w.mark_failed();
+            return Err(GenError::unknown(
+                "remote_failed",
+                "外部任务未完成，请在服务端核对",
+            ));
+        }
+        if m.completed.iter().any(|v| v.eq_ignore_ascii_case(&status)) {
+            w.mark_succeeded();
+            if let Some(content) = &m.content_path {
+                let req = w
+                    .get(&content.replace("{id}", id))
+                    .map_err(|msg| GenError::unknown("invalid_path", msg))?;
+                let bytes = w
+                    .fetch(req)
+                    .await
+                    .map_err(|msg| GenError::unknown("download_failed", msg))?;
+                return Ok(Some(bytes));
+            }
+            let bytes = result(w, state, m)
+                .await
+                .map_err(|msg| GenError::unknown("download_failed", msg))?;
+            return Ok(Some(bytes));
+        }
+        return Ok(None);
+    }
+    Err(GenError::unknown("missing_status", "恢复查询缺少状态字段"))
+}

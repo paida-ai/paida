@@ -1,10 +1,12 @@
 mod errors;
+mod probe;
 mod receipt;
 
 pub use errors::{
     ERROR_BODY_LIMIT, ErrorKind, GenError, classify_network_error, endpoint_hint,
     is_rejected_status, parse_retry_after, probe_hint, redact_error_body,
 };
+pub use probe::{CatalogModel, CatalogProbe, probe, probe_catalog};
 pub use receipt::{
     Receipt, ReceiptStatus, ReceiptStore, account_hash, idempotency_key, now_epoch_s,
     receipts_path, sha256_hex,
@@ -20,12 +22,11 @@ use reqwest::{
 use serde_json::Value;
 use std::{
     cell::RefCell,
-    collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}},
-    time::{Duration, Instant},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
-use tokio::{sync::Notify, time::{sleep, timeout}};
+use tokio::time::{sleep, timeout};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -37,20 +38,6 @@ const MAX_TRANSIENT_POLL_FAILURES: u32 = 3;
 pub(crate) enum Reply {
     Json(Value),
     Bytes(Vec<u8>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CatalogModel {
-    pub id: String,
-    pub owned_by: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CatalogProbe {
-    pub status: u16,
-    pub message: String,
-    pub models: Vec<CatalogModel>,
-    pub hint: Option<String>,
 }
 
 pub(crate) struct Wire<'a> {
@@ -537,7 +524,7 @@ async fn read(
     Ok(bytes)
 }
 
-fn event_loop() -> std::result::Result<tokio::runtime::Runtime, GenError> {
+pub(super) fn event_loop() -> std::result::Result<tokio::runtime::Runtime, GenError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -702,165 +689,17 @@ pub fn recover_receipt(
                 wire.mark_succeeded();
                 Ok(Some(b))
             }
-            Reply::Json(state) => {
-                let status = state["status"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                match status.as_str() {
-                    "completed" | "succeeded" | "success" | "done" => {
-                        wire.mark_succeeded();
-                        let content_req = wire
-                            .get(&format!("/v1/videos/{}/content", receipt.external_id))
-                            .map_err(|m| GenError::unknown("invalid_path", m))?;
-                        let bytes = wire
-                            .fetch(content_req)
-                            .await
-                            .map_err(|m| GenError::unknown("download_failed", m))?;
-                        Ok(Some(bytes))
-                    }
-                    "failed" | "error" | "canceled" | "cancelled" | "expired" | "rejected" => {
-                        wire.mark_failed();
-                        Err(GenError::unknown("remote_failed", "外部任务已失败或取消"))
-                    }
-                    _ => Ok(None),
+            Reply::Json(state) => match profile.driver {
+                Driver::Openai | Driver::Tela => {
+                    super::compatible::recover(&wire, &receipt.external_id, &state).await
                 }
-            }
+                Driver::Custom => {
+                    super::custom::recover(&wire, &receipt.external_id, &state).await
+                }
+                Driver::Comfyui => {
+                    super::comfy::recover(&wire, &receipt.external_id, &state).await
+                }
+            },
         }
     })
-}
-
-struct ProbeCache {
-    inflight: HashMap<String, Arc<Notify>>,
-    backoff: HashMap<String, (u32, Instant)>,
-}
-
-fn probe_cache() -> &'static Mutex<ProbeCache> {
-    static CACHE: OnceLock<Mutex<ProbeCache>> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        Mutex::new(ProbeCache {
-            inflight: HashMap::new(),
-            backoff: HashMap::new(),
-        })
-    })
-}
-
-fn probe_key(profile: &Profile) -> String {
-    format!(
-        "{}\0{}\0{:?}",
-        profile.id,
-        profile.base_url.trim_end_matches('/'),
-        profile.driver
-    )
-}
-
-/// Probe connectivity and list catalog models with in-flight deduplication and
-/// exponential failure backoff (5s -> 10s -> 20s -> 40s -> 80s).
-pub fn probe_catalog(
-    profile: &Profile,
-    temporary_key: Option<&str>,
-) -> std::result::Result<CatalogProbe, GenError> {
-    super::validate_profile(profile).map_err(|m| GenError::rejected("invalid_profile", m))?;
-    let key = probe_key(profile);
-    let waiter = {
-        let mut cache = probe_cache().lock().unwrap();
-        if let Some((_, until)) = cache.backoff.get(&key)
-            && *until > Instant::now()
-            && temporary_key.is_none()
-        {
-            let secs = until.saturating_duration_since(Instant::now()).as_secs().max(1);
-            return Err(GenError::unknown(
-                "probe_backoff",
-                format!("上次探测失败，请等待 {secs} 秒后重试"),
-            ));
-        }
-        if let Some(notify) = cache.inflight.get(&key) {
-            Some(notify.clone())
-        } else {
-            cache.inflight.insert(key.clone(), Arc::new(Notify::new()));
-            None
-        }
-    };
-    if waiter.is_some() {
-        return Err(GenError::unknown(
-            "probe_inflight",
-            "正在检查该服务连接，请稍候",
-        ));
-    }
-    let result: std::result::Result<CatalogProbe, GenError> = event_loop()?.block_on(async {
-        let wire = Wire::new(profile, false, &|_| {}, temporary_key, None, String::new(), None)?;
-        let path = match profile.driver {
-            Driver::Openai | Driver::Tela => "/v1/models",
-            Driver::Comfyui => "/system_stats",
-            Driver::Custom => {
-                if let Some(check) = profile.http.as_ref().and_then(|s| s.check_path.as_deref()) {
-                    check
-                } else {
-                    return Ok(CatalogProbe {
-                        status: 0,
-                        message: "映射未设置 check_path，配置检查通过，未发送网络请求".into(),
-                        models: vec![],
-                        hint: None,
-                    });
-                }
-            }
-        };
-        let req = wire
-            .get(path)
-            .map_err(|m| GenError::rejected("invalid_path", m))?;
-        let res = timeout(Duration::from_secs(12), wire.metadata_checked(req))
-            .await
-            .map_err(|_| GenError::unknown("timeout", "连接测试超时"))??;
-        let mut models = Vec::new();
-        if let Some(arr) = res.get("data").and_then(Value::as_array) {
-            for item in arr {
-                if let Some(id) = item["id"].as_str().filter(|s| !s.is_empty()) {
-                    models.push(CatalogModel {
-                        id: id.to_owned(),
-                        owned_by: item["owned_by"].as_str().map(str::to_owned),
-                    });
-                }
-            }
-        }
-        let message = if !models.is_empty() {
-            let hit = models.iter().any(|m| m.id == profile.model);
-            if hit {
-                "已连接，找到指定模型".into()
-            } else {
-                format!("已连接，返回 {} 个模型", models.len())
-            }
-        } else {
-            "已连接，未提交生成".into()
-        };
-        Ok(CatalogProbe {
-            status: 200,
-            message,
-            models,
-            hint: None,
-        })
-    });
-    let mut cache = probe_cache().lock().unwrap();
-    if let Some(notify) = cache.inflight.remove(&key) {
-        notify.notify_waiters();
-    }
-    match &result {
-        Ok(_) => {
-            cache.backoff.remove(&key);
-        }
-        Err(err) if err.kind == ErrorKind::Unknown && err.status != Some(401) => {
-            let step = cache.backoff.get(&key).map_or(0, |(n, _)| (*n + 1).min(4));
-            let delay = (5u64 << step).min(80);
-            cache
-                .backoff
-                .insert(key, (step, Instant::now() + Duration::from_secs(delay)));
-        }
-        _ => {}
-    }
-    result
-}
-
-pub fn probe(profile: &Profile, temporary_key: Option<&str>) -> Result<String> {
-    probe_catalog(profile, temporary_key)
-        .map(|p| p.message)
-        .map_err(|e| e.message)
 }

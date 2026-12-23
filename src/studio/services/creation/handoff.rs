@@ -96,6 +96,7 @@ pub(super) fn send_to_canvas(s: &mut Studio, entry: &HistoryEntry) -> Result<u64
                 node_id: Some(node_id),
                 extension: entry.extension.to_owned(),
                 data_base64: encode_base64(&bytes),
+                position: None,
             }),
             None,
         )?;
@@ -108,6 +109,7 @@ pub(super) fn send_to_canvas(s: &mut Studio, entry: &HistoryEntry) -> Result<u64
                     extension: entry.extension.to_owned(),
                     total_bytes: bytes.len() as u64,
                     node_id: Some(node_id),
+                    position: None,
                 },
             }),
             None,
