@@ -106,15 +106,30 @@ fn top_bar(
     pending: usize,
     recoverable: usize,
     w: f32,
+    insets: rune::ChromeInsets,
 ) -> El {
-    let pad = 20.;
+    let lead_pad = if s.shell.enabled {
+        insets
+            .leading
+            .max(if cfg!(target_os = "macos") { 90. } else { 20. })
+    } else {
+        20.
+    };
+    let trail_pad = if s.shell.enabled {
+        insets
+            .trailing
+            .max(if cfg!(target_os = "windows") { 184. } else { 20. })
+    } else {
+        20.
+    };
     let compact = w < 980.;
     let back_w = if compact { 90. } else { 98. };
     let retake_w = if compact { 88. } else { 96. };
     let toggle_w = 152.;
     let right_total = toggle_w + 8. + retake_w;
-    let title_x = pad + back_w + 14.;
-    let title_max_w = (w - title_x - right_total - pad - 16.).max(80.);
+    let title_x = lead_pad + back_w + 14.;
+    let right_x = w - trail_pad - right_total;
+    let title_max_w = (right_x - title_x - 16.).max(80.);
 
     let mut sub = format!("共 {total} 个视频候选");
     if pending > 0 {
@@ -225,7 +240,7 @@ fn top_bar(
     el().size(w, 64.)
         .absolute(0., 0.)
         .fill(c(tone::BG))
-        .child(back_btn.absolute(pad, 16.))
+        .child(back_btn.absolute(lead_pad, 16.))
         .child(
             col()
                 .w(title_max_w)
@@ -252,8 +267,8 @@ fn top_bar(
                     .truncate_fade(),
                 ),
         )
-        .child(toggle.absolute(w - pad - right_total, 16.))
-        .child(retake.absolute(w - pad - retake_w, 16.))
+        .child(toggle.absolute(right_x, 16.))
+        .child(retake.absolute(w - trail_pad - retake_w, 16.))
         .child(
             el().size(w, tone::space::HAIR)
                 .absolute(0., 63.)
@@ -856,7 +871,13 @@ fn grid_view(
     root
 }
 
-pub(super) fn view(s: &Studio, w: f32, h: f32, root: El) -> Option<El> {
+pub(super) fn view(
+    s: &Studio,
+    w: f32,
+    h: f32,
+    insets: rune::ChromeInsets,
+    root: El,
+) -> Option<El> {
     let (id, index) = s.compare?;
     let node = s.session.board.get(id)?;
     let pending = s.session.jobs.pending_count(id);
@@ -872,6 +893,7 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, root: El) -> Option<El> {
         pending,
         recoverable,
         w,
+        insets,
     ));
     let out = if s.compare_grid && node.roll.len() >= 2 {
         grid_view(s, id, index, node, w, h, root)

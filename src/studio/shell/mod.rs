@@ -283,7 +283,7 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
     let insets = cx.chrome_insets();
     let solo = s.gen_ui.visible() || s.lab.expanded || s.deck.expanded() || s.compare.is_some();
     let mut page = if !s.shell.enabled || solo {
-        super::workspace(s, w, h)
+        super::workspace(s, w, h, insets)
     } else if s.shell.preferences {
         preferences::view(s, w, h, insets)
     } else {
@@ -292,7 +292,7 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
         } else if s.shell.home_visible {
             home::view(s, w, h)
         } else {
-            let content = super::workspace(s, w, h);
+            let content = super::workspace(s, w, h, insets);
             assets::show(s, w, h, content)
         };
         body = body.child(strip::view(s, w, insets));

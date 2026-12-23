@@ -281,6 +281,12 @@ pub(super) fn player_key(s: &mut Studio, e: &KeyEvent) -> bool {
     true
 }
 
-pub(super) fn compare_view(s: &Studio, w: f32, h: f32, root: El) -> Option<El> {
-    super::compare::view(s, w, h, root)
+pub(super) fn compare_view(
+    s: &Studio,
+    w: f32,
+    h: f32,
+    insets: rune::ChromeInsets,
+    root: El,
+) -> Option<El> {
+    super::compare::view(s, w, h, insets, root)
 }

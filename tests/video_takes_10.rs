@@ -642,6 +642,40 @@ fn compare_and_tasks_render_cleanly_in_day_and_night_across_viewports() {
             }
             click(&mut rt, "close-history");
 
+            // Also verify ChromeInsets avoidance when production shell is enabled.
+            let tmp_lib = tmp_dir(&format!("insets-{}-{}", size.0 as u32, u8::from(dark)));
+            let mut shell_studio = Studio::home(tmp_lib.clone());
+            let vid = shell_studio
+                .board
+                .add(paida::canvas::Kind::Video, [120., 120.], "窗口避让测试");
+            shell_studio.board.receive(
+                vid,
+                paida::video::Clip::new(1, "samples/window.mp4".into(), [512, 288], 2.),
+            );
+            shell_studio.board.receive(
+                vid,
+                paida::video::Clip::new(2, "samples/turn.mp4".into(), [512, 288], 2.),
+            );
+            shell_studio.compare = Some((vid, 0));
+            let mut shell_rt = Runtime::new(shell_studio, view, size, Env::new(dark, 1.));
+            shell_rt.frame(0.02);
+            let [bx, _, _, _] = shell_rt.presented("close-history").unwrap().0;
+            let [rx, _, rw, _] = shell_rt.presented("compare-retake").unwrap().0;
+            if cfg!(target_os = "macos") {
+                assert!(bx >= 90., "macOS close-history overlapped traffic lights: {bx}");
+            }
+            if cfg!(target_os = "windows") {
+                assert!(
+                    rx + rw <= size.0 - 184. + 0.5,
+                    "Windows compare-retake overlapped caption buttons: {}",
+                    rx + rw
+                );
+            } else {
+                assert!(rx + rw <= size.0 - 20. + 0.5);
+            }
+            drop(shell_rt);
+            let _ = fs::remove_dir_all(tmp_lib);
+
             // Video preflight review bounds
             click(&mut rt, "generate");
             for k in [

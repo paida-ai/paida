@@ -477,7 +477,7 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
     paida_ui::appearance::render(dark, || shell::window(s, cx))
 }
 
-fn workspace(s: &Studio, w: f32, h: f32) -> El {
+fn workspace(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El {
     if s.gen_ui.settings() {
         return services::settings_view(s, w, h);
     }
@@ -493,7 +493,7 @@ fn workspace(s: &Studio, w: f32, h: f32) -> El {
     {
         return root.child(movie(s, t, w, h, true).absolute(0., 0.));
     }
-    if let Some(compare) = playback::compare_view(s, w, h, el().size(w, h).fill(c(tone::BG))) {
+    if let Some(compare) = playback::compare_view(s, w, h, insets, el().size(w, h).fill(c(tone::BG))) {
         return compare;
     }
     let content = lab::status(s, w, h, root.child(surface::draw(s, w, h)));
