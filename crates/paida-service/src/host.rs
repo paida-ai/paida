@@ -34,7 +34,9 @@ pub fn commit(session: &mut Session, request: Request) -> Result<Reply, String> 
     let (rebind_selection, reset_playback) = match request.operation {
         Player(action) => return Ok(Reply::Playback(action)),
         Undo(_) | Redo(_) | Choose(_) => (true, true),
-        Select(_) | Delete(_) | Text(_) | Batch(_) | Create(_) | Duplicate(_) => (true, false),
+        Select(_) | Delete(_) | Text(_) | Batch(_) | Create(_) | Duplicate(_)
+        | GroupNodes(_) | GroupUpdate(_) | Ungroup(_) | CloneNodes(_) | ArrangeNodes(_)
+        | ApplyTemplate(_) | Reconnect(_) => (true, false),
         _ => (false, false),
     };
     let (value, queued) = dispatch::apply(session, request)?;

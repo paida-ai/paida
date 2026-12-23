@@ -96,6 +96,9 @@ impl Shell {
     }
 }
 impl Studio {
+    pub(super) fn locate_node(&mut self, id: Id, w: f32, h: f32) {
+        self.locate(id, w, h);
+    }
     fn locate(&mut self, id: Id, w: f32, h: f32) {
         let Some(n) = self.board.get(id) else { return };
         let left = self.shell.left(w) + 68.;
@@ -145,7 +148,15 @@ fn line(s: &Studio, n: &Node, width: f32, w: f32, h: f32) -> El {
     } else {
         &n.title
     };
-    let detail = if n.roll.is_empty() {
+    let detail = if let Some(gid) = s.board.group_of(id)
+        && let Some(group) = s.board.groups.get(&gid)
+    {
+        if n.roll.is_empty() {
+            format!("{tag} · {}", group.title)
+        } else {
+            format!("{tag} · {} 版 · {}", n.roll.len(), group.title)
+        }
+    } else if n.roll.is_empty() {
         tag.to_string()
     } else {
         format!("{tag} · {} 版", n.roll.len())

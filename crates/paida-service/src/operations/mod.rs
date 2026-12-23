@@ -9,6 +9,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod canvas;
+pub use canvas::{
+    ApplyTemplate, ArrangeMode, ArrangeNodes, CloneNodes, GroupNodes, GroupUpdate, Reconnect,
+    TemplateKind, Ungroup,
+};
+
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Access {
     pub write: bool,
@@ -89,6 +95,12 @@ pub enum GraphEdit {
     Duplicate(One),
     Connect(Link),
     Disconnect(Link),
+    Group(GroupNodes),
+    GroupUpdate(GroupUpdate),
+    Ungroup(Ungroup),
+    Clone(CloneNodes),
+    Arrange(ArrangeNodes),
+    Reconnect(Reconnect),
 }
 args!(Batch{pub edits:Vec<GraphEdit>,});
 args!(Viewport{
@@ -142,6 +154,9 @@ pub enum TransferStep {
         extension: String,
         total_bytes: u64,
         node_id: Option<Id>,
+        /// Optional canvas coordinate used when node_id is omitted.
+        #[serde(default)]
+        position: Option<Point>,
     },
     Part {
         upload_id: Id,
@@ -165,6 +180,9 @@ args!(Import{
     pub extension:String,
     /// File content without a data URI prefix, at most 16 MiB decoded.
     pub data_base64:String,
+    /// Optional canvas coordinate used when node_id is omitted.
+    #[serde(default)]
+    pub position:Option<Point>,
 });
 #[derive(Debug, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
@@ -274,15 +292,22 @@ macro_rules! operations{
     };
 }
 operations! {
-    State(Page) "canvas_state" Read "读取当前项目的画布、选中节点、引用、视野、候选、任务与版本号。按页返回，所有坐标使用画布单位。";
-    Node(One) "node_get" Read "查看单个节点的内容、上下游关系、候选、素材状态和全景相机。";
+    State(Page) "canvas_state" Read "读取当前项目的画布、编组、选中节点、引用、视野、候选、任务与版本号。按页返回，所有坐标使用画布单位。";
+    Node(One) "node_get" Read "查看单个节点的内容、所属编组、上下游关系、候选、素材状态和全景相机。";
     Create(Create) "node_create" Write "在画布上创建文字、图片或视频节点，可连接已有输入。";
     Duplicate(One) "node_duplicate" Write "复制节点和输入连线，保留原素材。";
+    CloneNodes(CloneNodes) "nodes_clone" Write "克隆多个节点并复制内部连线及完全选中的编组，不接受宿主机路径。";
     Text(Text) "node_update" Write "修改标题或提示词，不触发生成。";
     Move(Move) "nodes_move" Write "按画布坐标的相对位移移动一个或多个节点。";
-    Delete(Many) "nodes_delete" Write "移除节点及关联线，保留素材文件，可以撤销。";
+    Delete(Many) "nodes_delete" Write "移除节点及关联线，同步从编组摘除，保留素材文件，可以撤销。";
+    GroupNodes(GroupNodes) "nodes_group" Write "将 1 至 200 个节点编为一组，已在旧组中的节点会自动迁入。";
+    GroupUpdate(GroupUpdate) "group_update" Write "修改编组名称或语义色索引（0 至 4），可清除颜色。";
+    Ungroup(Ungroup) "nodes_ungroup" Write "解散指定编组，保留全部节点与连线。";
+    ArrangeNodes(ArrangeNodes) "nodes_arrange" Write "对齐、均匀分布或按网格整理多个节点，无位移变化时不升版本。";
+    ApplyTemplate(ApplyTemplate) "canvas_apply_template" Write "在画布添加结构化节点模板（含连线与编组），单次撤销整组清空，不含示例媒体。";
     Connect(Link) "nodes_connect" Write "添加有向引用，拒绝循环或重复连线。";
     Disconnect(Link) "nodes_disconnect" Write "移除指定的引用连线。";
+    Reconnect(Reconnect) "nodes_reconnect" Write "事务内先断开旧线再连接新线，若成环、重复或缺节点则回滚保留旧线。";
     Batch(Batch) "canvas_batch" Write "原子执行最多 32 条画布命令，可整体撤销。输入操作顺序与结果一一对应。";
     Select(Many) "canvas_select" Write "选中一组节点。空数组表示取消选中。";
     View(Viewport) "canvas_view" Write "调整缩放和平移，或用 fit 适应整张画布。";

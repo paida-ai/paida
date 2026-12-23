@@ -1,0 +1,242 @@
+//! Entry tables for the five canvas context menus and their submenus.
+use super::super::*;
+use crate::canvas::Id;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Target {
+    Blank,
+    Create,
+    Single(Id),
+    Multi,
+    Group(Id),
+    Link(Id, Id),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SubKind {
+    Create,
+    Upstream(Id),
+    Downstream(Id),
+    GroupColor(Id),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Entry {
+    SubmenuCreate,
+    Text,
+    Image,
+    Video,
+    Import,
+    Template,
+    Paste,
+    Fit,
+    Redo,
+    Undo,
+    Copy,
+    Clone,
+    Group,
+    Ungroup(Id),
+    SubmenuRefs(Id),
+    SubmenuDeps(Id),
+    JumpNode(Id),
+    EmptyHint(bool),
+    AlignLeft,
+    AlignTop,
+    TidyGrid,
+    RenameGroup(Id),
+    SubmenuGroupColor(Id),
+    SetGroupColor(Id, Option<u8>),
+    CloneGroup(Id),
+    DeleteGroup(Id),
+    DeleteSelection,
+    DisconnectLink(Id, Id),
+    LocateNode(Id, bool),
+}
+
+pub(super) const BLANK: &[Entry] = &[
+    Entry::SubmenuCreate,
+    Entry::Import,
+    Entry::Template,
+    Entry::Paste,
+    Entry::Fit,
+    Entry::Redo,
+    Entry::Undo,
+];
+pub(super) const CREATE: &[Entry] = &[Entry::Text, Entry::Image, Entry::Video];
+pub(super) const DIRECT: &[Entry] = &[Entry::Text, Entry::Image, Entry::Video, Entry::Import];
+pub(super) const MULTI: &[Entry] = &[
+    Entry::Group,
+    Entry::Clone,
+    Entry::Copy,
+    Entry::AlignLeft,
+    Entry::AlignTop,
+    Entry::TidyGrid,
+    Entry::DeleteSelection,
+];
+
+pub(super) fn single_entries(s: &Studio, id: Id) -> Vec<Entry> {
+    let mut rows = vec![
+        Entry::Copy,
+        Entry::Clone,
+        Entry::Group,
+        Entry::SubmenuRefs(id),
+        Entry::SubmenuDeps(id),
+    ];
+    if let Some(gid) = s.board.group_of(id) {
+        rows.push(Entry::Ungroup(gid));
+    }
+    rows.push(Entry::DeleteSelection);
+    rows
+}
+
+pub(super) fn multi_entries(s: &Studio) -> Vec<Entry> {
+    let mut rows = MULTI.to_vec();
+    if let Some(&first) = s.session.selected.first()
+        && let Some(gid) = s.board.group_of(first)
+        && s.session.selected.iter().all(|&id| s.board.group_of(id) == Some(gid))
+    {
+        rows.insert(6, Entry::Ungroup(gid));
+    }
+    rows
+}
+
+pub(super) fn group_entries(gid: Id) -> Vec<Entry> {
+    vec![
+        Entry::RenameGroup(gid),
+        Entry::SubmenuGroupColor(gid),
+        Entry::Ungroup(gid),
+        Entry::CloneGroup(gid),
+        Entry::DeleteGroup(gid),
+    ]
+}
+
+pub(super) fn link_entries(from: Id, to: Id) -> Vec<Entry> {
+    vec![
+        Entry::DisconnectLink(from, to),
+        Entry::LocateNode(from, true),
+        Entry::LocateNode(to, false),
+    ]
+}
+
+pub(super) fn submenu_entries(s: &Studio, sub: SubKind) -> Vec<Entry> {
+    match sub {
+        SubKind::Create => CREATE.to_vec(),
+        SubKind::Upstream(id) => {
+            let list: Vec<Id> = s.board.inputs(id).into_iter().take(12).collect();
+            if list.is_empty() {
+                vec![Entry::EmptyHint(true)]
+            } else {
+                list.into_iter().map(Entry::JumpNode).collect()
+            }
+        }
+        SubKind::Downstream(id) => {
+            let list: Vec<Id> = s.board.outputs(id).into_iter().take(12).collect();
+            if list.is_empty() {
+                vec![Entry::EmptyHint(false)]
+            } else {
+                list.into_iter().map(Entry::JumpNode).collect()
+            }
+        }
+        SubKind::GroupColor(gid) => vec![
+            Entry::SetGroupColor(gid, None),
+            Entry::SetGroupColor(gid, Some(0)),
+            Entry::SetGroupColor(gid, Some(1)),
+            Entry::SetGroupColor(gid, Some(2)),
+            Entry::SetGroupColor(gid, Some(3)),
+            Entry::SetGroupColor(gid, Some(4)),
+        ],
+    }
+}
+
+pub(super) fn section_before(target: Target, level: usize, index: usize) -> bool {
+    if level > 0 {
+        return false;
+    }
+    match target {
+        Target::Blank => matches!(index, 1 | 3 | 5),
+        Target::Create => index == 3,
+        Target::Single(_) => matches!(index, 3 | 5),
+        Target::Multi => matches!(index, 3 | 6),
+        Target::Group(_) => matches!(index, 2 | 4),
+        Target::Link(_, _) => index == 1,
+    }
+}
+
+impl Entry {
+    pub(super) fn submenu(self) -> Option<SubKind> {
+        match self {
+            Self::SubmenuCreate => Some(SubKind::Create),
+            Self::SubmenuRefs(id) => Some(SubKind::Upstream(id)),
+            Self::SubmenuDeps(id) => Some(SubKind::Downstream(id)),
+            Self::SubmenuGroupColor(gid) => Some(SubKind::GroupColor(gid)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn spec(self, s: &Studio) -> (String, String, &'static str, &'static str) {
+        let cmd = |mac: &'static str, other: &'static str| {
+            if cfg!(target_os = "macos") { mac } else { other }
+        };
+        match self {
+            Self::SubmenuCreate => ("submenu-create".into(), "新建节点".into(), "", ""),
+            Self::Text => ("create-text".into(), "文本".into(), "text", "T"),
+            Self::Image => ("create-image".into(), "图片".into(), "image", "I"),
+            Self::Video => ("create-video".into(), "视频".into(), "video", "N"),
+            Self::Import => ("menu-import".into(), "本地上传".into(), "import", ""),
+            Self::Template => ("menu-template".into(), "从模板开始".into(), "template", ""),
+            Self::Paste => ("menu-paste".into(), "粘贴".into(), "copy", cmd("⌘ V", "Ctrl V")),
+            Self::Fit => ("menu-fit".into(), "适应全部".into(), "fit", "⇧ 1"),
+            Self::Redo => ("menu-redo".into(), "重做".into(), "redo", cmd("⇧ ⌘ Z", "Ctrl ⇧ Z")),
+            Self::Undo => ("menu-undo".into(), "撤销".into(), "undo", cmd("⌘ Z", "Ctrl Z")),
+            Self::Copy => ("menu-copy".into(), "复制".into(), "copy", cmd("⌘ C", "Ctrl C")),
+            Self::Clone => ("menu-clone".into(), "克隆副本".into(), "copy", cmd("⌘ D", "Ctrl D")),
+            Self::Group => ("menu-group".into(), "编组".into(), "group", cmd("⌘ G", "Ctrl G")),
+            Self::Ungroup(_) => ("menu-ungroup".into(), "解组".into(), "ungroup", cmd("⇧ ⌘ G", "Ctrl ⇧ G")),
+            Self::SubmenuRefs(_) => ("submenu-refs".into(), "本节点引用了谁".into(), "connections", ""),
+            Self::SubmenuDeps(_) => ("submenu-deps".into(), "谁引用了本节点".into(), "connections", ""),
+            Self::JumpNode(id) => {
+                let title = s.board.get(id).map(|n| n.title.as_str()).unwrap_or("节点");
+                (format!("menu-jump-{id}"), format!("{} (#{id})", title), "focus", "")
+            }
+            Self::EmptyHint(upstream) => (
+                "menu-empty-rel".into(),
+                if upstream { "暂无上游引用" } else { "暂无下游引用" }.into(),
+                "",
+                "",
+            ),
+            Self::AlignLeft => ("menu-align-left".into(), "左对齐".into(), "align-left", ""),
+            Self::AlignTop => ("menu-align-top".into(), "顶对齐".into(), "align-top", ""),
+            Self::TidyGrid => ("menu-tidy".into(), "整理网格".into(), "tidy", cmd("⌥ ⇧ F", "Alt ⇧ F")),
+            Self::RenameGroup(_) => ("menu-group-rename".into(), "重命名编组".into(), "pencil", ""),
+            Self::SubmenuGroupColor(_) => ("submenu-group-color".into(), "标记颜色".into(), "palette", ""),
+            Self::SetGroupColor(_, None) => ("menu-group-color-none".into(), "无颜色".into(), "", ""),
+            Self::SetGroupColor(_, Some(i)) => (
+                format!("menu-group-color-{i}"),
+                format!("色标 {}", i + 1),
+                "",
+                "",
+            ),
+            Self::CloneGroup(_) => ("menu-group-clone".into(), "克隆整组".into(), "copy", ""),
+            Self::DeleteGroup(_) => ("menu-group-delete".into(), "删除整组".into(), "trash", ""),
+            Self::DeleteSelection => ("menu-delete".into(), "删除".into(), "trash", "⌫"),
+            Self::DisconnectLink(_, _) => ("menu-unlink".into(), "断开连线".into(), "unlink", "⌫"),
+            Self::LocateNode(_, src) => (
+                if src { "menu-locate-from" } else { "menu-locate-to" }.into(),
+                if src { "定位源节点" } else { "定位目标节点" }.into(),
+                "focus",
+                "",
+            ),
+        }
+    }
+
+    pub(super) fn allowed(self, s: &Studio) -> bool {
+        match self {
+            Self::Undo => s.can_undo(),
+            Self::Redo => s.can_redo(),
+            Self::Fit => !s.board.nodes.is_empty(),
+            Self::Paste => s.editor.clipboard.iter().any(|id| s.board.get(*id).is_some()),
+            Self::EmptyHint(_) => false,
+            _ => true,
+        }
+    }
+}

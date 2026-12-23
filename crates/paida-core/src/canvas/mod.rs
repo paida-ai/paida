@@ -1,4 +1,13 @@
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+
+mod arrange;
+mod groups;
+pub use arrange::{ArrangeMode, compute_arrangement};
+pub use groups::{Group, validate_group_color, validate_group_title};
+
+use crate::video::{Clip, Roll};
 
 pub type Point = [f32; 2];
 const MIN_ZOOM: f32 = 0.00001;
@@ -68,10 +77,6 @@ impl Viewport {
     }
 }
 
-use crate::video::{Clip, Roll};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
-
 pub type Id = u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy, Serialize, Deserialize)]
@@ -106,6 +111,8 @@ pub struct Board {
     pub view: Viewport,
     next: Id,
     pub nodes: BTreeMap<Id, Node>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<Id, Group>,
     links: BTreeSet<(Id, Id)>,
     #[serde(skip)]
     incoming: BTreeSet<(Id, Id)>,
@@ -134,12 +141,14 @@ impl Node {
             .chain(self.recipe.iter().flat_map(|r| r.paths()))
     }
 }
+
 const CELL: f32 = 384.;
 fn tiles(p: Point, s: Point) -> impl Iterator<Item = (i32, i32)> {
     let x = (p[0] / CELL).floor() as i32..=((p[0] + s[0]) / CELL).floor() as i32;
     let y = (p[1] / CELL).floor() as i32..=((p[1] + s[1]) / CELL).floor() as i32;
     x.flat_map(move |a| y.clone().map(move |b| (a, b)))
 }
+
 impl Board {
     pub fn receive(&mut self, id: Id, clip: Clip) -> bool {
         self.nodes
@@ -174,6 +183,7 @@ impl Board {
             }
             doc.put(node);
         }
+        doc.validate_groups().map_err(serde_json::Error::custom)?;
         if doc
             .links
             .iter()
@@ -213,9 +223,12 @@ impl Board {
     pub fn get(&self, id: Id) -> Option<&Node> {
         self.nodes.get(&id)
     }
-    pub fn add(&mut self, kind: Kind, pos: Point, title: &str) -> Id {
+    pub(crate) fn alloc_id(&mut self) -> Id {
         self.next += 1;
-        let id = self.next;
+        self.next
+    }
+    pub fn add(&mut self, kind: Kind, pos: Point, title: &str) -> Id {
+        let id = self.alloc_id();
         self.put(Node {
             id,
             kind,
@@ -246,6 +259,9 @@ impl Board {
             self.cells.entry(key).or_default().insert(node.id);
         }
         self.nodes.insert(node.id, node);
+    }
+    pub fn has_link(&self, from: Id, to: Id) -> bool {
+        self.links.contains(&(from, to))
     }
     pub fn connect(&mut self, from: Id, to: Id) -> bool {
         if !self.nodes.contains_key(&from) || !self.nodes.contains_key(&to) {
@@ -345,9 +361,6 @@ impl Board {
         }
         seen.into_iter().collect()
     }
-}
-
-impl Board {
     pub fn remove(&mut self, id: Id) -> Option<Node> {
         let node = self.nodes.remove(&id)?;
         for key in tiles(node.pos, node.size) {
@@ -362,6 +375,7 @@ impl Board {
         for (from, to) in affected {
             self.disconnect(from, to);
         }
+        self.detach_from_group(id);
         Some(node)
     }
     pub fn fit(&mut self, size: Point) {

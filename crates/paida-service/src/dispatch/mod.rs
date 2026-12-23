@@ -9,6 +9,8 @@ use paida_core::{
 use serde_json::{Value, json};
 use std::io::{Read as _, Seek, SeekFrom};
 
+mod canvas;
+
 type Result<T> = std::result::Result<T, String>;
 
 /// Requests are parsed, limited and authorized before crossing to the owner
@@ -75,7 +77,7 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         fields.remove("mask");
     }
     Ok(
-        json!({"node_id":id,"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image"}},
+        json!({"node_id":id,"group_id":session.board.group_of(id),"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image"}},
         "title":n.title,"position":n.pos,"size":n.size,"prompt":n.prompt,"inputs":session.board.inputs(id),
         "outputs":session.board.outputs(id),"main_take":n.roll.main().map(|t|t.id),"takes":clips,
         "has_image":n.image.is_some(),"image_available":n.image.as_ref().is_some_and(|f|session.root.join(f).is_file()),
@@ -96,7 +98,7 @@ fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
     Ok(
         json!({"project_title":s.board.project_title,"selected":s.selected,"view":s.board.view,"total":total,
         "next_offset":(offset.saturating_add(nodes.len())<total).then(||offset+nodes.len()),
-        "nodes":nodes,"links":s.board.link_count(),"undo":s.can_undo(),"redo":s.can_redo(),
+        "nodes":nodes,"groups":canvas::groups_json(s),"links":s.board.link_count(),"undo":s.can_undo(),"redo":s.can_redo(),
         "tasks":s.jobs.receipts().map(task).collect::<Vec<_>>(),
         "capabilities":{"write":access.write,"duplicate":access.permits(Permission::CopyProject) && s.copy_library.is_some(),"desktop":access.desktop,"read_media":access.read_media,
         "generation":access.permits(Permission::Generation),"generation_ready":access.permits(Permission::Generation)&&s.services.profiles().iter().any(|p|p.enabled)}}),
@@ -162,6 +164,12 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
             s.link(a.from, a.to, false)?;
             json!({"connected":false})
         }
+        GraphEdit::Group(a) => canvas::group_nodes(s, a)?,
+        GraphEdit::GroupUpdate(a) => canvas::update_group(s, a)?,
+        GraphEdit::Ungroup(a) => canvas::ungroup(s, a)?,
+        GraphEdit::Clone(a) => canvas::clone_nodes(s, a)?,
+        GraphEdit::Arrange(a) => canvas::arrange_nodes(s, a)?,
+        GraphEdit::Reconnect(a) => canvas::reconnect(s, a)?,
     })
 }
 fn read_asset(s: &Session, a: Read) -> Result<Value> {
@@ -250,11 +258,18 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         Op::Node(a) => node(s, a.node_id)?,
         Op::Create(a) => s.transaction(|s| edit(s, GraphEdit::Create(a)))?,
         Op::Duplicate(a) => edit(s, GraphEdit::Duplicate(a))?,
+        Op::CloneNodes(a) => edit(s, GraphEdit::Clone(a))?,
         Op::Text(a) => edit(s, GraphEdit::Text(a))?,
         Op::Move(a) => edit(s, GraphEdit::Move(a))?,
         Op::Delete(a) => edit(s, GraphEdit::Delete(a))?,
+        Op::GroupNodes(a) => edit(s, GraphEdit::Group(a))?,
+        Op::GroupUpdate(a) => edit(s, GraphEdit::GroupUpdate(a))?,
+        Op::Ungroup(a) => edit(s, GraphEdit::Ungroup(a))?,
+        Op::ArrangeNodes(a) => edit(s, GraphEdit::Arrange(a))?,
+        Op::ApplyTemplate(a) => canvas::apply_template(s, a)?,
         Op::Connect(a) => edit(s, GraphEdit::Connect(a))?,
         Op::Disconnect(a) => edit(s, GraphEdit::Disconnect(a))?,
+        Op::Reconnect(a) => edit(s, GraphEdit::Reconnect(a))?,
         Op::Batch(a) => {
             if !(1..=32).contains(&a.edits.len()) {
                 return Err("每批需要 1 至 32 条命令".into());
@@ -307,8 +322,9 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                 node_id,
                 extension,
                 total_bytes,
+                position,
             } => {
-                json!({"upload_id":s.start_upload(node_id,&extension,total_bytes)?,"max_part_bytes":paida_core::transfer::PART_BYTES})
+                json!({"upload_id":s.start_upload_at(node_id,&extension,total_bytes,position)?,"max_part_bytes":paida_core::transfer::PART_BYTES})
             }
             TransferStep::Part {
                 upload_id,
@@ -334,12 +350,13 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                 return Err("单个上传不能超过 16 MiB".into());
             }
             queued(
-                s.upload(
+                s.upload_at(
                     a.node_id,
                     &a.extension,
                     STANDARD
                         .decode(a.data_base64)
                         .map_err(|_| "无效的 Base64 内容")?,
+                    a.position,
                 )?,
             )
         }

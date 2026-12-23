@@ -119,10 +119,11 @@ impl Studio {
     }
 }
 
-const ACTIONS: [(&str, &str, &str); 7] = [
+const ACTIONS: [(&str, &str, &str); 8] = [
     ("add-text", "text", "文本"),
     ("add-image", "image", "图片"),
     ("add-video", "video", "视频"),
+    ("open-templates", "template", "工作流模板"),
     ("import", "import", "导入素材"),
     ("select", "pointer", "框选"),
     ("hand", "hand", "平移"),
@@ -135,9 +136,9 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
     } else {
         0.
     };
-    let side = if h < 650. { 36. } else { 40. };
-    let rh = side * ACTIONS.len() as f32 + 36.;
-    let y = start + (h - start - rh) * 0.5;
+    let side = if h < 650. { 32. } else { 40. };
+    let rh = side * ACTIONS.len() as f32 + 40.;
+    let y = start + (h - start - rh - if h < 650. { 38. } else { 0. }) * 0.5;
     let reveal = s.shell.palette.at();
     let mut labels = if reveal > 0.001 {
         paida_ui::palette([left + space::SM, y, metrics::CANVAS_TOOLS, rh], reveal)
@@ -156,15 +157,15 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
         .elevation(tone::BUTTON_SHADOW)
         .absolute(left + space::SM, y);
     for (i, (key, drawing, name)) in ACTIONS.into_iter().enumerate() {
-        if i == 3 || i == 4 {
+        if i == 3 || i == 5 {
             tools = tools.child(
                 el().size(22., 6.)
                     .center()
                     .child(el().size(22., 1.).fill(c(tone::EDGE))),
             );
         }
-        let disabled = i == 6 && s.session.selected.is_empty();
-        let active = i == 4 && s.editor.select_tool || i == 5 && !s.editor.select_tool;
+        let disabled = i == 7 && s.session.selected.is_empty();
+        let active = i == 5 && s.editor.select_tool || i == 6 && !s.editor.select_tool;
         let style = if disabled {
             Style::Disabled
         } else if active {
@@ -183,9 +184,10 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
                 0 => s.add_node(Kind::Text),
                 1 => s.add_node(Kind::Image),
                 2 => s.add_node(Kind::Video),
-                3 => s.pick(None, tx),
-                4 => s.editor.select_tool = true,
-                5 => s.editor.select_tool = false,
+                3 => s.open_templates(),
+                4 => s.pick(None, tx),
+                5 => s.editor.select_tool = true,
+                6 => s.editor.select_tool = false,
                 _ => s.delete_selection(),
             },
         );
@@ -209,7 +211,7 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
             } else {
                 tone::MUTED
             };
-            let skip = if i >= 4 {
+            let skip = if i >= 5 {
                 16.
             } else if i >= 3 {
                 8.
@@ -302,7 +304,7 @@ fn zoom_bar(s: &Studio, left: f32, w: f32, h: f32) -> El {
     let fit = kit::tool(
         "fit",
         "fit",
-        "适应全部 · F",
+        "适应全部 · F / ⇧1",
         30.,
         30.,
         Style::Plain,
