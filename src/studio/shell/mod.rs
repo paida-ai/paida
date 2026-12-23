@@ -33,6 +33,7 @@ pub(super) struct Shell {
     pub library: PathBuf,
     pub appearance: Appearance,
     pub preferences: bool,
+    pub(in crate::studio) settings_section: super::services::SettingsSection,
     name: rename::Rename,
     waiting: Option<std::time::Instant>,
     show_notice: bool,
@@ -120,6 +121,9 @@ impl Shell {
     pub fn blocking(&self) -> bool {
         self.preferences || self.popup.is_some() || self.name.open() || self.projects.is_some()
     }
+    pub fn reduce_motion(&self) -> bool {
+        self.reduce
+    }
     pub fn hide_intro(&self) -> bool {
         self.popup.is_some()
     }
@@ -198,6 +202,7 @@ impl Studio {
     }
     fn go_home(&mut self) {
         self.sync_text();
+        self.gen_ui.close_page();
         self.deck.stop();
         self.reconcile();
         self.compare = None;
@@ -226,12 +231,7 @@ impl Studio {
             return self.popup_key(key, tx);
         }
         if self.shell.preferences {
-            if key.key == Key::Escape {
-                self.shell.preferences = false;
-                self.shell.reset_hover();
-                tx.instant();
-            }
-            return !matches!(key.key, Key::Tab | Key::Enter);
+            return self.preferences_key(key, tx);
         }
         if self.tab_key(key, tx) {
             return true;
@@ -272,15 +272,23 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
     let mut page = if !s.shell.enabled || solo {
         super::workspace(s, w, h)
     } else {
-        let mut body = if s.shell.home_visible {
+        let mut body = if s.gen_ui.page().is_some() {
+            s.creation_page(w, h)
+        } else if s.shell.home_visible {
             home::view(s, w, h)
         } else {
             let content = super::workspace(s, w, h);
             assets::show(s, w, h, content)
         };
         body = body.child(strip::view(s, w, insets));
-        if !s.shell.home_visible {
+        if !s.shell.home_visible && s.gen_ui.page().is_none() {
             body = super::bridge::menu(s, w, h, body);
+        }
+        if !s.shell.home_visible
+            && s.gen_ui.page().is_none()
+            && let Some(overlay) = s.editor_overlay(w, h)
+        {
+            body = body.child(overlay);
         }
         if let Some(menu) = s.shell.popup {
             body = body.child(context::overlay(s, menu, w, h));

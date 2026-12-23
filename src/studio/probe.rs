@@ -36,7 +36,9 @@ enum PhaseCheck {
 
 impl Probe {
     pub(super) fn start() -> Option<Self> {
-        let file = std::fs::File::create_new(std::env::var_os("PAIDA_SMOKE_REPORT")?).ok()?;
+        let report = std::env::var_os("PAIDA_SMOKE_REPORT")?;
+        crate::crash_diag::install_if_smoke();
+        let file = std::fs::File::create_new(report).ok()?;
         Some(Self {
             file,
             began: Instant::now(),

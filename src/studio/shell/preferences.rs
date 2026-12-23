@@ -39,6 +39,17 @@ fn miniature(dark: bool, w: f32, h: f32) -> El {
     })
 }
 
+impl Studio {
+    pub(super) fn preferences_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        if key.key == Key::Escape {
+            self.shell.preferences = false;
+            self.shell.reset_hover();
+            tx.instant();
+        }
+        !matches!(key.key, Key::Tab | Key::Enter)
+    }
+}
+
 pub(super) fn overlay(s: &Studio, page: El, w: f32, h: f32) -> El {
     let open = s.shell.preferences;
     let t = s.shell.settings.read(open);

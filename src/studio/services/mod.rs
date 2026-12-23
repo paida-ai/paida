@@ -13,12 +13,31 @@ pub(super) use settings::settings_view;
 use submit::Review;
 pub(super) use submit::{confirmation_view, generate_control};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(in crate::studio) enum CreateMode {
+    Image,
+    Video,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(dead_code)]
+pub(in crate::studio) enum SettingsSection {
+    #[default]
+    Appearance,
+    Preferences,
+    Providers,
+    Mcp,
+    About,
+}
+
 enum Finish {
     Probe(Result<String, String>),
     Change(Catalogue, Result<(), String>, Option<String>),
 }
 #[derive(Default)]
 pub(super) struct Services {
+    page: Option<CreateMode>,
     editor: Option<Form>,
     pub review: Option<Review>,
     saving: Option<Receiver<Finish>>,
@@ -26,6 +45,21 @@ pub(super) struct Services {
     pub(super) last_result: Option<crate::canvas::Id>,
 }
 impl Services {
+    pub fn page(&self) -> Option<CreateMode> {
+        self.page
+    }
+    #[allow(dead_code)]
+    pub fn open_page(&mut self, mode: CreateMode) {
+        self.page = Some(mode);
+    }
+    pub fn close_page(&mut self) {
+        self.page = None;
+    }
+    pub fn handoff_on_switch(&mut self, next: &mut Self) {
+        next.page = None;
+        next.review = None;
+        next.last_result = self.last_result;
+    }
     pub fn visible(&self) -> bool {
         self.editor.is_some() || self.review.is_some()
     }
@@ -34,6 +68,34 @@ impl Services {
     }
 }
 impl Studio {
+    #[allow(dead_code)]
+    pub(super) fn open_settings(&mut self, section: SettingsSection) {
+        if self.shell.enabled {
+            self.sync_text();
+            self.bridge.menu = false;
+            self.shell.settings_section = section;
+            self.shell.preferences = true;
+        } else if section == SettingsSection::Providers {
+            self.configure();
+        }
+    }
+    pub(super) fn gen_ui_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+        if self.gen_ui.visible() {
+            if e.key == Key::Escape {
+                self.close_service_dialog();
+                tx.instant();
+                return Some(true);
+            }
+            return Some(false);
+        }
+        None
+    }
+    pub(super) fn gen_ui_poll(&mut self, _clock: f64, _reduce: bool, tx: &mut Tx) -> bool {
+        self.services_tick(tx)
+    }
+    pub(super) fn creation_page(&self, w: f32, h: f32) -> El {
+        el().size(w, h).fill(c(tone::CANVAS))
+    }
     pub(super) fn configure(&mut self) {
         self.sync_text();
         self.bridge.menu = false;

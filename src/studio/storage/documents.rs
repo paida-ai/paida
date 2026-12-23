@@ -113,6 +113,8 @@ impl Studio {
             }
             next.shell = std::mem::take(&mut self.shell);
         }
+        self.gen_ui.handoff_on_switch(&mut next.gen_ui);
+        next.session.services = self.session.services.clone();
         next.shell.index.sync(&next.session);
         next.shell.bind(
             next.session

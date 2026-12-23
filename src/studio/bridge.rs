@@ -72,6 +72,7 @@ impl Studio {
                     );
                     if edit
                         && (self.shell.blocking()
+                            || self.editor_blocking()
                             || self.gen_ui.visible()
                             || self.lab.expanded
                             || self.moving_nodes()

@@ -142,6 +142,18 @@ impl Studio {
     pub(super) fn moving_nodes(&self) -> bool {
         self.editor.drag.is_some()
     }
+    pub(super) fn editor_key(&mut self, _e: &KeyEvent, _tx: &mut Tx) -> bool {
+        false
+    }
+    pub(super) fn editor_blocking(&self) -> bool {
+        false
+    }
+    pub(super) fn editor_poll(&mut self, _clock: f64, _reduce: bool, _tx: &mut Tx) -> bool {
+        false
+    }
+    pub(super) fn editor_overlay(&self, _w: f32, _h: f32) -> Option<El> {
+        None
+    }
     fn drag_node(&mut self, id: Id, d: &mut Drag, tx: &mut Tx) {
         #[cfg(feature = "verify")]
         if d.phase != Phase::Move {
