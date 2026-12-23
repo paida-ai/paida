@@ -1,5 +1,7 @@
 //! Continuous wall-clock app-model exercise. Includes the actual Rune layout
 //! runtime and native video seeking. It does not measure physical scan-out.
+#[path = "support/frame_time.rs"]
+mod frame_time;
 use paida::{
     canvas::Kind,
     studio::{Studio, view},
@@ -124,6 +126,7 @@ fn run_repeated_interaction_sequence() {
     let view_at_start = rt.state.board.view;
     let t0 = Instant::now();
     let mut loops = 0u64;
+    let mut trace = frame_time::Trace::from_environment(t0);
     let mut input = Vec::new();
     let mut release = Vec::new();
     let mut report_index = 0u64;
@@ -137,6 +140,7 @@ fn run_repeated_interaction_sequence() {
             rt.pointer_down(x, y);
             rt.frame(0.);
             for j in 1..=24 {
+                let mark = trace.stamp();
                 let now = Instant::now();
                 if commands && j % 6 == 0 {
                     // Replay model progress (four updates per drag) through the
@@ -155,22 +159,39 @@ fn run_repeated_interaction_sequence() {
                     updates += 1;
                 }
                 rt.pointer_move(x + sign * j as f32 * 1.6, y + sign * j as f32 * 0.3);
+                let point = trace.stamp();
                 rt.frame(1. / 60.);
                 input.push(now.elapsed().as_micros());
+                trace.end(
+                    if commands && j % 6 == 0 {
+                        "drag-and-update"
+                    } else {
+                        "drag"
+                    },
+                    mark,
+                    point,
+                    t0,
+                );
                 sleep(Duration::from_millis(8));
             }
+            let mark = trace.stamp();
             let now = Instant::now();
             rt.pointer_up(x + sign * 38.4, y + sign * 7.2);
+            let point = trace.stamp();
             rt.frame(1. / 60.);
             release.push(now.elapsed().as_micros());
+            trace.end("release", mark, point, t0);
             let (x, y) = (21., 812.);
             rt.pointer_down(x, y);
             rt.frame(0.);
             for j in 1..=24 {
+                let mark = trace.stamp();
                 let now = Instant::now();
                 rt.pointer_move(x + sign * j as f32 * 0.62, y - sign * j as f32);
+                let point = trace.stamp();
                 rt.frame(1. / 60.);
                 input.push(now.elapsed().as_micros());
+                trace.end("pan", mark, point, t0);
                 sleep(Duration::from_millis(8));
             }
             rt.pointer_up(x + sign * 14.88, y - sign * 24.);
@@ -219,9 +240,10 @@ fn run_repeated_interaction_sequence() {
         }
         let elapsed = t0.elapsed().as_secs();
         if elapsed / 60 > report_index || elapsed >= seconds {
-            let row = json!({"workspace":production,"command_updates":updates,"s":elapsed,"loops":loops,"presented_clips":presented,"rss_kib":rss_kib(),
+            let mut row = json!({"workspace":production,"command_updates":updates,"s":elapsed,"loops":loops,"presented_clips":presented,"rss_kib":rss_kib(),
                 "nodes":rt.state.board.nodes.len(),"visible":rt.state.board.visible([1440.,900.]).len(),"active":rt.state.deck.active().is_some(),
                 "input_cpu_us":measure(&mut input),"release_cpu_us":measure(&mut release)});
+            trace.report(&mut row);
             println!("SOAK {row}");
             writeln!(report, "{row}").unwrap();
             report.flush().unwrap();
