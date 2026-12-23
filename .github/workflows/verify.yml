@@ -261,6 +261,7 @@ jobs:
           suffix=
           if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
           python -X utf8 tools/record-projects.py "target/release/paida$suffix" evidence/projects
+          python -X utf8 tools/record-studio08.py "target/release/paida$suffix" evidence/studio-08
           python -X utf8 tools/check-service.py "$PAIDA_TEST_EXE" --desktop --media --evidence evidence/project-mcp.json
       - name: Check all rendered gray frames from cover through playback
         if: "!cancelled() && steps.built.outcome == 'success'"
