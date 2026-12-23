@@ -7,7 +7,7 @@ pub(in crate::studio::shell) fn overlay(s: &Studio, body: El, w: f32, h: f32) ->
     let Some(which) = hub.last else { return body };
     let (heading, width, height) = match which {
         Dialog::More => ("更多工具", 452., 294.),
-        Dialog::Help => ("帮助与快捷键", 505., 392.),
+        Dialog::Help => ("帮助与快捷键", 505., 454.),
         Dialog::Skills(_) => ("创作技能", 480., 443.),
         Dialog::Files(_) => ("本地素材", 704., 538.),
         Dialog::Pick(Source::Director) => ("引用画布节点", 510., 484.),
@@ -456,13 +456,23 @@ fn help(mut panel: El, w: f32) -> El {
         ("打开项目", format!("{command} ⇧ O")),
         ("保存项目", format!("{command} S")),
         ("创建节点", "双击画布空白处".into()),
+        ("移动画布", "滚轮上下滚动".into()),
+        ("拖动画布", "按住右键拖动".into()),
+        (
+            "指针处缩放",
+            if cfg!(target_os = "macos") {
+                "Ctrl 或 ⌘ + 滚轮".into()
+            } else {
+                "Ctrl + 滚轮".into()
+            },
+        ),
         ("撤销", format!("{command} Z")),
         ("关闭浮层", "Esc".into()),
     ]
     .into_iter()
     .enumerate()
     {
-        let y = 76. + 46. * i as f32;
+        let y = 72. + 40. * i as f32;
         panel = panel
             .child(txt(name, font::CONTROL, INK, space::XL, y))
             .child(

@@ -203,7 +203,7 @@ fn slab(s: &Studio, wide: f32, ph: f32) -> El {
             32.,
             |s: &mut Studio, _| {
                 if s.shell.hub.script.text.trim().is_empty() && s.shell.hub.script_asset.is_none() {
-                    s.launch(None, Intent::Go(Stage::Canvas));
+                    s.launch(None, Intent::Go(Stage::Assets));
                 } else {
                     s.start_idea(Source::Drama)
                 }

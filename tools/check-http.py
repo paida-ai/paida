@@ -113,10 +113,15 @@ def verify(address, token, expect_tools=None):
         and mcp_tasks["recoverable_count"] == rest_tasks["recoverable_count"],
         "task_list diverged between MCP and REST",
     )
-    created = c.request("/v1/operations/node_create", dict(position=[12, 23], kind="text", title="远程导演"))
+    created = c.request(
+        "/v1/operations/node_create",
+        dict(position=[12, 23], kind="text", title="远程导演", asset_role="script"),
+    )
     node = created["node_id"]
     reader = c.call("node_get", node_id=node)
     expect(reader["title"] == "远程导演", "REST and MCP diverged")
+    expect(reader.get("asset_role") == "script", "MCP lost a REST asset category")
+    c.request("/v1/operations/node_update", dict(node_id=node, asset_role="character"), deny=422)
     c.call("nodes_move", node_ids=[node], delta=[30, 7], if_revision=created["revision"])
     after = c.request("/v1/operations/node_get", dict(node_id=node))
     expect(after["position"] == [42, 30], "move lost")
@@ -128,6 +133,12 @@ def verify(address, token, expect_tools=None):
     expect(c.call("node_get", node_id=node)["position"] == [42, 30], "history redo diverged")
     c.call("canvas_undo")
     c.request("/v1/operations/canvas_undo", {})
+    item = c.call("node_create", kind="image", title="人物", position=[18, 27], asset_role="character")
+    c.call("node_update", node_id=item["node_id"], title="林岚")
+    saved = c.request("/v1/operations/node_get", dict(node_id=item["node_id"]))
+    expect(saved.get("asset_role") == "character", "rename changed the character into an image")
+    c.call("canvas_undo")
+    c.call("canvas_undo")
     if "task_dismiss" in schemas:
         res = c.request("/v1/operations/task_dismiss", {"task_id": 999999})
         expect(res["dismissed"] is False, res)
@@ -145,6 +156,7 @@ def verify_readonly(address, token):
     expect(rest_listed["recoverable_count"] == 0, rest_listed)
     for blocked, payload in [
         ("node_create", {"kind": "text", "position": [0, 0]}),
+        ("node_update", {"node_id": 1, "asset_role": "scene"}),
         ("task_reconcile", {"task_id": 1}),
         ("task_dismiss", {"task_id": 1}),
     ]:

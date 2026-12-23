@@ -54,6 +54,15 @@ pub mod metrics {
     pub const VIEW_CONTROLS_COMPACT: [f32; 2] = [122., 102.];
     pub const ASSET_PANEL: f32 = 320.;
     pub const AGENT: f32 = 411.;
+    /// Floating director panel, independent of the legacy pinned demo width.
+    pub const DIRECTOR: [f32; 2] = [400., 640.];
+    pub const DIRECTOR_MIN: [f32; 2] = [324., 360.];
+    pub const DIRECTOR_MAX: [f32; 2] = [680., 960.];
+    pub const DIRECTOR_HEADER: f32 = 56.;
+    pub const DIRECTOR_EDGE: f32 = 8.;
+    pub const PRODUCTION_DRAWER: f32 = 340.;
+    pub const PRODUCTION_START: f32 = 744.;
+    pub const PRODUCTION_DOCK: [f32; 2] = [206., 44.];
     pub const TAB_SPACING: f32 = 6.;
     pub const TAB_MIN: f32 = 90.;
     pub const TAB_NATURAL: f32 = 135.;

@@ -305,7 +305,7 @@ pub(super) fn toolbar(s: &Studio, g: Layout) -> El {
 }
 
 pub(super) fn filter_chips(s: &Studio, g: Layout, total: usize, allow_text: bool) -> El {
-    let shelf = &s.shell.shelf;
+    let shelf = s.shell.active_shelf();
     let chip_w = if g.width < 300. { 48. } else { 50. };
     let strip = box_at(g.pad, CHIPS_Y, g.span, 26.);
     let mut chips = row().gap(space::XXS).items_center();
@@ -323,7 +323,7 @@ pub(super) fn filter_chips(s: &Studio, g: Layout, total: usize, allow_text: bool
         let key = format!("asset-filter-{i}");
         let control = if enabled {
             controls::select(&key, text, chip_w, 26., active, move |s: &mut Studio, _| {
-                s.shell.shelf.set_filter(kind, false);
+                s.shell.active_shelf_mut().set_filter(kind, false);
             })
         } else {
             el().key(key.clone())

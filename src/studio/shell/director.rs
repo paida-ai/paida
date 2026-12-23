@@ -1,55 +1,14 @@
 //! Director hand-off. The panel can collect references and write a local
 //! note today. There is no fabricated model message or implicit generation.
 use super::*;
-use crate::{
-    canvas::{Id, Kind},
-    studio::services::SettingsSection,
-};
+use crate::canvas::{Id, Kind};
 use hub::{Dialog, Source};
 use rune::{Phase, TextEdit};
+mod floating;
+mod history;
+pub(super) use floating::Float;
+use history::notes;
 
-pub(super) struct Layout {
-    pub inner: f32,
-    width: f32,
-    open: bool,
-    progress: f32,
-    narrow: bool,
-    limit: f32,
-}
-impl Layout {
-    pub(super) fn new(s: &Studio, w: f32) -> Self {
-        let work = &s.shell.work;
-        let open = work.assistant;
-        let narrow = w < 1110.;
-        let limit = if narrow {
-            (w * 0.48).clamp(345., 515.)
-        } else {
-            (w - 748.).clamp(334., 620.)
-        };
-        let width = if work.focus {
-            limit
-        } else if work.width == 0. {
-            metrics::AGENT
-        } else {
-            work.width
-        }
-        .clamp(334., limit);
-        let progress = work.panel.read(open);
-        let inner = if narrow {
-            w
-        } else {
-            (w - (width + space::SM) * progress).round()
-        };
-        Self {
-            inner,
-            width,
-            open,
-            progress,
-            narrow,
-            limit,
-        }
-    }
-}
 impl Studio {
     pub(in crate::studio) fn show_director(&mut self, id: Option<Id>) {
         self.sync_text();
@@ -57,6 +16,8 @@ impl Studio {
         self.shell.popup = None;
         self.shell.reset_hover();
         self.shell.work.assistant = true;
+        self.shell.work.floating.suspend();
+        self.shell.work.floating.reading = None;
         if self.shell.work.message.text.is_empty() {
             self.shell.work.message = TextEdit::new("").with_return_inserts_newline(true);
         }
@@ -94,7 +55,7 @@ impl Studio {
                 .note("引用的节点已删除，请移除失效引用后再保存");
             return;
         }
-        let selection = (work.stage != Stage::Canvas).then(|| self.session.selected.clone());
+        let selection = (!work.stage.on_canvas()).then(|| self.session.selected.clone());
         if self.save_writing("导演手记", &note, refs).is_some() {
             if let Some(ids) = selection {
                 self.session.selected = ids;
@@ -103,78 +64,78 @@ impl Studio {
             let work = &mut self.shell.work;
             work.message = TextEdit::new("").with_return_inserts_newline(true);
             work.refs.clear();
+            work.floating.reading = None;
+            work.floating.fresh = false;
             self.session.jobs.note("导演手记已放入画布");
         }
     }
 }
 
-pub(super) fn draw(s: &Studio, mut root: El, w: f32, h: f32, layout: Layout) -> El {
-    let Layout {
-        width,
-        open,
-        progress: t,
-        narrow,
-        limit,
-        ..
-    } = layout;
-    let top = metrics::TITLE_BAR;
-    if t > 0. {
-        if narrow {
-            root = root.child(
-                controls::action(
-                    "dismiss-narrow",
-                    "收起对话",
-                    w,
-                    h - top,
-                    |s: &mut Studio, _| s.hide_director(),
-                )
-                .on_secondary_press_local(|_: &mut Studio, _, _| {})
-                .on_wheel(|_: &mut Studio, _, _| true)
-                .on_magnify(|_: &mut Studio, _, _| true)
-                .fill(c(SCRIM).alpha(appearance::dim(0.5, 0.28) * t))
-                .absolute(0., top),
-            );
+impl Studio {
+    fn go_to_note(&mut self, id: Id) {
+        let [w, h] = self.editor.viewport.get();
+        self.enter_stage(self.shell.work.canvas());
+        self.locate_node(id, w, h);
+        if w < 1110. {
+            self.hide_director();
         }
-        let x = (w - (width + space::SM) * t).round();
-        let panel = sidebar(s, width, h - top - space::XL)
-            .absolute(x, top + space::SM)
-            .layer_opacity((t * 2.3).min(1.))
-            .hit();
-        root = root.child(if open { panel } else { panel.inert() });
-        if open && t > 0.98 {
-            let grip = paida_ui::splitter::rail(
-                "agent-splitter",
-                "调整对话面板宽度",
-                1,
-                h - top - 72.,
-                s.shell.work.grip.at(),
-                s.shell.work.drag,
-            )
-            .on_hover_change(|s: &mut Studio, over, tx| {
-                s.shell.work.edge = over;
-                tx.instant();
-            })
-            .on_drag(move |s: &mut Studio, d, tx| {
-                if d.phase == Phase::Down {
-                    d.data = width;
-                    s.shell.clear_hints();
+    }
+    pub(super) fn director_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+        if !self.shell.work.assistant || self.shell.home_visible || self.gen_ui.page().is_some() {
+            return None;
+        }
+        if self.shell.work.floating.history {
+            let ids: Vec<_> = history::notes(self).map(|n| n.id).collect();
+            if ids.is_empty() {
+                self.shell.work.floating.history = false;
+                return None;
+            }
+            let current = ids
+                .iter()
+                .position(|id| tx.focused() == Some(format!("director-history-{id}").as_str()));
+            match e.key {
+                Key::Escape => {
+                    self.shell.work.floating.history = false;
+                    tx.focus("list-conversations", false);
                 }
-                let work = &mut s.shell.work;
-                work.drag = d.phase != Phase::Up;
-                work.focus = false;
-                work.width = if d.cancelled() {
-                    d.data
-                } else {
-                    (d.data - d.dx).clamp(334., limit)
-                };
-                tx.instant();
-            });
-            root = root.child(grip.absolute(x - 7., top + 36.));
+                Key::Up | Key::Down | Key::Tab => {
+                    let up = e.key == Key::Up || (e.key == Key::Tab && e.mods.shift);
+                    if let Some(i) = paida_ui::menu::advance(current, ids.len(), up, |_| true) {
+                        tx.focus(&format!("director-history-{}", ids[i]), false);
+                    }
+                }
+                Key::Enter => {
+                    let f = &mut self.shell.work.floating;
+                    f.reading = Some(ids[current.unwrap_or(0)]);
+                    f.history = false;
+                    tx.blur();
+                }
+                _ => {}
+            }
+            tx.instant();
+            return Some(true);
         }
+        let float = &mut self.shell.work.floating;
+        if e.key == Key::Escape
+            && tx.focused() != Some("director-input")
+            && float.reading.take().is_some()
+        {
+            tx.instant();
+            return Some(true);
+        }
+        None
+    }
+}
+
+pub(super) fn draw(s: &Studio, mut root: El, w: f32, h: f32) -> El {
+    let top = metrics::TITLE_BAR;
+    let t = s.shell.work.panel.read(s.shell.work.assistant);
+    if t > 0. {
+        root = floating::attach(s, root, w, h, t);
     }
     if t < 0.15 {
         let [bw, bh] = metrics::DOCK;
-        let in_canvas = s.shell.work.stage == Stage::Canvas;
+        let in_canvas = s.shell.work.stage.on_canvas() || s.shell.work.stage == Stage::AssetList;
         let button = controls::action(
             "agent-on",
             "与 AI 对话 · 本地手记",
@@ -211,25 +172,6 @@ pub(super) fn draw(s: &Studio, mut root: El, w: f32, h: f32, layout: Layout) -> 
 }
 fn sidebar(s: &Studio, w: f32, h: f32) -> El {
     let editing = h < 620.;
-    let head = s.project_title();
-    let max_len = ((w - 225.) / font::CONTROL).clamp(5., 10.) as usize;
-    let heading = trim(&head, max_len);
-    let list = controls::action(
-        "list-conversations",
-        "查看最近手记",
-        w - 185.,
-        37.,
-        |s: &mut Studio, _| {
-            s.dashboard(hub::Section::Create);
-            s.shell.hub.history = true;
-            s.shell.hub.scroll = f32::MAX;
-        },
-    )
-    .radius(radius::ELEMENT)
-    .hover(c(ROW.hover))
-    .press(c(ROW.pressed))
-    .child(txt(&heading, font::CONTROL, INK, 8., 8.))
-    .child(icon("drop", 14., LESS).absolute(16. + heading.chars().count() as f32 * 14., 11.));
     let mut outside = el()
         .size(w, h)
         .key("assistant")
@@ -238,14 +180,36 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
         .radius(radius::PANEL)
         .clip_rounded(radius::PANEL)
         .fill(c(PANEL))
-        .border(space::HAIR, c(EDGE))
+        .border(space::HAIR, c(EDGE_SOFT))
         .child(super::panel_backing(w, h))
-        .child(list.absolute(14., 11.));
-    for (i, (key, glyph, name)) in [
-        ("agent-new", "newchat", "新建画布手记"),
-        ("agent-settings", "sliders", "创作偏好"),
-        ("agent-width", "expand", "切换面板宽度"),
-        ("agent-close", "right", "收起对话"),
+        .child(history::title_button(s));
+    let can_return = s
+        .shell
+        .work
+        .floating
+        .reading
+        .is_some_and(|id| s.board.get(id).is_some());
+    let can_start = !s.shell.work.floating.fresh
+        && notes(s).next().is_some()
+        && s.shell.work.message.text.is_empty()
+        && s.shell.work.refs.is_empty();
+    for (i, (key, glyph, name, enabled)) in [
+        (
+            "agent-new",
+            "newchat",
+            if can_return {
+                "返回当前草稿"
+            } else if can_start {
+                "新建手记"
+            } else if !s.shell.work.message.text.is_empty() {
+                "请先保存当前手记"
+            } else {
+                "当前为新会话，可在下方记录手记"
+            },
+            can_return || can_start,
+        ),
+        ("agent-width", "reset", "恢复浮窗位置和大小", true),
+        ("agent-close", "float-hide", "收起对话", true),
     ]
     .into_iter()
     .enumerate()
@@ -255,31 +219,30 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
                 key,
                 glyph,
                 name,
-                31.,
-                31.,
-                Style::Plain,
+                metrics::HIT,
+                metrics::HIT,
+                if enabled {
+                    Style::Plain
+                } else {
+                    Style::Disabled
+                },
                 move |s: &mut Studio, tx| match i {
                     0 => {
-                        if !s.shell.work.message.text.trim().is_empty() {
-                            s.save_director();
+                        let floating = &mut s.shell.work.floating;
+                        floating.reading = None;
+                        if can_start && !can_return {
+                            floating.fresh = true;
                         }
-                        if s.shell.work.message.text.trim().is_empty() {
-                            s.shell.work.refs.clear();
-                            tx.focus("director-input", false);
-                        }
+                        tx.focus("director-input", false);
                     }
-                    1 => s.open_settings(SettingsSection::Appearance),
-                    2 => {
-                        let work = &mut s.shell.work;
-                        if work.focus {
-                            work.width = 334.;
-                        }
-                        work.focus = !work.focus;
+                    1 => s.shell.work.floating.reset(),
+                    _ => {
+                        tx.blur();
+                        s.hide_director();
                     }
-                    _ => s.hide_director(),
                 },
             )
-            .absolute(w - 157. + i as f32 * 37., 13.),
+            .absolute(w - 120. + i as f32 * 38., space::SM),
         );
     }
     let input_h = if editing { 126. } else { 164. };
@@ -299,6 +262,9 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
         )
 }
 fn content(s: &Studio, w: f32, h: f32) -> El {
+    if let Some(page) = history::reading(s, w, h) {
+        return page;
+    }
     let mut panel = el().size(w, h);
     let mut notes = s
         .board
@@ -307,14 +273,12 @@ fn content(s: &Studio, w: f32, h: f32) -> El {
         .rev()
         .filter(|n| {
             n.kind == Kind::Text
-                && (n.title.starts_with("导演手记")
-                    || n.title.starts_with("创作想法")
-                    || s.shell.work.refs.contains(&n.id))
+                && (n.role() == crate::canvas::AssetRole::Note || s.shell.work.refs.contains(&n.id))
                 && !n.prompt.trim().is_empty()
         })
         .take(24)
         .peekable();
-    if notes.peek().is_some() {
+    if !s.shell.work.floating.fresh && notes.peek().is_some() {
         let mut log = rune::col()
             .key("local-notes")
             .size(w, h - 44.)
@@ -331,16 +295,11 @@ fn content(s: &Studio, w: f32, h: f32) -> El {
             );
             let card = controls::action(
                 format!("director-note-{id}"),
-                format!("在画布查看{}", note.title),
+                format!("查看{}", note.title),
                 w,
                 91.,
                 move |s: &mut Studio, _| {
-                    s.enter_stage(Stage::Canvas);
-                    let [w, h] = s.editor.viewport.get();
-                    s.locate_node(id, w, h);
-                    if w < 1110. {
-                        s.hide_director();
-                    }
+                    s.shell.work.floating.reading = Some(id);
                 },
             )
             .radius(radius::MENU)
@@ -366,6 +325,14 @@ fn content(s: &Studio, w: f32, h: f32) -> El {
             "画布创作",
             ["换一套人物造型", "用参考图生成视频", "优化这一组的构图"],
         ),
+        Stage::Assets | Stage::AssetList => (
+            "资产设计",
+            [
+                "补充角色的造型细节",
+                "设计场景的昼夜变化",
+                "整理这一场的道具",
+            ],
+        ),
         Stage::Script => (
             "剧本创作",
             ["补充这一场的动作", "整理对白和人物关系", "标注出镜的角色"],
@@ -379,31 +346,29 @@ fn content(s: &Studio, w: f32, h: f32) -> El {
             ["检查剪辑节奏", "保留对白，调整画面", "检查前后衔接"],
         ),
     };
-    let count = if h < 198. { 2 } else { 3 };
-    let line_height = if h < 300. { 40. } else { 54. };
-    let y = ((h - 92. - count as f32 * line_height) * 0.64).max(0.);
-    panel = panel
-        .child(icon("assistant", 22., BRAND).absolute(0., y))
-        .child(title(format!("一起完成{name}"), font::BRAND, 0., y + 31.));
-    let top = if h < 245. {
-        70.
-    } else {
-        panel = panel.child(txt(
-            trim(&s.project_title(), 18),
-            font::BODY,
-            LESS,
-            0.,
-            y + 60.,
-        ));
-        92.
-    };
+    let count = if h < 136. { 2 } else { 3 };
+    let pitch = (h / 5.).clamp(32., 44.);
+    let line_height = pitch - 6.;
+    let y = ((h - 52. - count as f32 * pitch) * 0.42).max(0.);
+    panel = panel.child(
+        el().size(w, 36.)
+            .center()
+            .child(caption(
+                format!("一起完成{name}"),
+                font::BRAND,
+                font::BOLD,
+                INK,
+            ))
+            .absolute(0., y),
+    );
     for (i, name) in suggestions.into_iter().take(count).enumerate() {
+        let width = (name.chars().count() as f32 * font::BODY + 66.).min(w);
         panel = panel.child(
             controls::action(
                 format!("suggestion-{i}"),
                 name,
-                w,
-                line_height - 7.,
+                width,
+                line_height,
                 move |s: &mut Studio, tx| {
                     let mut value = s.shell.work.message.text.clone();
                     if !value.is_empty() {
@@ -415,20 +380,23 @@ fn content(s: &Studio, w: f32, h: f32) -> El {
                     tx.focus("director-input", false);
                 },
             )
-            .radius(radius::MENU)
+            .radius(line_height * 0.5)
             .fill(c(CARD))
             .hover(c(ROW.hover))
             .press(c(ROW.pressed))
-            .child(txt(name, font::BODY, LESS, 15., (line_height - 26.) / 2.))
-            .child(icon("right", 16., MUTED).absolute(w - 35., (line_height - 23.) / 2.))
-            .absolute(0., y + top + i as f32 * line_height),
+            .child(
+                icon(["person", "video", "frame"][i], font::SECTION, INK)
+                    .absolute(space::MD, (line_height - font::SECTION) * 0.5),
+            )
+            .child(txt(name, font::BODY, INK, 40., (line_height - 19.) * 0.5))
+            .absolute((w - width) * 0.5, y + 44. + i as f32 * pitch),
         );
     }
     panel
 }
 fn composer(s: &Studio, w: f32, h: f32) -> El {
     let work = &s.shell.work;
-    let mut field = el().size(w, h).radius(radius::TILE).fill(c(BG)).border(
+    let mut field = el().size(w, h).radius(radius::TILE).fill(c(INPUT)).border(
         space::HAIR,
         c(if work.message.focused {
             FIELD.focus
@@ -487,7 +455,7 @@ fn composer(s: &Studio, w: f32, h: f32) -> El {
         .child(text_viewport("director-text", input, w - 36., h - top - 49.).absolute(16., top));
     for (i, (key, glyph, title)) in [
         ("agent-attach", "add", "导入并引用素材"),
-        ("agent-options", "sliders", "生成服务"),
+        ("agent-options", "select", "引用画布中选中的节点"),
         ("agent-skill", "prompt", "创作技能"),
         ("agent-mention", "at", "引用画布节点"),
     ]
@@ -501,10 +469,19 @@ fn composer(s: &Studio, w: f32, h: f32) -> El {
                 title,
                 32.,
                 32.,
-                Style::Plain,
+                if i == 1 && s.session.selected.is_empty() {
+                    Style::Disabled
+                } else {
+                    Style::Plain
+                },
                 move |s: &mut Studio, tx| match i {
                     0 => s.request_file(Source::Director, None, tx),
-                    1 => s.open_settings(SettingsSection::Providers),
+                    1 => {
+                        for id in s.session.selected.clone() {
+                            s.add_reference(id);
+                        }
+                        tx.focus("director-input", false);
+                    }
                     2 => s.show_dialog(Dialog::Skills(Source::Director)),
                     _ => s.show_dialog(Dialog::Pick(Source::Director)),
                 },
@@ -515,7 +492,7 @@ fn composer(s: &Studio, w: f32, h: f32) -> El {
     field.child(
         hub::send(
             "director-save",
-            "保存到画布",
+            "保存手记到画布 · Ctrl / ⌘ + Enter",
             !work.message.text.trim().is_empty(),
             Source::Director,
         )

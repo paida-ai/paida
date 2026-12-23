@@ -29,29 +29,19 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         .on_layout_tx(|s: &mut Studio, [_, _, width, height], tx| {
             s.initial_layout(width, height, tx)
         })
-        .on_wheel(|s: &mut Studio, ev, tx| {
-            tx.instant();
-            if ev.precise && !ev.mods.ctrl && !ev.mods.cmd {
-                s.session.board.view.pan([ev.dx, ev.dy]);
-            } else {
-                s.session
-                    .board
-                    .view
-                    .zoom_at([ev.x, ev.y], (ev.dy * 0.003).clamp(-1., 1.).exp());
-            }
-            s.session.changed();
-            s.release_outside_view();
-            true
-        })
-        .on_magnify(|s: &mut Studio, ev, tx| {
-            tx.instant();
-            s.session.board.view.zoom_at([ev.x, ev.y], 1. + ev.delta);
-            s.session.changed();
-            s.release_outside_view();
-            true
-        });
+        .on_wheel(Studio::wheel)
+        .on_magnify(Studio::magnify);
     page = drop::attach_canvas_drop(page);
-    page = page.child(
+    let mut canvas_layer = el()
+        .key("canvas-layer")
+        .absolute(0., 0.)
+        .size(w, h)
+        .pointer_buttons([PointerButton::Secondary])
+        .on_secondary_press_local(move |s: &mut Studio, p, tx| {
+            s.backdrop_context([p.x, p.y], w, h, tx);
+        })
+        .on_drag(Studio::secondary_pan_drag);
+    canvas_layer = canvas_layer.child(
         el().key("background")
             .absolute(0., 0.)
             .size(w, h)
@@ -61,7 +51,9 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 PixelsWrap::Repeat,
             )
             .layer_opacity(if s.board.nodes.is_empty() { 0.78 } else { 0.46 })
-            .cursor(if s.lab.space {
+            .cursor(if s.editor.right_pan.is_some_and(|p| p.active) {
+                Cursor::Grabbing
+            } else if s.lab.space {
                 Cursor::Grab
             } else if s.editor.select_tool {
                 Cursor::Crosshair
@@ -69,13 +61,10 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 Cursor::Default
             })
             .pointer_buttons([PointerButton::Middle])
-            .on_secondary_press_local(move |s: &mut Studio, p, tx| {
-                s.backdrop_context([p.x, p.y], w, h, tx);
-            })
             .on_drag(Studio::backdrop),
     );
     if s.shell.enabled && s.session.board.nodes.is_empty() && !s.shell.hide_intro() {
-        page = page.child(super::super::shell::empty(s, w, h));
+        canvas_layer = canvas_layer.child(super::super::shell::empty(s, w, h));
     }
     let mut ids: BTreeSet<_> = s
         .session
@@ -119,13 +108,14 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 c(colour),
             );
         }
-        page = page.child(canvas(overview).size(w, h).absolute(0., 0.));
-        page = drop::draw_indicator(s, page);
+        canvas_layer = canvas_layer.child(canvas(overview).size(w, h).absolute(0., 0.));
+        canvas_layer = drop::draw_indicator(s, canvas_layer);
+        page = page.child(canvas_layer);
         return super::super::controls::chrome(s, w, h, page);
     }
 
-    page = groups::draw_frames(s, w, h, page);
-    page = wires::draw_wires(s, &ids, w, h, page);
+    canvas_layer = groups::draw_frames(s, w, h, canvas_layer);
+    canvas_layer = wires::draw_wires(s, &ids, w, h, canvas_layer);
     let mut order = ids.into_iter().collect::<Vec<_>>();
     order.sort_by_key(|i| s.session.selected.contains(i));
     for id in order {
@@ -135,7 +125,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         let (nw, nh) = (n.size[0] * eye.zoom, n.size[1] * eye.zoom);
         let main = s.visible_clip(n);
         if selected {
-            page = page.child(
+            canvas_layer = canvas_layer.child(
                 el().size(nw + 8., nh + 8.)
                     .absolute(x - 4., y - 4.)
                     .border(1.6, c(tone::BLUE))
@@ -226,11 +216,11 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             }
         };
         let body = drop::attach_node_drop(body, id, n.kind);
-        page = page.child(body.absolute(x, y));
-        page = drop::draw_node_badge(s, id, n.kind, x, y, nw, nh, page);
+        canvas_layer = canvas_layer.child(body.absolute(x, y));
+        canvas_layer = drop::draw_node_badge(s, id, n.kind, x, y, nw, nh, canvas_layer);
 
         if n.camera().is_some() && nw > 126. {
-            page = page.child(
+            canvas_layer = canvas_layer.child(
                 rune::row()
                     .gap(5.)
                     .items_center()
@@ -243,7 +233,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     .child(label("360°", 12., tone::ON_MEDIA)),
             );
             if s.lab.in_card(id) && nw > 230. {
-                page = page.child(
+                canvas_layer = canvas_layer.child(
                     el().size(161., 25.)
                         .absolute(x + (nw - 161.) * 0.5, y + nh - 33.)
                         .center()
@@ -284,7 +274,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             };
             let bw =
                 (badge_text.chars().count() as f32 * 9.5 + 34.).clamp(100., (nw - 20.).max(100.));
-            page = page.child(
+            canvas_layer = canvas_layer.child(
                 rune::row()
                     .key(format!("working-{id}"))
                     .size(bw, 27.)
@@ -301,7 +291,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             let rtext = format!("待核对 {rec_count}");
             let rw = (rtext.chars().count() as f32 * 10.5 + 26.).max(86.);
             let ry = y + if is_waiting { 42. } else { 10. };
-            page = page.child(
+            canvas_layer = canvas_layer.child(
                 rune::row()
                     .key(format!("reconcile-badge-{id}"))
                     .button_role()
@@ -326,7 +316,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             );
         }
         if nw > 100. {
-            page = page.child(
+            canvas_layer = canvas_layer.child(
                 el().key(format!("handle-{id}"))
                     .absolute(x, y - 33.)
                     .size(nw, 30.)
@@ -352,13 +342,13 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     }),
             );
         }
-        page = wires::draw_ports(s, id, selected, page);
+        canvas_layer = wires::draw_ports(s, id, selected, canvas_layer);
     }
 
-    page = groups::draw_headers(s, w, h, page);
+    canvas_layer = groups::draw_headers(s, w, h, canvas_layer);
     if let Some((a, b)) = s.editor.marquee {
         let (lo, hi) = bounds(a, b);
-        page = page.child(
+        canvas_layer = canvas_layer.child(
             el().size(hi[0] - lo[0], hi[1] - lo[1])
                 .absolute(lo[0], lo[1])
                 .fill(c(tone::BLUE).alpha(0.09))
@@ -366,7 +356,8 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .radius(5.),
         );
     }
-    page = drop::draw_indicator(s, page);
+    canvas_layer = drop::draw_indicator(s, canvas_layer);
+    page = page.child(canvas_layer);
     page = super::super::panel::inspector(s, w, h, page);
     let mut page = super::super::controls::chrome(s, w, h, page);
     if !s.shell.enabled

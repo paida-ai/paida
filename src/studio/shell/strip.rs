@@ -152,7 +152,7 @@ fn item(s: &Studio, slot: Slot<TabId>, slots: &Rc<Vec<Slot<TabId>>>) -> El {
         s.shell.desk.parked_stage(path).unwrap_or_default()
     };
     let glyph = match stage {
-        Stage::Script | Stage::Shots => "clip",
+        Stage::Script | Stage::Shots | Stage::Assets | Stage::AssetList => "clip",
         Stage::Edit => "cut",
         Stage::Canvas => "project-mark",
     };

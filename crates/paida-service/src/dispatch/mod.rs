@@ -78,6 +78,7 @@ fn node(session: &Session, id: Id) -> Result<Value> {
     }
     Ok(
         json!({"node_id":id,"group_id":session.board.group_of(id),"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image"}},
+        "asset_role":n.role(),
         "title":n.title,"position":n.pos,"size":n.size,"prompt":n.prompt,"inputs":session.board.inputs(id),
         "outputs":session.board.outputs(id),"main_take":n.roll.main().map(|t|t.id),"takes":clips,
         "has_image":n.image.is_some(),"image_available":n.image.as_ref().is_some_and(|f|session.root.join(f).is_file()),
@@ -129,7 +130,7 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
             if a.inputs.len() > 32 {
                 return Err("单次最多连接 32 个输入".into());
             }
-            let id = s.create(
+            let id = s.create_with_role(
                 kind,
                 a.position,
                 a.title.as_deref().unwrap_or(match kind {
@@ -138,6 +139,7 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
                     Kind::Video => "视频",
                 }),
                 a.prompt.as_deref().unwrap_or(""),
+                a.asset_role,
             )?;
             for src in a.inputs {
                 s.link(src, id, true)?;
@@ -145,7 +147,7 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
             json!({"node_id":id})
         }
         GraphEdit::Text(a) => {
-            s.edit_text(a.node_id, a.title, a.prompt)?;
+            s.edit_text_with_role(a.node_id, a.title, a.prompt, a.asset_role)?;
             json!({"node_id":a.node_id})
         }
         GraphEdit::Move(a) => {

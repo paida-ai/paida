@@ -19,6 +19,7 @@ struct Device {
     favorites: Vec<PathBuf>,
     tabs: Vec<PathBuf>,
     active: Option<PathBuf>,
+    production_views: Vec<(PathBuf, bool)>,
     // None on a pre-07 device.
     restore_tabs: Option<bool>,
 }
@@ -149,6 +150,11 @@ impl Shell {
             self.reduce = state.reduce_motion;
             self.skip_restore = !state.restore_tabs.unwrap_or(true);
             self.recent = unique(state.recent);
+            self.production_views = state
+                .production_views
+                .into_iter()
+                .filter(|(p, _)| self.recent.contains(p))
+                .collect();
             self.favorites = unique(state.favorites)
                 .into_iter()
                 .filter(|p| self.recent.contains(p))
@@ -171,6 +177,9 @@ impl Shell {
             return;
         }
         self.recent.retain(|p| p != &old);
+        if let Some(list) = self.production_views.remove(&old) {
+            self.production_views.insert(new.clone(), list);
+        }
         if self.favorites.remove(&old) {
             self.favorites.insert(new.clone());
         }
@@ -193,6 +202,12 @@ impl Shell {
             appearance: self.appearance.key().into(),
             reduce_motion: self.reduce,
             recent: self.recent.clone(),
+            production_views: self
+                .production_views
+                .iter()
+                .filter(|(p, _)| self.recent.contains(p))
+                .map(|(p, v)| (p.clone(), *v))
+                .collect(),
             favorites: self.favorites.iter().cloned().collect(),
             tabs: if self.skip_restore {
                 vec![]

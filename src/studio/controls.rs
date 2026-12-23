@@ -70,6 +70,7 @@ impl Studio {
             Kind::Video => Type::Video,
         };
         self.edit(paida_service::Operation::Create(Create {
+            asset_role: None,
             kind,
             position,
             title: Some(title),
@@ -429,6 +430,9 @@ fn zoom_bar(s: &Studio, left: f32, w: f32, h: f32) -> El {
 }
 
 pub(super) fn chrome(s: &Studio, w: f32, h: f32, root: El) -> El {
+    if s.shell.work.stage == super::shell::Stage::Assets {
+        return root;
+    }
     let y = if s.shell.enabled {
         metrics::TITLE_BAR + space::SM
     } else {

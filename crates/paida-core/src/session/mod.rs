@@ -2,7 +2,7 @@
 //! Gestures stay local to their view until commit. History contains deltas,
 //! never decoded frames or full project snapshots.
 use crate::{
-    canvas::{Board, Frame, Group, Id, Kind, Node, Point},
+    canvas::{AssetRole, Board, Frame, Group, Id, Kind, Node, Point},
     jobs::Jobs,
     project::{self, Project},
     storage::Storage,
@@ -43,7 +43,7 @@ pub(crate) enum Change {
     Link(Id, Id, bool),
     Main(Id, u64),
     Replace(Box<Node>),
-    Text(Id, String, String),
+    Text(Id, String, String, Option<AssetRole>),
     GroupState(Vec<(Id, Option<Group>)>),
     Group(Vec<Change>),
 }
@@ -206,12 +206,13 @@ impl Session {
                 }
                 Change::Replace(before)
             }
-            Change::Text(id, mut title, mut prompt) => {
+            Change::Text(id, mut title, mut prompt, mut asset_role) => {
                 if let Some(n) = self.board.nodes.get_mut(&id) {
                     std::mem::swap(&mut n.title, &mut title);
                     std::mem::swap(&mut n.prompt, &mut prompt);
+                    std::mem::swap(&mut n.asset_role, &mut asset_role);
                 }
-                Change::Text(id, title, prompt)
+                Change::Text(id, title, prompt, asset_role)
             }
             Change::GroupState(mut entries) => {
                 for (gid, state) in &mut entries {
@@ -291,11 +292,26 @@ impl Session {
         self.create(kind, pos, &title, "")
     }
     pub fn create(&mut self, kind: Kind, pos: Point, title: &str, prompt: &str) -> Result<Id> {
+        self.create_with_role(kind, pos, title, prompt, None)
+    }
+    pub fn create_with_role(
+        &mut self,
+        kind: Kind,
+        pos: Point,
+        title: &str,
+        prompt: &str,
+        asset_role: Option<AssetRole>,
+    ) -> Result<Id> {
         if !valid(pos) || title.len() > 512 || prompt.len() > 32768 {
             return Err("节点位置或文字超出范围".into());
         }
+        if let Some(role) = asset_role {
+            role.validate(kind)?;
+        }
         let id = self.board.add(kind, pos, title);
-        self.board.nodes.get_mut(&id).unwrap().prompt = prompt.to_owned();
+        let node = self.board.nodes.get_mut(&id).unwrap();
+        node.prompt = prompt.to_owned();
+        node.asset_role = asset_role;
         self.selected = vec![id];
         self.record(Change::Remove(vec![id]));
         Ok(id)
@@ -306,13 +322,33 @@ impl Session {
         title: Option<String>,
         prompt: Option<String>,
     ) -> Result<()> {
+        self.edit_text_with_role(id, title, prompt, None)
+    }
+    pub fn edit_text_with_role(
+        &mut self,
+        id: Id,
+        title: Option<String>,
+        prompt: Option<String>,
+        asset_role: Option<AssetRole>,
+    ) -> Result<()> {
         if title.as_ref().is_some_and(|v| v.len() > 512)
             || prompt.as_ref().is_some_and(|v| v.len() > 32768)
         {
             return Err("文字过长".into());
         }
         let n = self.node(id)?;
-        let change = Change::Text(id, n.title.clone(), n.prompt.clone());
+        if let Some(role) = asset_role {
+            role.validate(n.kind)?;
+        }
+        let next_role = match (asset_role, &title, n.asset_role) {
+            (Some(role), _, _) => Some(role),
+            (None, Some(next), None) if *next != n.title => {
+                let current = n.role();
+                (current != AssetRole::Plain).then_some(current)
+            }
+            (None, _, existing) => existing,
+        };
+        let change = Change::Text(id, n.title.clone(), n.prompt.clone(), n.asset_role);
         let node = self.board.nodes.get_mut(&id).unwrap();
         if let Some(t) = title {
             node.title = t;
@@ -320,6 +356,7 @@ impl Session {
         if let Some(p) = prompt {
             node.prompt = p;
         }
+        node.asset_role = next_role;
         self.record(change);
         Ok(())
     }

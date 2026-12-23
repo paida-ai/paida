@@ -23,6 +23,10 @@ on:
         description: "Record native presentation timings in addition to the CPU test"
         type: boolean
         default: false
+      skip_performance:
+        description: "Only functional tests, omit load and endurance benchmarks"
+        type: boolean
+        default: false
       repeat_hd:
         description: "Repeat the Windows 1080p window probe three times"
         type: boolean
@@ -511,7 +515,7 @@ jobs:
         timeout-minutes: 5
         run: cargo test --release --workspace --features verify --locked --no-fail-fast -- --nocapture
       - name: Fixed visible work set (CPU layout)
-        if: "!cancelled() && steps.built.outcome == 'success'"
+        if: "!cancelled() && !inputs.skip_performance && steps.built.outcome == 'success'"
         shell: bash
         run: |
           set -o pipefail
@@ -558,6 +562,7 @@ jobs:
           suffix=
           if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
           python -X utf8 tools/record-studio11.py "target/release/paida$suffix" evidence/studio-11
+          python -X utf8 tools/record-production.py "target/release/paida$suffix" evidence/production
       - name: Windows native playback of both external candidates
         if: "!cancelled() && runner.os == 'Windows' && steps.desktop.outcome == 'success'"
         shell: bash
@@ -658,7 +663,7 @@ jobs:
             evidence/*.jsonl
           retention-days: 1
       - name: Repeated 500-node interaction and playback
-        if: "!cancelled() && steps.built.outcome == 'success'"
+        if: "!cancelled() && !inputs.skip_performance && steps.built.outcome == 'success'"
         timeout-minutes: 37
         env:
           PAIDA_EVIDENCE: evidence

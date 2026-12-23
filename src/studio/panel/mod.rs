@@ -337,7 +337,9 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     if n.kind == Kind::Image && n.image.is_some() {
         return stage;
     }
-    let compact = n.kind != Kind::Text && y + nh + 190. > h;
+    let production = s.shell.work.stage == shell::Stage::Assets;
+    let floor = h - if production { 68. } else { 0. };
+    let compact = n.kind != Kind::Text && y + nh + 190. > floor;
     let ph = if n.kind == Kind::Text {
         81.
     } else if compact {
@@ -347,7 +349,10 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     };
     let py = (y + nh + if compact { 12. } else { 18. }).min(h - ph - 8.);
     let [vx, vy, vw, _] = super::controls::view_controls_rect(left, w, h);
-    let limit = if py + ph + tone::space::XS > vy {
+    let py = py.min(floor - ph);
+    let limit = if production {
+        left + tone::space::MD
+    } else if py + ph + tone::space::XS > vy {
         vx + vw + tone::space::XS
     } else {
         left + 76.
@@ -358,8 +363,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     // layouts. In particular a 840 x 560 window can have the shelf open,
     // view controls on the left and the generation button on the right.
     let [dock_w, dock_h] = tone::metrics::DOCK;
-    let py = if s.shell.enabled && !s.shell.work.assistant && px + pw + tone::space::XL > w - dock_w
-    {
+    let py = if s.shell.enabled && px + pw + tone::space::XL > w - dock_w {
         py.min(h - ph - dock_h - tone::space::XL)
     } else {
         py
@@ -456,18 +460,29 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
         Kind::Image => "描述想要的画面，或添加一张参考图…",
         Kind::Video => "描述画面、人物和镜头运动…",
     };
+    // Rune text inputs grow with composition and multi-line pastes. Clip
+    // and scroll in the editor rather than spilling onto the next card.
+    let field_h = if n.kind == Kind::Text {
+        ph - y - 12.
+    } else {
+        ph - y - 52.
+    };
+    let field_w = pw - 34.;
+    let input = text_input(
+        &s.draft.input,
+        TextStyle::new(tone::font::LEAD, tone::font::NORMAL),
+    )
+    .on_edit(|s: &mut Studio| &mut s.draft.input)
+    .on_submit(|s: &mut Studio, _| {
+        s.sync_text();
+    })
+    .label("节点描述")
+    .key("node-prompt")
+    .color(c(tone::INK))
+    .placeholder(placeholder, c(tone::PLACEHOLDER))
+    .caret(c(tone::BLUE), c(tone::SELECTION));
     panel = panel.child(
-        text_input(&s.draft.input, TextStyle::new(15., 400.))
-            .on_edit(|s: &mut Studio| &mut s.draft.input)
-            .on_submit(|s: &mut Studio, _| {
-                s.sync_text();
-            })
-            .label("节点描述")
-            .key("node-prompt")
-            .color(c(tone::INK))
-            .placeholder(placeholder, c(tone::PLACEHOLDER))
-            .caret(c(tone::BLUE), c(tone::SELECTION))
-            .size(pw - 34., if compact { 26. } else { 32. })
+        paida_ui::paint::text_viewport(format!("node-prompt-scroll-{id}"), input, field_w, field_h)
             .absolute(17., y),
     );
     stage.child(panel)
@@ -484,17 +499,29 @@ pub(super) fn notice(s: &Studio, w: f32, h: f32, root: El) -> El {
     if msg.is_empty() {
         return root;
     }
-    let max = (msg.chars().count() as f32 * 14. + 68.).clamp(228., (w - 420.).clamp(320., 620.));
+    let in_assets = s.shell.enabled
+        && s.shell.work.stage.in_assets()
+        && !s.shell.home_visible
+        && s.gen_ui.page().is_none();
+    let left = if in_assets { s.shell.left(w) } else { 0. };
+    let xroom = (w - left).max(240.);
+    let max = (msg.chars().count() as f32 * tone::font::CONTROL + 68.).clamp(
+        228.,
+        (xroom - 48.)
+            .clamp(232., 620.)
+            .min((w - 420.).clamp(320., 620.)),
+    );
+    let y = if in_assets { h - 112. } else { h - 68. };
     root.child(
         row()
             .key("toast")
-            .absolute((w - max) * 0.5, h - 68.)
+            .absolute((w + left - max) * 0.5, y)
             .size(max, 40.)
             .center()
             .fill(c(tone::MENU))
-            .border(1., c(tone::EDGE_STRONG))
-            .radius(14.)
+            .border(tone::space::HAIR, c(tone::EDGE_STRONG))
+            .radius(tone::radius::MENU)
             .padding(10.)
-            .child(label(msg, 13., tone::LABEL.active).truncate()),
+            .child(label(msg, tone::font::BODY, tone::LABEL.active).truncate()),
     )
 }

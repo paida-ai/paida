@@ -1,6 +1,5 @@
 //! Five-context canvas popover menus with upstream/downstream traceability
-//! submenus and boundary flipping that reserves room for floating bottom bars
-//! and any expanded right-side panel.
+//! submenus and boundary flipping that reserves room for floating bottom bars.
 use super::*;
 use crate::canvas::{Id, Kind, Point};
 use paida_service::{
@@ -14,11 +13,6 @@ use entries::{Entry, SubKind, Target};
 
 const WIDTH: f32 = 212.;
 const BOTTOM_TOOLBAR_RESERVE: f32 = 88.;
-
-/// Reserved right-side panel width (0 when no right drawer is expanded).
-fn right_panel_width(s: &Studio, w: f32) -> f32 {
-    w - director::Layout::new(s, w).inner
-}
 
 #[derive(Clone, Copy)]
 pub(super) struct Popup {
@@ -40,6 +34,7 @@ impl Popup {
             return entries::submenu_entries(s, sub);
         }
         match self.target {
+            Target::Create if s.shell.work.stage == Stage::Assets => entries::PRODUCTION.to_vec(),
             Target::Create => entries::DIRECT.to_vec(),
             Target::Blank => entries::BLANK.to_vec(),
             Target::Single(id) => entries::single_entries(s, id),
@@ -194,6 +189,7 @@ impl Studio {
                 };
                 self.create_node(kind, [world[0] - w * 0.5, world[1] - h * 0.5], name.into());
             }
+            Entry::Asset(role) => self.add_asset(role, Some(world), ""),
             Entry::Subject => self.show_dialog(hub::Dialog::Subject),
             Entry::Timeline => self.enter_stage(Stage::Edit),
             Entry::Scene => self.choose_tool(hub::Tool::Scene, tx),
@@ -322,7 +318,7 @@ impl Studio {
 pub(super) fn overlay(s: &Studio, menu: Popup, w: f32, h: f32) -> El {
     let [px, py] = menu.at;
     let count = 1 + usize::from(menu.sub.is_some());
-    let usable_w = (w - right_panel_width(s, w) - space::XS).max(WIDTH + space::MD);
+    let usable_w = (w - space::XS).max(WIDTH + space::MD);
     let max_bottom = (h - BOTTOM_TOOLBAR_RESERVE - space::XS).max(160.);
     let (base, step) = menu::columns(px, usable_w, WIDTH, count);
     let mut layer =
@@ -352,7 +348,11 @@ pub(super) fn overlay(s: &Studio, menu: Popup, w: f32, h: f32) -> El {
                 None => None,
             }
         } else if menu.target == Target::Create {
-            Some("新建节点")
+            Some(if s.shell.work.stage == Stage::Assets {
+                "添加节点"
+            } else {
+                "新建节点"
+            })
         } else {
             None
         };

@@ -1,6 +1,6 @@
 //! Entry tables for the five canvas context menus and their submenus.
 use super::super::*;
-use crate::canvas::Id;
+use crate::canvas::{AssetRole, Id};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
@@ -23,6 +23,7 @@ pub(super) enum SubKind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Entry {
     SubmenuCreate,
+    Asset(AssetRole),
     Text,
     Image,
     Video,
@@ -60,6 +61,18 @@ pub(super) enum Entry {
     LocateNode(Id, bool),
 }
 
+pub(super) const PRODUCTION: &[Entry] = &[
+    Entry::Asset(AssetRole::Script),
+    Entry::Asset(AssetRole::Storyboard),
+    Entry::Asset(AssetRole::Character),
+    Entry::Asset(AssetRole::Scene),
+    Entry::Asset(AssetRole::Prop),
+    Entry::Text,
+    Entry::Image,
+    Entry::Video,
+    Entry::Asset(AssetRole::Dialogue),
+    Entry::Timeline,
+];
 pub(super) const BLANK: &[Entry] = &[
     Entry::SubmenuCreate,
     Entry::Assets,
@@ -153,6 +166,7 @@ pub(super) fn link_entries(from: Id, to: Id) -> Vec<Entry> {
 
 pub(super) fn submenu_entries(s: &Studio, sub: SubKind) -> Vec<Entry> {
     match sub {
+        SubKind::Create if s.shell.work.stage == Stage::Assets => PRODUCTION.to_vec(),
         SubKind::Create => CREATE.to_vec(),
         SubKind::Upstream(id) => {
             let list: Vec<Id> = s.board.inputs(id).into_iter().take(12).collect();
@@ -215,7 +229,34 @@ impl Entry {
             }
         };
         match self {
-            Self::SubmenuCreate => ("submenu-create".into(), "新建节点".into(), "", ""),
+            Self::Asset(role) => {
+                let (name, glyph) = match role {
+                    AssetRole::Character => ("角色", "person"),
+                    AssetRole::Scene => ("场景", "panels"),
+                    AssetRole::Prop => ("道具", "cube"),
+                    AssetRole::Script => ("剧本", "book"),
+                    AssetRole::Dialogue => ("对白与声音", "audio"),
+                    AssetRole::Storyboard => ("分镜大纲", "board"),
+                    _ => ("文本", "text"),
+                };
+                (
+                    format!("drama-create-{role:?}").to_lowercase(),
+                    name.into(),
+                    glyph,
+                    "",
+                )
+            }
+            Self::SubmenuCreate => (
+                "submenu-create".into(),
+                if s.shell.work.stage == Stage::Assets {
+                    "添加节点"
+                } else {
+                    "新建节点"
+                }
+                .into(),
+                "",
+                "",
+            ),
             Self::Text => ("create-text".into(), "文本".into(), "text", "T"),
             Self::Image => ("create-image".into(), "图片".into(), "image", "I"),
             Self::Video => ("create-video".into(), "视频".into(), "video", "N"),

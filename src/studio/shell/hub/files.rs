@@ -92,7 +92,8 @@ impl ScanContext {
             source,
             section: s.shell.hub.section,
             stage: s.shell.work.stage,
-            origin_shelf_open: s.shell.shelf.open,
+            origin_shelf_open: s.shell.shelf.open
+                || (s.shell.work.stage == Stage::Assets && s.shell.work.production.open),
         }
     }
     fn matches(&self, s: &Studio, allow_pick: bool) -> bool {
@@ -109,7 +110,10 @@ impl ScanContext {
         if !self.home_visible && s.shell.work.stage != self.stage {
             return false;
         }
-        if self.origin_shelf_open && !s.shell.shelf.open {
+        if self.origin_shelf_open
+            && !s.shell.shelf.open
+            && !(s.shell.work.stage == Stage::Assets && s.shell.work.production.open)
+        {
             return false;
         }
         match s.shell.hub.dialog {
@@ -676,7 +680,7 @@ impl Studio {
         if self.shell.home_visible && (tool.is_some() || source == Source::Canvas) {
             self.launch(None, Intent::Media(path, tool));
         } else if source == Source::Canvas || tool.is_some() {
-            self.enter_stage(Stage::Canvas);
+            self.enter_stage(self.shell.work.canvas());
             self.attach_intake(path, tool.map(Arrival::Retouch));
         } else if source == Source::Director {
             self.attach_intake(path, Some(Arrival::Mention));

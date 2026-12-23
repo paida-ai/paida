@@ -2,7 +2,7 @@
 //! Adding an operation requires a schema and a permission. There is no raw
 //! filesystem, process, network, or provider configuration tool.
 use paida_core::{
-    canvas::{Id, Point},
+    canvas::{AssetRole, Id, Point},
     imagery::{Aspect, Edit, Lens, Method, Stroke},
 };
 use schemars::JsonSchema;
@@ -80,7 +80,13 @@ args!(TaskReconcile{
 args!(Many{pub node_ids:Vec<Id>,});
 args!(Link{pub from:Id,pub to:Id,});
 args!(Move{pub node_ids:Vec<Id>,pub delta:Point,});
-args!(Text{pub node_id:Id,pub title:Option<String>,pub prompt:Option<String>,});
+args!(Text{
+    pub node_id:Id,
+    pub title:Option<String>,
+    pub prompt:Option<String>,
+    /// Optional asset role. Omit to preserve existing or legacy inferred role on rename.
+    pub asset_role:Option<AssetRole>,
+});
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Type {
@@ -91,6 +97,8 @@ pub enum Type {
 args!(Create{
     pub kind:Type, pub position:Point,
     pub title:Option<String>,pub prompt:Option<String>,
+    /// Optional asset role. Character/Scene/Prop require image; Script/Dialogue/Note/Storyboard require text.
+    pub asset_role:Option<AssetRole>,
     /// Existing references to connect to the new node.
     #[serde(default)]
     pub inputs:Vec<Id>,
@@ -307,11 +315,11 @@ macro_rules! operations{
 }
 operations! {
     State(Page) "canvas_state" Read "读取当前项目的画布、编组、选中节点、引用、视野、候选、任务与版本号。按页返回，所有坐标使用画布单位。";
-    Node(One) "node_get" Read "查看单个节点的内容、所属编组、上下游关系、候选、素材状态和全景相机。";
-    Create(Create) "node_create" Write "在画布上创建文字、图片或视频节点，可连接已有输入。";
+    Node(One) "node_get" Read "查看单个节点的内容、资产类别、所属编组、上下游关系、候选、素材状态和全景相机。";
+    Create(Create) "node_create" Write "在画布上创建文字、图片或视频节点，可选资产类别并连接已有输入。";
     Duplicate(One) "node_duplicate" Write "复制节点和输入连线，保留原素材。";
     CloneNodes(CloneNodes) "nodes_clone" Write "克隆多个节点并复制内部连线及完全选中的编组，不接受宿主机路径。";
-    Text(Text) "node_update" Write "修改标题或提示词，不触发生成。";
+    Text(Text) "node_update" Write "修改标题、提示词或资产类别，未提供类别时保留原分类，不触发生成。";
     Move(Move) "nodes_move" Write "按画布坐标的相对位移移动一个或多个节点。";
     Delete(Many) "nodes_delete" Write "移除节点及关联线，同步从编组摘除，保留素材文件，可以撤销。";
     GroupNodes(GroupNodes) "nodes_group" Write "将 1 至 200 个节点编为一组，已在旧组中的节点会自动迁入。";

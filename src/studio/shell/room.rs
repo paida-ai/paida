@@ -14,21 +14,29 @@ mod shots;
 pub(in crate::studio) enum Stage {
     #[default]
     Canvas,
+    Assets,
+    AssetList,
     Script,
     Shots,
     Edit,
 }
+impl Stage {
+    pub(in crate::studio) fn on_canvas(self) -> bool {
+        matches!(self, Self::Canvas | Self::Assets)
+    }
+    pub(in crate::studio) fn in_assets(self) -> bool {
+        matches!(self, Self::Assets | Self::AssetList)
+    }
+}
 #[derive(Default)]
 pub(in crate::studio) struct Workspace {
     pub stage: Stage,
+    pub(super) production: production::State,
     pub message: TextEdit,
     pub refs: Vec<Id>,
     pub assistant: bool,
-    pub focus: bool,
-    pub width: f32,
-    pub edge: bool,
-    pub drag: bool,
-    pub grip: Slide,
+    pub(in crate::studio) viewed: std::collections::HashSet<crate::video::Target>,
+    pub(super) floating: director::Float,
     pub panel: Slide,
     pub offset: usize,
     pub script_id: Option<Id>,
@@ -36,23 +44,23 @@ pub(in crate::studio) struct Workspace {
     pub(in crate::studio::shell) incoming: VecDeque<(Id, hub::Arrival)>,
 }
 impl Workspace {
+    pub(super) fn canvas(&self) -> Stage {
+        if self.production.active {
+            Stage::Assets
+        } else {
+            Stage::Canvas
+        }
+    }
     pub fn suspend(&mut self) {
+        self.production.suspend();
         self.message.focused = false;
-        self.edge = false;
-        self.drag = false;
-        self.grip.snap(0.);
+        self.floating.suspend();
     }
     pub(super) fn tick(&mut self, clock: f64, reduce: bool) -> bool {
         let main = self
             .panel
             .step(clock, self.assistant, duration::PANEL, reduce);
-        let grip = self.grip.step(
-            clock,
-            self.assistant && (self.edge || self.drag),
-            duration::GRIP,
-            reduce,
-        );
-        main || grip
+        main | self.floating.tick(clock, reduce) | self.production.tick(clock, reduce)
     }
 }
 impl Studio {
@@ -69,9 +77,11 @@ impl Studio {
         self.deck.stop();
         self.over = None;
         self.reconcile();
+        self.set_production_mode(next);
         let work = &mut self.shell.work;
         work.stage = next;
-        work.focus = false;
+        work.production.suspend();
+        work.floating.suspend();
         if next != Stage::Canvas {
             self.shell.shelf.hide();
         }
@@ -79,7 +89,7 @@ impl Studio {
         let kind = match next {
             Stage::Script => Kind::Text,
             Stage::Shots | Stage::Edit => Kind::Video,
-            Stage::Canvas => return,
+            Stage::Canvas | Stage::Assets | Stage::AssetList => return,
         };
         let remembered = if kind == Kind::Text {
             work.script_id
@@ -130,7 +140,7 @@ impl Studio {
         } else {
             self.shell.work.shot_id
         };
-        self.enter_stage(Stage::Canvas);
+        self.enter_stage(self.shell.work.canvas());
         if let Some(id) = id.filter(|v| self.board.get(*v).is_some()) {
             self.session.selected = vec![id];
             self.sync_text();
@@ -139,6 +149,9 @@ impl Studio {
     pub(in crate::studio::shell) fn work_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         if self.gen_ui.page().is_some() || self.compare.is_some() || self.deck.expanded() {
             return None;
+        }
+        if let Some(result) = self.director_key(e, tx) {
+            return Some(result);
         }
         let field = tx.focused();
         if self.writing_field(tx) {
@@ -204,7 +217,12 @@ impl Studio {
             tx.instant();
             return Some(true);
         }
-        if self.shell.work.stage == Stage::Canvas {
+        if self.shell.work.stage == Stage::AssetList && e.key == Key::Escape {
+            self.enter_stage(Stage::Assets);
+            tx.instant();
+            return Some(true);
+        }
+        if self.shell.work.stage.on_canvas() {
             return None;
         }
         if e.key == Key::Escape {
@@ -234,15 +252,18 @@ impl Studio {
 }
 
 pub(super) fn view(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El {
-    let geometry = director::Layout::new(s, w);
-    let inside = geometry.inner;
-    let canvas = s.shell.work.stage == Stage::Canvas;
-    let mut room = if canvas {
-        let body = crate::studio::workspace(s, inside, h, insets);
-        let body = assets::show(s, inside, h, body);
-        let x = inside - 524.;
-        let compact = if s.shell.left(inside) > 0. {
-            x < s.shell.left(inside) + space::SM
+    if !s.shell.work.stage.on_canvas() {
+        // List, script and shot actions can place a node without a preceding canvas draw.
+        s.editor.viewport.set([w, h]);
+    }
+    let mut room = if s.shell.work.stage.in_assets() {
+        production::view(s, w, h, insets)
+    } else if s.shell.work.stage == Stage::Canvas {
+        let body = crate::studio::workspace(s, w, h, insets);
+        let body = assets::show(s, w, h, body);
+        let x = w - 524.;
+        let compact = if s.shell.left(w) > 0. {
+            x < s.shell.left(w) + space::SM
         } else {
             x < 352.
         };
@@ -259,7 +280,7 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El
                 go,
             )
             .fill(c(CANVAS_GLASS))
-            .absolute(inside - 421., top)
+            .absolute(w - 421., top)
         } else {
             controls::button(
                 "join-screen",
@@ -274,11 +295,11 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El
         };
         body.child(launch)
     } else {
-        crate::studio::panel::notice(s, inside, h, production(s, inside, h))
+        crate::studio::panel::notice(s, w, h, production(s, w, h))
     };
-    room = crate::studio::bridge::menu(s, inside, h, room);
+    room = crate::studio::bridge::menu(s, w, h, room);
     let main = el().size(w, h).fill(c(BG)).child(room.absolute(0., 0.));
-    director::draw(s, main, w, h, geometry)
+    director::draw(s, main, w, h)
 }
 fn production(s: &Studio, w: f32, h: f32) -> El {
     let bar = metrics::TITLE_BAR;
@@ -324,13 +345,18 @@ fn production(s: &Studio, w: f32, h: f32) -> El {
     };
     page.child(core.absolute(x, top))
 }
-fn rail(s: &Studio, h: f32) -> El {
+pub(super) fn rail(s: &Studio, h: f32) -> El {
     let w = metrics::STUDIO_RAIL;
     let mut rail = el()
         .size(w, h)
         .key("production-rail")
-        .fill(c(BG))
-        .child(border(w - 1., 0., 1., h).fill(c(CARD)));
+        .fill(c(if s.shell.work.stage == Stage::Assets {
+            PANEL_SIDE
+        } else {
+            BG
+        }))
+        .child(super::panel_backing(w, h))
+        .child(border(w - 1., 0., 1., h).fill(c(EDGE_SOFT)));
     let home = controls::action(
         "project-home",
         "返回首页",
@@ -346,14 +372,15 @@ fn rail(s: &Studio, h: f32) -> El {
     rail = rail.child(paida_ui::hint::<Studio>(home, "project-home", "返回首页").absolute(8., 12.));
     for (i, (ic, name, dest)) in [
         ("book", "剧本", Stage::Script),
-        ("folder", "制作资产库", Stage::Canvas),
+        ("folder", "制作资产库", Stage::Assets),
         ("video", "分镜", Stage::Shots),
         ("filmstrip", "剪辑", Stage::Edit),
     ]
     .into_iter()
     .enumerate()
     {
-        let active = s.shell.work.stage == dest;
+        let active = s.shell.work.stage == dest
+            || (dest == Stage::Assets && s.shell.work.stage == Stage::AssetList);
         let button = controls::tool(
             format!("stage-{i}"),
             ic,
@@ -362,16 +389,27 @@ fn rail(s: &Studio, h: f32) -> El {
             40.,
             Style::Plain,
             move |s: &mut Studio, _| {
-                if dest == Stage::Canvas {
-                    s.return_board();
-                    s.shell.open_assets();
+                if dest == Stage::Assets {
+                    if !s.shell.work.stage.in_assets() {
+                        s.enter_stage(if s.shell.work.production.list {
+                            Stage::AssetList
+                        } else {
+                            Stage::Assets
+                        });
+                    }
                 } else {
                     s.enter_stage(dest);
                 }
             },
         )
         .a11y_selected(active)
-        .fill(c(if active { PAPER } else { BG }));
+        .fill(c(if active {
+            PAPER
+        } else if s.shell.work.stage == Stage::Assets {
+            PANEL_SIDE
+        } else {
+            BG
+        }));
         rail = rail.child(button.absolute(8., 75. + 52. * i as f32));
     }
     rail.child(border(20., 283., 16., 1.))

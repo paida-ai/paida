@@ -23,9 +23,12 @@ fn file_thumb(s: &Studio, path: &PathBuf, is_image: bool, safe_image: bool, w: f
 
 fn clear_folder_link(s: &mut Studio) {
     s.shell.hub.files.clear();
-    s.shell.shelf.folder_page = 0;
-    s.shell.shelf.clear_search();
-    s.shell.shelf.clear_filters();
+    s.shell.work.production.local.clear_search();
+    s.shell.work.production.local.clear_filters();
+    if s.shell.shelf.tab == AssetTab::Folders {
+        s.shell.shelf.clear_search();
+        s.shell.shelf.clear_filters();
+    }
 }
 
 fn empty_state(s: &Studio, panel: El, g: view::Layout) -> El {
@@ -83,7 +86,7 @@ pub(super) fn draw(s: &Studio, mut panel: El, g: view::Layout, query: &str) -> E
     let Some(root) = &files.root else {
         return empty_state(s, panel, g);
     };
-    let shelf = &s.shell.shelf;
+    let shelf = s.shell.active_shelf();
     let loading = files.loading();
     let page_view = files.folder_page(
         shelf.kind,
@@ -282,7 +285,7 @@ pub(super) fn draw(s: &Studio, mut panel: El, g: view::Layout, query: &str) -> E
 
     if more_pages {
         panel = view::pagination(panel, g, "folder-page", page, total_pages, 0., |s, next| {
-            s.shell.shelf.folder_page = next;
+            s.shell.active_shelf_mut().folder_page = next;
         });
     }
     panel

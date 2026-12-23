@@ -4,8 +4,10 @@ use std::path::PathBuf;
 
 mod arrange;
 mod groups;
+mod role;
 pub use arrange::{ArrangeMode, compute_arrangement};
 pub use groups::{Group, validate_group_color, validate_group_title};
+pub use role::AssetRole;
 
 use crate::video::{Clip, Roll};
 
@@ -100,6 +102,8 @@ pub struct Node {
     pub recipe: Option<crate::imagery::Recipe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<crate::render::Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_role: Option<AssetRole>,
     pub prompt: String,
 }
 
@@ -131,6 +135,10 @@ impl Kind {
 }
 
 impl Node {
+    pub fn role(&self) -> AssetRole {
+        self.asset_role
+            .unwrap_or_else(|| role::infer_role(self.kind, &self.title))
+    }
     pub fn camera(&self) -> Option<crate::imagery::Lens> {
         self.recipe.as_ref().and_then(|r| r.lens())
     }
@@ -174,6 +182,7 @@ impl Board {
                 .recipe
                 .as_ref()
                 .is_some_and(|r| !r.valid() || node.image.is_none() || node.kind != Kind::Image)
+                || node.asset_role.is_some_and(|r| !r.allows(node.kind))
                 || id != node.id
                 || id > doc.next
                 || !node.size.iter().all(|d| (1.0..=8192.).contains(d))
@@ -238,6 +247,7 @@ impl Board {
             image: None,
             recipe: None,
             generation: None,
+            asset_role: None,
             roll: Roll::default(),
             size: kind.default_size(),
         });

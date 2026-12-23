@@ -38,14 +38,14 @@ pub(in crate::studio) struct Shelf {
     drag: bool,
     grip: Slide,
     tab: AssetTab,
-    query: TextEdit,
+    pub(super) query: TextEdit,
     kind: Option<Kind>,
     only_pano: bool,
     page: usize,
     all_page: usize,
     folder_page: usize,
     filter: String,
-    grid: bool,
+    pub(super) grid: bool,
     multi: bool,
     picked: Vec<Id>,
     menu: Option<ListMenu>,
@@ -319,13 +319,36 @@ impl Shelf {
 }
 
 impl Shell {
+    pub(super) fn active_shelf(&self) -> &Shelf {
+        if self.work.stage == Stage::Assets {
+            &self.work.production.local
+        } else {
+            &self.shelf
+        }
+    }
+    fn active_shelf_mut(&mut self) -> &mut Shelf {
+        if self.work.stage == Stage::Assets {
+            &mut self.work.production.local
+        } else {
+            &mut self.shelf
+        }
+    }
+
     pub(crate) fn left(&self, w: f32) -> f32 {
-        self.shelf.width(w) * self.shelf.slide.read(self.shelf.open)
+        if self.work.stage.in_assets() {
+            self.work.production.left(w)
+        } else {
+            self.shelf.width(w) * self.shelf.slide.read(self.shelf.open)
+        }
     }
 
     pub(crate) fn open_assets(&mut self) {
         self.reset_hover();
-        self.shelf.open = true;
+        if self.work.stage == Stage::Assets {
+            self.work.production.open = true;
+        } else {
+            self.shelf.open = true;
+        }
     }
 }
 
@@ -404,14 +427,16 @@ impl Studio {
     }
 }
 
+pub(super) fn linked_folder(s: &Studio, w: f32, h: f32, body: El, query: &str) -> El {
+    folders::draw(s, body, view::Layout::new(w, h), query)
+}
 pub(super) fn popover(s: &Studio, w: f32, h: f32, root: El) -> El {
     let shelf = &s.shell.shelf;
     let Some(menu) = shelf.menu.filter(|_| shelf.open) else {
         return root;
     };
-    let inner = director::Layout::new(s, w).inner;
-    let geom = view::Layout::new(shelf.width(inner), h - metrics::TITLE_BAR);
-    root.child(menus::overlay(s, menu, s.shell.left(inner), geom, w, h))
+    let geom = view::Layout::new(shelf.width(w), h - metrics::TITLE_BAR);
+    root.child(menus::overlay(s, menu, s.shell.left(w), geom, w, h))
 }
 
 pub(super) fn show(s: &Studio, w: f32, h: f32, root: El) -> El {

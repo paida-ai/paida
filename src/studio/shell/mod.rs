@@ -7,6 +7,7 @@ mod director;
 mod gallery;
 mod home;
 pub(super) mod hub;
+mod production;
 mod room;
 pub(in crate::studio) use room::{Stage, Workspace};
 mod preferences;
@@ -38,6 +39,7 @@ pub(super) struct Shell {
     pub home_visible: bool,
     pub library: PathBuf,
     pub work: Workspace,
+    production_views: std::collections::BTreeMap<PathBuf, bool>,
     hub: hub::Hub,
     illustrations: paida_ui::illustrations::Atlas,
     pub appearance: Appearance,
@@ -132,6 +134,20 @@ impl Shell {
     pub fn bind(&mut self, path: Option<PathBuf>) {
         self.home_visible = path.is_none();
         self.desk.bind(path.clone());
+        if let Some(list) = path
+            .as_ref()
+            .and_then(|p| self.production_views.get(p))
+            .copied()
+            && self.work.stage == Stage::Canvas
+        {
+            self.work.production.active = true;
+            self.work.production.list = list;
+            self.work.stage = if list {
+                Stage::AssetList
+            } else {
+                Stage::Assets
+            };
+        }
         if let Some(path) = path {
             self.reveal(path);
         } else {
@@ -151,6 +167,7 @@ impl Shell {
             || self.popup.is_some()
             || self.name.open()
             || self.projects.is_some()
+            || self.work.production.busy()
     }
     pub fn reduce_motion(&self) -> bool {
         self.reduce
@@ -286,6 +303,11 @@ impl Studio {
             return self.preferences_key(key, tx);
         }
         if !self.shell.home_visible && self.gen_ui.page().is_none() {
+            if self.shell.work.stage.in_assets() {
+                if let Some(result) = self.production_key(key, tx) {
+                    return result;
+                }
+            }
             if self.shell.shelf.takes_priority(key)
                 && let Some(handled) = self.shell.shelf.key(key)
             {
@@ -356,6 +378,8 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
         if !s.shell.home_visible && s.gen_ui.page().is_none() {
             if s.shell.work.stage == Stage::Canvas {
                 body = assets::popover(s, w, h, body);
+            } else if s.shell.work.stage.in_assets() {
+                body = production::popover(s, w, h, body);
             }
             body = super::bridge::overlay(s, w, h, metrics::TITLE_BAR + space::MD - 2., body);
         } else if s.tasks_menu {
@@ -364,7 +388,7 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
         }
         if !s.shell.home_visible
             && s.gen_ui.page().is_none()
-            && s.shell.work.stage == Stage::Canvas
+            && s.shell.work.stage.on_canvas()
             && let Some(overlay) = s.editor_overlay(w, h)
         {
             body = body.child(overlay);

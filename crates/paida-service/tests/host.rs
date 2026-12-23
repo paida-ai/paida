@@ -14,6 +14,7 @@ fn create() -> Operation {
         position: [35., 40.],
         title: None,
         prompt: Some("灯光渐暗".into()),
+        asset_role: None,
         inputs: vec![],
     })
 }

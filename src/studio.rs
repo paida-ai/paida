@@ -349,6 +349,13 @@ fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
             }
         }
         let now = p.time();
+        // Ignore hover preroll, a loaded poster and a failed play request.
+        // Only a displayed frame in an explicit playback counts in this tab.
+        let reviewed = s.shell.enabled
+            && s.deck.mode() == Mode::Playing
+            && p.is_playing()
+            && p.presented_time().is_some_and(|time| time > 0.)
+            && s.shell.work.viewed.insert(*target);
         if matches!(state, PlayerState::Ended) {
             s.deck.ended(*target);
         }
@@ -366,7 +373,7 @@ fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
         s.controls_dimmed = dim;
         s.last_state = Some(state);
         s.last_time = now;
-        return update || changed || test_change || storage_change;
+        return reviewed || update || changed || test_change || storage_change;
     }
     changed || test_change || storage_change
 }
@@ -406,7 +413,14 @@ fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if matches!(
         tx.focused(),
-        Some("node-prompt" | "library-search" | "project-name" | "project-search" | "group-name")
+        Some(
+            "node-prompt"
+                | "production-search"
+                | "library-search"
+                | "project-name"
+                | "project-search"
+                | "group-name"
+        )
     ) || s.draft.input.focused
     {
         return false;

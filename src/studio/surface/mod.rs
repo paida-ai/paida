@@ -14,13 +14,24 @@ mod keys;
 mod templates;
 mod wires;
 
+#[cfg(test)]
+mod tests;
+
 pub(in crate::studio) use draw::draw;
 use groups::GroupRename;
 use wires::{ReconnectDrag, hit_test_wire};
 
+#[derive(Clone, Copy, Debug)]
+struct RightPan {
+    without_pan: Viewport,
+    last: Point,
+    active: bool,
+}
+
 pub(super) struct Editor {
     pub(super) drag: Option<Point>,
     pub(super) marquee: Option<(Point, Point)>,
+    right_pan: Option<RightPan>,
     pub wire: Option<(Id, Point)>,
     reconnect: Option<ReconnectDrag>,
     pub(super) selected_link: Option<(Id, Id)>,
@@ -42,6 +53,7 @@ impl Editor {
         Self {
             drag: None,
             marquee: None,
+            right_pan: None,
             wire: None,
             reconnect: None,
             selected_link: None,

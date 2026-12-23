@@ -19,6 +19,7 @@ pub(in crate::studio::shell) enum Intent {
 pub(in crate::studio::shell) enum Arrival {
     Reference(Id),
     Mention,
+    Character,
     Retouch(Tool),
 }
 impl Studio {
@@ -52,20 +53,20 @@ impl Studio {
         match intent {
             Intent::Go(stage) => self.enter_stage(stage),
             Intent::Locate(id, w, h) => {
-                self.enter_stage(Stage::Canvas);
+                self.enter_stage(self.shell.work.canvas());
                 self.locate_node(id, w, h);
             }
             Intent::Read(id) => {
-                self.enter_stage(Stage::Canvas);
+                self.enter_stage(self.shell.work.canvas());
                 self.select(id, false);
                 self.show_director(Some(id));
             }
             Intent::Media(file, tool) => {
-                self.enter_stage(Stage::Canvas);
+                self.enter_stage(self.shell.work.canvas());
                 self.attach_intake(file, tool.map(Arrival::Retouch));
             }
             Intent::PickImage(tool) => {
-                self.enter_stage(Stage::Canvas);
+                self.enter_stage(self.shell.work.canvas());
                 self.show_dialog(Dialog::Images(tool));
             }
             Intent::Tool(tool) => self.tool_on_board(tool),
@@ -82,7 +83,7 @@ impl Studio {
                     self.shell.hub.script = files::multiline("");
                     self.shell.hub.script_asset = None;
                     self.enter_stage(if self.shell.hub.intake == 2 {
-                        Stage::Canvas
+                        Stage::Assets
                     } else {
                         Stage::Script
                     });
@@ -133,8 +134,16 @@ impl Studio {
             .board
             .view
             .world([(w + self.shell.left(w)) * 0.5, h * 0.5]);
+        use crate::canvas::AssetRole;
+        let asset_role = match title {
+            "导演手记" | "创作想法" => Some(AssetRole::Note),
+            "剧本" => Some(AssetRole::Script),
+            "对白与声音" => Some(AssetRole::Dialogue),
+            _ => None,
+        };
         let (position, title) = self.session.centered_placement(Kind::Text, center, title);
         let op = Operation::Create(Create {
+            asset_role,
             kind: Type::Text,
             position,
             title: Some(title),
@@ -161,7 +170,7 @@ impl Studio {
         tx.instant();
     }
     fn tool_on_board(&mut self, tool: Tool) {
-        self.enter_stage(Stage::Canvas);
+        self.enter_stage(self.shell.work.canvas());
         match tool {
             Sound => {
                 if self
@@ -221,6 +230,16 @@ impl Studio {
             changed = true;
             match after {
                 Arrival::Mention => self.add_reference(id),
+                Arrival::Character => {
+                    if self
+                        .session
+                        .board
+                        .get(id)
+                        .is_some_and(|n| n.kind == Kind::Image)
+                    {
+                        self.mark_asset(id, crate::canvas::AssetRole::Character);
+                    }
+                }
                 Arrival::Reference(to) => {
                     if self.board.get(to).is_some() && self.board.get(id).is_some() {
                         self.edit(Operation::Connect(Link { from: id, to }));
@@ -232,7 +251,7 @@ impl Studio {
                 Arrival::Retouch(tool)
                     if !self.shell.home_visible
                         && !self.shell.blocking()
-                        && self.shell.work.stage == Stage::Canvas
+                        && self.shell.work.stage.on_canvas()
                         && self.gen_ui.page().is_none()
                         && self.session.selected.as_slice() == [id] =>
                 {
@@ -249,7 +268,7 @@ impl Studio {
     }
     pub(in crate::studio::shell) fn edit_image(&mut self, id: Id, tool: Tool) {
         self.dismiss_hub();
-        self.enter_stage(Stage::Canvas);
+        self.enter_stage(self.shell.work.canvas());
         self.select(id, false);
         self.open_sheet(
             id,

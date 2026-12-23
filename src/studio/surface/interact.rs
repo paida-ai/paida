@@ -1,7 +1,11 @@
 use super::*;
 use crate::canvas::{Id, Point, Viewport};
 use paida_service::{Operation, operations::Move};
-use rune::{Drag, PointerButton};
+use rune::{Drag, MagnifyEvent, PointerButton, WheelEvent};
+
+// Match Rune's per-axis mouse click slop so right-drag panning begins on the
+// exact same motion that suppresses secondary context menus.
+const RIGHT_DRAG_SLOP: f32 = 4.;
 
 impl Studio {
     pub(super) fn initial_layout(&mut self, w: f32, h: f32, tx: &mut Tx) {
@@ -99,6 +103,99 @@ impl Studio {
                     delta: [d.dx / z, d.dy / z],
                 }));
             }
+        }
+    }
+
+    fn change_camera(&mut self, tx: &mut Tx, change: impl Fn(&mut Viewport)) {
+        let before = self.session.board.view;
+        change(&mut self.session.board.view);
+        if let Some(pan) = &mut self.editor.right_pan {
+            // Preserve independent wheel/pinch changes if this drag is cancelled.
+            change(&mut pan.without_pan);
+        }
+        if self.session.board.view != before {
+            tx.instant();
+            self.session.changed();
+            self.release_outside_view();
+        }
+    }
+
+    pub(super) fn wheel(&mut self, ev: WheelEvent, tx: &mut Tx) -> bool {
+        if ev.cancelled || !ev.dy.is_finite() {
+            return true;
+        }
+        if ev.mods.ctrl || (cfg!(target_os = "macos") && ev.mods.cmd) {
+            // Match the 20% notch used by Rune's native Ctrl-wheel pinch
+            // path, irrespective of the OS preference for lines per notch.
+            let factor = match ev.ticks {
+                Some(t) if t.is_finite() => 1.2f32.powf(t.clamp(-8., 8.)),
+                _ => (ev.dy * 0.003).clamp(-1., 1.).exp(),
+            };
+            if factor != 1. && ev.x.is_finite() && ev.y.is_finite() {
+                self.change_camera(tx, |v| v.zoom_at([ev.x, ev.y], factor));
+            }
+        } else {
+            let x = if ev.precise { ev.dx } else { 0. };
+            if x.is_finite() && (x != 0. || ev.dy != 0.) {
+                self.change_camera(tx, |v| v.pan([x, ev.dy]));
+            }
+        }
+        true
+    }
+
+    pub(super) fn magnify(&mut self, ev: MagnifyEvent, tx: &mut Tx) -> bool {
+        if ev.cancelled || !ev.delta.is_finite() || !ev.x.is_finite() || !ev.y.is_finite() {
+            return true;
+        }
+        let factor = if ev.wheel && ev.ticks.is_none() {
+            ev.delta.clamp(-1., 1.).exp()
+        } else {
+            1. + ev.delta
+        };
+        if factor > 0. && factor != 1. {
+            self.change_camera(tx, |v| v.zoom_at([ev.x, ev.y], factor));
+        }
+        true
+    }
+
+    pub(super) fn secondary_pan_drag(&mut self, d: &mut Drag, tx: &mut Tx) {
+        if tx.button() != PointerButton::Secondary {
+            return;
+        }
+        if d.phase == Phase::Down {
+            self.editor.right_pan = Some(RightPan {
+                without_pan: self.session.board.view,
+                last: [0., 0.],
+                active: false,
+            });
+            self.deck.cancel_pending();
+            return;
+        }
+        let Some(mut pan) = self.editor.right_pan.take() else {
+            return;
+        };
+        if d.cancelled() {
+            if pan.active {
+                self.session.board.view = pan.without_pan;
+                self.release_outside_view();
+                tx.instant();
+            }
+            return;
+        }
+        pan.active |= d.dx.abs() > RIGHT_DRAG_SLOP || d.dy.abs() > RIGHT_DRAG_SLOP;
+        if pan.active {
+            let change = [d.dx - pan.last[0], d.dy - pan.last[1]];
+            pan.last = [d.dx, d.dy];
+            if change != [0., 0.] {
+                self.session.board.view.pan(change);
+                self.release_outside_view();
+            }
+            tx.instant();
+        }
+        if d.phase != Phase::Up {
+            self.editor.right_pan = Some(pan);
+        } else if pan.active && self.session.board.view != pan.without_pan {
+            self.session.changed();
         }
     }
 

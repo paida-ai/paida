@@ -2,6 +2,9 @@ use super::*;
 use crate::canvas::Kind;
 
 pub(crate) fn empty(s: &Studio, w: f32, h: f32) -> El {
+    if s.shell.work.stage==Stage::Assets {
+        return production::start(s,w,h);
+    }
     let stamp = |index, x, y, ww, hh, r| s.poster_art(index, ww, hh, r).absolute(x, y);
     let left = s.shell.left(w);
     let avail_w = w - left;

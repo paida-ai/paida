@@ -121,6 +121,7 @@ pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
         "focus" => "M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M8 12h8m-4-4v8",
         "frame" => "M6 2v20M18 2v20M2 6h20M2 18h20",
         "expand" => "M4 9V4h5M15 4h5v5M4 15v5h5m6 0h5v-5",
+        "float-hide" => "M4 20l6-6M4.6 14H10v5.4M20 4l-6 6m5.4 0H14V4.6",
         "collapse" => "M9 4v5H4m11-5v5h5m-11 11v-5H4m11 5v-5h5",
         "compare" => "M12 2v20M9 5H4a1 1 0 0 0-1 1v12q0 1 1 1h5M15 5h5a1 1 0 0 1 1 1v12q0 1-1 1h-5",
         "play" => {

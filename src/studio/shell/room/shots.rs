@@ -123,7 +123,7 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32, cut: bool) -> El {
                     true,
                     true,
                     move |s: &mut Studio, _| {
-                        s.enter_stage(Stage::Canvas);
+                        s.enter_stage(s.shell.work.canvas());
                         if let Some(id) = id {
                             let [w, h] = s.editor.viewport.get();
                             s.locate_node(id, w, h);
@@ -212,7 +212,7 @@ fn strip(s: &Studio, clips: &[&Node], w: f32, h: f32, index: usize, cut: bool) -
             false,
             true,
             |s: &mut Studio, _| {
-                s.enter_stage(Stage::Canvas);
+                s.enter_stage(s.shell.work.canvas());
                 s.add_node(Kind::Video);
             },
         )
