@@ -20,7 +20,7 @@ fi
 if (($#)); then echo 'Usage: bash tools/package-linux.sh [--foundation|--projects]' >&2; exit 2; fi
 arch="$(dpkg --print-architecture)"
 case "$arch" in amd64|arm64) ;; *) exit 2 ;; esac
-version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
+version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/desktop/Cargo.toml | head -1)"
 out="${PAIDA_DIST_DIR:-$dest}"
 runtime=target/media-runtime/linux/media
 test -x "$runtime/bin/ffmpeg" && test -x "$runtime/bin/ffprobe" && test -f "$runtime/plugins/libgstlibav.so" || {
@@ -36,6 +36,8 @@ cp -a "$runtime" "$app/media"
 install -m 755 tools/media/launch-linux "$app/Paida"
 install -m 755 tools/software-preview.sh "$app/software-preview.sh"
 install -m 644 tools/Rune-LICENSE.txt "$app/"
+mkdir -p "$app/notices"
+install -m 644 tools/notices/*.txt crates/paida-runtime/src/director_step/{UPSTREAM_LICENSE.MIT,PROVENANCE.md} "$app/notices/"
 ln -s "../lib/$package/Paida" "$stage/usr/bin/$package"
 ln -s "../lib/$package/software-preview.sh" "$stage/usr/bin/$package-cpu"
 install -m 644 assets/paida.svg "$stage/usr/share/icons/hicolor/scalable/apps/$package.svg"

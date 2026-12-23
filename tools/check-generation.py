@@ -580,16 +580,16 @@ def check(command, root, server):
     with api.start(command, project, rights, device_env) as c:
         names = c.initialize()
         expected = set("""
-            canvas_apply_template canvas_batch canvas_redo canvas_select canvas_state canvas_undo
-            canvas_view generation_plan generation_services group_update image_generate image_retouch
-            media_import media_read media_upload node_create node_duplicate node_get node_update
-            nodes_arrange nodes_clone nodes_connect nodes_delete nodes_disconnect nodes_group
-            nodes_move nodes_reconnect nodes_ungroup panorama_capture panorama_create panorama_view
-            project_rename project_save task_cancel task_dismiss task_get task_list task_reconcile
-            video_choose video_generate
+            audio_generate audio_plan canvas_apply_template canvas_batch canvas_redo canvas_select
+            canvas_state canvas_undo canvas_view generation_plan generation_services group_update
+            image_generate image_retouch media_import media_read media_upload node_create
+            node_duplicate node_get node_update nodes_arrange nodes_clone nodes_connect
+            nodes_delete nodes_disconnect nodes_group nodes_move nodes_reconnect nodes_ungroup
+            panorama_capture panorama_create panorama_view project_rename project_save task_cancel
+            task_dismiss task_get task_list task_reconcile video_choose video_generate
         """.split())
         if "--mcp-window" in command:
-            expected.add("video_player")
+            expected.update({"video_player", "audio_player"})
         expect(names == expected, f"unexpected permission set: {sorted(names ^ expected)}")
         listing = c.call("generation_services")
         expect_private(listing)

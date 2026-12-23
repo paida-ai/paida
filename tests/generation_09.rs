@@ -142,6 +142,9 @@ fn test_catalogue(img_url: String, vid_url: String) -> Catalogue {
         durations: vec![],
         max_input_images: Some(4),
         max_input_videos: Some(0),
+        text_model: None,
+        voices: vec![],
+        video_profiles: vec![],
         unlisted: false,
     }];
 
@@ -172,6 +175,9 @@ fn test_catalogue(img_url: String, vid_url: String) -> Catalogue {
         durations: vec![5, 10],
         max_input_images: Some(2),
         max_input_videos: Some(0),
+        text_model: None,
+        voices: vec![],
+        video_profiles: vec![],
         unlisted: true,
     }];
     Catalogue::new(Settings {

@@ -10,16 +10,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 mod canvas;
+mod director;
 pub use canvas::{
     ApplyTemplate, ArrangeMode, ArrangeNodes, CloneNodes, GroupNodes, GroupUpdate, Reconnect,
     TemplateKind, Ungroup,
 };
+pub use director::{AudioPlayer, AudioPlayerAction, DirectorDecide, DirectorId, DirectorSend};
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Access {
     pub write: bool,
     pub read_media: bool,
     pub allow_generation: bool,
+    pub allow_director: bool,
     pub allow_copy: bool,
     pub desktop: bool,
 }
@@ -30,6 +33,7 @@ pub enum Permission {
     Write,
     Media,
     Generation,
+    Director,
     CopyProject,
     Display,
 }
@@ -40,6 +44,7 @@ impl Access {
             Permission::Write => self.write,
             Permission::Media => self.read_media,
             Permission::Generation => self.write && self.allow_generation,
+            Permission::Director => self.write && self.allow_generation && self.allow_director,
             Permission::CopyProject => self.write && self.read_media && self.allow_copy,
             Permission::Display => self.write && self.desktop,
         }
@@ -93,6 +98,7 @@ pub enum Type {
     Image,
     Text,
     Video,
+    Audio,
 }
 args!(Create{
     pub kind:Type, pub position:Point,
@@ -139,6 +145,12 @@ args!(Plan{
     pub reference_ids:Option<Vec<Id>>,
     pub size:Option<paida_core::generation::Dimensions>,
     pub seconds:Option<u32>,
+    /// Optional aspect ratio label validated against the selected model.
+    pub aspect_ratio:Option<String>,
+    /// Optional resolution tier label validated against the selected model.
+    pub resolution:Option<String>,
+    /// Optional audio toggle allowed only for video models declaring audio_control=toggle.
+    pub generate_audio:Option<bool>,
     pub seed:Option<u32>,
 });
 args!(Generate{
@@ -152,6 +164,12 @@ args!(Generate{
     pub reference_ids:Option<Vec<Id>>,
     pub size:Option<paida_core::generation::Dimensions>,
     pub seconds:Option<u32>,
+    /// Optional aspect ratio label validated against the selected model.
+    pub aspect_ratio:Option<String>,
+    /// Optional resolution tier label validated against the selected model.
+    pub resolution:Option<String>,
+    /// Optional audio toggle allowed only for video models declaring audio_control=toggle.
+    pub generate_audio:Option<bool>,
     pub seed:Option<u32>,
     /// Set true only after the user approves sending the inputs and possible charges.
     #[serde(default)]
@@ -166,6 +184,61 @@ impl Generate {
             size: self.size,
             seconds: self.seconds,
             seed: self.seed,
+            aspect_ratio: self.aspect_ratio.clone(),
+            resolution: self.resolution.clone(),
+            generate_audio: self.generate_audio,
+        }
+    }
+}
+args!(AudioPlan{
+    pub node_id:Id,
+    #[serde(default)]
+    pub prompt:String,
+    /// Optional service ID from generation_services. Omit for the default.
+    pub service:Option<String>,
+    /// Optional model ID declared on the selected service.
+    pub model:Option<String>,
+    pub capability:paida_core::audio::AudioCapability,
+    pub voice:Option<String>,
+    pub seconds:Option<u32>,
+    pub request_id:Option<String>,
+});
+impl AudioPlan {
+    pub fn options(&self) -> paida_core::audio::AudioOptions {
+        paida_core::audio::AudioOptions {
+            service: self.service.clone(),
+            model: self.model.clone(),
+            capability: self.capability,
+            voice: self.voice.clone(),
+            seconds: self.seconds,
+            request_id: self.request_id.clone(),
+        }
+    }
+}
+args!(AudioGenerate{
+    pub node_id:Id,
+    pub prompt:String,
+    /// Optional service ID from generation_services. Omit for the default.
+    pub service:Option<String>,
+    /// Optional model ID declared on the selected service.
+    pub model:Option<String>,
+    pub capability:paida_core::audio::AudioCapability,
+    pub voice:Option<String>,
+    pub seconds:Option<u32>,
+    pub request_id:Option<String>,
+    /// Set true only after the user approves sending the text prompt and possible charges.
+    #[serde(default)]
+    pub confirm:bool,
+});
+impl AudioGenerate {
+    pub fn options(&self) -> paida_core::audio::AudioOptions {
+        paida_core::audio::AudioOptions {
+            service: self.service.clone(),
+            model: self.model.clone(),
+            capability: self.capability,
+            voice: self.voice.clone(),
+            seconds: self.seconds,
+            request_id: self.request_id.clone(),
         }
     }
 }
@@ -197,7 +270,7 @@ pub enum TransferStep {
 }
 args!(Transfer{pub transfer:TransferStep,});
 args!(Import{
-    /// Omit for a new card. On a video, append a take. On an image, replace it.
+    /// Omit for a new card. On a video, append a take. On an image, replace it. On an audio node, fill if empty or create a linked audio node.
     pub node_id:Option<Id>,
     pub extension:String,
     /// File content without a data URI prefix, at most 16 MiB decoded.
@@ -316,7 +389,7 @@ macro_rules! operations{
 operations! {
     State(Page) "canvas_state" Read "读取当前项目的画布、编组、选中节点、引用、视野、候选、任务与版本号。按页返回，所有坐标使用画布单位。";
     Node(One) "node_get" Read "查看单个节点的内容、资产类别、所属编组、上下游关系、候选、素材状态和全景相机。";
-    Create(Create) "node_create" Write "在画布上创建文字、图片或视频节点，可选资产类别并连接已有输入。";
+    Create(Create) "node_create" Write "在画布上创建文字、图片、视频或音频节点，可选资产类别并连接已有输入。";
     Duplicate(One) "node_duplicate" Write "复制节点和输入连线，保留原素材。";
     CloneNodes(CloneNodes) "nodes_clone" Write "克隆多个节点并复制内部连线及完全选中的编组，不接受宿主机路径。";
     Text(Text) "node_update" Write "修改标题、提示词或资产类别，未提供类别时保留原分类，不触发生成。";
@@ -347,6 +420,8 @@ operations! {
     Capture(Capture) "panorama_capture" Write "将指定相机视角拍成新的图片节点，可选横屏、竖屏或方形。";
     Services(Empty) "generation_services" Generation "列出已授权的生成服务、支持能力和默认服务，不含地址、密钥和工作流。";
     Plan(Plan) "generation_plan" Generation "预览选用的服务、参考节点和画幅，不向服务发送请求。";
+    AudioPlan(AudioPlan) "audio_plan" Generation "预览独立音频生成选用的服务、模型、限制、音色与本地报价，不发送请求或参考文件。";
+    AudioGenerate(AudioGenerate) "audio_generate" Generation "提交独立语音、音乐或音效生成，仅发送所选文本提示词与参数，返回任务号。已有音频会保留。";
     ImageGenerate(Generate) "image_generate" Generation "提交文生图或带参考的图片编辑，返回任务号。已有原图会保留。";
     Generate(Generate) "video_generate" Generation "提交文生视频或图生视频，追加候选，保留原选片。";
     Choose(Choose) "video_choose" Write "选用已有视频候选，不会生成新片。";
@@ -355,5 +430,12 @@ operations! {
     TaskReconcile(TaskReconcile) "task_reconcile" Generation "对已中断或待核对的外部任务执行只读 GET 恢复查询，不会重发生成请求。";
     TaskDismiss(Task) "task_dismiss" Write "移除已结束或已中断的任务记录，拒绝移除仍在执行中的任务。";
     Cancel(Task) "task_cancel" Write "请求停止仍在处理的任务。";
+    DirectorSend(DirectorSend) "director_send" Director "向已授权的导演对话模型发送一轮请求。需显式 confirm=true；附带参考图还需 read_media 与 include_images=true；音频节点仅传安全文本元数据。";
+    DirectorStop(DirectorId) "director_stop" Director "请求停止当前项目指定导演对话的流式回复。";
+    DirectorHistory(Empty) "director_history" Director "仅列出当前项目的导演对话摘要，不触发网络请求、不切换当前对话。";
+    DirectorThread(DirectorId) "director_thread" Director "按编号读取当前项目的一条导演对话快照，禁止跨项目访问，不触发网络请求或重放提案。";
+    DirectorDecide(DirectorDecide) "director_decide" Director "显式批准或拒绝当前项目导演对话中的单条待确认提案，带过期引用校验且不可重复执行。";
+    DirectorCurrent(Empty) "director_current" Director "读取当前项目绑定的导演对话状态与流式回复快照，不触发网络请求。";
     Player(Player) "video_player" Display "控制已连接桌面的播放、定位、逐帧、静音、放大和候选比较。";
+    AudioPlayer(AudioPlayer) "audio_player" Display "控制已连接桌面的独立音频播放、暂停、定位、停止和状态查询。";
 }

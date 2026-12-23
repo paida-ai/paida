@@ -1,13 +1,22 @@
+mod discovery;
 mod model;
 mod presets;
 mod validate;
+mod video;
 
+pub use discovery::{
+    DiscoveredDurationResolution, DiscoveredMediaModel, DiscoveredModelInfo, DiscoveredVoice,
+    ModelDiscoverySummary, expand_duration_resolution_map, merge_discovered_model,
+    merge_media_directory, parse_media_directory, preview_discovered_models,
+};
 pub use model::{
     AudioControl, EditSizeProfile, GenParams, ImageSizeProfile, ModelEntry, ModelModality,
-    ModelSource, ReconcileIntent, reconcile_params,
+    ModelSource, ReconcileIntent, TextModel, reconcile_params, validate_voice_id,
+    validate_voice_selection,
 };
 pub use presets::{PROVIDER_PRESETS, ProviderPreset, apply_preset};
 pub use validate::validate_profile;
+pub use video::{VideoOptionSet, VideoProfile, validate_video_combination};
 
 use crate::{Credential, Dimensions, HttpMapping, Result, Workflow};
 use schemars::JsonSchema;
@@ -15,11 +24,64 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs,
+    fmt, fs,
     io::Write,
     path::{Path, PathBuf},
 };
 use url::Url;
+
+pub const MAX_PLUGIN_SOURCE_BYTES: usize = 128 * 1024;
+
+/// In-memory JS plugin source pinned by SHA-256 hex digest.
+/// Persisted only in local `generation.json`; never exposed via `Debug`,
+/// summaries, snapshots, MCP, history, or logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSource {
+    pub source: String,
+    pub sha256: String,
+}
+
+impl fmt::Debug for PluginSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PluginSource")
+            .field("source", &"<redacted>")
+            .field("source_len", &self.source.len())
+            .field("sha256", &self.sha256)
+            .finish()
+    }
+}
+
+impl PluginSource {
+    pub fn new(source: String) -> Result<Self> {
+        let sha256 = crate::sha256_hex(source.as_bytes());
+        let plugin = Self { source, sha256 };
+        plugin.validate()?;
+        Ok(plugin)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.source.is_empty() {
+            return Err("插件源码不能为空".into());
+        }
+        if self.source.len() > MAX_PLUGIN_SOURCE_BYTES {
+            return Err("插件源码超过 128 KiB 限制".into());
+        }
+        if self.sha256.len() != 64
+            || !self
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("插件摘要需为 64 位小写十六进制 SHA-256".into());
+        }
+        let actual = crate::sha256_hex(self.source.as_bytes());
+        if actual != self.sha256 {
+            return Err("插件源码与 SHA-256 摘要不匹配".into());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -28,6 +90,7 @@ pub enum Driver {
     Tela,
     Custom,
     Comfyui,
+    Plugin,
 }
 impl Driver {
     pub fn label(self) -> &'static str {
@@ -36,6 +99,7 @@ impl Driver {
             Self::Tela => "Tela",
             Self::Custom => "自定义 HTTP",
             Self::Comfyui => "ComfyUI",
+            Self::Plugin => "脚本插件",
         }
     }
 }
@@ -45,6 +109,10 @@ impl Driver {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
+    Chat,
+    Speech,
+    Music,
+    SoundEffect,
     Image,
     Edit,
     Inpaint,
@@ -64,7 +132,11 @@ impl Capability {
         Self::Video,
         Self::ImageToVideo,
     ];
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 12] = [
+        Self::Chat,
+        Self::Speech,
+        Self::Music,
+        Self::SoundEffect,
         Self::Image,
         Self::Edit,
         Self::Inpaint,
@@ -76,6 +148,10 @@ impl Capability {
     ];
     pub fn label(self) -> &'static str {
         match self {
+            Self::Chat => "文本对话",
+            Self::Speech => "语音合成",
+            Self::Music => "音乐生成",
+            Self::SoundEffect => "音效生成",
             Self::Image => "文生图",
             Self::Edit => "参考图编辑",
             Self::Inpaint => "局部重绘",
@@ -92,11 +168,37 @@ impl Capability {
             Self::Video | Self::ImageToVideo | Self::FirstLastFrame | Self::ReferenceToVideo
         )
     }
+    /// Independent audio generation capabilities (not video `generate_audio`).
+    pub fn audio(self) -> bool {
+        matches!(self, Self::Speech | Self::Music | Self::SoundEffect)
+    }
+    /// Image, image-editing, and video capabilities (excludes chat and audio).
+    pub fn picture(self) -> bool {
+        matches!(
+            self,
+            Self::Image
+                | Self::Edit
+                | Self::Inpaint
+                | Self::Panorama
+                | Self::Video
+                | Self::ImageToVideo
+                | Self::FirstLastFrame
+                | Self::ReferenceToVideo
+        )
+    }
     pub fn mask(self) -> bool {
         matches!(self, Self::Inpaint | Self::Panorama)
     }
     pub fn reference(self) -> bool {
-        !matches!(self, Self::Video | Self::Image)
+        matches!(
+            self,
+            Self::Edit
+                | Self::Inpaint
+                | Self::Panorama
+                | Self::ImageToVideo
+                | Self::FirstLastFrame
+                | Self::ReferenceToVideo
+        )
     }
 }
 
@@ -154,6 +256,8 @@ pub struct Profile {
     pub poll_ms: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub download_origins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginSource>,
 }
 
 impl Profile {
@@ -184,6 +288,7 @@ impl Profile {
             timeout_seconds: timeout(),
             poll_ms: poll(),
             download_origins: vec![],
+            plugin: None,
         }
     }
 
@@ -196,35 +301,234 @@ impl Profile {
         } else {
             self.driver.label().to_owned()
         };
-        let modality = if self.capabilities.iter().any(|c| c.video())
-            && !self.capabilities.iter().any(|c| !c.video())
-        {
-            ModelModality::Video
+        let label = if id.chars().count() <= 80 {
+            id.clone()
         } else {
-            ModelModality::Image
+            String::new()
         };
-        vec![ModelEntry {
-            id: id.clone(),
-            label: id,
-            modality,
-            source: ModelSource::Manual,
-            capabilities: self.capabilities.clone(),
-            audio_control: AudioControl::Unknown,
-            aspect_ratios: vec![],
-            resolutions: vec![],
-            image_profiles: vec![],
-            edit_profiles: vec![],
-            durations: self.seconds.into_iter().collect(),
-            max_input_images: self.max_references,
-            max_input_videos: None,
-            unlisted: false,
-        }]
+        let chat_caps: Vec<Capability> = self
+            .capabilities
+            .iter()
+            .copied()
+            .filter(|&c| c == Capability::Chat)
+            .collect();
+        let audio_caps: Vec<Capability> = self
+            .capabilities
+            .iter()
+            .copied()
+            .filter(|c| c.audio())
+            .collect();
+        let pic_caps: Vec<Capability> = self
+            .capabilities
+            .iter()
+            .copied()
+            .filter(|c| c.picture())
+            .collect();
+        let mut out = Vec::new();
+        if !pic_caps.is_empty() {
+            let modality = if pic_caps.iter().all(|c| c.video()) {
+                ModelModality::Video
+            } else {
+                ModelModality::Image
+            };
+            let has_video = pic_caps.iter().any(|c| c.video());
+            out.push(ModelEntry {
+                id: id.clone(),
+                label: label.clone(),
+                modality,
+                source: ModelSource::Manual,
+                capabilities: pic_caps,
+                audio_control: AudioControl::Unknown,
+                aspect_ratios: vec![],
+                resolutions: vec![],
+                image_profiles: vec![],
+                edit_profiles: vec![],
+                durations: if has_video {
+                    self.seconds.into_iter().collect()
+                } else {
+                    vec![]
+                },
+                max_input_images: self.max_references,
+                max_input_videos: None,
+                unlisted: false,
+                text_model: None,
+                voices: vec![],
+                video_profiles: vec![],
+            });
+        }
+        if !chat_caps.is_empty() {
+            out.push(ModelEntry {
+                id: id.clone(),
+                label: label.clone(),
+                modality: ModelModality::Text,
+                source: ModelSource::Manual,
+                capabilities: chat_caps,
+                audio_control: AudioControl::Unknown,
+                aspect_ratios: vec![],
+                resolutions: vec![],
+                image_profiles: vec![],
+                edit_profiles: vec![],
+                durations: vec![],
+                max_input_images: None,
+                max_input_videos: None,
+                unlisted: false,
+                text_model: Some(TextModel::default()),
+                voices: vec![],
+                video_profiles: vec![],
+            });
+        }
+        if !audio_caps.is_empty() {
+            out.push(ModelEntry {
+                id,
+                label,
+                modality: ModelModality::Audio,
+                source: ModelSource::Manual,
+                capabilities: audio_caps,
+                audio_control: AudioControl::Unknown,
+                aspect_ratios: vec![],
+                resolutions: vec![],
+                image_profiles: vec![],
+                edit_profiles: vec![],
+                durations: vec![],
+                max_input_images: None,
+                max_input_videos: None,
+                unlisted: false,
+                text_model: None,
+                voices: vec![],
+                video_profiles: vec![],
+            });
+        }
+        out
     }
 
     pub fn find_model(&self, id: &str) -> Option<ModelEntry> {
         self.effective_models().into_iter().find(|m| m.id == id)
     }
 
+    pub fn find_model_for(&self, id: &str, cap: Capability) -> Option<ModelEntry> {
+        self.effective_models().into_iter().find(|m| {
+            m.id == id
+                && m.capabilities.contains(&cap)
+                && discovery::modality_allows_capability(m.modality, cap)
+        })
+    }
+
+    /// Return all effective models that declare `cap` with a compatible modality.
+    pub fn models_for(&self, cap: Capability) -> Vec<ModelEntry> {
+        self.effective_models()
+            .into_iter()
+            .filter(|m| {
+                m.capabilities.contains(&cap)
+                    && discovery::modality_allows_capability(m.modality, cap)
+            })
+            .collect()
+    }
+
+    /// Strictly select a model for `cap` and optional `model_id`.
+    /// Rejects disabled services, unsupported capabilities, modality mismatches,
+    /// unknown IDs, or ambiguous defaults without silently substituting models.
+    pub fn select_model(&self, cap: Capability, model_id: Option<&str>) -> Result<ModelEntry> {
+        if !self.enabled {
+            return Err(format!("此服务已停用，不支持{}", cap.label()));
+        }
+        if !self.capabilities.contains(&cap) {
+            return Err(format!("此服务不支持{}", cap.label()));
+        }
+        let requested = model_id.map(str::trim).filter(|s| !s.is_empty());
+        if !self.models.is_empty() {
+            if let Some(id) = requested {
+                let entry = self
+                    .models
+                    .iter()
+                    .find(|m| m.id == id)
+                    .ok_or_else(|| format!("所选模型 {id} 未在当前服务声明"))?;
+                if !entry.capabilities.contains(&cap)
+                    || !discovery::modality_allows_capability(entry.modality, cap)
+                {
+                    return Err(format!(
+                        "所选模型 {id}（{}）不支持{}",
+                        entry.modality.label(),
+                        cap.label()
+                    ));
+                }
+                return Ok(entry.clone());
+            }
+            let default_id = self.model.trim();
+            if !default_id.is_empty() {
+                let entry = self
+                    .models
+                    .iter()
+                    .find(|m| m.id == default_id)
+                    .ok_or_else(|| {
+                        format!("默认模型 {default_id} 未在当前服务模型列表中声明，请显式选择模型")
+                    })?;
+                if !entry.capabilities.contains(&cap)
+                    || !discovery::modality_allows_capability(entry.modality, cap)
+                {
+                    return Err(format!(
+                        "默认模型 {default_id}（{}）不支持{}，请显式选择模型",
+                        entry.modality.label(),
+                        cap.label()
+                    ));
+                }
+                return Ok(entry.clone());
+            }
+            let candidates = self.models_for(cap);
+            return match candidates.as_slice() {
+                [] => Err(format!("当前服务没有支持{}的模型", cap.label())),
+                [only] => Ok(only.clone()),
+                _ => Err(format!(
+                    "当前服务有多个支持{}的模型，请显式选择模型",
+                    cap.label()
+                )),
+            };
+        }
+        if let Some(id) = requested
+            && !self.model.trim().is_empty()
+            && self.model.trim() != id
+        {
+            return Err(format!("所选模型 {id} 与当前服务配置不符"));
+        }
+        let mut entry = self
+            .effective_models()
+            .into_iter()
+            .find(|m| {
+                m.capabilities.contains(&cap)
+                    && discovery::modality_allows_capability(m.modality, cap)
+            })
+            .ok_or_else(|| format!("此服务不支持{}", cap.label()))?;
+        if let Some(id) = requested {
+            entry.id = id.to_owned();
+            if entry.label.trim().is_empty() && id.chars().count() <= 80 {
+                entry.label = id.to_owned();
+            }
+        }
+        Ok(entry)
+    }
+
+    /// Deduplicated union of capabilities across all effective models.
+    pub fn capabilities_union(&self) -> Vec<Capability> {
+        let mut out = Vec::new();
+        for model in self.effective_models() {
+            for cap in model.capabilities {
+                if !out.contains(&cap) {
+                    out.push(cap);
+                }
+            }
+        }
+        out
+    }
+
+    /// Update `self.capabilities` to the union of declared model capabilities
+    /// when `self.models` is non-empty.
+    pub fn sync_capabilities_from_models(&mut self) {
+        if !self.models.is_empty() {
+            self.capabilities = self.capabilities_union();
+        }
+    }
+
+    /// Safe allowlisted summary for MCP/snapshots; never includes credentials,
+    /// endpoints, mappings, workflows, or `plugin` source/digest.
     pub fn summary(&self) -> Value {
         let mut obj = json!({
             "service_id": self.id,
@@ -274,7 +578,13 @@ impl Profile {
     }
 
     pub fn supports(&self, c: Capability) -> bool {
-        self.enabled && self.capabilities.contains(&c)
+        self.enabled
+            && self.capabilities.contains(&c)
+            && (self.models.is_empty()
+                || self.models.iter().any(|m| {
+                    m.capabilities.contains(&c)
+                        && discovery::modality_allows_capability(m.modality, c)
+                }))
     }
 }
 
@@ -414,6 +724,35 @@ impl Catalogue {
                     cap.label()
                 )
             })
+    }
+    /// Resolve both service and model for `cap` with explicit mismatch errors.
+    pub fn resolve_model(
+        &self,
+        cap: Capability,
+        service_id: Option<&str>,
+        model_id: Option<&str>,
+    ) -> Result<(&Profile, ModelEntry)> {
+        if self.issue.is_some() {
+            return Err("生成服务配置无效，请在设备上检查".into());
+        }
+        let profile = if let Some(sid) = service_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let found = self
+                .profiles()
+                .iter()
+                .find(|p| p.id == sid)
+                .ok_or_else(|| format!("找不到服务 {sid}"))?;
+            if !found.enabled {
+                return Err(format!("服务 {sid} 已停用，不支持{}", cap.label()));
+            }
+            if !found.supports(cap) {
+                return Err(format!("服务 {sid} 不支持{}", cap.label()));
+            }
+            found
+        } else {
+            self.resolve(cap, None)?
+        };
+        let model = profile.select_model(cap, model_id)?;
+        Ok((profile, model))
     }
     pub fn summaries(&self) -> Vec<Value> {
         self.profiles()

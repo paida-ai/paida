@@ -18,7 +18,10 @@ pub struct CloneResult {
 }
 
 impl Session {
-    pub(super) fn detach_members_delta(&mut self, members: &BTreeSet<Id>) -> Vec<(Id, Option<Group>)> {
+    pub(super) fn detach_members_delta(
+        &mut self,
+        members: &BTreeSet<Id>,
+    ) -> Vec<(Id, Option<Group>)> {
         let touched: Vec<Id> = self
             .board
             .groups
@@ -247,13 +250,7 @@ impl Session {
         Ok(moved_ids)
     }
 
-    pub fn reconnect(
-        &mut self,
-        old_from: Id,
-        old_to: Id,
-        new_from: Id,
-        new_to: Id,
-    ) -> Result<()> {
+    pub fn reconnect(&mut self, old_from: Id, old_to: Id, new_from: Id, new_to: Id) -> Result<()> {
         self.node(old_from)?;
         self.node(old_to)?;
         self.node(new_from)?;

@@ -28,6 +28,9 @@ pub struct Options {
     pub size: Option<Dimensions>,
     pub seconds: Option<u32>,
     pub seed: Option<u32>,
+    pub aspect_ratio: Option<String>,
+    pub resolution: Option<String>,
+    pub generate_audio: Option<bool>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Origin {
@@ -63,15 +66,97 @@ pub(crate) enum Returned {
     Image(PathBuf, [f32; 2]),
     Video(Clip),
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Estimate {
     pub node_id: Id,
     pub capability: Capability,
     pub service_id: String,
+    pub model: Option<String>,
     pub reference_ids: Vec<Id>,
     pub size: Option<Dimensions>,
     pub seconds: Option<u32>,
+    pub aspect_ratio: Option<String>,
+    pub resolution: Option<String>,
+    pub generate_audio: Option<bool>,
+    pub estimate: Option<generation::provider_js::Quote>,
     pub charge: &'static str,
+}
+
+fn normalize_param(raw: Option<&str>, label: &str, max_bytes: usize) -> Result<Option<String>> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() > max_bytes || trimmed.chars().any(char::is_control) {
+        return Err(format!("{label}格式无效"));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn resolve_media_model<'a>(
+    services: &'a generation::Catalogue,
+    cap: Capability,
+    service_id: Option<&str>,
+    model_id: Option<&str>,
+) -> Result<(&'a Profile, String)> {
+    if let Some(sid) = service_id
+        && sid.trim().is_empty()
+    {
+        return Err("服务编号不能为空".into());
+    }
+    let requested = model_id.map(str::trim).filter(|s| !s.is_empty());
+    let (profile, selected) = match services.resolve_model(cap, service_id, requested) {
+        Ok(pair) => pair,
+        Err(err) if requested.is_some() && err.starts_with("所选模型 ") => {
+            return Err(format!("服务未声明此模型或不支持该能力：{err}"));
+        }
+        Err(err) => return Err(err),
+    };
+    let active_model = if !profile.models.is_empty() || requested.is_some() {
+        selected.id
+    } else {
+        profile.model.trim().to_owned()
+    };
+    Ok((profile, active_model))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn quote_for(
+    profile: &Profile,
+    active_model: &str,
+    cap: Capability,
+    aspect_ratio: Option<&str>,
+    resolution: Option<&str>,
+    seconds: Option<u32>,
+    generate_audio: Option<bool>,
+    image_count: usize,
+    has_mask: bool,
+) -> Result<Option<generation::provider_js::Quote>> {
+    let mut selection = serde_json::Map::new();
+    if !active_model.is_empty() {
+        selection.insert("model".into(), serde_json::json!(active_model));
+    }
+    selection.insert("capability".into(), serde_json::json!(cap));
+    if let Some(ar) = aspect_ratio {
+        selection.insert("aspect_ratio".into(), serde_json::json!(ar));
+    }
+    if let Some(res) = resolution {
+        selection.insert("resolution".into(), serde_json::json!(res));
+    }
+    if let Some(secs) = seconds {
+        selection.insert("seconds".into(), serde_json::json!(secs));
+    }
+    if let Some(ga) = generate_audio {
+        selection.insert("generate_audio".into(), serde_json::json!(ga));
+    }
+    if image_count > 0 {
+        selection.insert("image_count".into(), serde_json::json!(image_count));
+    }
+    if has_mask {
+        selection.insert("has_mask".into(), serde_json::json!(true));
+    }
+    let stop = AtomicBool::new(false);
+    generation::provider_quote(profile, &serde_json::Value::Object(selection), &stop)
 }
 pub fn capability(kind: Kind, has_reference: bool) -> Result<Capability> {
     match (kind, has_reference) {
@@ -116,28 +201,22 @@ impl Session {
             originals.push((i, path.clone()));
         }
         let cap = capability(kind, !originals.is_empty())?;
-        let profile = self.services.resolve(cap, options.service_id.as_deref())?;
-        let selected_model = options
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        if let Some(ref model_id) = selected_model
-            && !profile
-                .effective_models()
-                .into_iter()
-                .any(|m| m.id == *model_id && m.capabilities.contains(&cap))
-        {
-            return Err("服务未声明此模型或不支持该能力".into());
-        }
-        let active_model = selected_model
-            .clone()
-            .unwrap_or_else(|| profile.model.trim().to_owned());
-        let extras = selected_model.as_ref().map(|m| RequestExtras {
-            model_override: Some(m.clone()),
+        let norm_ratio = normalize_param(options.aspect_ratio.as_deref(), "画幅比例", 32)?;
+        let norm_res = normalize_param(options.resolution.as_deref(), "分辨率档位", 64)?;
+        let (profile, active_model) = resolve_media_model(
+            &self.services,
+            cap,
+            options.service_id.as_deref(),
+            options.model.as_deref(),
+        )?;
+        let model_override = (!active_model.is_empty()).then(|| active_model.clone());
+        let extras = RequestExtras {
+            model_override,
+            aspect_ratio: norm_ratio.clone(),
+            resolution: norm_res.clone(),
+            generate_audio: options.generate_audio,
             ..RequestExtras::default()
-        });
+        };
         generation::validate_inputs_with(
             profile,
             cap,
@@ -145,8 +224,11 @@ impl Session {
             originals.len(),
             options.size,
             options.seconds,
-            extras.as_ref(),
+            Some(&extras),
         )?;
+        let mut normalized = options;
+        normalized.aspect_ratio = norm_ratio;
+        normalized.resolution = norm_res;
         Ok(Plan {
             node: id,
             profile: profile.clone(),
@@ -156,7 +238,7 @@ impl Session {
             prior: n.image.clone(),
             previous_prompt: n.prompt.clone(),
             prompt: prompt.into(),
-            options,
+            options: normalized,
         })
     }
     pub fn generation_plan(
@@ -167,29 +249,65 @@ impl Session {
         options: Options,
     ) -> Result<Estimate> {
         let p = self.plan(id, kind, prompt, options)?;
+        let size = p.options.size.or(p.profile.size);
+        let seconds = if p.capability.video() {
+            p.options.seconds.or(p.profile.seconds)
+        } else {
+            None
+        };
+        let estimate = quote_for(
+            &p.profile,
+            &p.active_model,
+            p.capability,
+            p.options.aspect_ratio.as_deref(),
+            p.options.resolution.as_deref(),
+            seconds,
+            p.options.generate_audio,
+            p.originals.len(),
+            false,
+        )?;
+        let charge = if estimate.is_some() {
+            "预估费用仅供参考，由外部服务实际计费，停止接收可能仍会计费"
+        } else {
+            "由外部服务计费，拍嗒无法预估金额"
+        };
         Ok(Estimate {
             node_id: id,
             capability: p.capability,
             service_id: p.profile.id,
+            model: (!p.active_model.is_empty()).then_some(p.active_model),
             reference_ids: p.originals.iter().map(|(id, _)| *id).collect(),
-            size: p.options.size.or(p.profile.size),
-            seconds: if p.capability.video() {
-                p.options.seconds.or(p.profile.seconds)
-            } else {
-                None
-            },
-            charge: "由外部服务计费，拍嗒无法预估金额",
+            size,
+            seconds,
+            aspect_ratio: p.options.aspect_ratio,
+            resolution: p.options.resolution,
+            generate_audio: p.options.generate_audio,
+            estimate,
+            charge,
         })
     }
 
     /// Preview the exact original file or projected texture that a masked
-    /// operation will share. Only the public service ID leaves the session.
+    /// operation will share. Only public service/model metadata leaves the session.
     pub fn picture_plan(
         &self,
         id: Id,
         cap: Capability,
         prompt: &str,
         service_id: Option<&str>,
+    ) -> Result<Estimate> {
+        self.picture_plan_with_model(id, cap, prompt, service_id, None)
+    }
+
+    /// Variant of [`Session::picture_plan`] that validates an explicit model ID
+    /// against `Profile::select_model` and quotes that exact model.
+    pub fn picture_plan_with_model(
+        &self,
+        id: Id,
+        cap: Capability,
+        prompt: &str,
+        service_id: Option<&str>,
+        model_id: Option<&str>,
     ) -> Result<Estimate> {
         if !cap.mask() {
             return Err("请指定局部重绘或全景扩展".into());
@@ -203,7 +321,8 @@ impl Session {
         if !file.is_file() {
             return Err("原图缺失".into());
         }
-        let profile = self.services.resolve(cap, service_id)?;
+        let (profile, active_model) =
+            resolve_media_model(&self.services, cap, service_id, model_id)?;
         let size = if cap == Capability::Panorama {
             profile.size.unwrap_or(Dimensions {
                 width: 2048,
@@ -222,15 +341,39 @@ impl Session {
         } else {
             prompt.to_owned()
         };
-        generation::validate_inputs(profile, cap, &prompt, 1, Some(size), None)?;
+        let model_override = (!active_model.is_empty()).then(|| active_model.clone());
+        let extras = model_override.as_ref().map(|m| RequestExtras {
+            model_override: Some(m.clone()),
+            ..RequestExtras::default()
+        });
+        generation::validate_inputs_with(
+            profile,
+            cap,
+            &prompt,
+            1,
+            Some(size),
+            None,
+            extras.as_ref(),
+        )?;
+        let estimate = quote_for(profile, &active_model, cap, None, None, None, None, 1, true)?;
+        let charge = if estimate.is_some() {
+            "会发送图片和蒙版。预估费用仅供参考，由外部服务实际计费，停止接收可能仍会计费"
+        } else {
+            "会发送图片和蒙版。由外部服务计费，拍嗒无法预估金额"
+        };
         Ok(Estimate {
             node_id: id,
             capability: cap,
             service_id: profile.id.clone(),
+            model: model_override,
             reference_ids: vec![id],
             size: Some(size),
             seconds: None,
-            charge: "会发送图片和蒙版。由外部服务计费，拍嗒无法预估金额",
+            aspect_ratio: None,
+            resolution: None,
+            generate_audio: None,
+            estimate,
+            charge,
         })
     }
 
@@ -339,16 +482,14 @@ impl Session {
             }
             Returned::Image(_, sz) => (Kind::Image, *sz),
         };
-        let pos = self
-            .beside(data.node, size)
-            .unwrap_or_else(|_| {
-                self.centered_placement(
-                    kind,
-                    self.board.view.world(self.viewport.center()),
-                    "恢复结果",
-                )
-                .0
-            });
+        let pos = self.beside(data.node, size).unwrap_or_else(|_| {
+            self.centered_placement(
+                kind,
+                self.board.view.world(self.viewport.center()),
+                "恢复结果",
+            )
+            .0
+        });
         let new_id = self.board.add(kind, pos, "恢复结果");
         let mut n = self.node(new_id)?.clone();
         n.size = size;
@@ -501,7 +642,7 @@ impl Plan {
                 blobs.push(sig.into_bytes());
             }
         }
-        Ok(generation::idempotency_key(
+        Ok(generation::idempotency_key_with_extras(
             &self.profile.id,
             &self.active_model,
             self.capability,
@@ -510,6 +651,9 @@ impl Plan {
             self.options.seconds.or(self.profile.seconds),
             seed,
             &blobs,
+            self.options.aspect_ratio.as_deref(),
+            self.options.resolution.as_deref(),
+            self.options.generate_audio,
         ))
     }
 
@@ -536,10 +680,13 @@ impl Plan {
             }
             images.push(image);
         }
-        let model_override = (!self.active_model.trim().is_empty())
-            .then(|| self.active_model.clone());
+        let model_override =
+            (!self.active_model.trim().is_empty()).then(|| self.active_model.clone());
         let extras = RequestExtras {
             model_override: model_override.clone(),
+            aspect_ratio: self.options.aspect_ratio.clone(),
+            resolution: self.options.resolution.clone(),
+            generate_audio: self.options.generate_audio,
             idempotency_key: Some(idem_key),
             ..RequestExtras::default()
         };
@@ -549,7 +696,11 @@ impl Plan {
             images,
             mask: None,
             seed,
-            seconds: self.options.seconds,
+            seconds: if self.capability.video() {
+                self.options.seconds.or(self.profile.seconds)
+            } else {
+                None
+            },
             dimensions: self.options.size,
         };
         let bytes = generation::generate_with(&self.profile, input, Some(&extras), stop, observer)
@@ -576,6 +727,7 @@ impl Plan {
 
 pub(crate) fn remote_edit(
     profile: &Profile,
+    model: Option<&str>,
     (source, mask): (&RgbaImage, &image::GrayImage),
     capability: Capability,
     prompt: &str,
@@ -589,7 +741,14 @@ pub(crate) fn remote_edit(
         let v = mask.get_pixel(x, y)[0];
         image::Rgba([v, v, v, 255 - v])
     });
-    let bytes = generation::generate(
+    let extras = model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|m| RequestExtras {
+            model_override: Some(m.to_owned()),
+            ..RequestExtras::default()
+        });
+    let bytes = generation::generate_with(
         profile,
         Input {
             capability,
@@ -603,9 +762,11 @@ pub(crate) fn remote_edit(
             images: vec![encode(source)?],
             mask: Some(encode(&rgba)?),
         },
+        extras.as_ref(),
         stop,
         observer,
-    )?;
+    )
+    .map_err(|e| e.message)?;
     let output = decode(&bytes)?;
     if output.dimensions() != source.dimensions() {
         if u64::from(output.width()) * u64::from(source.height())

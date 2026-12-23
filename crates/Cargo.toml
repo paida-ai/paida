@@ -1,5 +1,14 @@
 [workspace]
-members = ["paida-generation", "paida-core", "paida-service"]
+members = [
+    "paida-storage",
+    "paida-plugin-spec",
+    "paida-plugin-runtime",
+    "paida-runtime",
+    "paida-kit",
+    "paida-generation",
+    "paida-core",
+    "paida-service",
+]
 resolver = "3"
 
 [profile.dev]

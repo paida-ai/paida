@@ -1,36 +1,37 @@
-[package]
-name = "paida"
-version = "0.1.4"
-edition = "2024"
-publish = false
-
 [workspace]
-members = ["ui"]
-exclude = ["crates"]
+members = [
+    "apps/desktop",
+    "crates/paida-kernel",
+    "crates/paida-ui",
+    "crates/session-view",
+    "features/*",
+]
+default-members = ["apps/desktop"]
+exclude = [
+    "crates/paida-core",
+    "crates/paida-generation",
+    "crates/paida-service",
+    "crates/paida-kit",
+    "crates/paida-runtime",
+    "crates/paida-storage",
+    "crates/paida-plugin-runtime",
+    "crates/paida-plugin-spec",
+]
 resolver = "3"
 
 [workspace.dependencies]
+paida-feature-timeline-extras = { path = "features/timeline-extras" }
+paida-feature-mentions = { path = "features/mentions" }
+paida-feature-history = { path = "features/history" }
+paida-feature-composer-input = { path = "features/composer-input" }
+session-view = { path = "crates/session-view" }
+paida-feature-audio = { path = "features/audio" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367" }
-
-[features]
-# Requires the packaged helpers even when a host installation is present.
-bundled-media = ["paida-core/bundled-media"]
-verify = ["rune/tooling"]
-record = ["verify", "rune/keys-overlay"]
-software-preview = ["dep:rune-media-surface"]
-
-[dependencies]
-paida-generation = { path = "crates/paida-generation", features = ["desktop-keys"] }
-paida-core = { path = "crates/paida-core" }
-paida-service = { path = "crates/paida-service" }
-rune = { workspace = true }
-paida-ui = { path = "ui" }
-# SDR decoder frames for the optional CPU painter. Windows and Linux packages
-# enable this feature, including the Windows software-only adapter path.
-rune-media-surface = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367", optional = true, default-features = false, features = ["test-hooks"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-jiff = { version = "1.1.1", default-features = false, features = ["tz-system", "tzdb-zoneinfo"] }
+rune-media-surface = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367", default-features = false, features = ["test-hooks"] }
+paida-kernel = { path = "crates/paida-kernel" }
+paida-ui = { path = "crates/paida-ui" }
+paida-feature-panels = { path = "features/panels" }
+paida-feature-mcp = { path = "features/mcp" }
 
 [profile.dev]
 debug = 0

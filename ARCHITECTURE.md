@@ -1,0 +1,75 @@
+# 拍嗒桌面端 · OpenCode Rune 对照
+
+桌面层以 [OpenCode Rune 015fd91](https://github.com/anomalyco/opencode-rune/blob/015fd9139798e77a7f8a1de9cf5e7d4be256acb8/ARCHITECTURE.md) 为裁剪起点。该仓库已归档，日常对照 [OpenCode 主仓 9ecb408 的 packages/desktop](https://github.com/anomalyco/opencode/blob/9ecb40804f905bc62c8febb10c733ba8c504e871/packages/desktop/ARCHITECTURE.md)。两个版本分别留档。应用继续使用拍嗒 05 的视觉基线。
+
+## 四层入口
+
+| 上游 | 拍嗒 | 修改位置 |
+| --- | --- | --- |
+| `plugins/` | [供应商脚本](plugins/README.md) | 新增供应商的模型目录、请求格式、参数联动、估价和任务解析 |
+| `features/` | [功能模块](features/) | 独立的用户意图、状态变化、控件与宿主回调。每个模块单独编译 |
+| `crates/` | [复用库](crates/) | 领域无关的执行基础、会话窗口、插件契约，以及拍嗒工程与生成服务 |
+| `apps/desktop/` | [桌面程序](apps/desktop/src/) | 组装功能、绑定当前项目、转交事件、调度异步结果与打开系统对话框 |
+
+这些层次用于决定修改位置。实际的 Rust 依赖从应用指向功能或基础库，功能只能向下依赖基础库。脚本通过受限的宿主契约与应用交互。
+
+```mermaid
+flowchart TD
+  app["apps/desktop · Rune 宿主"] --> ui["paida-ui · 设计系统"]
+  app --> features["features/* · 相互独立"]
+  features --> kernel["paida-kernel · 状态槽和窗口约束"]
+  features --> ui
+  app --> view["session-view · 消息与提案"]
+  view --> ui
+  app --> service["paida-service · 项目操作与授权"]
+  client["MCP / HTTP 客户端"] --> service
+  service --> project["paida-core · 工程、素材与撤销"]
+  project --> storage["paida-storage · 本机 SQLite"]
+  project --> runtime["paida-runtime · OpenCode 会话步骤"]
+  project --> gen["paida-generation · 外部服务适配"]
+  gen --> kit["paida-kit · HTTP 和 SSE"]
+  gen --> scripts["paida-plugin-runtime · 受限 JS"]
+  scripts --> contract["paida-plugin-spec · 数据与请求契约"]
+  plugin["plugins/* · 供应商定义"] -. 受限输入与输出 .-> scripts
+```
+
+## 版本对照表
+
+| OpenCode Rune 相对路径 | 拍嗒实现 | 边界 |
+| --- | --- | --- |
+| `crates/opencode-kit` | [paida-kit](crates/paida-kit/) | 文本模型目录、流事件和提供方连接接口。凭据由受信任的宿主解析 |
+| `crates/opencode-runtime` | [paida-runtime](crates/paida-runtime/) | 单轮消息、工具输入与结束状态。无窗口和磁盘依赖 |
+| `crates/opencode-storage` | [paida-storage](crates/paida-storage/) | 设备数据库按项目隔离。对话和待核实的提案不随项目移动 |
+| `crates/opencode-plugin-spec` | [paida-plugin-spec](crates/paida-plugin-spec/) | 插件接口、数据检查和请求计划。无需脚本引擎 |
+| `crates/opencode-plugin-runtime` | [paida-plugin-runtime](crates/paida-plugin-runtime/) | 每次调用独立的受限运行环境，限制内存、执行时间和输入输出 |
+| `crates/opencode-kernel` | [paida-kernel](crates/paida-kernel/) | 共享几何、宿主反馈、状态槽 |
+| `crates/opencode-ui` | [paida-ui](crates/paida-ui/Cargo.toml) | 组件保留在 [ui](ui/)，令牌入口为 [ui/tokens](ui/tokens/) |
+| `crates/session-view` | [session-view](crates/session-view/) | 用展示数据和宿主接口渲染消息。窗口与项目由外部持有 |
+| `features/connect`、`settings` | [连接](features/connect/)、[设置](features/settings/) | 目录预览、服务选择和参数编辑。配置不向 MCP 开放 |
+| `features/composer-input`、`mentions`、`history` | [输入](features/composer-input/)、[引用](features/mentions/)、[历史](features/history/) | 选择节点与引用节点互不替代。切换会话由宿主协调 |
+| `features/timeline-extras`、`panels`、`mcp` | [工具提议](features/timeline-extras/)、[浮窗](features/panels/)、[授权](features/mcp/) | 操作意图和授权分开。审批结果经项目服务校验 |
+| 拍嗒专有 | [音频](features/audio/)、[项目服务](crates/paida-service/)、[工程](crates/paida-core/)、[模型接入](crates/paida-generation/) | 不把画布、模型提交、媒体处理和存储塞进桌面入口 |
+
+OpenCode Core 的来源另外追踪。[会话推进及事件处理](https://github.com/anomalyco/opencode/tree/9ecb40804f905bc62c8febb10c733ba8c504e871/packages/core/src/session/runner)裁剪为随包执行的同步状态机。参见[提取记录](crates/paida-runtime/src/director_step/PROVENANCE.md)和[原许可](crates/paida-runtime/src/director_step/UPSTREAM_LICENSE.MIT)。不加载通用编程工具。脚本插件与导演会话分别创建独立的执行环境。
+
+## 如何对照上游
+
+[目录清单](upstream/opencode-rune.json)记录每个目录的 Git 树对象和使用目的。根目录执行以下命令检查本地映射、传递依赖、功能隔离和语义色。首次检出先用 Cargo 获取两套锁定依赖。工作区中的两个 Cargo 清单使服务器可以仅编译无界面部分。
+
+```sh
+cargo fetch --locked
+cargo fetch --manifest-path crates/Cargo.toml --locked
+python3 tools/compare-rune.py
+python3 tools/check-boundaries.py
+python3 tools/test_check_boundaries.py
+python3 tools/check-lines.py
+```
+
+已有 OpenCode 源码时，把下面的路径换成检出目录。默认比较指定仓库的 HEAD，也可以用 `--ref` 指定已取得的提交。脚本只读 Git 树，不联网、不改源码、不自动更新清单。自动检查可加 `--fail-on-change`。
+
+```sh
+python3 tools/compare-rune.py --checkout ../opencode
+python3 tools/compare-rune.py --archive --checkout ../opencode-rune
+```
+
+先按输出的上游目录查看变更，再核对拍嗒的同名模块和测试。重点检查事件顺序、对话中断、工具确认、目录变动和权限。确认需要吸收的变化后，单独更新相应实现、来源记录与树对象。升级 Rune 渲染器时还要验证桌面组件与三端媒体后端。

@@ -84,6 +84,37 @@ pub fn idempotency_key(
     seed: Option<u32>,
     image_bytes: &[Vec<u8>],
 ) -> String {
+    idempotency_key_with_extras(
+        service_id,
+        model,
+        capability,
+        prompt,
+        size,
+        seconds,
+        seed,
+        image_bytes,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Computes an idempotency key that preserves legacy v1 hashes when all optional
+/// media parameters (`aspect_ratio`, `resolution`, `generate_audio`) are omitted.
+#[allow(clippy::too_many_arguments)]
+pub fn idempotency_key_with_extras(
+    service_id: &str,
+    model: &str,
+    capability: Capability,
+    prompt: &str,
+    size: Option<Dimensions>,
+    seconds: Option<u32>,
+    seed: Option<u32>,
+    image_bytes: &[Vec<u8>],
+    aspect_ratio: Option<&str>,
+    resolution: Option<&str>,
+    generate_audio: Option<bool>,
+) -> String {
     let mut payload = Vec::new();
     for part in [service_id, model, capability.label(), prompt] {
         payload.extend_from_slice(&(part.len() as u64).to_be_bytes());
@@ -98,6 +129,26 @@ pub fn idempotency_key(
     payload.extend_from_slice(&(image_bytes.len() as u64).to_be_bytes());
     for img in image_bytes {
         payload.extend_from_slice(sha256_hex(img).as_bytes());
+    }
+    let ratio = aspect_ratio.map(str::trim).filter(|s| !s.is_empty());
+    let res = resolution.map(str::trim).filter(|s| !s.is_empty());
+    if ratio.is_some() || res.is_some() || generate_audio.is_some() {
+        payload.extend_from_slice(b"paida-idem-extras-v1");
+        for opt in [ratio, res] {
+            match opt {
+                Some(s) => {
+                    payload.push(1);
+                    payload.extend_from_slice(&(s.len() as u64).to_be_bytes());
+                    payload.extend_from_slice(s.as_bytes());
+                }
+                None => payload.push(0),
+            }
+        }
+        payload.push(match generate_audio {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        });
     }
     sha256_hex(&payload)
 }

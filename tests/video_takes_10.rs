@@ -41,7 +41,7 @@ fn tmp_dir(tag: &str) -> PathBuf {
 fn sample_mp4(name: &str) -> Vec<u8> {
     fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("samples")
+            .join("../../samples")
             .join(name),
     )
     .unwrap()
@@ -143,6 +143,9 @@ fn video_profile(base_url: String) -> Profile {
             durations: vec![4, 8],
             max_input_images: Some(2),
             max_input_videos: Some(0),
+            text_model: None,
+            voices: vec![],
+            video_profiles: vec![],
             unlisted: false,
         },
         ModelEntry {
@@ -159,6 +162,9 @@ fn video_profile(base_url: String) -> Profile {
             durations: vec![6, 10],
             max_input_images: Some(2),
             max_input_videos: Some(0),
+            text_model: None,
+            voices: vec![],
+            video_profiles: vec![],
             unlisted: false,
         },
     ];

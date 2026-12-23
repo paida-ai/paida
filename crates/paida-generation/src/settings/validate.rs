@@ -70,6 +70,14 @@ pub fn validate_profile(p: &Profile) -> Result<()> {
     {
         return Err("至少选择一项能力，且不能重复".into());
     }
+    if p.models.is_empty() {
+        let has_chat = p.capabilities.contains(&Capability::Chat);
+        let has_audio = p.capabilities.iter().any(|c| c.audio());
+        let has_pic = p.capabilities.iter().any(|c| c.picture());
+        if usize::from(has_chat) + usize::from(has_audio) + usize::from(has_pic) > 1 {
+            return Err("混合文本对话、独立音频与画面能力时，请在 models 中逐个模型声明".into());
+        }
+    }
     if p.capabilities.contains(&Capability::Panorama)
         && let Some(size) = p.size
         && (!(256..=8192).contains(&size.width) || size.width != size.height * 2)
@@ -113,6 +121,9 @@ pub fn validate_profile(p: &Profile) -> Result<()> {
             return Err("附加下载来源只能填完整的 HTTPS 来源，不含路径".into());
         }
     }
+    if let Some(ref plugin) = p.plugin {
+        plugin.validate()?;
+    }
     match p.driver {
         Driver::Openai if p.model.trim().is_empty() && p.models.is_empty() => {
             return Err("请填写模型标识或添加至少一个模型".into());
@@ -135,6 +146,12 @@ pub fn validate_profile(p: &Profile) -> Result<()> {
             .as_ref()
             .ok_or("请为自定义接口设置请求映射")?
             .validate(p)?,
+        Driver::Plugin => {
+            p.plugin
+                .as_ref()
+                .ok_or("插件驱动必须提供经过摘要校验的源码")?
+                .validate()?;
+        }
         _ => {}
     }
     Ok(())

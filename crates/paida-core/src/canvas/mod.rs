@@ -86,6 +86,7 @@ pub enum Kind {
     Image,
     Video,
     Text,
+    Audio,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98,6 +99,8 @@ pub struct Node {
     pub roll: Roll,
     #[serde(default, with = "crate::project::paths::optional")]
     pub image: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<crate::audio::AudioAsset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<crate::imagery::Recipe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,6 +133,7 @@ impl Kind {
             Self::Text => [252., 138.],
             Self::Image => [240., 164.],
             Self::Video => [424., 238.5],
+            Self::Audio => [300., 116.],
         }
     }
 }
@@ -146,6 +150,7 @@ impl Node {
         self.image
             .iter()
             .chain(self.roll.iter().map(|c| &c.file))
+            .chain(self.audio.iter().map(|a| &a.file))
             .chain(self.recipe.iter().flat_map(|r| r.paths()))
     }
 }
@@ -182,6 +187,12 @@ impl Board {
                 .recipe
                 .as_ref()
                 .is_some_and(|r| !r.valid() || node.image.is_none() || node.kind != Kind::Image)
+                || node
+                    .audio
+                    .as_ref()
+                    .is_some_and(|a| node.kind != Kind::Audio || !a.valid())
+                || (node.kind == Kind::Audio
+                    && (node.image.is_some() || !node.roll.is_empty() || node.generation.is_some()))
                 || node.asset_role.is_some_and(|r| !r.allows(node.kind))
                 || id != node.id
                 || id > doc.next
@@ -245,6 +256,7 @@ impl Board {
             title: title.into(),
             prompt: String::new(),
             image: None,
+            audio: None,
             recipe: None,
             generation: None,
             asset_role: None,

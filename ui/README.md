@@ -1,6 +1,6 @@
 # 拍嗒的桌面组件
 
-`paida-ui` 是客户端工作区里的独立 Rust 包。正式程序在 [src/studio/shell](../src/studio/shell) 组合窗口，05 样板在 [examples/studio](../examples/studio) 组合评审场景。两者都调用 [desktop](lib.rs) 设置原生标签栏、系统外观和字体。演示图集、脚本和示例任务留在样板中。
+`paida-ui` 是客户端工作区里的独立 Rust 包。正式程序在 [apps/desktop/src/studio/shell](../apps/desktop/src/studio/shell) 组合窗口，05 样板在 [examples/studio](../examples/studio) 组合评审场景。两者都调用 [desktop](lib.rs) 设置原生标签栏、系统外观和字体。演示图集、脚本和示例任务留在样板中。
 
 ## 从操作找到入口
 
@@ -13,7 +13,7 @@
 | 悬停说明与分栏 | [hints.rs](hints.rs) 根据目标最新位置算提示框边界。左侧工具栏使用成列说明。[splitter.rs](splitter.rs) 把拖动范围和短握柄分开。 |
 | 标题栏、菜单、弹窗 | [tabs.rs](tabs.rs) 和 [menu.rs](menu.rs) 管样式及位置。菜单由箭头键与当前列决定目标。回车只执行一次。[dialog.rs](dialog.rs) 管遮罩、焦点和关闭过程。 |
 | 反向过渡、减少动态效果 | [motion.rs](motion.rs) 的 `Slide` 以窗口时钟计算进度。反向时从当前画面出发。静止后停止请求新帧。 |
-| 操作后发生的业务变化 | 交给 [桌面命令适配器](../src/studio/commands.rs) 和 [项目持有者](../crates/paida-service/src/host.rs)。组件不持有项目、生成服务配置或通信连接。 |
+| 操作后发生的业务变化 | 交给 [桌面命令适配器](../apps/desktop/src/studio/commands.rs) 和 [项目持有者](../crates/paida-service/src/host.rs)。组件不持有项目、生成服务配置或通信连接。 |
 
 为窗口状态实现 `Window`，让它拥有独立的 `Hints`。绘制一帧时，先根据 `Appearance` 和 `cx.system_dark()` 确定当前外观，再用 `appearance::render` 包住内容，最后叠加提示。将 `Hints::poll` 和各面板的过渡放到窗口的 `poll` 回调中。只有窗口处理本机偏好和系统事件。
 
@@ -34,7 +34,7 @@ python3 tools/check-playback-color.py --theme light
 python3 tools/check-playback-color.py --theme dark
 ```
 
-`check-boundaries.py` 检查两个 Rust 工作区的直接依赖，并检查控件源码是否出现内联颜色。交互回放会在临时目录建真实工程，经过只读与授权写入两种 MCP 连接，再次从桌面打开。媒体颜色检查另需本机构造测试片的 FFmpeg。
+`check-boundaries.py` 检查两个 Rust 工作区的直接依赖和传递依赖，拒绝功能包互相引用和基础库依赖应用层，并检查控件源码是否出现内联颜色。交互回放会在临时目录建真实工程，经过只读与授权写入两种 MCP 连接，再次从桌面打开。媒体颜色检查另需本机构造测试片的 FFmpeg。
 
 录制两段可复核的窗口演示时，使用下列命令。Windows 上为可执行文件名加 `.exe`。录屏专用的 `record` 选项只用于开发。录制和检查只使用独立临时目录。
 

@@ -1,0 +1,308 @@
+{
+  "contractVersion": "1.0.0",
+  "apiVersion": 1,
+  "globalBinding": "globalThis.paida",
+  "description": "Engine-independent Paida native creative provider v1 data-only contract. Scripts return pure JSON metadata and relative request plans; the host network layer executes HTTP, holds operator credentials, and validates downloads.",
+  "limits": {
+    "maxSourceBytes": 131072,
+    "maxInputBytes": 524288,
+    "maxOutputBytes": 524288,
+    "maxJsonDepth": 32,
+    "maxModels": 256,
+    "maxQueryEntries": 32,
+    "maxPathBytes": 512,
+    "maxRuntimeMemoryBytes": 8388608,
+    "maxStackBytes": 262144,
+    "maxExecutionTimeMs": 500,
+    "maxInputImagePlaceholder": 16,
+    "maxQueryKeyBytes": 64,
+    "maxQueryValueBytes": 256,
+    "maxTaskIdBytes": 128,
+    "maxModelIdBytes": 256,
+    "maxResultUrlBytes": 4096,
+    "maxQuoteAmount": 1000000.0
+  },
+  "hooks": {
+    "allowed": [
+      "modelsRequest",
+      "parseModels",
+      "parameters",
+      "estimate",
+      "submit",
+      "poll",
+      "parse",
+      "cancel"
+    ],
+    "required": [
+      "modelsRequest",
+      "parseModels",
+      "parameters",
+      "estimate",
+      "submit",
+      "poll",
+      "parse"
+    ],
+    "optional": [
+      "cancel"
+    ],
+    "methods": {
+      "modelsRequest": "GET",
+      "submit": "POST",
+      "poll": "GET",
+      "cancel": "DELETE"
+    },
+    "nullable": [
+      "estimate"
+    ]
+  },
+  "manifest": {
+    "knownKeys": [
+      "apiVersion",
+      "id",
+      "name",
+      "version",
+      "description",
+      "models"
+    ],
+    "required": [
+      "apiVersion",
+      "id",
+      "name",
+      "models"
+    ],
+    "digest": "sha256-hex-lowercase-64"
+  },
+  "requestPlan": {
+    "fields": [
+      "path",
+      "method",
+      "query",
+      "body"
+    ],
+    "allowedMethods": [
+      "GET",
+      "POST",
+      "DELETE"
+    ],
+    "bodyAllowedMethods": [
+      "POST"
+    ],
+    "placeholders": {
+      "$image": "integer index in [0, 16)",
+      "$mask": "boolean true"
+    },
+    "forbiddenQueryKeys": [
+      "api_key",
+      "api-key",
+      "apikey",
+      "key",
+      "x_api_key",
+      "x-api-key",
+      "x-goog-api-key",
+      "token",
+      "access_token",
+      "access-token",
+      "auth_token",
+      "auth-token",
+      "id_token",
+      "id-token",
+      "refresh_token",
+      "refresh-token",
+      "auth",
+      "authorization",
+      "bearer",
+      "secret",
+      "secret_key",
+      "secret-key",
+      "client_secret",
+      "client-secret",
+      "private_key",
+      "private-key",
+      "password",
+      "passwd",
+      "pwd",
+      "credential",
+      "credentials",
+      "cookie",
+      "set-cookie",
+      "session",
+      "session_id",
+      "session-id",
+      "signature",
+      "sig",
+      "x-amz-signature",
+      "x-amz-credential",
+      "x-amz-security-token",
+      "redirect",
+      "redirect_uri",
+      "redirect_url",
+      "callback",
+      "callback_url",
+      "webhook",
+      "next",
+      "url",
+      "endpoint",
+      "base_url",
+      "host",
+      "proxy",
+      "headers",
+      "header"
+    ],
+    "forbiddenQuerySuffixes": [
+      "_api_key",
+      "-api-key",
+      "_apikey",
+      "-apikey",
+      "_token",
+      "-token",
+      "_secret",
+      "-secret",
+      "_password",
+      "-password",
+      "_credential",
+      "-credential",
+      "_sig",
+      "-sig",
+      "_signature",
+      "-signature"
+    ],
+    "forbiddenBodyTopKeys": [
+      "headers",
+      "header",
+      "authorization",
+      "api_key",
+      "api-key",
+      "apikey",
+      "x-api-key",
+      "x_api_key",
+      "x-goog-api-key",
+      "access_token",
+      "access-token",
+      "refresh_token",
+      "refresh-token",
+      "id_token",
+      "id-token",
+      "auth_token",
+      "auth-token",
+      "bearer",
+      "token",
+      "secret",
+      "secret_key",
+      "secret-key",
+      "client_secret",
+      "client-secret",
+      "private_key",
+      "private-key",
+      "password",
+      "passwd",
+      "pwd",
+      "credential",
+      "credentials",
+      "cookie",
+      "set-cookie",
+      "redirect",
+      "redirects",
+      "follow_redirects",
+      "proxy",
+      "base_url",
+      "endpoint",
+      "url",
+      "host",
+      "timeout"
+    ],
+    "forbiddenBodySecretKeys": [
+      "authorization",
+      "api_key",
+      "api-key",
+      "apikey",
+      "x-api-key",
+      "x_api_key",
+      "x-goog-api-key",
+      "access_token",
+      "access-token",
+      "refresh_token",
+      "refresh-token",
+      "id_token",
+      "id-token",
+      "auth_token",
+      "auth-token",
+      "client_secret",
+      "client-secret",
+      "private_key",
+      "private-key",
+      "secret_key",
+      "secret-key",
+      "password",
+      "passwd",
+      "credential",
+      "credentials",
+      "cookie",
+      "set-cookie"
+    ]
+  },
+  "quote": {
+    "nullable": true,
+    "fields": [
+      "amount",
+      "unit",
+      "detail"
+    ],
+    "maxDetailChars": 200,
+    "maxUnitChars": 32
+  },
+  "taskState": {
+    "states": {
+      "pending": [
+        "state",
+        "taskId",
+        "progress"
+      ],
+      "succeeded": [
+        "state",
+        "url",
+        "base64"
+      ],
+      "failed": [
+        "state"
+      ]
+    },
+    "parseKinds": [
+      "submit",
+      "poll"
+    ],
+    "allowedResultUrlSchemes": [
+      "http",
+      "https"
+    ],
+    "allowedDataUrlFamilies": [
+      "image/",
+      "video/",
+      "audio/"
+    ],
+    "blockedDataUrlSubstrings": [
+      "svg",
+      "xml",
+      "html",
+      "script"
+    ]
+  },
+  "sandboxBoundaries": {
+    "allowedCapabilities": [
+      "pure-json-data-transform",
+      "relative-request-plan-generation",
+      "response-metadata-parsing"
+    ],
+    "forbiddenCapabilities": [
+      "network-io",
+      "filesystem-io",
+      "credentials-and-auth-headers",
+      "environment-variables",
+      "timers-and-clocks",
+      "promises-and-async-jobs",
+      "dynamic-code-eval",
+      "module-loading",
+      "host-callbacks",
+      "cross-call-state"
+    ]
+  }
+}

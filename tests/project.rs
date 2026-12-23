@@ -14,7 +14,7 @@ fn a_moved_project_restores_the_view_and_selected_take_without_the_original_dire
         let book = Project::open(old.clone()).unwrap();
         let mut board = Board::default();
         let shot = board.add(Kind::Video, [28., 85.], "留在节点");
-        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/window.mp4");
+        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/window.mp4");
         let file = book.import(&input).unwrap();
         assert!(file.is_relative());
         board.receive(shot, paida::video::Clip::new(981, file, [512, 288], 2.));
@@ -37,7 +37,7 @@ fn materialised_return_is_probed_and_has_its_own_offline_poster() {
     let dir = std::env::temp_dir().join(format!("paida-poster-{}", std::process::id()));
     let p = Project::open(dir.clone()).unwrap();
     let file = p
-        .import(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/window.mp4"))
+        .import(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/window.mp4"))
         .unwrap();
     let clip = paida::media::inspect_video(&dir, file, 238).unwrap();
     assert_eq!([clip.width, clip.height], [512, 288]);
@@ -99,7 +99,7 @@ fn moving_a_windows_project_to_another_platform_keeps_the_video_visible() {
     let mut board = Board::default();
     let id = board.add(Kind::Video, [0., 0.], "跨平台");
     let asset = book
-        .import(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/sync.mp4"))
+        .import(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/sync.mp4"))
         .unwrap();
     let windows_file = asset.to_str().unwrap().replace('/', "\\");
     board.receive(

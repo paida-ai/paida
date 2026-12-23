@@ -1,0 +1,256 @@
+{
+  "archive": {
+    "repo": "anomalyco/opencode-rune",
+    "revision": "015fd9139798e77a7f8a1de9cf5e7d4be256acb8"
+  },
+  "main": {
+    "repo": "anomalyco/opencode",
+    "revision": "9ecb40804f905bc62c8febb10c733ba8c504e871"
+  },
+  "rune_revision": "31baa59c14d3279d92e98e4a49e8f3d8e5410367",
+  "turn_engine": {
+    "local": "crates/paida-runtime/src/director_step",
+    "main": {
+      "path": "packages/core/src/session/runner",
+      "tree": "8a91598ac6e751707ac53360fe67020bfdf1b741"
+    }
+  },
+  "layers": [
+    {
+      "local": "plugins/creative-provider",
+      "responsibility": "供应商脚本的扩展层。拍嗒定义自己的 JS 接口。",
+      "archive": {
+        "path": "plugins",
+        "tree": "0d75a22142f0788251fc2a153fed63c2dee24f79"
+      },
+      "main": {
+        "path": "packages/desktop/plugins",
+        "tree": "3635f59ee6e381a987c7f760d88776d1e1ae65f6"
+      }
+    },
+    {
+      "local": "features/panels",
+      "responsibility": "悬浮面板的移动、调宽和边界约束",
+      "archive": {
+        "path": "features/panels",
+        "tree": "defcae95ad378ecbc9bebac18737d3f49770f4f2"
+      },
+      "main": {
+        "path": "packages/desktop/features/panels",
+        "tree": "300f7ae7226a82d6adbe541cf2c2e376fa44309f"
+      }
+    },
+    {
+      "local": "features/connect",
+      "responsibility": "供应商连接与模型目录",
+      "archive": {
+        "path": "features/connect",
+        "tree": "29cf70f7cf65d86ccfe1620152143815d2444a2d"
+      },
+      "main": {
+        "path": "packages/desktop/features/connect",
+        "tree": "a3bdee00b99ce879f0b9b84affa2aa17f6a11d30"
+      }
+    },
+    {
+      "local": "features/settings",
+      "responsibility": "配置编辑状态与校验",
+      "archive": {
+        "path": "features/settings",
+        "tree": "163b6ae4d636535c4791adb5721ec2185c3b5d37"
+      },
+      "main": {
+        "path": "packages/desktop/features/settings",
+        "tree": "bbbe214a9def2718234e118f9b695bd6a411f695"
+      }
+    },
+    {
+      "local": "features/composer-input",
+      "responsibility": "输入、发送状态与草稿",
+      "archive": {
+        "path": "features/composer-input",
+        "tree": "a764bae446ad7d19d5cae9d0134b18b2d599ad6d"
+      },
+      "main": {
+        "path": "packages/desktop/features/composer-input",
+        "tree": "9ea09ecfebe90581b6a2df427de023c8b516cb74"
+      }
+    },
+    {
+      "local": "features/mentions",
+      "responsibility": "引用对象选择与去重",
+      "archive": {
+        "path": "features/mentions",
+        "tree": "dcb44da12d504016cdae0bdaf13447069f987437"
+      },
+      "main": {
+        "path": "packages/desktop/features/mentions",
+        "tree": "a8f83abbb8a9d885896d1ef5f34b997bdbeaa91b"
+      }
+    },
+    {
+      "local": "features/history",
+      "responsibility": "会话列表与切换",
+      "archive": {
+        "path": "features/history",
+        "tree": "2dba96c5f894442c208323345ca00db99b734c37"
+      },
+      "main": {
+        "path": "packages/desktop/features/history",
+        "tree": "368f7e594e5ea2af2ef5f1f47a0102f151003251"
+      }
+    },
+    {
+      "local": "features/timeline-extras",
+      "responsibility": "提议、确认和拒绝",
+      "archive": {
+        "path": "features/timeline-extras",
+        "tree": "5c017b91a434c957b6a1e2902b7ff05911b741b3"
+      },
+      "main": {
+        "path": "packages/desktop/features/timeline-extras",
+        "tree": "186a1035af4f6f6ccd2a88b2c2a186e3b866d69e"
+      }
+    },
+    {
+      "local": "features/mcp",
+      "responsibility": "本机连接和授权状态",
+      "archive": {
+        "path": "features/mcp",
+        "tree": "2d59976df95748f33f351b44b785c5783dd3ed8e"
+      },
+      "main": {
+        "path": "packages/desktop/features/mcp",
+        "tree": "1e0d940c66468359a1faf58de2d5266e11cc8081"
+      }
+    },
+    {
+      "local": "features/audio",
+      "responsibility": "音频节点、波形、播放与生成",
+      "paida_specific": true
+    },
+    {
+      "local": "crates/paida-kernel",
+      "responsibility": "窗口约束、事件、状态槽与宿主接口",
+      "archive": {
+        "path": "crates/opencode-kernel",
+        "tree": "c1e5626d97099c372f1c44f210ee5e26b7941884"
+      },
+      "main": {
+        "path": "packages/desktop/crates/opencode-kernel",
+        "tree": "e10ab109dce694b3668693fdace492f9b5013f7a"
+      }
+    },
+    {
+      "local": "crates/paida-ui",
+      "responsibility": "共享界面组件和语义色，设计 token 仍在 ui/tokens",
+      "archive": {
+        "path": "crates/opencode-ui",
+        "tree": "ca53a7b63c6c7cd1393920fe1ebaf17440160266"
+      },
+      "main": {
+        "path": "packages/desktop/crates/opencode-ui",
+        "tree": "7857c0d21e86c3150d3deb70009f33d55971f2a2"
+      }
+    },
+    {
+      "local": "crates/paida-kit",
+      "responsibility": "文本协议、流事件与模型目录",
+      "archive": {
+        "path": "crates/opencode-kit",
+        "tree": "698bb7cf0e4000631436f3d70673aa7d2e9ef262"
+      },
+      "main": {
+        "path": "packages/desktop/crates/opencode-kit",
+        "tree": "67cf18026fa8851fb71a749cab388c85c350a8a0"
+      }
+    },
+    {
+      "local": "crates/paida-runtime",
+      "responsibility": "导演会话状态、工具输入和终止",
+      "archive": {
+        "path": "crates/opencode-runtime",
+        "tree": "f70ed606760ba4a99277c15f7b13e2cb45a70d01"
+      },
+      "main": {
+        "path": "packages/desktop/crates/opencode-runtime",
+        "tree": "29c4d9624129cd9228c37478b264384a1d9b7535"
+      }
+    },
+    {
+      "local": "crates/paida-storage",
+      "responsibility": "设备级会话记录与恢复",
+      "archive": {
+        "path": "crates/opencode-storage",
+        "tree": "31a0a37cc7fd34c0a5bfe96990053f78462f073b"
+      },
+      "main": {
+        "path": "packages/desktop/crates/opencode-storage",
+        "tree": "7d0565a1cfb3109189a33f0eab3cbadcbf58725b"
+      }
+    },
+    {
+      "local": "crates/paida-plugin-spec",
+      "responsibility": "版本、参数、请求计划和返回数据契约",
+      "archive": {
+        "path": "crates/opencode-plugin-spec",
+        "tree": "1c05f829af2e2d65f6e26084fac6b6b3870e5900"
+      },
+      "main": {
+        "path": "packages/desktop/crates/opencode-plugin-spec",
+        "tree": "ccc6c784e26bfc307ed9ea1dc70c4111483ff885"
+      }
+    },
+    {
+      "local": "crates/paida-plugin-runtime",
+      "responsibility": "无文件和网络接口的脚本执行环境",
+      "archive": {
+        "path": "crates/opencode-plugin-runtime",
+        "tree": "fb2f514251aacb3af80b2aef96928ac2d2c65b53"
+      },
+      "main": {
+        "path": "packages/desktop/crates/opencode-plugin-runtime",
+        "tree": "d114fc08527c94486afd13abd1500d01e19f046b"
+      }
+    },
+    {
+      "local": "crates/session-view",
+      "responsibility": "独立于桌面宿主的会话时间线",
+      "archive": {
+        "path": "crates/session-view",
+        "tree": "f292013f8ce6cf78564b4e73c94acaf8ac8cb71f"
+      },
+      "main": {
+        "path": "packages/desktop/crates/session-view",
+        "tree": "7296c490c063d31ebb570953315ddbe5822eead7"
+      }
+    },
+    {
+      "local": "crates/paida-core",
+      "responsibility": "工程、画布、素材、任务与导演操作",
+      "paida_specific": true
+    },
+    {
+      "local": "crates/paida-generation",
+      "responsibility": "外部模型认证、图像视频和音频任务调度",
+      "paida_specific": true
+    },
+    {
+      "local": "crates/paida-service",
+      "responsibility": "项目宿主与 MCP、HTTP 操作契约",
+      "paida_specific": true
+    },
+    {
+      "local": "apps/desktop",
+      "responsibility": "桌面入口、界面装配与平台适配",
+      "archive": {
+        "path": "apps/desktop",
+        "tree": "059785b19a7f1020d2110ac1e95bb6ebec4ba1c3"
+      },
+      "main": {
+        "path": "packages/desktop/apps/desktop",
+        "tree": "6b09eb6522163b981073a2c436541d7d38c7e9bb"
+      }
+    }
+  ]
+}

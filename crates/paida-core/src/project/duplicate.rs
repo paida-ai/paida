@@ -80,7 +80,7 @@ impl Snapshot {
                 .to_ascii_lowercase();
             if !matches!(
                 ext.as_str(),
-                "jpg" | "jpeg" | "png" | "webp" | "mp4" | "mov" | "webm" | "m4v" | "mkv"
+                "jpg" | "jpeg" | "png" | "webp" | "mp4" | "mov" | "webm" | "m4v" | "mkv" | "wav"
             ) {
                 return Err("工程包含不支持复制的文件类型".into());
             }

@@ -1,8 +1,12 @@
 use crate::video::Clip;
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
 };
 
 pub fn capture(command: &mut Command) -> Result<Output, String> {
@@ -33,6 +37,115 @@ pub fn capture(command: &mut Command) -> Result<Output, String> {
         Err(format!(
             "{program} 处理失败：{}",
             String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .next()
+                .unwrap_or("请检查文件与编码")
+                .chars()
+                .take(160)
+                .collect::<String>()
+        ))
+    }
+}
+
+fn read_capped(mut stream: impl Read, limit: usize) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    let mut overflow = false;
+    while let Ok(n) = stream.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        if out.len() < limit {
+            let take = (limit - out.len()).min(n);
+            out.extend_from_slice(&buf[..take]);
+            if take < n {
+                overflow = true;
+            }
+        } else {
+            overflow = true;
+        }
+    }
+    (out, overflow)
+}
+
+/// Runs a helper command with a wall-clock timeout, optional cancellation flag,
+/// and bounded stdout/stderr capture so untrusted inputs cannot hang or OOM.
+pub fn capture_bounded(
+    command: &mut Command,
+    timeout: Duration,
+    stop: Option<&AtomicBool>,
+) -> Result<Output, String> {
+    command
+        .env_remove("PAIDA_ACCESS_TOKEN")
+        .env_remove("PAIDA_TOKEN_FILE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let path = Path::new(command.get_program());
+    let program = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let mut child = command.spawn().map_err(|e| {
+        if TOOLS.get().is_some() {
+            format!("内置 {program} 无法启动，请重新安装拍嗒（{e}）")
+        } else {
+            format!("无法打开 {program}，请检查 FFmpeg 配置（{e}）")
+        }
+    })?;
+    let stdout = child.stdout.take().ok_or("无法读取媒体输出")?;
+    let stderr = child.stderr.take().ok_or("无法读取媒体诊断")?;
+    let out_reader = thread::spawn(move || read_capped(stdout, 1024 * 1024));
+    let err_reader = thread::spawn(move || read_capped(stderr, 256 * 1024));
+    let started = Instant::now();
+    let status = loop {
+        if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = out_reader.join();
+            let _ = err_reader.join();
+            return Err("已取消音频处理".into());
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = out_reader.join();
+            let _ = err_reader.join();
+            return Err(format!("{program} 处理超时"));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_reader.join();
+                let _ = err_reader.join();
+                return Err(format!("{program} 运行异常：{e}"));
+            }
+        }
+    };
+    let (stdout, stdout_overflow) = out_reader.join().unwrap_or_default();
+    let (stderr, _) = err_reader.join().unwrap_or_default();
+    if stdout_overflow {
+        return Err(format!("{program} 输出超出限制"));
+    }
+    if status.success() {
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    } else {
+        Err(format!(
+            "{program} 处理失败：{}",
+            String::from_utf8_lossy(&stderr)
                 .lines()
                 .next()
                 .unwrap_or("请检查文件与编码")

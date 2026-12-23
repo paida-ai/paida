@@ -41,7 +41,7 @@ fn video_path(pic: usize) -> PathBuf {
         }
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("samples")
+        .join("../../samples")
         .join(name)
 }
 impl PlayerView {

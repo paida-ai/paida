@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::io::{Read as _, Seek, SeekFrom};
 
 mod canvas;
+mod director;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -38,8 +39,17 @@ impl Request {
         if !access.permits(operation.permission()) {
             return Err("当前连接未获此操作权限".into());
         }
+        if let Operation::DirectorSend(a) = &operation {
+            if a.include_images && !access.read_media {
+                return Err("附带参考图片发送给导演模型需要同时授权 --read-media".into());
+            }
+            if !a.confirm {
+                return Err("未提交。向导演模型发送内容需要显式传入 confirm=true".into());
+            }
+        }
         let consent = match &operation {
             Operation::Generate(a) | Operation::ImageGenerate(a) => Some(a.confirm),
+            Operation::AudioGenerate(a) => Some(a.confirm),
             Operation::Retouch(a) if a.mode == imagery::Edit::Inpaint => Some(a.confirm),
             Operation::Scene(a) if a.method == imagery::Method::Extend => Some(a.confirm),
             _ => None,
@@ -76,12 +86,33 @@ fn node(session: &Session, id: Id) -> Result<Value> {
     if let Some(fields) = detail.as_object_mut() {
         fields.remove("mask");
     }
+    let audio = n.audio.as_ref().map(|a| {
+        let available = paida_core::audio::is_safe_audio_path(&a.file)
+            && session
+                .root
+                .join(&a.file)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file());
+        json!({
+            "asset_id": a.id,
+            "duration_ms": a.duration_ms,
+            "peaks": a.peaks,
+            "sample_rate": a.sample_rate,
+            "channels": a.channels,
+            "capability": a.capability,
+            "prompt": a.prompt,
+            "generation": a.generation,
+            "available": available,
+        })
+    });
+    let audio_available = audio.as_ref().is_some_and(|a| a["available"] == true);
     Ok(
-        json!({"node_id":id,"group_id":session.board.group_of(id),"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image"}},
+        json!({"node_id":id,"group_id":session.board.group_of(id),"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image",Kind::Audio=>"audio"}},
         "asset_role":n.role(),
         "title":n.title,"position":n.pos,"size":n.size,"prompt":n.prompt,"inputs":session.board.inputs(id),
         "outputs":session.board.outputs(id),"main_take":n.roll.main().map(|t|t.id),"takes":clips,
         "has_image":n.image.is_some(),"image_available":n.image.as_ref().is_some_and(|f|session.root.join(f).is_file()),
+        "has_audio":n.audio.is_some(),"audio_available":audio_available,"audio":audio,
         "recipe":detail,"generation":n.generation,"busy":session.jobs.waiting(id),
         "pending_tasks":session.jobs.pending_count(id),"recoverable_tasks":session.jobs.recoverable_for(id).len()}),
     )
@@ -103,7 +134,8 @@ fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
         "nodes":nodes,"groups":canvas::groups_json(s),"links":s.board.link_count(),"undo":s.can_undo(),"redo":s.can_redo(),
         "tasks":s.jobs.receipts().map(task).collect::<Vec<_>>(),
         "capabilities":{"write":access.write,"duplicate":access.permits(Permission::CopyProject) && s.copy_library.is_some(),"desktop":access.desktop,"read_media":access.read_media,
-        "generation":access.permits(Permission::Generation),"generation_ready":access.permits(Permission::Generation)&&s.services.profiles().iter().any(|p|p.enabled)}}),
+        "generation":access.permits(Permission::Generation),"generation_ready":access.permits(Permission::Generation)&&s.services.profiles().iter().any(|p|p.enabled),
+        "director":access.permits(Permission::Director),"director_images":access.permits(Permission::Director)&&access.read_media}}),
     )
 }
 fn task(r: &paida_core::jobs::Receipt) -> Value {
@@ -126,6 +158,7 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
                 Type::Text => Kind::Text,
                 Type::Video => Kind::Video,
                 Type::Image => Kind::Image,
+                Type::Audio => Kind::Audio,
             };
             if a.inputs.len() > 32 {
                 return Err("单次最多连接 32 个输入".into());
@@ -137,6 +170,7 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
                     Kind::Text => "灵感",
                     Kind::Image => "参考图",
                     Kind::Video => "视频",
+                    Kind::Audio => "音频",
                 }),
                 a.prompt.as_deref().unwrap_or(""),
                 a.asset_role,
@@ -188,11 +222,25 @@ fn read_asset(s: &Session, a: Read) -> Result<Value> {
             _ => return Err("节点没有蒙版".into()),
         },
         Asset::Source => s.root.join(&n.recipe.as_ref().ok_or("没有源图片")?.source),
-        Asset::Original => s.root.join(
-            take.map(|t| &t.file)
+        Asset::Original => {
+            let rel = take
+                .map(|t| &t.file)
                 .or(n.image.as_ref())
-                .ok_or("节点没有素材")?,
-        ),
+                .or_else(|| n.audio.as_ref().map(|x| &x.file))
+                .ok_or("节点没有素材")?;
+            let mut current = s.root.clone();
+            for part in rel {
+                current.push(part);
+                if current
+                    .symlink_metadata()
+                    .map_err(|_| "素材缺失")?
+                    .is_symlink()
+                {
+                    return Err("只能读取项目内已登记的媒体".into());
+                }
+            }
+            current
+        }
         Asset::Poster => s.root.join(take.ok_or("没有视频候选")?.poster()),
         Asset::Preview => media::playback_path(&s.root, take.ok_or("没有视频候选")?),
     };
@@ -206,7 +254,7 @@ fn read_asset(s: &Session, a: Read) -> Result<Value> {
                 .unwrap_or("")
                 .to_ascii_lowercase()
                 .as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "mp4" | "mov" | "m4v" | "webm" | "mkv"
+            "png" | "jpg" | "jpeg" | "webp" | "mp4" | "mov" | "m4v" | "webm" | "mkv" | "wav"
         )
         || !real.is_file()
     {
@@ -237,7 +285,9 @@ fn read_asset(s: &Session, a: Read) -> Result<Value> {
 pub fn execute(s: &mut Session, request: Request) -> Result<Value> {
     match crate::host::commit(s, request)? {
         crate::host::Reply::Applied { value, .. } => Ok(value),
-        crate::host::Reply::Playback(_) => Err("未连接桌面播放器".into()),
+        crate::host::Reply::Playback(_) | crate::host::Reply::AudioPlayback(_) => {
+            Err("未连接桌面播放器".into())
+        }
     }
 }
 
@@ -426,10 +476,22 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             let plan = if let Some(cap) = a.capability
                 && cap.mask()
             {
-                if a.reference_ids.is_some() || a.size.is_some() || a.seconds.is_some() {
+                if a.reference_ids.is_some()
+                    || a.size.is_some()
+                    || a.seconds.is_some()
+                    || a.aspect_ratio.is_some()
+                    || a.resolution.is_some()
+                    || a.generate_audio.is_some()
+                {
                     return Err("蒙版操作只发送原图或投影图，尺寸由原图或全景配置决定".into());
                 }
-                s.picture_plan(a.node_id, cap, &a.prompt, a.service_id.as_deref())?
+                s.picture_plan_with_model(
+                    a.node_id,
+                    cap,
+                    &a.prompt,
+                    a.service_id.as_deref(),
+                    a.model.as_deref(),
+                )?
             } else {
                 let opts = paida_core::render::Options {
                     service_id: a.service_id,
@@ -438,6 +500,9 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                     size: a.size,
                     seconds: a.seconds,
                     seed: a.seed,
+                    aspect_ratio: a.aspect_ratio,
+                    resolution: a.resolution,
+                    generate_audio: a.generate_audio,
                 };
                 let plan =
                     s.generation_plan(a.node_id, s.node(a.node_id)?.kind, &a.prompt, opts)?;
@@ -447,6 +512,10 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                 plan
             };
             json!(plan)
+        }
+        Op::AudioPlan(a) => s.audio_plan(a.node_id, &a.prompt, &a.options())?,
+        Op::AudioGenerate(a) => {
+            queued(s.start_audio(a.node_id, &a.prompt, a.options(), a.confirm)?)
         }
         Op::ImageGenerate(a) => {
             queued(s.generate(a.node_id, Kind::Image, &a.prompt, a.options())?)
@@ -473,7 +542,13 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             json!({"dismissed": dismissed, "task_id": a.task_id})
         }
         Op::Cancel(a) => json!({"stopping":s.jobs.cancel(a.task_id)}),
-        Op::Player(_) => return Err("未连接桌面播放器".into()),
+        Op::DirectorSend(a) => director::send(s, a)?,
+        Op::DirectorStop(a) => director::stop(s, a)?,
+        Op::DirectorHistory(_) => director::history(s)?,
+        Op::DirectorThread(a) => director::thread(s, a)?,
+        Op::DirectorDecide(a) => director::decide(s, a)?,
+        Op::DirectorCurrent(_) => director::current(s),
+        Op::Player(_) | Op::AudioPlayer(_) => return Err("未连接桌面播放器".into()),
     };
     output["revision"] = json!(s.revision);
     Ok((output, task_id))

@@ -95,7 +95,7 @@ fn the_reference_plus_links_an_import_to_its_original_node_and_undo_keeps_the_me
     let dir = std::env::temp_dir().join(format!("paida-link-{}", std::process::id()));
     let mut s = Studio::open_sample(dir.clone()).unwrap();
     let eye = s.board.view;
-    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/tram.jpg");
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/tram.jpg");
     s.import_reference(3, input).unwrap();
     collect(&mut s);
     assert_eq!(s.board.inputs(3), vec![1, 2, 4]);
@@ -122,7 +122,7 @@ fn replacing_a_reference_preserves_the_old_file_and_can_be_undone() {
     let dir = std::env::temp_dir().join(format!("paida-replace-{}", std::process::id()));
     let mut s = Studio::open_sample(dir.clone()).unwrap();
     let before = s.board.get(1).unwrap().image.clone();
-    let other = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/tram.jpg");
+    let other = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/tram.jpg");
     s.import_media(Some(1), other).unwrap();
     collect(&mut s);
     let updated = s.board.get(1).unwrap().image.clone();

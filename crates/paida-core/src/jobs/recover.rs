@@ -37,11 +37,9 @@ pub(crate) struct RecoveryMeta {
 
 pub(crate) enum RecoveryOutcome {
     Ready(Box<Generated>),
+    ReadyAudio(Box<(crate::audio::AudioAsset, crate::audio::AudioBinding)>),
     StillRunning,
-    Error {
-        code: String,
-        message: String,
-    },
+    Error { code: String, message: String },
 }
 
 fn infer_capability(kind: Option<&str>, has_originals: bool) -> Result<Capability, String> {
@@ -56,6 +54,9 @@ fn infer_capability(kind: Option<&str>, has_originals: bool) -> Result<Capabilit
         } else {
             Capability::Video
         }),
+        Some("speech") => Ok(Capability::Speech),
+        Some("music") => Ok(Capability::Music),
+        Some("sound_effect") => Ok(Capability::SoundEffect),
         Some("edit") => Ok(Capability::Edit),
         Some("inpaint") => Ok(Capability::Inpaint),
         Some("panorama") => Ok(Capability::Panorama),
@@ -105,6 +106,19 @@ impl Session {
                 entry.updated_epoch_s = now;
                 dirty = true;
             }
+            if entry.capability.is_some_and(|c| c.audio())
+                && entry.is_pending()
+                && let Some(key) = entry.idempotency_key.clone()
+            {
+                self.jobs.audio_ambiguous_keys.insert(key);
+            } else if entry.capability.is_some_and(|c| c.audio())
+                && entry.external_id.is_none()
+                && entry.status == "failed"
+                && entry.message.contains("切勿盲目重发")
+                && let Some(key) = entry.idempotency_key.clone()
+            {
+                self.jobs.audio_ambiguous_keys.insert(key);
+            }
             self.jobs.receipts.push_back(entry.to_receipt());
         }
         if dirty {
@@ -145,9 +159,7 @@ impl Session {
             .external_id
             .clone()
             .ok_or("任务缺少外部任务号，无法恢复")?;
-        let node_id = entry
-            .node_id
-            .ok_or("任务缺少原节点记录，无法恢复到画布")?;
+        let node_id = entry.node_id.ok_or("任务缺少原节点记录，无法恢复到画布")?;
         let cap = match entry.capability {
             Some(c) => c,
             None => infer_capability(entry.kind.as_deref(), !entry.originals.is_empty())?,
@@ -158,8 +170,17 @@ impl Session {
         let profile = self
             .services
             .resolve(cap, Some(&entry.service_id))
-            .map_err(|_| format!("找不到可用服务 {} 或该服务已停用/不支持{}", entry.service_id, cap.label()))?
+            .map_err(|_| {
+                format!(
+                    "找不到可用服务 {} 或该服务已停用/不支持{}",
+                    entry.service_id,
+                    cap.label()
+                )
+            })?
             .clone();
+        if cap.audio() && profile.driver != crate::generation::Driver::Plugin {
+            return Err("该音频服务不支持只读任务恢复查询，请勿重复提交".into());
+        }
         let rpath = receipts_path()?;
         let rstore = ReceiptStore::load(&rpath);
         let gen_receipt = rstore
@@ -202,12 +223,70 @@ impl Session {
         let model_copy = meta.model_id.clone();
         let kind_copy = meta.kind;
         let stop_flag = stop.clone();
+        let audio_binding = if cap.audio() {
+            let audio_cap = crate::audio::AudioCapability::from_generation(cap)
+                .ok_or("音频能力标记无效，无法恢复")?;
+            if !attach_as_new {
+                let current = self
+                    .board
+                    .get(node_id)
+                    .ok_or("原节点已删除，请使用「作为新节点导入」挂接结果")?;
+                if current.kind != crate::canvas::Kind::Audio {
+                    return Err("原节点类型已变更，请使用「作为新节点导入」挂接结果".into());
+                }
+                if current.audio.is_some() || current.prompt != entry.previous_prompt {
+                    return Err("原节点内容或音频已变更，请使用「作为新节点导入」挂接结果".into());
+                }
+            }
+            Some(crate::audio::AudioBinding {
+                node_id,
+                service_id: entry.service_id.clone(),
+                model_id: entry
+                    .model_id
+                    .clone()
+                    .unwrap_or_else(|| profile.model.trim().to_owned()),
+                capability: audio_cap,
+                prompt: entry.prompt.clone(),
+                references: vec![],
+                prior_audio_id: None,
+                previous_prompt: entry.previous_prompt.clone(),
+                idem_key: entry.idempotency_key.clone().unwrap_or_default(),
+            })
+        } else {
+            None
+        };
         let wake = self.wake.clone();
         self.jobs.note("正在只读核对外部任务…");
-        self.jobs.start(reconcile_task_id, stop, dest, wake, move || {
-            match recover_receipt(&profile, &gen_receipt, &stop_flag) {
+        self.jobs.start(
+            reconcile_task_id,
+            stop,
+            dest,
+            wake,
+            move || match recover_receipt(&profile, &gen_receipt, &stop_flag) {
                 Ok(Some(bytes)) => {
-                    let media = materialize_media(&root, cap, &bytes, reconcile_task_id, &stop_flag)?;
+                    if let Some(binding) = audio_binding {
+                        let origin = crate::audio::AudioOrigin {
+                            service_id: binding.service_id.clone(),
+                            model: Some(binding.model_id.clone()),
+                            capability: binding.capability,
+                            references: vec![],
+                            seed: None,
+                        };
+                        let asset = crate::audio::finalize_audio_bytes(
+                            &root,
+                            &bytes,
+                            reconcile_task_id,
+                            binding.capability,
+                            binding.prompt.clone(),
+                            origin,
+                            &stop_flag,
+                        )?;
+                        return Ok(ResultMedia::Recovery(Box::new(
+                            RecoveryOutcome::ReadyAudio(Box::new((asset, binding))),
+                        )));
+                    }
+                    let media =
+                        materialize_media(&root, cap, &bytes, reconcile_task_id, &stop_flag)?;
                     let origin = Origin {
                         service_id: meta.service_id,
                         model: meta.model_id.filter(|m| !m.trim().is_empty()),
@@ -228,13 +307,15 @@ impl Session {
                         Box::new(generated),
                     ))))
                 }
-                Ok(None) => Ok(ResultMedia::Recovery(Box::new(RecoveryOutcome::StillRunning))),
+                Ok(None) => Ok(ResultMedia::Recovery(Box::new(
+                    RecoveryOutcome::StillRunning,
+                ))),
                 Err(err) => Ok(ResultMedia::Recovery(Box::new(RecoveryOutcome::Error {
                     code: err.code,
                     message: err.message,
                 }))),
-            }
-        });
+            },
+        );
         if let Some(r) = self.jobs.receipts.back_mut() {
             r.service_id = Some(svc_id);
             r.external_id = Some(ext_copy);
@@ -305,6 +386,81 @@ impl Session {
                     }
                     Err(err) => {
                         cleanup_returned(&self.root, media_probe);
+                        let safe = sanitize_message(&err);
+                        if let Some(r) = self
+                            .jobs
+                            .receipts
+                            .iter_mut()
+                            .find(|r| r.task_id == reconcile_id)
+                        {
+                            r.status = "failed";
+                            r.recoverable = false;
+                            r.message = safe.clone();
+                            r.updated_epoch_s = now;
+                        }
+                        if let Some(src) = self
+                            .jobs
+                            .receipts
+                            .iter_mut()
+                            .find(|r| r.task_id == source_task_id)
+                        {
+                            src.recoverable = true;
+                            src.message = safe.clone();
+                            src.updated_epoch_s = now;
+                        }
+                        update_journal_entry(|j| {
+                            if let Some(e) = j.get_mut(source_task_id) {
+                                e.message = safe.clone();
+                                e.updated_epoch_s = now;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        self.jobs.note(safe);
+                    }
+                }
+            }
+            RecoveryOutcome::ReadyAudio(payload) => {
+                let (asset, binding) = *payload;
+                let outcome = if attach_as_new {
+                    let res = self.publish_audio_asset(None, asset.clone(), &[], true);
+                    if res.is_err() {
+                        crate::audio::cleanup_audio_asset(&self.root, &asset);
+                    }
+                    res.map(|r| (r.node_id, Some(r.asset_id), "已作为新节点导入恢复音频"))
+                } else {
+                    self.attach_generated_audio(asset, binding)
+                };
+                match outcome {
+                    Ok((node_id, take_id, msg)) => {
+                        for id in [reconcile_id, source_task_id] {
+                            if let Some(r) = self.jobs.receipts.iter_mut().find(|r| r.task_id == id)
+                            {
+                                r.status = "completed";
+                                r.percent = Some(100);
+                                r.node_id = Some(node_id);
+                                r.take_id = take_id;
+                                r.recoverable = false;
+                                r.message = msg.into();
+                                r.updated_epoch_s = now;
+                            }
+                        }
+                        update_journal_entry(|j| {
+                            if let Some(e) = j.get_mut(source_task_id) {
+                                e.status = "completed".into();
+                                e.result_node_id = Some(node_id);
+                                e.result_take_id = take_id;
+                                e.message = msg.into();
+                                e.updated_epoch_s = now;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        self.jobs.note(msg);
+                    }
+                    Err(err) => {
                         let safe = sanitize_message(&err);
                         if let Some(r) = self
                             .jobs

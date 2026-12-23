@@ -1,0 +1,142 @@
+[package]
+name = "paida"
+version = "0.1.4"
+edition = "2024"
+publish = false
+
+[lib]
+name = "paida"
+path = "src/lib.rs"
+
+[[bin]]
+name = "paida"
+path = "src/main.rs"
+
+[[example]]
+name = "studio"
+path = "../../examples/studio/main.rs"
+
+[[test]]
+name = "canvas"
+path = "../../tests/canvas.rs"
+
+[[test]]
+name = "canvas_08"
+path = "../../tests/canvas_08.rs"
+
+[[test]]
+name = "color"
+path = "../../tests/color.rs"
+
+[[test]]
+name = "foundation"
+path = "../../tests/foundation.rs"
+
+[[test]]
+name = "generation"
+path = "../../tests/generation.rs"
+
+[[test]]
+name = "generation_09"
+path = "../../tests/generation_09.rs"
+
+[[test]]
+name = "gestures"
+path = "../../tests/gestures.rs"
+
+[[test]]
+name = "load"
+path = "../../tests/load.rs"
+
+[[test]]
+name = "native_video"
+path = "../../tests/native_video.rs"
+
+[[test]]
+name = "pictures"
+path = "../../tests/pictures.rs"
+
+[[test]]
+name = "project"
+path = "../../tests/project.rs"
+
+[[test]]
+name = "projects"
+path = "../../tests/projects.rs"
+
+[[test]]
+name = "recovery"
+path = "../../tests/recovery.rs"
+
+[[test]]
+name = "resource_use"
+path = "../../tests/resource_use.rs"
+
+[[test]]
+name = "retention"
+path = "../../tests/retention.rs"
+
+[[test]]
+name = "run-demo"
+path = "../../tests/run-demo.rs"
+
+[[test]]
+name = "services"
+path = "../../tests/services.rs"
+
+[[test]]
+name = "soak"
+path = "../../tests/soak.rs"
+
+[[test]]
+name = "studio"
+path = "../../tests/studio.rs"
+
+[[test]]
+name = "studio_11"
+path = "../../tests/studio_11.rs"
+
+[[test]]
+name = "studio_assets_11"
+path = "../../tests/studio_assets_11.rs"
+
+[[test]]
+name = "video"
+path = "../../tests/video.rs"
+
+[[test]]
+name = "video_takes_10"
+path = "../../tests/video_takes_10.rs"
+
+[features]
+# Requires the packaged helpers even when a host installation is present.
+bundled-media = ["paida-core/bundled-media"]
+verify = ["rune/tooling"]
+record = ["verify", "rune/keys-overlay"]
+software-preview = ["dep:rune-media-surface"]
+
+[dependencies]
+zeroize = "1"
+paida-feature-settings = { path = "../../features/settings" }
+paida-feature-connect = { path = "../../features/connect" }
+paida-kit = { path = "../../crates/paida-kit" }
+paida-feature-timeline-extras = { workspace = true }
+paida-feature-mentions = { workspace = true }
+paida-feature-history = { workspace = true }
+paida-feature-composer-input = { workspace = true }
+session-view = { workspace = true }
+paida-feature-audio = { workspace = true }
+paida-generation = { path = "../../crates/paida-generation", features = ["desktop-keys"] }
+paida-core = { path = "../../crates/paida-core" }
+paida-service = { path = "../../crates/paida-service" }
+paida-kernel = { workspace = true }
+paida-feature-panels = { workspace = true }
+paida-feature-mcp = { workspace = true }
+rune = { workspace = true }
+paida-ui = { workspace = true }
+# SDR decoder frames for the optional CPU painter. Windows and Linux packages
+# enable this feature, including the Windows software-only adapter path.
+rune-media-surface = { workspace = true, optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jiff = { version = "1.1.1", default-features = false, features = ["tz-system", "tzdb-zoneinfo"] }

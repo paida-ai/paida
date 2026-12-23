@@ -1,0 +1,11 @@
+[package]
+name = "paida-plugin-runtime"
+version = "0.1.4"
+edition = "2024"
+publish = false
+
+[dependencies]
+paida-plugin-spec = { path = "../paida-plugin-spec" }
+rquickjs = "=0.15.0"
+serde_json = "1"
+sha2 = "=0.10.9"

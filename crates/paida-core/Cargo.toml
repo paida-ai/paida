@@ -8,6 +8,8 @@ publish = false
 bundled-media = []
 
 [dependencies]
+paida-storage = { path = "../paida-storage" }
+paida-runtime = { path = "../paida-runtime" }
 paida-generation = { path = "../paida-generation" }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 serde = { version = "1", features = ["derive"] }

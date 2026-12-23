@@ -2,6 +2,9 @@
 use super::{Destination, Origin, ResultMedia};
 use crate::{
     Session,
+    audio::{
+        self, cleanup_audio_asset, is_audio_extension, normalize_audio_bytes, normalize_audio_file,
+    },
     canvas::{Id, Kind, Point},
     media::inspect_video,
     project::{import_file, uid},
@@ -32,9 +35,9 @@ impl Session {
         if !self
             .board
             .get(input_for)
-            .is_some_and(|n| matches!(n.kind, Kind::Video | Kind::Image))
+            .is_some_and(|n| matches!(n.kind, Kind::Video | Kind::Image | Kind::Audio))
         {
-            return Err("请先选择目标图片或视频节点".into());
+            return Err("请先选择目标图片、视频或音频节点".into());
         }
         self.import_to(Destination::ReferenceFor(input_for), path, None)
             .map(drop)
@@ -70,13 +73,14 @@ impl Session {
         position: Option<Point>,
     ) -> Result<Id, String> {
         let ext = extension.to_ascii_lowercase();
-        if !matches!(
+        if !(matches!(
             ext.as_str(),
             "png" | "jpg" | "jpeg" | "webp" | "mp4" | "m4v" | "mov" | "webm" | "mkv"
-        ) || bytes.is_empty()
+        ) || is_audio_extension(&ext))
+            || bytes.is_empty()
             || bytes.len() > 16 * 1024 * 1024
         {
-            return Err("请选择 16 MiB 以内的常用图片或视频".into());
+            return Err("请选择 16 MiB 以内的常用图片、视频或音频".into());
         }
         let dest = new_destination(target, position)?;
         let rel = PathBuf::from(crate::project::MEDIA).join(format!("{}.{ext}", uid()));
@@ -134,27 +138,60 @@ impl Session {
             return Err("请等本批素材导入完成".into());
         }
         let root = self.root.clone();
-        let img = file
+        let ext = file
             .extension()
             .and_then(|x| x.to_str())
-            .is_some_and(|x| matches!(x.to_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp"));
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let img = matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp");
+        let is_audio = is_audio_extension(&ext);
         if let Destination::Into(id) = target {
             let kind = self.board.get(id).ok_or("找不到导入目标")?.kind;
             if img && self.jobs.waiting(id) {
                 return Err("此图片已有处理任务".into());
             }
-            if kind != if img { Kind::Image } else { Kind::Video } {
+            let expected = if img {
+                Kind::Image
+            } else if is_audio {
+                Kind::Audio
+            } else {
+                Kind::Video
+            };
+            if kind != expected {
                 return Err("素材类型不匹配".into());
             }
         }
         self.jobs.note("正在导入素材");
         let task = uid();
-        self.jobs.start(
-            task,
-            Arc::new(AtomicBool::new(false)),
-            target,
-            self.wake.clone(),
-            move || {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        self.jobs
+            .start(task, stop, target, self.wake.clone(), move || {
+                if is_audio {
+                    crate::media::check_helpers()?;
+                    let asset =
+                        match upload {
+                            Some(Origin::Stream(part)) => {
+                                let staged_rel = PathBuf::from(crate::project::MEDIA)
+                                    .join(format!(".audio-in-{}.{}", uid(), ext));
+                                let staged_path = root.join(&staged_rel);
+                                part.publish(&root, &staged_rel)?;
+                                let res =
+                                    normalize_audio_file(&root, &staged_path, uid(), &stop_flag);
+                                let _ = std::fs::remove_file(&staged_path);
+                                res?
+                            }
+                            Some(Origin::Bytes(bytes)) => {
+                                normalize_audio_bytes(&root, &ext, &bytes, uid(), &stop_flag)?
+                            }
+                            None => normalize_audio_file(&root, &file, uid(), &stop_flag)?,
+                        };
+                    if stop_flag.load(std::sync::atomic::Ordering::Acquire) {
+                        cleanup_audio_asset(&root, &asset);
+                        return Err("已取消音频处理".into());
+                    }
+                    return Ok(ResultMedia::Audio(asset));
+                }
                 if !img {
                     crate::media::check_helpers()?;
                 }
@@ -184,8 +221,7 @@ impl Session {
                 } else {
                     inspect_video(&root, rel, uid()).map(ResultMedia::Video)
                 }
-            },
-        );
+            });
         Ok(task)
     }
     pub(super) fn attach(
@@ -196,8 +232,15 @@ impl Session {
         if let ResultMedia::Generated(data) = media {
             return self.publish_generation(*data);
         }
+        if let ResultMedia::Audio(asset) = media {
+            return self.attach_audio(target, asset);
+        }
         let kind = match &media {
-            ResultMedia::Copy(_) | ResultMedia::Generated(_) | ResultMedia::Recovery(_) => {
+            ResultMedia::Copy(_)
+            | ResultMedia::Generated(_)
+            | ResultMedia::Recovery(_)
+            | ResultMedia::Audio(_)
+            | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }
             ResultMedia::Still(..) | ResultMedia::Derived(..) => Kind::Image,
@@ -260,7 +303,9 @@ impl Session {
             ResultMedia::Copy(_)
             | ResultMedia::Derived(..)
             | ResultMedia::Generated(_)
-            | ResultMedia::Recovery(_) => {
+            | ResultMedia::Recovery(_)
+            | ResultMedia::Audio(_)
+            | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }
             ResultMedia::Still(path, size) => {
@@ -303,14 +348,79 @@ impl Session {
         self.changed();
         Ok(result)
     }
+    fn attach_audio(
+        &mut self,
+        target: Destination,
+        asset: audio::AudioAsset,
+    ) -> Result<(Id, Option<Id>, &'static str), String> {
+        let outcome = match target {
+            Destination::Into(id) => {
+                if self.node(id)?.kind != Kind::Audio {
+                    Err("素材类型不匹配".into())
+                } else {
+                    self.publish_audio_asset(Some(id), asset.clone(), &[], false)
+                        .map(|r| {
+                            (
+                                r.node_id,
+                                Some(r.asset_id),
+                                if r.created_node {
+                                    "已创建独立音频节点，保留原音频"
+                                } else {
+                                    "音频已导入"
+                                },
+                            )
+                        })
+                }
+            }
+            Destination::ReferenceFor(owner) => self.transaction(|s| {
+                s.node(owner).map_err(|_| "目标已移除，未写入画布")?;
+                let media = ResultMedia::Audio(asset.clone());
+                let id = s.link_import(owner, &media);
+                let res = s.publish_audio_asset(Some(id), asset.clone(), &[], false)?;
+                Ok((res.node_id, Some(res.asset_id), "参考音频已导入"))
+            }),
+            Destination::NewAt(anchor) => self.transaction(|s| {
+                let [w, h] = Kind::Audio.default_size();
+                let title = format!("音频 {:02}", s.board.cursor() + 1);
+                let id = s.create(
+                    Kind::Audio,
+                    [anchor[0] - w * 0.5, anchor[1] - h * 0.5],
+                    &title,
+                    "",
+                )?;
+                let res = s.publish_audio_asset(Some(id), asset.clone(), &[], false)?;
+                Ok((res.node_id, Some(res.asset_id), "音频已导入"))
+            }),
+            Destination::New => self.transaction(|s| {
+                let id = s.create_centered(
+                    Kind::Audio,
+                    s.board.view.world(s.viewport.center()),
+                    "音频",
+                )?;
+                let res = s.publish_audio_asset(Some(id), asset.clone(), &[], false)?;
+                Ok((res.node_id, Some(res.asset_id), "音频已导入"))
+            }),
+            Destination::Copy
+            | Destination::Generate(_)
+            | Destination::AudioGenerate(_)
+            | Destination::Picture(_)
+            | Destination::Recover { .. } => Err("无效的音频导入目标".into()),
+        };
+        if outcome.is_err() {
+            cleanup_audio_asset(&self.root, &asset);
+        }
+        outcome
+    }
     fn link_import(&mut self, owner: Id, media: &ResultMedia) -> Id {
         let source = &self.board.nodes[&owner];
         let (kind, size, title) = match media {
             ResultMedia::Still(_, size) => (Kind::Image, *size, "参考图"),
+            ResultMedia::Audio(_) => (Kind::Audio, Kind::Audio.default_size(), "参考音频"),
             ResultMedia::Copy(_)
             | ResultMedia::Derived(..)
             | ResultMedia::Generated(_)
-            | ResultMedia::Recovery(_) => {
+            | ResultMedia::Recovery(_)
+            | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }
             ResultMedia::Video(v) => {

@@ -13,7 +13,7 @@ fn late_video_arrives_at_original_node_even_after_creating_a_second_one() {
     let original = 3;
     s.import_media(
         Some(original),
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/sync.mp4"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/sync.mp4"),
     )
     .unwrap();
     let next = s

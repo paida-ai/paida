@@ -9,7 +9,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     sync::{
         Arc,
@@ -23,7 +23,9 @@ use std::{
 mod import;
 pub mod journal;
 mod recover;
-pub use journal::{JournalEntry, OriginalRef, TaskJournal, TaskScope, project_key, task_journal_path};
+pub use journal::{
+    JournalEntry, OriginalRef, TaskJournal, TaskScope, project_key, task_journal_path,
+};
 use journal::{current_epoch_s, sanitize_message, update_journal_entry};
 use recover::{RecoveryMeta, RecoveryOutcome};
 
@@ -31,10 +33,21 @@ pub(crate) enum Origin {
     Bytes(Vec<u8>),
     Stream(crate::transfer::Upload),
 }
+pub(crate) fn journal_now_epoch_s() -> u64 {
+    current_epoch_s()
+}
+pub(crate) fn journal_upsert(entry: JournalEntry) {
+    update_journal_entry(|j| {
+        j.upsert(entry);
+        true
+    });
+}
 pub(crate) enum ResultMedia {
     Copy(PathBuf),
     Generated(Box<crate::render::Generated>),
     Video(Clip),
+    Audio(crate::audio::AudioAsset),
+    AudioOutcome(Box<crate::audio::AudioOutcome>),
     Still(PathBuf, [f32; 2]),
     Derived(Box<crate::imagery::Output>, Option<crate::render::Origin>),
     Recovery(Box<RecoveryOutcome>),
@@ -47,6 +60,7 @@ pub(crate) enum Destination {
     Into(Id),
     ReferenceFor(Id),
     Generate(Id),
+    AudioGenerate(Id),
     Picture(Id),
     Recover {
         source_task_id: Id,
@@ -58,9 +72,11 @@ impl Destination {
     pub(crate) fn node(&self) -> Option<Id> {
         match self {
             Self::New | Self::NewAt(_) | Self::Copy => None,
-            Self::Into(n) | Self::ReferenceFor(n) | Self::Generate(n) | Self::Picture(n) => {
-                Some(*n)
-            }
+            Self::Into(n)
+            | Self::ReferenceFor(n)
+            | Self::Generate(n)
+            | Self::AudioGenerate(n)
+            | Self::Picture(n) => Some(*n),
             Self::Recover {
                 attach_as_new,
                 data_meta,
@@ -98,6 +114,8 @@ pub struct Jobs {
     milestones: (Sender<Milestone>, Receiver<Milestone>),
     pub(crate) waiting: BTreeMap<Id, (Destination, Arc<AtomicBool>)>,
     pub(crate) active_keys: BTreeMap<Id, (Id, String)>,
+    pub(crate) audio_keys: BTreeMap<String, (Id, String)>,
+    pub(crate) audio_ambiguous_keys: BTreeSet<String>,
     pub(crate) receipts: VecDeque<Receipt>,
     pub ready_projects: Vec<PathBuf>,
     pub ready_posters: Vec<PathBuf>,
@@ -131,7 +149,10 @@ impl Jobs {
             .filter(|r| r.node_id == Some(id) && r.recoverable)
             .collect()
     }
-    fn admission(&self, id: Id) -> Result<(), String> {
+    pub(crate) fn milestones_sender(&self) -> Sender<Milestone> {
+        self.milestones.0.clone()
+    }
+    pub(crate) fn admission(&self, id: Id) -> Result<(), String> {
         if self.waiting(id) {
             return Err("此节点已有任务，未重复提交".into());
         }
@@ -152,9 +173,10 @@ impl Jobs {
         if !is_video {
             return self.admission(id);
         }
-        let non_generate_busy = self.waiting.values().any(|(dest, _)| {
-            dest.node() == Some(id) && !matches!(dest, Destination::Generate(_))
-        });
+        let non_generate_busy = self
+            .waiting
+            .values()
+            .any(|(dest, _)| dest.node() == Some(id) && !matches!(dest, Destination::Generate(_)));
         if non_generate_busy {
             return Err("此节点正在执行其他任务，请稍候".into());
         }
@@ -187,6 +209,8 @@ impl Jobs {
             milestones: mpsc::channel(),
             waiting: BTreeMap::new(),
             active_keys: BTreeMap::new(),
+            audio_keys: BTreeMap::new(),
+            audio_ambiguous_keys: BTreeSet::new(),
             receipts: VecDeque::new(),
             ready_projects: Vec::new(),
             ready_posters: vec![],
@@ -274,7 +298,10 @@ impl Jobs {
         for (target, stop) in self.waiting.values() {
             if matches!(
                 target,
-                Destination::Generate(_) | Destination::Picture(_) | Destination::Recover { .. }
+                Destination::Generate(_)
+                    | Destination::AudioGenerate(_)
+                    | Destination::Picture(_)
+                    | Destination::Recover { .. }
             ) {
                 stop.store(true, Ordering::Release);
             }
@@ -326,7 +353,8 @@ impl Session {
         let task = uid();
         let seed = plan.seed_for(task);
         let idem_key = plan.request_key(&self.root, seed)?;
-        self.jobs.admission_generate(id, is_video, Some(&idem_key))?;
+        self.jobs
+            .admission_generate(id, is_video, Some(&idem_key))?;
         let service_id = plan.profile.id.clone();
         let model_id = (!plan.active_model.trim().is_empty()).then(|| plan.active_model.clone());
         let kind_label = if is_video { "video" } else { "image" };
@@ -466,7 +494,7 @@ impl Session {
             let Some((_, stop)) = self.jobs.waiting.remove(&done.id) else {
                 continue;
             };
-            self.jobs.active_keys.remove(&done.id);
+            let removed_key = self.jobs.active_keys.remove(&done.id).map(|(_, k)| k);
             self.jobs.workers.remove(&done.id);
             if let Destination::Recover {
                 source_task_id,
@@ -476,12 +504,7 @@ impl Session {
             {
                 let cancelled = stop.load(Ordering::Acquire);
                 if cancelled {
-                    if let Some(r) = self
-                        .jobs
-                        .receipts
-                        .iter_mut()
-                        .find(|r| r.task_id == done.id)
-                    {
+                    if let Some(r) = self.jobs.receipts.iter_mut().find(|r| r.task_id == done.id) {
                         r.status = "cancelled";
                         r.message = "已停止核对，外部任务状态未变更".into();
                         r.updated_epoch_s = current_epoch_s();
@@ -521,7 +544,44 @@ impl Session {
                 continue;
             }
             let cancelled = stop.load(Ordering::Acquire);
-            let result = if cancelled {
+            let is_audio_job = matches!(done.target, Destination::AudioGenerate(_));
+            let mut audio_ambiguous = false;
+            if cancelled && let Ok(ResultMedia::Audio(ref asset)) = done.response {
+                crate::audio::cleanup_audio_asset(&self.root, asset);
+            }
+            let result = if let Ok(ResultMedia::AudioOutcome(outcome)) = done.response {
+                match *outcome {
+                    crate::audio::AudioOutcome::Ready { asset, expected } => {
+                        let idem_key = expected.idem_key.clone();
+                        if cancelled {
+                            crate::audio::cleanup_audio_asset(&self.root, &asset);
+                            audio_ambiguous = true;
+                            self.jobs.audio_ambiguous_keys.insert(idem_key);
+                            Err("已停止接收，外部音频请求可能已计费，请核对，勿重复提交".into())
+                        } else {
+                            let attached = self.attach_generated_audio(asset, *expected);
+                            if attached.is_err() {
+                                audio_ambiguous = true;
+                                self.jobs.audio_ambiguous_keys.insert(idem_key);
+                            }
+                            attached
+                        }
+                    }
+                    crate::audio::AudioOutcome::Failed { message, ambiguous } => {
+                        if ambiguous {
+                            audio_ambiguous = true;
+                            if let Some(key) = removed_key.as_ref() {
+                                self.jobs.audio_ambiguous_keys.insert(key.clone());
+                            }
+                        }
+                        Err(message)
+                    }
+                }
+            } else if cancelled {
+                if is_audio_job && let Some(key) = removed_key.as_ref() {
+                    audio_ambiguous = true;
+                    self.jobs.audio_ambiguous_keys.insert(key.clone());
+                }
                 Err(if self
                     .jobs
                     .receipt(done.id)
@@ -533,6 +593,12 @@ impl Session {
                 }
                 .into())
             } else {
+                if is_audio_job && done.response.is_err() {
+                    audio_ambiguous = true;
+                    if let Some(key) = removed_key.as_ref() {
+                        self.jobs.audio_ambiguous_keys.insert(key.clone());
+                    }
+                }
                 done.response
                     .and_then(|media| self.attach(done.target, media))
             };
@@ -542,14 +608,15 @@ impl Session {
                 .receipt(done.id)
                 .map(|r| (r.service_id.clone(), r.external_id.clone()))
                 .unwrap_or((None, None));
-            let receipt_record = svc_opt
-                .as_deref()
-                .zip(ext_opt.as_deref())
-                .and_then(|(svc, ext)| {
-                    receipts_path()
-                        .ok()
-                        .and_then(|p| ReceiptStore::load(&p).get(svc, ext).cloned())
-                });
+            let receipt_record =
+                svc_opt
+                    .as_deref()
+                    .zip(ext_opt.as_deref())
+                    .and_then(|(svc, ext)| {
+                        receipts_path()
+                            .ok()
+                            .and_then(|p| ReceiptStore::load(&p).get(svc, ext).cloned())
+                    });
             let (status, recoverable, msg, out_node, out_take) = match result {
                 Ok((id, take, msg)) => ("completed", false, msg.to_owned(), Some(id), take),
                 Err(e) => {
@@ -563,6 +630,8 @@ impl Session {
                         } else {
                             ("needs_reconciliation", true, e, None, None)
                         }
+                    } else if audio_ambiguous {
+                        ("needs_reconciliation", false, e, None, None)
                     } else if cancelled {
                         ("cancelled", false, e, None, None)
                     } else {
@@ -677,13 +746,18 @@ impl Session {
                 mask::validate(strokes)?;
             }
         }
-        let profile = work
-            .service_capability()
-            .map(|cap| {
-                self.picture_plan(source_id, cap, &prompt, service_id)?;
-                self.services.resolve(cap, service_id).cloned()
-            })
-            .transpose()?;
+        let (profile, model_id) = match work.service_capability() {
+            Some(cap) => {
+                let est = self.picture_plan(source_id, cap, &prompt, service_id)?;
+                let profile = self
+                    .services
+                    .resolve_model(cap, service_id, None)?
+                    .0
+                    .clone();
+                (Some(profile), est.model)
+            }
+            None => (None, None),
+        };
         if service_id.is_some() && profile.is_none() {
             return Err("离线操作不需要生成服务".into());
         }
@@ -695,7 +769,7 @@ impl Session {
             .zip(work.service_capability())
             .map(|(p, capability)| crate::render::Origin {
                 service_id: p.id.clone(),
-                model: (!p.model.trim().is_empty()).then(|| p.model.trim().to_owned()),
+                model: model_id.clone(),
                 capability,
                 references: vec![source_id],
                 seed: (p.driver != crate::generation::Driver::Openai).then_some(seed),
@@ -704,12 +778,9 @@ impl Session {
         let previous_prompt = node.prompt.clone();
         let prompt_for_journal = prompt.clone();
         let source_for_journal = source.clone();
-        let model_id = profile
-            .as_ref()
-            .map(|p| p.model.trim().to_owned())
-            .filter(|m| !m.is_empty());
         let req = crate::imagery::Request {
             profile,
+            model: model_id.clone(),
             source,
             work,
             prompt,

@@ -38,6 +38,7 @@ fn full_gen_access() -> Access {
         write: true,
         read_media: true,
         allow_generation: true,
+        allow_director: false,
         allow_copy: false,
         desktop: false,
     }
@@ -201,22 +202,7 @@ fn video_catalogue(base_url: String, multi_model: bool) -> Catalogue {
                 modality: ModelModality::Video,
                 source: ModelSource::Manual,
                 capabilities: vec![Capability::Video, Capability::ImageToVideo],
-                ..ModelEntry {
-                    id: String::new(),
-                    label: String::new(),
-                    modality: ModelModality::Video,
-                    source: ModelSource::Manual,
-                    capabilities: vec![],
-                    audio_control: Default::default(),
-                    aspect_ratios: vec![],
-                    resolutions: vec![],
-                    image_profiles: vec![],
-                    edit_profiles: vec![],
-                    durations: vec![],
-                    max_input_images: None,
-                    max_input_videos: None,
-                    unlisted: false,
-                }
+                ..ModelEntry::new(String::new(), ModelModality::Video)
             },
             ModelEntry {
                 id: "img-only".into(),
@@ -224,22 +210,7 @@ fn video_catalogue(base_url: String, multi_model: bool) -> Catalogue {
                 modality: ModelModality::Image,
                 source: ModelSource::Manual,
                 capabilities: vec![Capability::Image],
-                ..ModelEntry {
-                    id: String::new(),
-                    label: String::new(),
-                    modality: ModelModality::Image,
-                    source: ModelSource::Manual,
-                    capabilities: vec![],
-                    audio_control: Default::default(),
-                    aspect_ratios: vec![],
-                    resolutions: vec![],
-                    image_profiles: vec![],
-                    edit_profiles: vec![],
-                    durations: vec![],
-                    max_input_images: None,
-                    max_input_videos: None,
-                    unlisted: false,
-                }
+                ..ModelEntry::new(String::new(), ModelModality::Image)
             },
         ];
     }

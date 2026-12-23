@@ -20,7 +20,7 @@ if (($#)); then echo 'Usage: bash tools/package-mac.sh [--foundation|--projects]
 dest="${PAIDA_DIST_DIR:-$default_dest}"
 mkdir -p "$dest"
 dest="$(cd "$dest" && pwd)"
-version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
+version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/desktop/Cargo.toml | head -1)"
 runtime="$PWD/target/media-runtime/macos/media"
 python3 tools/media/build.py --platform macos
 python3 tools/paida-cargo.py build --locked --release --features bundled-media
@@ -38,6 +38,8 @@ for tool in ffmpeg ffprobe; do
 done
 cp -R "$runtime"/{licenses,sources,NOTICE.txt,runtime.json} "$app/Contents/Resources/media/"
 cp tools/Rune-LICENSE.txt "$app/Contents/Resources/"
+mkdir -p "$app/Contents/Resources/notices"
+cp tools/notices/*.txt crates/paida-runtime/src/director_step/{UPSTREAM_LICENSE.MIT,PROVENANCE.md} "$app/Contents/Resources/notices/"
 strip -x "$app/Contents/MacOS/Paida"
 sips -s format png assets/paida.svg --out "$stage/paida.png" >/dev/null
 for n in 16 32 128 256 512; do

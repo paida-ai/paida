@@ -37,7 +37,7 @@ fn snapshot(mode: &str, count: u32) {
 fn close_and_reopen_a_single_movie_surface() {
     let mode = std::env::var("PAIDA_RESOURCE_MODE").unwrap_or_else(|_| "decoder".into());
     assert!(matches!(mode.as_str(), "idle" | "decoder" | "pair"));
-    let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
     let mut runtime = Runtime::new(
         None::<Player>,
         |current, _| {

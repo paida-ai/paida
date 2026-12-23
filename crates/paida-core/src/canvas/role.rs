@@ -51,7 +51,7 @@ pub(super) fn infer_role(kind: Kind, title: &str) -> AssetRole {
     let labels = match kind {
         Kind::Image => IMAGE_LABELS,
         Kind::Text => TEXT_LABELS,
-        Kind::Video => return AssetRole::Plain,
+        Kind::Video | Kind::Audio => return AssetRole::Plain,
     };
     let mut base = title.trim();
     while let Some(prefix) = base.strip_suffix(" · 副本") {

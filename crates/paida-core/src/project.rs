@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 
 mod duplicate;
@@ -101,19 +101,7 @@ impl Drop for Project {
     }
 }
 
-pub fn uid() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    let time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros() as u64;
-    let next = |previous: u64| time.max(previous + 1);
-    let prev = LAST
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(next(v)))
-        .unwrap();
-    next(prev)
-}
+pub use paida_storage::uid;
 fn contained(p: &Path) -> bool {
     !p.as_os_str().is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
 }
@@ -190,6 +178,28 @@ impl Project {
         let board = Board::from_json(&raw)?;
         let canonical_root = self.root.canonicalize()?;
         for node in board.nodes.values() {
+            if let Some(audio) = &node.audio {
+                let mut current = self.root.clone();
+                for part in &audio.file {
+                    current.push(part);
+                    if let Ok(meta) = current.symlink_metadata()
+                        && meta.is_symlink()
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "音频素材路径包含外部链接",
+                        ));
+                    }
+                }
+                if let Ok(meta) = current.symlink_metadata()
+                    && !meta.is_file()
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "无效的音频素材类型",
+                    ));
+                }
+            }
             for path in node.asset_paths() {
                 if !contained(path)
                     || self

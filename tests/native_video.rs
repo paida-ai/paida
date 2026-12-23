@@ -10,7 +10,7 @@ fn view(player: &Player, _: &mut Cx<Player>) -> El {
 
 #[test]
 fn native_player_decodes_and_seeks_the_sync_clip() {
-    let clip = Player::file(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/sync.mp4"));
+    let clip = Player::file(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/sync.mp4"));
     let mut rt = Runtime::new(clip.clone(), view, (384., 216.), Env::new(true, 1.));
     rt.frame(0.);
     rt.frame(0.);

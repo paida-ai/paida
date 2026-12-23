@@ -64,12 +64,24 @@ impl Workflow {
     }
     pub fn validate(&self, profile: &Profile) -> Result<()> {
         self.check_graph()?;
-        for &cap in &profile.capabilities {
+        let picture_caps: Vec<Capability> = profile
+            .capabilities
+            .iter()
+            .copied()
+            .filter(|c| c.picture())
+            .collect();
+        if picture_caps.is_empty() {
+            return Err("ComfyUI 工作流仅支持图片或视频能力".into());
+        }
+        for cap in picture_caps {
             self.prepare(cap, if cap.reference() { 1 } else { 0 }, false)?;
         }
         Ok(())
     }
     pub(crate) fn prepare(&self, cap: Capability, count: usize, strict: bool) -> Result<Value> {
+        if !cap.picture() {
+            return Err("ComfyUI 工作流仅支持图片或视频能力".into());
+        }
         let mut graph = self.graph.clone();
         let mut assigned = BTreeSet::new();
         for (key, slots) in &self.bindings {
@@ -215,11 +227,16 @@ pub(crate) fn fill(mut graph: Value, values: &Bindings<'_>) -> Result<Value> {
     Ok(graph)
 }
 pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>, GenError> {
-    let wf = w
-        .p
-        .workflow
-        .as_ref()
-        .ok_or_else(|| GenError::rejected("missing_workflow", "没有指定工作流"))?;
+    if !input.capability.picture() {
+        return Err(GenError::rejected(
+            "unsupported_capability",
+            "ComfyUI 工作流仅支持图片或视频能力",
+        ));
+    }
+    let wf =
+        w.p.workflow
+            .as_ref()
+            .ok_or_else(|| GenError::rejected("missing_workflow", "没有指定工作流"))?;
     let graph = wf
         .prepare(input.capability, input.images.len(), true)
         .map_err(|m| GenError::rejected("workflow_error", m))?;
@@ -275,7 +292,10 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
         let value = match w.poll_get(&format!("/history/{id}")).await? {
             Reply::Json(v) => v,
             Reply::Bytes(_) => {
-                return Err(GenError::unknown("invalid_json", "ComfyUI 历史记录格式异常"));
+                return Err(GenError::unknown(
+                    "invalid_json",
+                    "ComfyUI 历史记录格式异常",
+                ));
             }
         };
         let Some(job) = value.get(&id) else {
@@ -288,7 +308,10 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
             "error" | "failed" | "interrupted" | "cancelled" | "canceled"
         ) {
             w.mark_failed();
-            return Err(GenError::unknown("remote_failed", "ComfyUI 工作流执行失败或已停止"));
+            return Err(GenError::unknown(
+                "remote_failed",
+                "ComfyUI 工作流执行失败或已停止",
+            ));
         }
         if job["status"]["completed"] == false {
             continue;
@@ -357,11 +380,10 @@ pub async fn recover(
     id: &str,
     history: &Value,
 ) -> std::result::Result<Option<Vec<u8>>, GenError> {
-    let wf = w
-        .p
-        .workflow
-        .as_ref()
-        .ok_or_else(|| GenError::rejected("missing_workflow", "没有指定工作流"))?;
+    let wf =
+        w.p.workflow
+            .as_ref()
+            .ok_or_else(|| GenError::rejected("missing_workflow", "没有指定工作流"))?;
     let Some(job) = history.get(id) else {
         return Ok(None);
     };
@@ -371,7 +393,10 @@ pub async fn recover(
         "error" | "failed" | "interrupted" | "cancelled" | "canceled"
     ) {
         w.mark_failed();
-        return Err(GenError::unknown("remote_failed", "ComfyUI 工作流执行失败或已停止"));
+        return Err(GenError::unknown(
+            "remote_failed",
+            "ComfyUI 工作流执行失败或已停止",
+        ));
     }
     if job["status"]["completed"] == false {
         return Ok(None);

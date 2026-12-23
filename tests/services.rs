@@ -243,6 +243,7 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
     click(&mut rt, "model-edit-0");
     visible(&rt, "model-drawer-0", size);
     visible(&rt, "model-mod-1", size);
+    click(&mut rt, "model-mod-1");
     visible(&rt, "model-audio-3", size);
     click(&mut rt, "model-default-0");
     // Escape closes model drawer before closing Settings.
@@ -256,5 +257,274 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
     press_esc(&mut rt);
     assert!(rt.find("settings-view").is_none());
     assert_eq!(rt.state.jobs.receipts().count(), 0);
+    let _ = std::fs::remove_dir_all(lib);
+}
+
+#[test]
+fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
+    use paida_generation::{
+        AudioControl, Capability, Driver, ModelEntry, ModelModality, ModelSource, TextModel,
+        VideoProfile, chat::ChatProtocol, install_plugin, provider_quote,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let lib = std::env::temp_dir().join(format!(
+        "paida-connect-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&lib).unwrap();
+    let mut studio = Studio::home(lib.clone());
+
+    // Load real synthetic example plugin (pure in-memory validate, zero network).
+    let plugin_src = include_str!("../plugins/creative-provider/provider.js").to_owned();
+    let mut plugin_profile = install_plugin(plugin_src.clone(), "plugin-demo-1".into()).unwrap();
+    plugin_profile.base_url = "https://plugin.example/v1".into();
+    let plugin_sha = plugin_profile.plugin.as_ref().unwrap().sha256.clone();
+    let summary_json = plugin_profile.summary().to_string();
+    assert!(!summary_json.contains("globalThis.paida"));
+    assert!(!summary_json.contains(&plugin_sha));
+
+    // Verify metadata-only provider_quote distinguishes priced vs unknown.
+    let stop = AtomicBool::new(false);
+    let priced = provider_quote(
+        &plugin_profile,
+        &serde_json::json!({
+            "model": "generic-video-v1",
+            "capability": "video",
+            "seconds": 5,
+            "resolution": "1080p",
+            "generate_audio": true
+        }),
+        &stop,
+    )
+    .unwrap();
+    assert!(priced.is_some_and(|q| q.amount > 0.0));
+    let unknown = provider_quote(
+        &plugin_profile,
+        &serde_json::json!({
+            "model": "nonexistent-model",
+            "capability": "video"
+        }),
+        &stop,
+    )
+    .unwrap();
+    assert!(unknown.is_none());
+
+    // Build mixed catalog provider with Text, Audio, Image, and Video (with video_profiles).
+    let mut mixed = paida_generation::Profile::new(Driver::Openai, "mixed-1".into());
+    mixed.name = "混合网关".into();
+    mixed.base_url = "https://gateway.example/team/v1".into();
+    mixed.auth_header = "X-Custom-Key".into();
+    mixed.model = "img-only".into();
+    mixed.capabilities = vec![
+        Capability::Chat,
+        Capability::Speech,
+        Capability::Image,
+        Capability::Video,
+    ];
+    mixed.models = vec![
+        ModelEntry {
+            id: "chat-resp".into(),
+            label: "对话 Responses".into(),
+            modality: ModelModality::Text,
+            source: ModelSource::Manual,
+            capabilities: vec![Capability::Chat],
+            audio_control: AudioControl::Unknown,
+            aspect_ratios: vec![],
+            resolutions: vec![],
+            image_profiles: vec![],
+            edit_profiles: vec![],
+            durations: vec![],
+            max_input_images: None,
+            max_input_videos: None,
+            unlisted: false,
+            text_model: Some(TextModel {
+                protocol: ChatProtocol::Responses,
+                supports_vision: true,
+                supports_tools: true,
+                context_window: Some(128_000),
+                max_output_tokens: Some(8_192),
+            }),
+            voices: vec![],
+            video_profiles: vec![],
+        },
+        ModelEntry {
+            id: "speech-tts".into(),
+            label: "独立语音".into(),
+            modality: ModelModality::Audio,
+            source: ModelSource::Manual,
+            capabilities: vec![Capability::Speech],
+            audio_control: AudioControl::Unknown,
+            aspect_ratios: vec![],
+            resolutions: vec![],
+            image_profiles: vec![],
+            edit_profiles: vec![],
+            durations: vec![],
+            max_input_images: None,
+            max_input_videos: None,
+            unlisted: false,
+            text_model: None,
+            voices: vec!["bright".into(), "calm".into()],
+            video_profiles: vec![],
+        },
+        ModelEntry::new("img-only".into(), ModelModality::Image),
+        ModelEntry {
+            id: "vid-prof".into(),
+            label: "约束视频".into(),
+            modality: ModelModality::Video,
+            source: ModelSource::Manual,
+            capabilities: vec![Capability::Video],
+            audio_control: AudioControl::Toggle,
+            aspect_ratios: vec![],
+            resolutions: vec![],
+            image_profiles: vec![],
+            edit_profiles: vec![],
+            durations: vec![],
+            max_input_images: Some(2),
+            max_input_videos: None,
+            unlisted: false,
+            text_model: None,
+            voices: vec![],
+            video_profiles: vec![
+                VideoProfile {
+                    seconds: 5,
+                    resolution: "1080p".into(),
+                    aspect_ratios: vec!["16:9".into(), "9:16".into()],
+                },
+                VideoProfile {
+                    seconds: 10,
+                    resolution: "720p".into(),
+                    aspect_ratios: vec!["16:9".into(), "1:1".into()],
+                },
+            ],
+        },
+    ];
+    studio.session.services = Catalogue::new(Settings {
+        version: 1,
+        services: vec![mixed, plugin_profile],
+        defaults: [(Capability::Image, "mixed-1".into())].into_iter().collect(),
+    })
+    .unwrap();
+
+    let size = (1370., 932.);
+    let mut rt = Runtime::new(studio, view, size, Env::new(true, 1.));
+    for _ in 0..4 {
+        rt.frame(0.05);
+    }
+
+    // 1. Verify strict picker excludes Text and Audio models from Image & Video pickers.
+    click(&mut rt, "nav-create-image");
+    click(&mut rt, "create-model-btn");
+    assert!(rt.find("create-model-opt-0").is_some());
+    assert!(rt.find("create-model-opt-1").is_some()); // plugin image model
+    // Searching for text or audio model IDs must yield zero matches in image picker.
+    click(&mut rt, "model-search");
+    rt.ime(rune::Ime::Commit("chat-resp".into()));
+    rt.frame(0.02);
+    assert!(rt.find("create-model-opt-0").is_none());
+    click(&mut rt, "create-open-providers");
+    visible(&rt, "providers-settings-pane", size);
+
+    // 2. Verify Settings at 1370x932 in Day and Night, plus chat presets & JS plugin import entry.
+    click(&mut rt, "settings-sec-appearance");
+    click(&mut rt, "appearance-day");
+    click(&mut rt, "settings-providers");
+    visible(&rt, "provider-editor-card", size);
+    click(&mut rt, "cfg-preset-open");
+    visible(&rt, "cfg-add-chat-preset-openai-chat", size);
+    visible(&rt, "cfg-add-chat-preset-anthropic-chat", size);
+    click(&mut rt, "cfg-add-chat-preset-anthropic-chat");
+    visible(&rt, "cfg-address", size);
+    assert_eq!(rt.state.jobs.receipts().count(), 0);
+
+    // 3. Verify Night theme & wheel isolation inside settings card.
+    click(&mut rt, "settings-sec-appearance");
+    click(&mut rt, "appearance-night");
+    click(&mut rt, "settings-providers");
+    let before_offset = rt.state.board.view.offset;
+    let before_zoom = rt.state.board.view.zoom;
+    rt.wheel(760., 480., -180.);
+    rt.frame(0.02);
+    assert_eq!(rt.state.board.view.offset, before_offset);
+    assert_eq!(rt.state.board.view.zoom, before_zoom);
+
+    // 4. Verify compact 840x560 layout in Night theme without overflow.
+    let mut studio_compact = Studio::home(lib.clone());
+    studio_compact.session.services = rt.state.session.services.clone();
+    let mut rt_compact = Runtime::new(studio_compact, view, (840., 560.), Env::new(true, 1.));
+    for _ in 0..4 {
+        rt_compact.frame(0.05);
+    }
+    click(&mut rt_compact, "preferences");
+    click(&mut rt_compact, "appearance-night");
+    click(&mut rt_compact, "settings-providers");
+    visible(&rt_compact, "settings-view", (840., 560.));
+    visible(&rt_compact, "provider-editor-card", (840., 560.));
+
+    // 5. Verify video_profiles cascade in standalone Video creation page.
+    click(&mut rt, "settings-back");
+    click(&mut rt, "fixed-home");
+    click(&mut rt, "nav-create-video");
+    click(&mut rt, "create-model-btn");
+    click(&mut rt, "model-search");
+    for _ in 0..9 {
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Backspace,
+            mods: rune::Mods::default(),
+        });
+    }
+    rt.frame(0.02);
+    click(&mut rt, "create-model-opt-0"); // 约束视频 (5s->1080p:[16:9,9:16], 10s->720p:[16:9,1:1])
+    click(&mut rt, "create-duration-btn");
+    click(&mut rt, "create-dur-10");
+    // Open Ratio popover and verify 720p is active and 10s combo reconciled away from 1080p.
+    click(&mut rt, "create-ratio-btn");
+    visible(&rt, "create-popover-ratio", size);
+    let _ = rt.find("create-res-0").expect("legal 720p option visible");
+    assert!(
+        rt.find("create-res-2").is_none(),
+        "only legal 720p + custom should show for 10s video profile"
+    );
+
+    // 6. Verify plugin entry summary exposes fingerprint only, never raw JS source.
+    assert!(plugin_sha.len() == 64);
+    assert!(!plugin_src.contains("API_KEY_SECRET_EXAMPLE"));
+    assert_eq!(rt.state.jobs.receipts().count(), 0);
+    let _ = std::fs::remove_dir_all(lib);
+}
+
+#[test]
+fn managed_catalogue_disables_settings_mutations() {
+    let lib = std::env::temp_dir().join(format!(
+        "paida-managed-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&lib).unwrap();
+    let mut studio = Studio::home(lib.clone());
+    let config: Settings = serde_json::from_str(include_str!(
+        "../examples/generation/generation.example.json"
+    ))
+    .unwrap();
+    let mut cat = Catalogue::new(config).unwrap();
+    cat.managed = true;
+    studio.session.services = cat;
+    let size = (1370., 932.);
+    let mut rt = Runtime::new(studio, view, size, Env::new(true, 1.));
+    for _ in 0..4 {
+        rt.frame(0.05);
+    }
+    click(&mut rt, "preferences");
+    click(&mut rt, "settings-providers");
+    visible(&rt, "providers-settings-pane", size);
+    assert!(rt.find("cfg-save").is_none());
+    assert!(rt.find("cfg-preset-open").is_none());
     let _ = std::fs::remove_dir_all(lib);
 }

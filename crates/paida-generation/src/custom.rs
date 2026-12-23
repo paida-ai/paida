@@ -242,11 +242,16 @@ pub fn percent(v: &Value) -> Option<u8> {
         .map(|p| p.clamp(0., 100.) as u8)
 }
 pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>, GenError> {
-    let m = w
-        .p
-        .http
-        .as_ref()
-        .ok_or_else(|| GenError::rejected("missing_mapping", "缺少 HTTP 映射"))?;
+    if !input.capability.picture() {
+        return Err(GenError::rejected(
+            "unsupported_capability",
+            "文本对话与独立音频不能进入自定义图片或视频接口",
+        ));
+    }
+    let m =
+        w.p.http
+            .as_ref()
+            .ok_or_else(|| GenError::rejected("missing_mapping", "缺少 HTTP 映射"))?;
     let images: Vec<_> = input
         .images
         .iter()
@@ -270,8 +275,7 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
                 .map_err(|msg| GenError::rejected("template_error", msg))?,
         ),
         Encoding::Multipart => post.multipart(
-            multipart(&m.body, &fields)
-                .map_err(|msg| GenError::rejected("template_error", msg))?,
+            multipart(&m.body, &fields).map_err(|msg| GenError::rejected("template_error", msg))?,
         ),
     };
     let first = match w.response_checked(post).await? {
@@ -338,11 +342,10 @@ pub async fn recover(
     id: &str,
     state: &Value,
 ) -> std::result::Result<Option<Vec<u8>>, GenError> {
-    let m = w
-        .p
-        .http
-        .as_ref()
-        .ok_or_else(|| GenError::rejected("missing_mapping", "缺少 HTTP 映射"))?;
+    let m =
+        w.p.http
+            .as_ref()
+            .ok_or_else(|| GenError::rejected("missing_mapping", "缺少 HTTP 映射"))?;
     if let Some(status) = state.pointer(&m.status).and_then(template::text_id) {
         if m.failed.iter().any(|v| v.eq_ignore_ascii_case(&status)) {
             w.mark_failed();

@@ -8,7 +8,10 @@ pub use http::LocalLink;
 mod mcp;
 pub mod operations;
 use dispatch::Request;
-pub use operations::{Access, Operation, Permission, Player, PlayerAction, Spec, catalogue};
+pub use operations::{
+    Access, AudioPlayer, AudioPlayerAction, Operation, Permission, Player, PlayerAction, Spec,
+    catalogue,
+};
 use paida_core::{Session, session::Wake};
 use serde_json::Value;
 use std::{
@@ -106,11 +109,12 @@ impl Options {
                 }
                 Some("--read-media")=>access.read_media=true,
                 Some("--allow-generation")=>access.allow_generation=true,
+                Some("--allow-director")=>access.allow_director=true,
                 Some("--http")=>{
                     let addr=args.next().ok_or("缺少 HTTP 地址")?;
                     http=Some(addr.to_str().ok_or("地址格式错误")?.parse::<std::net::SocketAddr>().map_err(|_|"HTTP 地址需为 IP 和端口")?);
                 }
-                _=>return Err("用法  --project <项目目录> [--write] [--read-media] [--allow-generation] [--copy-to <副本目录>] [--http <IP:端口>]".into()),
+                _=>return Err("用法  --project <项目目录> [--write] [--read-media] [--allow-generation] [--allow-director] [--copy-to <副本目录>] [--http <IP:端口>]".into()),
             }
         }
         if access.allow_copy && !(access.read_media && access.write) {
@@ -118,6 +122,9 @@ impl Options {
         }
         if access.allow_generation && !access.write {
             return Err("外部生成必须同时授权项目写入".into());
+        }
+        if access.allow_director && !(access.write && access.allow_generation) {
+            return Err("导演对话必须同时授权 --write 和 --allow-generation".into());
         }
         let project = project.ok_or("需要显式指定 --project <项目目录>")?;
         if project.as_os_str().is_empty() {
@@ -175,12 +182,13 @@ pub fn run(options: Options) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     loop {
         let resolved = session.collect_media();
+        let _director_changed = session.director_tick();
         session.jobs.ready_posters.clear();
         session.jobs.ready_projects.clear();
         if resolved && session.dirty {
             session.flush().map_err(|_| "项目保存失败")?;
         }
-        let wait = if session.busy() {
+        let wait = if session.busy() || session.director_busy() {
             Duration::from_millis(40)
         } else {
             Duration::from_millis(500)

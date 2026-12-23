@@ -133,7 +133,7 @@ fn local_folder_is_only_a_shortcut_and_unsupported_files_are_skipped() {
     let mut s = suite();
     s.visit(Page::Canvas(1));
     let before = s.board().nodes.len();
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     s.attach(&[path.join("samples"), path.join("Cargo.toml")]);
     assert!(s.pics.local.is_empty());
     assert_eq!(before, s.board().nodes.len());

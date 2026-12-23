@@ -1,0 +1,204 @@
+//! Per-project overlay adapter composing `paida_feature_panels` and `paida_kernel`.
+//! Neither showing nor moving this panel changes the viewport used for world
+//! coordinates, selection, hit testing or fit.
+use super::*;
+use paida_feature_panels::{FloatingPanel, Handle, PanelConstraints, PanelEvent, PanelsHost};
+use paida_kernel::{DragDelta, DragPhase, HostEvent, HostFeedback, Rect, Size, Slot, StateSlots};
+use paida_ui::appearance::Elevation;
+use rune::{Cursor, Drag};
+
+static DIRECTOR_PANEL: Slot<FloatingPanel> = Slot::new();
+
+#[derive(Default)]
+pub(in crate::studio::shell) struct Float {
+    pub(super) history: bool,
+    pub(super) fresh: bool,
+    pub(super) reading: Option<Id>,
+    pub(super) reveal: Slide,
+}
+
+fn constraints() -> PanelConstraints {
+    PanelConstraints {
+        default_size: Size::from_array(metrics::DIRECTOR),
+        min_size: Size::from_array(metrics::DIRECTOR_MIN),
+        max_size: Size::from_array(metrics::DIRECTOR_MAX),
+        top_inset: metrics::TITLE_BAR + metrics::STUDIO_HEAD,
+        edge_pad: space::SM,
+    }
+}
+
+fn drag_delta(d: &Drag) -> DragDelta {
+    let phase = match d.phase {
+        Phase::Down => DragPhase::Down,
+        Phase::Move => DragPhase::Move,
+        Phase::Up => DragPhase::Up,
+    };
+    DragDelta::new(phase, d.dx, d.dy, d.cancelled())
+}
+
+struct DirectorPanelAdapter<'a> {
+    studio: &'a mut Studio,
+    tx: &'a mut Tx,
+    viewport: Size,
+}
+
+impl HostFeedback for DirectorPanelAdapter<'_> {
+    fn emit(&mut self, event: HostEvent) {
+        match event {
+            HostEvent::ClearHints => self.studio.shell.clear_hints(),
+            HostEvent::RequestRedraw => self.tx.instant(),
+        }
+    }
+}
+
+impl PanelsHost for DirectorPanelAdapter<'_> {
+    fn viewport(&self) -> Size {
+        self.viewport
+    }
+
+    fn panel_constraints(&self) -> PanelConstraints {
+        constraints()
+    }
+
+    fn panel_mut(&mut self) -> &mut FloatingPanel {
+        self.studio.shell.work.slots.get_or_default(&DIRECTOR_PANEL)
+    }
+
+    fn on_panel_event(&mut self, event: PanelEvent) {
+        match event {
+            PanelEvent::DismissHistory => self.studio.shell.work.floating.history = false,
+        }
+    }
+}
+
+impl Float {
+    pub(in crate::studio::shell) fn suspend(&mut self, slots: &mut StateSlots) {
+        if let Some(panel) = slots.get_mut(&DIRECTOR_PANEL) {
+            panel.suspend();
+        }
+        self.history = false;
+        self.reveal = Slide::default();
+    }
+
+    pub(in crate::studio::shell) fn tick(&mut self, time: f64, reduce: bool) -> bool {
+        self.reveal.step(time, self.history, duration::MENU, reduce)
+    }
+
+    pub(super) fn reset(&mut self, slots: &mut StateSlots) {
+        self.suspend(slots);
+        if let Some(panel) = slots.get_mut(&DIRECTOR_PANEL) {
+            panel.reset();
+        }
+    }
+}
+
+fn edge_meta(handle: Handle) -> (&'static str, &'static str) {
+    match handle {
+        Handle::Left => ("agent-splitter", "从左侧调整对话面板宽度"),
+        Handle::Right => ("agent-east", "从右侧调整对话面板宽度"),
+        Handle::Top => ("agent-north", "从顶部调整对话面板高度"),
+        Handle::Bottom => ("agent-south", "从底部调整对话面板高度"),
+        Handle::Title => ("agent-move", "拖动对话面板"),
+    }
+}
+
+pub(super) fn attach(s: &Studio, root: El, w: f32, h: f32, t: f32) -> El {
+    let work = &s.shell.work;
+    let has_history = super::history::has_any_history(s);
+    let root = if work.floating.history && has_history {
+        root.child(
+            super::super::panel_backing(w, h)
+                .key("dismiss-director-history")
+                .on_press(|s: &mut Studio, tx: &mut Tx| {
+                    s.shell.work.floating.history = false;
+                    tx.instant();
+                })
+                .on_secondary_press_local(|s: &mut Studio, _, tx| {
+                    s.shell.work.floating.history = false;
+                    tx.instant();
+                }),
+        )
+    } else {
+        root
+    };
+    let viewport = Size::new(w, h);
+    let limits = constraints();
+    let stored = work.slots.get(&DIRECTOR_PANEL);
+    let fallback = FloatingPanel::default();
+    let rect: Rect = stored.unwrap_or(&fallback).rect(viewport, limits);
+    let [x, y, width, height] = rect.to_array();
+    let active = stored.and_then(FloatingPanel::active_handle);
+    let mut panel = sidebar(s, width, height);
+    // A row of title buttons and a separate grab surface share the header.
+    // Keep the toolbar accessible even at minimum width.
+    let start = if has_history { 134. } else { space::XS };
+    let title = "拖动对话面板";
+    let bar_rect = FloatingPanel::title_handle_rect(
+        width,
+        start,
+        space::XS,
+        124.,
+        metrics::DIRECTOR_HEADER - space::MD,
+    );
+    let bar = box_at(bar_rect.x, bar_rect.y, bar_rect.width, bar_rect.height)
+        .key("agent-move")
+        .role("group")
+        .label(title)
+        .cursor(if active == Some(Handle::Title) {
+            Cursor::Grabbing
+        } else {
+            Cursor::Grab
+        })
+        .on_drag(move |s: &mut Studio, d, tx| {
+            let delta = drag_delta(d);
+            let mut adapter = DirectorPanelAdapter {
+                studio: s,
+                tx,
+                viewport,
+            };
+            paida_feature_panels::handle_drag(&mut adapter, Handle::Title, delta);
+        });
+    panel = panel.child(paida_ui::hint::<Studio>(bar, "agent-move", title));
+    for edge_handle in
+        FloatingPanel::edge_handles(rect.size(), metrics::DIRECTOR_EDGE, radius::PANEL)
+    {
+        let handle = edge_handle.handle;
+        let (key, name) = edge_meta(handle);
+        let [px, py, pw, ph] = edge_handle.rect.to_array();
+        let edge = box_at(px, py, pw, ph)
+            .key(key)
+            .role("separator")
+            .label(name)
+            .cursor(if handle.is_horizontal() {
+                Cursor::ResizeEw
+            } else {
+                Cursor::ResizeNs
+            })
+            .on_drag(move |s: &mut Studio, d, tx| {
+                let delta = drag_delta(d);
+                let mut adapter = DirectorPanelAdapter {
+                    studio: s,
+                    tx,
+                    viewport,
+                };
+                paida_feature_panels::handle_drag(&mut adapter, handle, delta);
+            });
+        panel = panel.child(edge);
+    }
+    if let Some(menu) = super::history::overlay(s, width, height) {
+        panel = panel.child(menu);
+    }
+    if let Some(menu) = super::overlays::model_picker(s, width, height) {
+        panel = panel.child(menu);
+    }
+    if let Some(card) = super::overlays::confirm_card(s, width, height) {
+        panel = panel.child(card);
+    }
+    let layer = box_at(x, y + space::LG * (1. - t), width, height)
+        .radius(radius::PANEL)
+        .fill(c(PANEL))
+        .elevation(POPOVER_SHADOW)
+        .layer_opacity(t)
+        .child(panel);
+    root.child(if work.assistant { layer } else { layer.inert() })
+}

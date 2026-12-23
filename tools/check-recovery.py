@@ -258,19 +258,30 @@ def check_permission_matrix(cmd: list[str], root: Path, env: dict[str, str], liv
     with api.start(cmd, proj, ["--write"], env) as c:
         c.initialize()
         c.call("project_save")
-    d = 1 if live else 0
+    d = 2 if live else 0
     cases = [
         ("Read", [], 4),
         ("Read+Media", ["--read-media"], 5),
         ("Write", ["--write"], 34 + d),
         ("Write+Media", ["--write", "--read-media"], 35 + d),
         ("Write+Media+Copy", ["--write", "--read-media", "--copy-to", str(copies.absolute())], 36 + d),
-        ("Write+Generation", ["--write", "--allow-generation"], 39 + d),
-        ("Write+Media+Generation", ["--write", "--read-media", "--allow-generation"], 40 + d),
+        ("Write+Generation", ["--write", "--allow-generation"], 41 + d),
+        ("Write+Media+Generation", ["--write", "--read-media", "--allow-generation"], 42 + d),
         (
             "Write+Media+Copy+Generation",
             ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation"],
-            41 + d,
+            43 + d,
+        ),
+        ("Write+Generation+Director", ["--write", "--allow-generation", "--allow-director"], 47 + d),
+        (
+            "Write+Media+Generation+Director",
+            ["--write", "--read-media", "--allow-generation", "--allow-director"],
+            48 + d,
+        ),
+        (
+            "Write+Media+Copy+Generation+Director",
+            ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation", "--allow-director"],
+            49 + d,
         ),
     ]
     observed: dict[str, int] = {}

@@ -15,6 +15,7 @@ fn access() -> Access {
         write: true,
         read_media: true,
         allow_generation: true,
+        allow_director: true,
         allow_copy: true,
         desktop: true,
     }
@@ -25,19 +26,126 @@ fn call(session: &mut Session, tool: &str, params: Value) -> Result<Value, Strin
 #[test]
 fn access_and_discovery_match() {
     let all = catalogue(access());
-    assert_eq!(all.len(), 42);
+    assert_eq!(all.len(), 51);
     let restricted = catalogue(Access::default());
     assert_eq!(restricted.len(), 4);
     assert!(restricted.iter().all(|s| s.permission == Permission::Read));
     let count = |a: Access| catalogue(a).len();
-    assert_eq!(count(Access { read_media: true, ..Default::default() }), 5);
-    assert_eq!(count(Access { write: true, ..Default::default() }), 34);
-    assert_eq!(count(Access { write: true, read_media: true, ..Default::default() }), 35);
-    assert_eq!(count(Access { write: true, read_media: true, allow_copy: true, ..Default::default() }), 36);
-    assert_eq!(count(Access { write: true, allow_generation: true, ..Default::default() }), 39);
-    assert_eq!(count(Access { write: true, read_media: true, allow_generation: true, ..Default::default() }), 40);
-    assert_eq!(count(Access { write: true, read_media: true, allow_copy: true, allow_generation: true, ..Default::default() }), 41);
-    assert_eq!(count(access()), 42);
+    assert_eq!(
+        count(Access {
+            allow_director: true,
+            ..Default::default()
+        }),
+        4
+    );
+    assert_eq!(
+        count(Access {
+            read_media: true,
+            ..Default::default()
+        }),
+        5
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            ..Default::default()
+        }),
+        34
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            allow_director: true,
+            ..Default::default()
+        }),
+        34
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            ..Default::default()
+        }),
+        35
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            allow_copy: true,
+            ..Default::default()
+        }),
+        36
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            allow_generation: true,
+            ..Default::default()
+        }),
+        41
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            allow_generation: true,
+            ..Default::default()
+        }),
+        42
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            allow_copy: true,
+            allow_generation: true,
+            ..Default::default()
+        }),
+        43
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            allow_generation: true,
+            allow_director: true,
+            ..Default::default()
+        }),
+        47
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            allow_generation: true,
+            allow_director: true,
+            ..Default::default()
+        }),
+        48
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            allow_copy: true,
+            allow_generation: true,
+            allow_director: true,
+            ..Default::default()
+        }),
+        49
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            allow_copy: true,
+            allow_generation: true,
+            desktop: true,
+            ..Default::default()
+        }),
+        45
+    );
+    assert_eq!(count(access()), 51);
     let mut names = std::collections::HashSet::new();
     for op in &all {
         assert!(names.insert(op.name));
@@ -70,6 +178,9 @@ fn access_and_discovery_match() {
         ("video_generate", json!({"node_id":1,"prompt":"test"})),
         ("task_reconcile", json!({"task_id":1})),
         ("video_player", json!({"action":"status"})),
+        ("audio_player", json!({"action":"status"})),
+        ("director_history", json!({})),
+        ("director_current", json!({})),
         (
             "node_update",
             json!({"node_id":1,"prompt":"test","host_path":"untrusted"}),

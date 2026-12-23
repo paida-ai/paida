@@ -1,0 +1,13 @@
+[package]
+name = "session-view"
+version = "0.1.0"
+edition = "2024"
+publish = false
+workspace = "../.."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+paida-ui = { workspace = true }
+rune = { workspace = true }

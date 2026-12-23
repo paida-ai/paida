@@ -41,7 +41,7 @@ fn fixture(root: &Path, case: &str) {
         };
         for (slot, name) in files.iter().enumerate() {
             let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/studio11")
+                .join("../../tests/fixtures/studio11")
                 .join(format!("{name}.mp4"));
             let file = Path::new(MEDIA).join(format!("{name}.mp4"));
             fs::copy(src, root.join(&file)).unwrap();

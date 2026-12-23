@@ -234,6 +234,7 @@ pub struct Request {
     pub seed: u32,
     pub work: Work,
     pub profile: Option<Profile>,
+    pub model: Option<String>,
 }
 impl Request {
     pub fn run(self, root: &Path, stop: &AtomicBool, observer: &Observer<'_>) -> Result<Output> {
@@ -307,6 +308,7 @@ impl Request {
                                 progress("正在局部重绘");
                                 let patch = crate::render::remote_edit(
                                     self.profile.as_ref().ok_or("请先配置局部重绘服务")?,
+                                    self.model.as_deref(),
                                     (&src, &mask),
                                     Capability::Inpaint,
                                     &self.prompt,
@@ -377,6 +379,7 @@ impl Request {
                         let prompt = panorama_prompt(&self.prompt);
                         let mut texture = crate::render::remote_edit(
                             service,
+                            self.model.as_deref(),
                             (&seed_image, &unknown),
                             Capability::Panorama,
                             &prompt,

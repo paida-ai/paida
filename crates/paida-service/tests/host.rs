@@ -91,6 +91,9 @@ fn native_and_wire_calls_require_a_grant_and_explicit_generation_consent() {
                     reference_ids: None,
                     size: None,
                     seconds: None,
+                    aspect_ratio: None,
+                    resolution: None,
+                    generate_audio: None,
                     seed: None,
                     confirm,
                 };

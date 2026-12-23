@@ -105,11 +105,7 @@ impl Bindings<'_> {
                     .and_then(|e| e.resolution.as_deref())
                     .ok_or("接口需要指定分辨率档位")?
             ),
-            "generate_audio" => json!(
-                self.extras
-                    .and_then(|e| e.generate_audio)
-                    .unwrap_or(false)
-            ),
+            "generate_audio" => json!(self.extras.and_then(|e| e.generate_audio).unwrap_or(false)),
             "last_frame" => json!(
                 self.extras
                     .and_then(|e| e.last_frame.as_deref())

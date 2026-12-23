@@ -157,9 +157,11 @@ mod tests {
     #[test]
     fn imported_still_can_go_to_a_node_a_draft_and_a_take_without_changing_the_edit() {
         let mut s = Desk::new();
-        let img = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("samples")
-            .join("tram.jpg");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root");
+        let img = root.join("samples").join("tram.jpg");
         s.start();
         let before = std::fs::read(&img).unwrap();
         s.attach(std::slice::from_ref(&img));
@@ -181,7 +183,7 @@ mod tests {
         assert!(
             !s.manifest()
                 .to_string()
-                .contains(env!("CARGO_MANIFEST_DIR"))
+                .contains(root.to_str().expect("utf-8 workspace root"))
         );
     }
 }

@@ -2,7 +2,7 @@
 //! owns the lock, history, workers and durable state. Borrow it for this commit
 //! so adding a new renderer never requires copying the board or its media.
 use crate::{
-    Operation, Player,
+    AudioPlayer, Operation, Player,
     dispatch::{self, Request},
 };
 use paida_core::Session;
@@ -23,6 +23,7 @@ pub struct Changes {
 pub enum Reply {
     Applied { value: Value, changes: Changes },
     Playback(Player),
+    AudioPlayback(AudioPlayer),
 }
 
 pub fn commit(session: &mut Session, request: Request) -> Result<Reply, String> {
@@ -33,10 +34,11 @@ pub fn commit(session: &mut Session, request: Request) -> Result<Reply, String> 
     }
     let (rebind_selection, reset_playback) = match request.operation {
         Player(action) => return Ok(Reply::Playback(action)),
+        AudioPlayer(action) => return Ok(Reply::AudioPlayback(action)),
         Undo(_) | Redo(_) | Choose(_) => (true, true),
         Select(_) | Delete(_) | Text(_) | Batch(_) | Create(_) | Duplicate(_)
         | GroupNodes(_) | GroupUpdate(_) | Ungroup(_) | CloneNodes(_) | ArrangeNodes(_)
-        | ApplyTemplate(_) | Reconnect(_) => (true, false),
+        | ApplyTemplate(_) | Reconnect(_) | DirectorDecide(_) => (true, false),
         _ => (false, false),
     };
     let (value, queued) = dispatch::apply(session, request)?;

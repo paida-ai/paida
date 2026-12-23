@@ -118,7 +118,8 @@ def exercise(command,project,live,media):
     with start(command,project,["--write","--read-media","--copy-to",str(copies.absolute())],env) as c:
         tools=c.initialize()
         expect("video_generate" not in tools and "task_reconcile" not in tools,tools)
-        expect({"task_list","task_dismiss"}.issubset(tools) and ("video_player" in tools)==live,tools)
+        expect(all(not name.startswith("director_") for name in tools),tools)
+        expect({"task_list","task_dismiss"}.issubset(tools) and ("video_player" in tools)==live and ("audio_player" in tools)==live,tools)
         state=c.call("canvas_state")
         base=len(state['nodes'])
         c.denied("project_rename",title="   ")
@@ -259,6 +260,8 @@ def exercise(command,project,live,media):
                 expect("mode" in r and "comparing" in r,r)
                 r=c.call("video_player",action="stop")
                 expect(r["node_id"] is None and r["comparing"] is False,r)
+                ar=c.call("audio_player",action="status")
+                expect("mode" in ar and "muted" in ar,ar)
         c.call("project_save")
         c.denied("project_duplicate",path=str(project))
         c.task("project_duplicate",title="蓝调 · 副本")
@@ -279,6 +282,9 @@ def reopen(command,project,result):
             ("project_duplicate",{}),
             ("task_reconcile",{"task_id":1}),
             ("task_dismiss",{"task_id":1}),
+            ("director_history",{}),
+            ("director_send",{"prompt":"x","confirm":True}),
+            ("audio_player",{"action":"status"}),
         ]:
             c.send("tools/call",{"name":name,"arguments":args},unlisted=True)
         listed=c.call("task_list")

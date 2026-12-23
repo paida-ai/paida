@@ -1,30 +1,51 @@
 //! External generation protocols. UI, MCP and the headless host use the same
 //! capability checks. The only inputs from projects are data, never URLs.
+mod audio;
+pub mod chat;
 mod client;
 mod comfy;
 mod compatible;
 mod custom;
+mod plugin;
+pub mod provider_js {
+    pub use paida_plugin_runtime::{
+        ALLOWED_HOOKS, API_VERSION, HttpMethod, MAX_EXECUTION_TIME, MAX_INPUT_BYTES,
+        MAX_JSON_DEPTH, MAX_MODELS, MAX_OUTPUT_BYTES, MAX_PATH_BYTES, MAX_QUERY_ENTRIES,
+        MAX_RUNTIME_MEMORY_BYTES, MAX_SOURCE_BYTES, MAX_STACK_BYTES, Manifest, ParseKind,
+        PlanPlaceholders, Quote, REQUIRED_HOOKS, RequestPlan, TaskResult, TaskState, cancel,
+        compute_sha256, estimate, inspect, inspect_pinned, invoke, invoke_pinned, models_request,
+        parameters, parse, parse_models, parse_models_list, parse_parameters, parse_quote,
+        parse_request_plan, parse_task_state, poll, submit, validate_relative_path,
+        validate_task_id, verify_sha256,
+    };
+}
 mod secrets;
 mod settings;
 mod template;
 
+pub use audio::{AudioRequest, generate_audio, validate_audio_request};
 pub use client::{
     CatalogModel, CatalogProbe, ErrorKind, GenError, Receipt, ReceiptStatus, ReceiptStore,
     account_hash, classify_network_error, endpoint_hint, generate, generate_with, idempotency_key,
-    probe, probe_catalog, probe_hint, receipts_path, recover_receipt, redact_error_body,
-    sha256_hex,
+    idempotency_key_with_extras, probe, probe_catalog, probe_hint, receipts_path, recover_receipt,
+    redact_error_body, sha256_hex,
 };
 pub use comfy::Workflow;
 pub use custom::{Encoding, HttpMapping};
+pub use plugin::{install_plugin, plugin_models, provider_parameters, provider_quote};
 use schemars::JsonSchema;
 pub use secrets::{Credential, CredentialStatus};
 use serde::{Deserialize, Serialize};
 pub use settings::{
-    AudioControl, Capability, Catalogue, Driver, EditSizeProfile, GenParams, ImageSizeProfile,
-    ModelEntry, ModelModality, ModelSource, PROVIDER_PRESETS, Profile, ProviderPreset,
-    ReconcileIntent, Settings, apply_preset, config_path, reconcile_params, validate_profile,
+    AudioControl, Capability, Catalogue, DiscoveredDurationResolution, DiscoveredMediaModel,
+    DiscoveredModelInfo, DiscoveredVoice, Driver, EditSizeProfile, GenParams, ImageSizeProfile,
+    MAX_PLUGIN_SOURCE_BYTES, ModelDiscoverySummary, ModelEntry, ModelModality, ModelSource,
+    PROVIDER_PRESETS, PluginSource, Profile, ProviderPreset, ReconcileIntent, Settings, TextModel,
+    VideoOptionSet, VideoProfile, apply_preset, config_path, expand_duration_resolution_map,
+    merge_discovered_model, merge_media_directory, parse_media_directory,
+    preview_discovered_models, reconcile_params, validate_profile, validate_video_combination,
+    validate_voice_id, validate_voice_selection,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -76,12 +97,7 @@ pub struct Progress {
 }
 pub type Observer<'a> = dyn Fn(Progress) + Send + Sync + 'a;
 
-pub(crate) fn check_stop(stop: &AtomicBool) -> Result<()> {
-    if stop.load(Ordering::Acquire) {
-        return Err("已停止接收结果，外部服务可能仍在执行".into());
-    }
-    Ok(())
-}
+pub(crate) use paida_kit::check_stop;
 
 pub fn validate_inputs(
     service: &Profile,
@@ -94,6 +110,21 @@ pub fn validate_inputs(
     validate_inputs_with(service, capability, prompt, count, size, seconds, None)
 }
 
+fn clean_media_param<'a>(
+    raw: Option<&'a str>,
+    label: &str,
+    max_bytes: usize,
+) -> Result<Option<&'a str>> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() > max_bytes || trimmed.chars().any(char::is_control) {
+        return Err(format!("{label}格式无效"));
+    }
+    Ok(Some(trimmed))
+}
+
 pub fn validate_inputs_with(
     service: &Profile,
     capability: Capability,
@@ -103,37 +134,17 @@ pub fn validate_inputs_with(
     seconds: Option<u32>,
     extras: Option<&RequestExtras>,
 ) -> Result<()> {
+    if capability == Capability::Chat {
+        return Err("文本对话模型不能用于图片或视频生成".into());
+    }
+    if capability.audio() {
+        return Err("独立音频生成请使用音频接口，不能进入图片或视频流程".into());
+    }
     let model_id = extras
         .and_then(|e| e.model_override.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let model = if let Some(id) = model_id {
-        if !service.models.is_empty() {
-            Some(
-                service
-                    .find_model(id)
-                    .ok_or_else(|| format!("所选模型 {id} 未在当前服务声明"))?,
-            )
-        } else if !service.model.is_empty() && service.model != id {
-            return Err(format!("所选模型 {id} 与当前服务配置不符"));
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    if !service.enabled {
-        return Err(format!("此服务已停用，不支持{}", capability.label()));
-    }
-    let cap_supported = if let Some(m) = &model {
-        service.capabilities.contains(&capability) && m.capabilities.contains(&capability)
-    } else {
-        service.capabilities.contains(&capability)
-    };
-    if !cap_supported {
-        return Err(format!("此服务或模型不支持{}", capability.label()));
-    }
+    let model = service.select_model(capability, model_id)?;
     if prompt.trim().is_empty() || prompt.len() > 8192 {
         return Err("请输入不超过 8192 字节的生成提示词".into());
     }
@@ -143,19 +154,85 @@ pub fn validate_inputs_with(
     if seconds.is_some_and(|s| !capability.video() || !(1..=600).contains(&s)) {
         return Err("视频时长应在 1 到 600 秒之间".into());
     }
-    if let Some(m) = &model
-        && !m.durations.is_empty()
-        && let Some(s) = seconds
-        && !m.durations.contains(&s)
-    {
-        return Err(format!("所选模型不支持 {s} 秒时长"));
+    let effective_seconds = if capability.video() {
+        seconds.or(service.seconds)
+    } else {
+        None
+    };
+    let clean_ratio = clean_media_param(
+        extras.and_then(|e| e.aspect_ratio.as_deref()),
+        "画幅比例",
+        32,
+    )?;
+    let clean_res = clean_media_param(
+        extras.and_then(|e| e.resolution.as_deref()),
+        "分辨率档位",
+        64,
+    )?;
+    if capability.video() {
+        model.validate_video_combo(effective_seconds, clean_res, clean_ratio)?;
+    } else if extras.is_some() {
+        if let Some(res) = clean_res
+            && !model.resolutions.is_empty()
+            && !model.resolutions.iter().any(|r| r == res)
+        {
+            return Err(format!("所选模型不支持 {res} 分辨率"));
+        }
+        if let Some(ratio) = clean_ratio
+            && !model.aspect_ratios.is_empty()
+            && !model.aspect_ratios.iter().any(|r| r == ratio)
+        {
+            return Err(format!("所选模型不支持画幅比例 {ratio}"));
+        }
+        let rows: Option<Vec<(&str, &str, Option<usize>)>> = match capability {
+            Capability::Edit | Capability::Inpaint | Capability::Panorama
+                if !model.edit_profiles.is_empty() =>
+            {
+                Some(
+                    model
+                        .edit_profiles
+                        .iter()
+                        .map(|p| (p.ratio.as_str(), p.resolution.as_str(), p.max_inputs))
+                        .collect(),
+                )
+            }
+            Capability::Image if !model.image_profiles.is_empty() => Some(
+                model
+                    .image_profiles
+                    .iter()
+                    .map(|p| (p.ratio.as_str(), p.resolution.as_str(), None))
+                    .collect(),
+            ),
+            _ => None,
+        };
+        if let Some(rows) = rows
+            && (clean_ratio.is_some() || clean_res.is_some())
+        {
+            let matched: Vec<_> = rows
+                .into_iter()
+                .filter(|(ratio, res, _)| {
+                    clean_ratio.is_none_or(|r| *ratio == r) && clean_res.is_none_or(|v| *res == v)
+                })
+                .collect();
+            if matched.is_empty() {
+                return Err("所选画幅比例与分辨率组合不受当前模型支持".into());
+            }
+            if capability == Capability::Edit
+                && let Some(max_in) = matched.iter().filter_map(|(_, _, m)| *m).max()
+                && count > max_in
+            {
+                return Err(format!(
+                    "所选编辑规格最多支持 {max_in} 张参考图，已选择 {count} 张"
+                ));
+            }
+        }
     }
     if let Some(e) = extras {
         if e.generate_audio.is_some() {
-            let allow = model
-                .as_ref()
-                .is_some_and(|m| m.audio_control == AudioControl::Toggle);
-            if !allow {
+            if !capability.video() {
+                return Err("仅视频生成支持音频开关；独立音频请使用音频能力".into());
+            }
+            if model.audio_control != AudioControl::Toggle {
                 return Err("当前模型不支持切换音频生成".into());
             }
         }
@@ -164,8 +241,7 @@ pub fn validate_inputs_with(
         }
     }
     let limit = model
-        .as_ref()
-        .and_then(|m| m.max_input_images)
+        .max_input_images
         .unwrap_or_else(|| service.reference_limit());
     let has_last_frame = extras.is_some_and(|e| e.last_frame.is_some());
     let effective_count = count + usize::from(has_last_frame);
@@ -181,6 +257,9 @@ pub fn validate_inputs_with(
         }
         Capability::FirstLastFrame => effective_count == 2,
         Capability::Inpaint | Capability::Panorama => effective_count == 1,
+        Capability::Chat | Capability::Speech | Capability::Music | Capability::SoundEffect => {
+            false
+        }
     };
     if !valid {
         return Err("参考图数量与生成方式不匹配".into());

@@ -102,7 +102,7 @@ fn importing_a_take_marks_only_the_target_as_waiting() {
     let mut s = Studio::open_sample(path.clone()).unwrap();
     s.import_media(
         Some(3),
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/sync.mp4"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/sync.mp4"),
     )
     .unwrap();
     let mut rt = Runtime::new(s, view, (1360., 850.), Env::new(true, 1.));

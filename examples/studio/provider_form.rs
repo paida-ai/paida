@@ -20,7 +20,7 @@ fn badge(entry: &Entry, size: f32) -> El {
         Driver::Tela => ("wave", VIOLET),
         Driver::Openai if entry.supports(true) => ("video", LINK),
         Driver::Openai => ("image", BLUE),
-        Driver::Custom => ("service", WARNING),
+        Driver::Custom | Driver::Plugin => ("service", WARNING),
     };
     el().size(size, size)
         .radius(size * 0.27)

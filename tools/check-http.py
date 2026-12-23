@@ -159,6 +159,9 @@ def verify_readonly(address, token):
         ("node_update", {"node_id": 1, "asset_role": "scene"}),
         ("task_reconcile", {"task_id": 1}),
         ("task_dismiss", {"task_id": 1}),
+        ("director_history", {}),
+        ("director_send", {"prompt": "x", "confirm": True}),
+        ("audio_player", {"action": "status"}),
     ]:
         c.rpc("tools/call", {"name": blocked, "arguments": payload}, unlisted=True)
         c.request(f"/v1/operations/{blocked}", payload, deny=422)
@@ -249,7 +252,9 @@ def main():
         )
         expect("task_list" in write_names and "task_dismiss" in write_names, write_names)
         expect("task_reconcile" not in write_names, "task_reconcile leaked without --allow-generation")
-        expect(write_count in (34, 35), f"unexpected write tool count: {write_count}")
+        expect(all(not n.startswith("director_") for n in write_names), write_names)
+        expect("audio_player" not in write_names, write_names)
+        expect(write_count == 34, f"unexpected write tool count: {write_count}")
 
         ro_count = run_server(
             args.binary, project, [], env,
@@ -265,15 +270,37 @@ def main():
             lambda url: verify(url, token),
         )
         expect(
-            {"task_list", "task_dismiss", "task_reconcile"}.issubset(gen_names),
-            f"missing task ops in generation mode: {gen_names}",
+            {"task_list", "task_dismiss", "task_reconcile", "audio_plan", "audio_generate"}.issubset(gen_names),
+            f"missing task/audio ops in generation mode: {gen_names}",
         )
-        expect(gen_count in (39, 40), f"unexpected write+generation tool count: {gen_count}")
+        expect(all(not n.startswith("director_") for n in gen_names), gen_names)
+        expect(gen_count == 41, f"unexpected write+generation tool count: {gen_count}")
+
+        def verify_director(url):
+            c = HTTP(url, token)
+            schemas = c.initialize()
+            expect(len(schemas) == 47, f"unexpected director tool count: {len(schemas)}")
+            expect(
+                {"director_send", "director_stop", "director_history", "director_thread", "director_decide", "director_current"}.issubset(schemas),
+                f"missing director ops: {sorted(schemas)}",
+            )
+            expect(c.call("director_history")["threads"] == [], "fresh project history not empty")
+            cur = c.call("director_current")
+            expect(cur["busy"] is False and cur["thread"] is None, cur)
+            c.request("/v1/operations/director_send", {"prompt": "hi", "confirm": False}, deny=422)
+            c.request("/v1/operations/director_send", {"prompt": "hi", "include_images": True, "confirm": True}, deny=422)
+            return len(schemas)
+
+        dir_count = run_server(
+            args.binary, project, ["--write", "--allow-generation", "--allow-director"], gen_env,
+            verify_director,
+        )
 
         print(
             "Shared MCP/HTTP verified: readonly=", ro_count,
             "write=", write_count,
             "write+generation=", gen_count,
+            "write+generation+director=", dir_count,
             "schemas, auth, host/origin, stale write, undo/redo OK",
         )
 

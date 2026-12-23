@@ -109,7 +109,9 @@ impl Credential {
                 }
                 fs::read_to_string(path).map_err(|_| "服务凭据不可读")?
             }
-            Self::Keychain(id) => read_key_status(id).map_err(|status| status.label().to_owned())?,
+            Self::Keychain(id) => {
+                read_key_status(id).map_err(|status| status.label().to_owned())?
+            }
         };
         let secret = Zeroizing::new(value);
         if secret.trim().is_empty() || secret.len() > 16384 {
@@ -137,7 +139,8 @@ impl Credential {
 
 #[cfg(feature = "desktop-keys")]
 fn entry(id: &str) -> std::result::Result<keyring::Entry, CredentialStatus> {
-    keyring::Entry::new("ai.paida.generation", id).map_err(|_| CredentialStatus::KeychainUnavailable)
+    keyring::Entry::new("ai.paida.generation", id)
+        .map_err(|_| CredentialStatus::KeychainUnavailable)
 }
 
 #[cfg(feature = "desktop-keys")]
@@ -171,14 +174,15 @@ fn put_key(id: &str, value: &str) -> Result<()> {
 
 #[cfg(feature = "desktop-keys")]
 fn read_key_status(id: &str) -> std::result::Result<String, CredentialStatus> {
-    entry(id)?
-        .get_password()
-        .map_err(map_keyring_error)
+    entry(id)?.get_password().map_err(map_keyring_error)
 }
 
 #[cfg(feature = "desktop-keys")]
 fn delete_key(id: &str) -> Result<()> {
-    match entry(id).map_err(|s| s.label().to_owned())?.delete_credential() {
+    match entry(id)
+        .map_err(|s| s.label().to_owned())?
+        .delete_credential()
+    {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(_) => Err("设置已更新，请在系统凭据管理器中清理旧密钥".into()),
     }

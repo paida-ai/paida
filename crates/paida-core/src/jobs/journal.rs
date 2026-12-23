@@ -104,9 +104,14 @@ impl JournalEntry {
     pub fn has_relative_paths(&self) -> bool {
         let ok = |p: &Path| {
             !p.is_absolute()
-                && !p
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_) | std::path::Component::RootDir))
+                && !p.components().any(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::ParentDir
+                            | std::path::Component::Prefix(_)
+                            | std::path::Component::RootDir
+                    )
+                })
         };
         self.prior.as_deref().is_none_or(ok) && self.originals.iter().all(|o| ok(&o.path))
     }
@@ -153,6 +158,10 @@ pub(crate) fn kind_str(raw: &str) -> Option<&'static str> {
     match raw {
         "image" => Some("image"),
         "video" => Some("video"),
+        "audio" => Some("audio"),
+        "speech" => Some("speech"),
+        "music" => Some("music"),
+        "sound_effect" => Some("sound_effect"),
         "edit" => Some("edit"),
         "inpaint" => Some("inpaint"),
         "panorama" => Some("panorama"),
@@ -170,7 +179,10 @@ pub(crate) fn sanitize_message(raw: &str) -> String {
         .filter(|w| !w.is_empty())
         .map(|token| {
             let trimmed = token.trim_matches(|c: char| {
-                matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}')
+                matches!(
+                    c,
+                    '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}'
+                )
             });
             let lower = trimmed.to_ascii_lowercase();
             if lower.starts_with("http://")

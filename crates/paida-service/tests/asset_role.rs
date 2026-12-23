@@ -15,6 +15,7 @@ fn full_access() -> Access {
         write: true,
         read_media: true,
         allow_generation: true,
+        allow_director: true,
         allow_copy: true,
         desktop: true,
     }
@@ -34,7 +35,7 @@ fn call(session: &mut Session, access: Access, tool: &str, args: Value) -> Resul
 #[test]
 fn catalogue_stays_42_and_asset_role_enforces_auth_and_schema() {
     let all = catalogue(full_access());
-    assert_eq!(all.len(), 42);
+    assert_eq!(all.len(), 51);
     let ro = catalogue(Access::default());
     assert_eq!(ro.len(), 4);
     assert!(ro.iter().all(|s| s.permission == Permission::Read));
@@ -238,7 +239,10 @@ fn mcp_asset_role_crud_batch_rollback_duplicate_undo_and_reopen() {
             call(&mut s, r, "node_get", json!({"node_id": legacy_id})).unwrap()["asset_role"],
             "character"
         );
-        assert_eq!(s.node(legacy_id).unwrap().asset_role, Some(AssetRole::Character));
+        assert_eq!(
+            s.node(legacy_id).unwrap().asset_role,
+            Some(AssetRole::Character)
+        );
 
         // Explicit plain clears specialized role, and undo/redo restores it.
         call(
@@ -272,12 +276,16 @@ fn mcp_asset_role_crud_batch_rollback_duplicate_undo_and_reopen() {
         )
         .unwrap();
         let board_id = batch["results"][0]["node_id"].as_u64().unwrap();
-        assert_eq!(s.node(board_id).unwrap().asset_role, Some(AssetRole::Storyboard));
+        assert_eq!(
+            s.node(board_id).unwrap().asset_role,
+            Some(AssetRole::Storyboard)
+        );
         assert_eq!(s.node(script_id).unwrap().asset_role, Some(AssetRole::Note));
 
-        let dup_id = call(&mut s, w, "node_duplicate", json!({"node_id": char_id})).unwrap()["node_id"]
-            .as_u64()
-            .unwrap();
+        let dup_id =
+            call(&mut s, w, "node_duplicate", json!({"node_id": char_id})).unwrap()["node_id"]
+                .as_u64()
+                .unwrap();
         let clone_id = call(
             &mut s,
             w,
@@ -287,8 +295,14 @@ fn mcp_asset_role_crud_batch_rollback_duplicate_undo_and_reopen() {
         .unwrap()["node_ids"][0]
             .as_u64()
             .unwrap();
-        assert_eq!(s.node(dup_id).unwrap().asset_role, Some(AssetRole::Character));
-        assert_eq!(s.node(clone_id).unwrap().asset_role, Some(AssetRole::Storyboard));
+        assert_eq!(
+            s.node(dup_id).unwrap().asset_role,
+            Some(AssetRole::Character)
+        );
+        assert_eq!(
+            s.node(clone_id).unwrap().asset_role,
+            Some(AssetRole::Storyboard)
+        );
 
         call(&mut s, w, "project_save", json!({})).unwrap();
     }
@@ -326,7 +340,13 @@ fn node_create_preserves_legacy_omission_when_role_absent() {
     assert_eq!(s.node(id).unwrap().asset_role, None);
     assert_eq!(s.node(id).unwrap().role(), AssetRole::Prop);
     assert_eq!(
-        call(&mut s, Access::default(), "node_get", json!({"node_id": id})).unwrap()["asset_role"],
+        call(
+            &mut s,
+            Access::default(),
+            "node_get",
+            json!({"node_id": id})
+        )
+        .unwrap()["asset_role"],
         "prop"
     );
 }

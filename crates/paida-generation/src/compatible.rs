@@ -10,6 +10,16 @@ use serde_json::{Map, Value, json};
 pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>, GenError> {
     let tela = w.p.driver == Driver::Tela;
     let mode = input.capability;
+    if !mode.picture() {
+        return Err(GenError::rejected(
+            "unsupported_capability",
+            if mode == Capability::Chat {
+                "文本对话模型不能进入图片或视频接口"
+            } else {
+                "独立音频能力请使用音频接口"
+            },
+        ));
+    }
     let mut fields = Map::from_iter(w.p.options.clone());
     fields.insert("prompt".into(), json!(input.prompt));
     let active_model = w.active_model();
@@ -23,16 +33,27 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
         );
     }
     if let Some(extras) = w.extras {
-        if let Some(ratio) = extras.aspect_ratio.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(ratio) = extras
+            .aspect_ratio
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             fields.insert("aspect_ratio".into(), json!(ratio));
         }
-        if let Some(res) = extras.resolution.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(res) = extras
+            .resolution
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             fields.insert("resolution".into(), json!(res));
         }
-        // Only emit `generate_audio` when the selected model declares `Toggle`.
+        // Only emit `generate_audio` when the selected video model declares `Toggle`.
         if let Some(audio) = extras.generate_audio
+            && mode.video()
             && w.p
-                .find_model(active_model)
+                .find_model_for(active_model, mode)
                 .is_some_and(|m| m.audio_control == AudioControl::Toggle)
         {
             fields.insert("generate_audio".into(), json!(audio));
@@ -61,13 +82,27 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
     }
     let path = match mode {
         Capability::Image => "/v1/images/generations",
+        Capability::Edit | Capability::Inpaint | Capability::Panorama => "/v1/images/edits",
         Capability::Video
         | Capability::ImageToVideo
         | Capability::FirstLastFrame
         | Capability::ReferenceToVideo => "/v1/videos",
-        _ => "/v1/images/edits",
+        Capability::Chat => {
+            return Err(GenError::rejected(
+                "unsupported_capability",
+                "文本对话模型不能进入图片或视频接口",
+            ));
+        }
+        Capability::Speech | Capability::Music | Capability::SoundEffect => {
+            return Err(GenError::rejected(
+                "unsupported_capability",
+                "独立音频能力请使用音频接口",
+            ));
+        }
     };
-    let req = w.post(path).map_err(|m| GenError::rejected("invalid_path", m))?;
+    let req = w
+        .post(path)
+        .map_err(|m| GenError::rejected("invalid_path", m))?;
     let last_frame = w.extras.and_then(|e| e.last_frame.as_deref());
     let req = if tela || mode == Capability::Image {
         if input.images.len() == 1 {
@@ -153,11 +188,9 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
             .map_err(|m| GenError::unknown("download_failed", m));
     }
     let id = w
-        .accepted(
-            data.get("id")
-                .and_then(template::text_id)
-                .ok_or_else(|| GenError::unknown("missing_job_id", "服务未返回视频任务编号，未自动重发"))?,
-        )
+        .accepted(data.get("id").and_then(template::text_id).ok_or_else(|| {
+            GenError::unknown("missing_job_id", "服务未返回视频任务编号，未自动重发")
+        })?)
         .map_err(|m| GenError::unknown("invalid_job_id", m))?;
     let path = format!("/v1/videos/{id}");
     let mut state = data;

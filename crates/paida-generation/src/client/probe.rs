@@ -5,7 +5,7 @@ use crate::{Driver, Profile, Result};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 use tokio::{sync::Notify, time::timeout};
@@ -73,6 +73,12 @@ pub fn probe_catalog(
     temporary_key: Option<&str>,
 ) -> std::result::Result<CatalogProbe, GenError> {
     crate::validate_profile(profile).map_err(|m| GenError::rejected("invalid_profile", m))?;
+    if profile.driver == Driver::Plugin && !profile.enabled {
+        return Err(GenError::rejected(
+            "service_disabled",
+            "插件服务已停用，未发送网络请求",
+        ));
+    }
     let key = probe_key(profile);
     {
         let mut cache = probe_cache()
@@ -105,10 +111,44 @@ pub fn probe_catalog(
     };
 
     let result: std::result::Result<CatalogProbe, GenError> = (|| {
+        if profile.driver == Driver::Plugin {
+            let stop = AtomicBool::new(false);
+            let entries = crate::plugin::fetch_models_checked(profile, temporary_key, &stop)?;
+            let models: Vec<CatalogModel> = entries
+                .into_iter()
+                .map(|m| CatalogModel {
+                    id: m.id,
+                    owned_by: None,
+                })
+                .collect();
+            let message = if !models.is_empty() {
+                if models.iter().any(|m| m.id == profile.model) {
+                    "已连接，找到指定模型".into()
+                } else {
+                    format!("已连接，返回 {} 个模型", models.len())
+                }
+            } else {
+                "已连接，未提交生成".into()
+            };
+            return Ok(CatalogProbe {
+                status: 200,
+                message,
+                models,
+                hint: None,
+            });
+        }
         let rt = event_loop()?;
         rt.block_on(async {
-            let wire =
-                Wire::new(profile, false, &|_| {}, temporary_key, None, String::new(), None)?;
+            let wire = Wire::new(
+                profile,
+                false,
+                &|_| {},
+                temporary_key,
+                None,
+                String::new(),
+                None,
+                None,
+            )?;
             let path = match profile.driver {
                 Driver::Openai | Driver::Tela => "/v1/models",
                 Driver::Comfyui => "/system_stats",
@@ -125,6 +165,7 @@ pub fn probe_catalog(
                         });
                     }
                 }
+                Driver::Plugin => unreachable!(),
             };
             let req = wire
                 .get(path)

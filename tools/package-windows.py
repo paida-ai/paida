@@ -9,7 +9,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = re.search(r'^version = "([0-9.]+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+VERSION = re.search(r'^version = "([0-9.]+)"', (ROOT / "apps/desktop/Cargo.toml").read_text(), re.M)[1]
 
 
 def main():
@@ -26,6 +26,10 @@ def main():
         shutil.copytree(runtime, files / "media")
         shutil.copyfile(ROOT / "target/x86_64-pc-windows-msvc/release/paida.exe", files / "Paida.exe")
         shutil.copyfile(ROOT / "tools/Rune-LICENSE.txt", files / "Rune-LICENSE.txt")
+        notices = files / "notices"
+        shutil.copytree(ROOT / "tools/notices", notices)
+        for name in ("UPSTREAM_LICENSE.MIT", "PROVENANCE.md"):
+            shutil.copyfile(ROOT / "crates/paida-runtime/src/director_step" / name, notices / name)
         shutil.copyfile(ROOT / "README.md", files / "README.md")
         (files / "Software-preview.cmd").write_text(
             '@echo off\nsetlocal\nset "PAIDA_CPU_PREVIEW=1"\nset "RUNE_VIDEO_DECODE=software"\n"%~dp0Paida.exe" %*\n',

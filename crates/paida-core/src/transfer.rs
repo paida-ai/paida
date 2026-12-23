@@ -53,7 +53,7 @@ pub fn extension_ok(value: &str) -> bool {
     matches!(
         value,
         "png" | "jpg" | "jpeg" | "webp" | "mp4" | "m4v" | "mov" | "webm" | "mkv"
-    )
+    ) || crate::audio::is_audio_extension(value)
 }
 impl Session {
     pub fn start_upload(&mut self, target: Option<Id>, extension: &str, total: u64) -> Result<Id> {
@@ -61,8 +61,18 @@ impl Session {
             return Err("没有可写项目".into());
         }
         let ext = extension.to_ascii_lowercase();
-        if !(1..=2_147_483_648).contains(&total) || !extension_ok(&ext) {
-            return Err("格式不支持或素材大于 2 GiB".into());
+        let max_bytes = if crate::audio::is_audio_extension(&ext) {
+            crate::audio::MAX_AUDIO_INPUT_BYTES
+        } else {
+            2_147_483_648
+        };
+        if !(1..=max_bytes).contains(&total) || !extension_ok(&ext) {
+            return Err(if crate::audio::is_audio_extension(&ext) {
+                "音频格式不支持或超过 128 MiB"
+            } else {
+                "格式不支持或素材大于 2 GiB"
+            }
+            .into());
         }
         if let Some(id) = target {
             self.node(id)?;

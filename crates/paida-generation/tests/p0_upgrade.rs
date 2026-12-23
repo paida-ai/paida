@@ -2,8 +2,8 @@
 //! Rejected/Unknown classification, idempotency, receipts, recovery & secrets.
 use paida_generation::{
     AudioControl, Capability, Credential, CredentialStatus, Dimensions, Driver, ErrorKind,
-    GenParams, Input, ModelEntry, ModelModality, ModelSource, PROVIDER_PRESETS, Profile,
-    Receipt, ReceiptStatus, ReceiptStore, ReconcileIntent, RequestExtras, Settings, apply_preset,
+    GenParams, Input, ModelEntry, ModelModality, ModelSource, PROVIDER_PRESETS, Profile, Receipt,
+    ReceiptStatus, ReceiptStore, ReconcileIntent, RequestExtras, Settings, apply_preset,
     classify_network_error, endpoint_hint, generate_with, idempotency_key, probe_catalog,
     probe_hint, reconcile_params, recover_receipt, redact_error_body, sha256_hex,
     validate_inputs_with, validate_profile,
@@ -138,7 +138,10 @@ fn sha256_and_presets_and_multimodel_compatibility() {
         if p.driver != Driver::Comfyui {
             validate_profile(&p).unwrap_or_else(|e| {
                 // DeepSeek/OpenAI presets intentionally omit model until user sets one.
-                assert!(e.contains("模型"), "unexpected preset error for {required}: {e}");
+                assert!(
+                    e.contains("模型"),
+                    "unexpected preset error for {required}: {e}"
+                );
             });
         }
     }
@@ -174,6 +177,9 @@ fn sha256_and_presets_and_multimodel_compatibility() {
         max_input_images: Some(2),
         max_input_videos: Some(0),
         unlisted: true,
+        text_model: None,
+        voices: vec![],
+        video_profiles: vec![],
     };
     multi.models = vec![model.clone()];
     validate_profile(&multi).unwrap();
@@ -194,7 +200,10 @@ fn sha256_and_presets_and_multimodel_compatibility() {
         generate_audio: Some(true),
         count: 9,
     };
-    assert_eq!(reconcile_params(&old, &model, ReconcileIntent::Restore), old);
+    assert_eq!(
+        reconcile_params(&old, &model, ReconcileIntent::Restore),
+        old
+    );
     let sel = reconcile_params(&old, &model, ReconcileIntent::Select);
     assert_eq!(sel.capability, Capability::Video);
     assert_eq!(sel.aspect_ratio.as_deref(), Some("16:9"));
@@ -216,8 +225,16 @@ fn sha256_and_presets_and_multimodel_compatibility() {
         ..Default::default()
     };
     assert!(
-        validate_inputs_with(&p_no_audio, Capability::Video, "rain", 0, None, Some(5), Some(&bad_extras))
-            .is_err()
+        validate_inputs_with(
+            &p_no_audio,
+            Capability::Video,
+            "rain",
+            0,
+            None,
+            Some(5),
+            Some(&bad_extras)
+        )
+        .is_err()
     );
 }
 
@@ -236,14 +253,29 @@ fn error_body_redaction_and_hints_and_credential_status() {
         assert!(!msg.contains(secret), "leaked {secret} in {msg}");
     }
 
-    assert_eq!(classify_network_error("connection refused").0, "connection_refused");
-    assert_eq!(classify_network_error("failed to lookup address").0, "dns_not_found");
+    assert_eq!(
+        classify_network_error("connection refused").0,
+        "connection_refused"
+    );
+    assert_eq!(
+        classify_network_error("failed to lookup address").0,
+        "dns_not_found"
+    );
     assert_eq!(classify_network_error("operation timed out").0, "timeout");
     assert_eq!(classify_network_error("tls handshake eof").0, "tls_error");
     assert_eq!(classify_network_error("invalid URL").0, "invalid_url");
-    assert_eq!(classify_network_error("broken pipe").0, "network_unreachable");
+    assert_eq!(
+        classify_network_error("broken pipe").0,
+        "network_unreachable"
+    );
 
-    assert!(endpoint_hint(Driver::Openai, "https://api.example.com/v1/chat/completions").is_some());
+    assert!(
+        endpoint_hint(
+            Driver::Openai,
+            "https://api.example.com/v1/chat/completions"
+        )
+        .is_some()
+    );
     assert!(endpoint_hint(Driver::Openai, "https://api.example.com").is_some());
     assert!(endpoint_hint(Driver::Openai, "http://127.0.0.1:8188/api").is_some());
     assert!(endpoint_hint(Driver::Openai, "https://api.example.com/v1").is_none());
@@ -261,10 +293,16 @@ fn error_body_redaction_and_hints_and_credential_status() {
     let tmp = unique_tmp("cred");
     fs::create_dir_all(&tmp).unwrap();
     let missing = tmp.join("nope.key");
-    assert_eq!(Credential::File(missing).status(), CredentialStatus::MissingFile);
+    assert_eq!(
+        Credential::File(missing).status(),
+        CredentialStatus::MissingFile
+    );
     let empty = tmp.join("empty.key");
     fs::write(&empty, "   \n").unwrap();
-    assert_eq!(Credential::File(empty).status(), CredentialStatus::CredentialUnreadable);
+    assert_eq!(
+        Credential::File(empty).status(),
+        CredentialStatus::CredentialUnreadable
+    );
     #[cfg(not(feature = "desktop-keys"))]
     assert_eq!(
         Credential::Keychain("abc-123".into()).status(),
@@ -273,7 +311,8 @@ fn error_body_redaction_and_hints_and_credential_status() {
     let _ = fs::remove_dir_all(tmp);
 
     // Settings version=1 deserialization stays backward-compatible.
-    let s: Settings = serde_json::from_value(json!({"version":1,"services":[],"defaults":{}})).unwrap();
+    let s: Settings =
+        serde_json::from_value(json!({"version":1,"services":[],"defaults":{}})).unwrap();
     s.validate().unwrap();
 }
 
@@ -324,7 +363,12 @@ fn mock_http_covers_idempotency_error_classes_receipt_recovery_and_probe() {
         let hits_c = hits.clone();
         let (url, _) = mock_server(move |_, _, _| {
             hits_c.fetch_add(1, Ordering::SeqCst);
-            (code, "application/json", vec![], br#"{"error":"busy"}"#.to_vec())
+            (
+                code,
+                "application/json",
+                vec![],
+                br#"{"error":"busy"}"#.to_vec(),
+            )
         });
         let mut pm = p.clone();
         pm.base_url = url;
@@ -346,7 +390,11 @@ fn mock_http_covers_idempotency_error_classes_receipt_recovery_and_probe() {
         .unwrap_err();
         assert_eq!(err.kind, ErrorKind::Unknown, "status {code}");
         assert!(!err.can_retry());
-        assert_eq!(hits.load(Ordering::SeqCst), 1, "must NOT auto-retry POST for {code}");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "must NOT auto-retry POST for {code}"
+        );
     }
 
     // 3. Video job: verify Idempotency-Key sent, receipt saved before polling,
@@ -397,7 +445,16 @@ fn mock_http_covers_idempotency_error_classes_receipt_recovery_and_probe() {
     vp.model = "vid-1".into();
     vp.capabilities = vec![Capability::Video];
     vp.poll_ms = 50;
-    let idem = idempotency_key("vid-svc", "vid-1", Capability::Video, "shot", None, Some(5), None, &[]);
+    let idem = idempotency_key(
+        "vid-svc",
+        "vid-1",
+        Capability::Video,
+        "shot",
+        None,
+        Some(5),
+        None,
+        &[],
+    );
     let extras = RequestExtras {
         idempotency_key: Some(idem.clone()),
         ..Default::default()
@@ -434,7 +491,10 @@ fn mock_http_covers_idempotency_error_classes_receipt_recovery_and_probe() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&receipts_file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&receipts_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     // Probe catalog finds the model.
@@ -445,7 +505,10 @@ fn mock_http_covers_idempotency_error_classes_receipt_recovery_and_probe() {
     // Read-only recovery GET fetches completed video without ever sending POST.
     let (rurl, _) = mock_server(|_, head, _| {
         let first_line = head.lines().next().unwrap_or("");
-        assert!(first_line.starts_with("GET "), "recovery must never POST: {first_line}");
+        assert!(
+            first_line.starts_with("GET "),
+            "recovery must never POST: {first_line}"
+        );
         if first_line.starts_with("GET /v1/videos/job_123/content") {
             (200, "video/mp4", vec![], b"FAKE_MP4_BYTES".to_vec())
         } else {
@@ -466,12 +529,18 @@ fn mock_http_covers_idempotency_error_classes_receipt_recovery_and_probe() {
         .unwrap();
     assert_eq!(recovered, b"FAKE_MP4_BYTES");
     let after = ReceiptStore::load(&receipts_file);
-    assert_eq!(after.get("vid-svc", "job_123").unwrap().status, ReceiptStatus::Succeeded);
+    assert_eq!(
+        after.get("vid-svc", "job_123").unwrap().status,
+        ReceiptStatus::Succeeded
+    );
 
     // Inline media recovery on OpenAI/Tela must extract b64_json without hitting /content.
     let (inline_url, _) = mock_server(|_, head, _| {
         let first_line = head.lines().next().unwrap_or("");
-        assert!(first_line.starts_with("GET /v1/videos/job_inline "), "unexpected {first_line}");
+        assert!(
+            first_line.starts_with("GET /v1/videos/job_inline "),
+            "unexpected {first_line}"
+        );
         (
             200,
             "application/json",
@@ -487,14 +556,19 @@ fn mock_http_covers_idempotency_error_classes_receipt_recovery_and_probe() {
         ..rec.clone()
     };
     assert_eq!(
-        recover_receipt(&ip, &irec, &AtomicBool::new(false)).unwrap().unwrap(),
+        recover_receipt(&ip, &irec, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap(),
         b"INLINE"
     );
 
     // Custom driver recovery uses poll_path, status, completed, and result_base64 (no POST).
     let (curl, _) = mock_server(|_, head, _| {
         let first_line = head.lines().next().unwrap_or("");
-        assert!(first_line.starts_with("GET /jobs/c_42 "), "unexpected {first_line}");
+        assert!(
+            first_line.starts_with("GET /jobs/c_42 "),
+            "unexpected {first_line}"
+        );
         (
             200,
             "application/json",
@@ -525,14 +599,19 @@ fn mock_http_covers_idempotency_error_classes_receipt_recovery_and_probe() {
         ..rec.clone()
     };
     assert_eq!(
-        recover_receipt(&cp, &crec, &AtomicBool::new(false)).unwrap().unwrap(),
+        recover_receipt(&cp, &crec, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap(),
         b"CUSTOM"
     );
 
     // ComfyUI driver recovery uses /history/{id} and /view (no POST).
     let (furl, _) = mock_server(|_, head, _| {
         let first_line = head.lines().next().unwrap_or("");
-        assert!(first_line.starts_with("GET "), "comfy recovery must never POST: {first_line}");
+        assert!(
+            first_line.starts_with("GET "),
+            "comfy recovery must never POST: {first_line}"
+        );
         if first_line.starts_with("GET /view?") {
             (200, "image/png", vec![], b"COMFY_PNG".to_vec())
         } else {
@@ -562,7 +641,9 @@ fn mock_http_covers_idempotency_error_classes_receipt_recovery_and_probe() {
         ..rec.clone()
     };
     assert_eq!(
-        recover_receipt(&fp, &frec, &AtomicBool::new(false)).unwrap().unwrap(),
+        recover_receipt(&fp, &frec, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap(),
         b"COMFY_PNG"
     );
 

@@ -1,0 +1,20 @@
+[package]
+name = "paida-ui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+workspace = "../.."
+
+[lib]
+path = "../../ui/lib.rs"
+
+[[test]]
+name = "controls"
+path = "../../ui/tests/controls.rs"
+
+[[test]]
+name = "popups"
+path = "../../ui/tests/popups.rs"
+
+[dependencies]
+rune = { workspace = true }

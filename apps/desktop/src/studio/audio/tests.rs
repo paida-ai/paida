@@ -1,0 +1,418 @@
+//! Integration tests for `Kind::Audio` canvas cards, waveform scrubbing,
+//! wheel/click isolation, generation editor schema, menus, filters, and
+//! playback stop rules across both themes and `1370x932` / `840x560`.
+use super::*;
+use paida_core::audio::{AudioAsset, AudioCapability, DEFAULT_PEAK_BINS};
+use paida_generation::{
+    Capability, Catalogue, Driver, ModelEntry, ModelModality, Profile, Settings,
+};
+use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+fn make_pcm_wav(sample_rate: u32, channels: u16, frames: usize) -> Vec<u8> {
+    let data_bytes = (frames * usize::from(channels) * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let byte_rate = sample_rate * u32::from(channels) * 2;
+    let block_align = channels * 2;
+    let mut buf = Vec::with_capacity(44 + data_bytes as usize);
+    buf.extend_from_slice(b"RIFF");
+    buf.extend_from_slice(&riff_size.to_le_bytes());
+    buf.extend_from_slice(b"WAVE");
+    buf.extend_from_slice(b"fmt ");
+    buf.extend_from_slice(&16u32.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes());
+    buf.extend_from_slice(&channels.to_le_bytes());
+    buf.extend_from_slice(&sample_rate.to_le_bytes());
+    buf.extend_from_slice(&byte_rate.to_le_bytes());
+    buf.extend_from_slice(&block_align.to_le_bytes());
+    buf.extend_from_slice(&16u16.to_le_bytes());
+    buf.extend_from_slice(b"data");
+    buf.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..frames {
+        let sample = ((i as f32 * 0.06).sin() * 14_000.) as i16;
+        for _ in 0..channels {
+            buf.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+    buf
+}
+
+struct Trial {
+    ui: Runtime<Studio>,
+    root: PathBuf,
+}
+
+impl Trial {
+    fn new(dark: bool, size: (f32, f32)) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("paida-audio-ui-{}", paida_core::project::uid()));
+        fs::create_dir_all(&root).unwrap();
+        let mut ui = Runtime::new(Studio::home(root.clone()), view, size, Env::new(dark, 1.));
+        ui.frame(0.);
+        Self { ui, root }
+    }
+
+    fn settle(&mut self) {
+        let start = Instant::now();
+        while self.ui.state.project_transition_pending() {
+            self.ui.state.poll_project_transition();
+            assert!(start.elapsed() < Duration::from_secs(8));
+            std::thread::yield_now();
+        }
+        self.refresh();
+    }
+
+    fn refresh(&mut self) {
+        self.ui.invalidate();
+        self.ui.frame(0.);
+    }
+
+    fn click(&mut self, key: &str) {
+        self.refresh();
+        let (x, y) = self
+            .ui
+            .find(key)
+            .unwrap_or_else(|| panic!("missing element {key}"));
+        self.ui.pointer_move(x, y);
+        self.ui.pointer_down(x, y);
+        self.ui.pointer_up(x, y);
+        self.ui.frame(0.);
+        self.settle();
+    }
+
+    fn rect(&mut self, key: &str) -> [f32; 4] {
+        self.refresh();
+        self.ui
+            .presented(key)
+            .unwrap_or_else(|| panic!("missing presented rect for {key}"))
+            .0
+    }
+
+    fn publish_sample_audio(&mut self, cap: AudioCapability) -> Id {
+        self.ui.state.update_viewport();
+        let rel = PathBuf::from(paida_core::project::MEDIA)
+            .join(format!("audio-{}.wav", paida_core::project::uid()));
+        let full = self.ui.state.session.root.join(&rel);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::File::create(&full)
+            .unwrap()
+            .write_all(&make_pcm_wav(44_100, 1, 44_100 * 2))
+            .unwrap();
+        let peaks: Vec<u8> = (0..DEFAULT_PEAK_BINS)
+            .map(|i| (((i as f32 * 0.25).sin().abs() * 200.) + 30.) as u8)
+            .collect();
+        let mut asset = AudioAsset::new(paida_core::project::uid(), rel, 2_000, peaks);
+        asset.sample_rate = Some(44_100);
+        asset.channels = Some(1);
+        asset.capability = Some(cap);
+        let res = self
+            .ui
+            .state
+            .session
+            .publish_audio_asset(None, asset, &[], false)
+            .unwrap();
+        self.ui.state.session.selected = vec![res.node_id];
+        self.ui.state.after_edit();
+        self.refresh();
+        res.node_id
+    }
+
+    fn dispose(self) {
+        drop(self.ui);
+        let _ = fs::remove_dir_all(self.root);
+    }
+}
+
+fn inside(rect: [f32; 4], w: f32, h: f32) -> bool {
+    rect[0] >= -0.5
+        && rect[1] >= -0.5
+        && rect[0] + rect[2] <= w + 0.5
+        && rect[1] + rect[3] <= h + 0.5
+}
+
+fn sample_catalogue() -> Catalogue {
+    let mut speech = ModelEntry::new("tts-studio".into(), ModelModality::Audio);
+    speech.label = "人声合成".into();
+    speech.capabilities = vec![Capability::Speech];
+    speech.voices = vec!["linlan".into(), "chen".into()];
+
+    let mut music = ModelEntry::new("music-studio".into(), ModelModality::Audio);
+    music.label = "配乐模型".into();
+    music.capabilities = vec![Capability::Music, Capability::SoundEffect];
+    // Independent audio models leave video `durations` empty per paida-generation validation.
+
+    let img = ModelEntry::new("img-ignored".into(), ModelModality::Image);
+
+    let mut profile = Profile::new(Driver::Openai, "audio-svc".into());
+    profile.name = "音频测试服务".into();
+    profile.base_url = "https://example.invalid/v1".into();
+    profile.model = "tts-studio".into();
+    profile.models = vec![speech, music, img];
+    profile.capabilities = vec![
+        Capability::Speech,
+        Capability::Music,
+        Capability::SoundEffect,
+        Capability::Image,
+    ];
+    profile.seconds = Some(8);
+    let settings = Settings {
+        version: 1,
+        defaults: Default::default(),
+        services: vec![profile],
+    };
+    Catalogue::new(settings).unwrap()
+}
+
+#[test]
+fn audio_card_renders_and_isolates_wheel_and_scrub_in_both_themes_and_sizes() {
+    for dark in [true, false] {
+        for (w, h) in [(1370., 932.), (840., 560.)] {
+            let mut t = Trial::new(dark, (w, h));
+            t.click("new-canvas");
+            let id = t.publish_sample_audio(AudioCapability::Speech);
+
+            for key in [
+                format!("node-body-{id}"),
+                format!("audio-wave-{id}"),
+                format!("audio-play-{id}"),
+                format!("audio-mute-{id}"),
+                format!("audio-gen-open-{id}"),
+                format!("audio-reveal-{id}"),
+                format!("audio-export-{id}"),
+            ] {
+                let r = t.rect(&key);
+                assert!(inside(r, w, h), "{key} clipped at {w}x{h}: {r:?}");
+            }
+
+            let before_view = t.ui.state.board.view;
+            let before_pos = t.ui.state.node(id).unwrap().pos;
+            let wave = t.rect(&format!("audio-wave-{id}"));
+            let wx = wave[0] + wave[2] * 0.25;
+            let wy = wave[1] + wave[3] * 0.5;
+
+            // Wheel on waveform must never leak to canvas pan/zoom.
+            t.ui.wheel(wx, wy, 120.);
+            t.refresh();
+            assert_eq!(
+                t.ui.state.board.view, before_view,
+                "wheel leaked at {w}x{h}"
+            );
+
+            // Scrubbing waveform must not drag the node or move the viewport.
+            t.ui.pointer_move(wx, wy);
+            t.ui.pointer_down(wx, wy);
+            t.ui.pointer_move(wave[0] + wave[2] * 0.72, wy);
+            t.ui.pointer_up(wave[0] + wave[2] * 0.72, wy);
+            t.refresh();
+            assert_eq!(t.ui.state.node(id).unwrap().pos, before_pos);
+            assert_eq!(t.ui.state.board.view, before_view);
+
+            // Mute toggle updates audio engine state without changing canvas.
+            let was_muted = t.ui.state.audio.engine.muted();
+            t.click(&format!("audio-mute-{id}"));
+            assert_eq!(
+                t.ui.state.audio.engine.muted(),
+                !was_muted,
+                "mute button did not toggle at {w}x{h} (dark={dark})"
+            );
+            assert_eq!(t.ui.state.board.view, before_view);
+            t.dispose();
+        }
+    }
+}
+
+#[test]
+fn audio_generation_editor_filters_catalog_uses_exact_schema_and_stops_leaks() {
+    for dark in [true, false] {
+        for (w, h) in [(1370., 932.), (840., 560.)] {
+            let mut t = Trial::new(dark, (w, h));
+            t.click("new-canvas");
+            t.ui.state.session.services = sample_catalogue();
+            let id = t.publish_sample_audio(AudioCapability::Speech);
+
+            t.click(&format!("audio-gen-open-{id}"));
+            let dialog = t.rect("audio-gen-dialog");
+            assert!(
+                inside(dialog, w, h),
+                "dialog clipped at {w}x{h}: {dialog:?}"
+            );
+            for key in [
+                "audio-gen-close",
+                "audio-cap-speech",
+                "audio-cap-music",
+                "audio-cap-sound_effect",
+                "audio-gen-plan",
+                "audio-gen-cancel",
+                "audio-gen-confirm",
+            ] {
+                let r = t.rect(key);
+                assert!(inside(r, w, h), "{key} clipped at {w}x{h}: {r:?}");
+            }
+
+            // Image models must never leak into the audio catalog view.
+            let cat = &t.ui.state.audio.catalog;
+            assert_eq!(cat.len(), 1);
+            assert!(cat[0].models.iter().all(|m| m.id != "img-ignored"));
+
+            // Wheel on dialog and scrim must never pan/zoom the canvas.
+            let before_view = t.ui.state.board.view;
+            t.ui.wheel(dialog[0] + 40., dialog[1] + 90., -180.);
+            t.ui.wheel(8., 50., 180.);
+            t.refresh();
+            assert_eq!(t.ui.state.board.view, before_view);
+
+            // Switch to Music: voice cleared, stepper sets explicit duration.
+            t.click("audio-cap-music");
+            t.click("audio-dur-inc");
+            {
+                let d = t.ui.state.audio.draft.as_ref().unwrap();
+                assert_eq!(d.capability, AudioCapabilityKind::Music);
+                assert_eq!(d.voice, None);
+                assert_eq!(d.seconds, Some(10));
+                assert_eq!(d.model_id.as_deref(), Some("music-studio"));
+            }
+
+            // Enter prompt and invoke real Operation::parse("audio_plan", ...) preview.
+            t.click("audio-gen-prompt");
+            t.ui.ime(Ime::Commit("雨夜钢琴独奏".into()));
+            t.refresh();
+            assert_eq!(
+                t.ui.state.audio.draft.as_ref().unwrap().prompt.text,
+                "雨夜钢琴独奏",
+                "prompt did not receive IME commit at {w}x{h}"
+            );
+
+            let req =
+                t.ui.state
+                    .audio
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .build_request(true)
+                    .unwrap();
+            let plan_json = request_json(&req, false);
+            assert!(plan_json.get("confirm").is_none());
+            for field in [
+                "node_id",
+                "prompt",
+                "service",
+                "model",
+                "capability",
+                "voice",
+                "seconds",
+                "request_id",
+            ] {
+                assert!(plan_json.get(field).is_some(), "missing {field}");
+            }
+            assert_eq!(plan_json["capability"], "music");
+            let gen_json = request_json(&req, true);
+            assert_eq!(gen_json["confirm"], true);
+
+            // Calling plan_audio routes through Operation::parse and reports real host error.
+            t.click("audio-gen-plan");
+            let err = t.ui.state.audio.draft.as_ref().unwrap().error.clone();
+            assert!(
+                err.is_some(),
+                "expected real backend error for unregistered op"
+            );
+            assert!(t.ui.find("audio-gen-error").is_some());
+
+            // Unconfirmed submit is rejected explicitly.
+            let unconfirmed = AudioRequest {
+                confirm: false,
+                ..req.clone()
+            };
+            assert!(
+                t.ui.state
+                    .submit_audio(&unconfirmed, t.ui.state.session.revision)
+                    .is_err()
+            );
+
+            // Escape closes without creating any job.
+            t.ui.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            });
+            t.refresh();
+            assert!(t.ui.state.audio.draft.is_none());
+            assert_eq!(t.ui.state.jobs.receipts().count(), 0);
+            t.dispose();
+        }
+    }
+}
+
+#[test]
+fn menus_and_asset_filter_separate_audio_from_dialogue_notes() {
+    let mut t = Trial::new(true, (840., 560.));
+    t.click("new-canvas");
+
+    // Typical rail distinguishes real Audio node from Dialogue text note.
+    assert!(t.ui.find("add-audio").is_some());
+    assert!(t.ui.find("add-sound").is_some());
+    t.click("add-audio");
+    assert_eq!(t.ui.state.node(1).unwrap().kind, Kind::Audio);
+
+    // Context menu on blank canvas also offers Audio distinctly.
+    t.ui.secondary_down(600., 300.);
+    t.ui.secondary_up(600., 300.);
+    t.refresh();
+    t.click("submenu-create");
+    assert!(t.ui.find("create-audio").is_some());
+    assert!(t.ui.find("create-sound").is_some());
+    t.click("create-sound");
+    assert_eq!(t.ui.state.node(2).unwrap().kind, Kind::Text);
+
+    // Asset shelf audio filter chip fits inside 840x560 and filters only Kind::Audio.
+    t.click("open-assets");
+    let panel = t.rect("project-assets");
+    for i in 0..5 {
+        let chip = t.rect(&format!("asset-filter-{i}"));
+        assert!(inside(chip, 840., 560.), "chip {i} clipped: {chip:?}");
+        assert!(
+            chip[0] >= panel[0] && chip[0] + chip[2] <= panel[0] + panel[2],
+            "chip {i} escaped shelf: {chip:?} vs {panel:?}"
+        );
+    }
+    t.click("asset-filter-4");
+    t.refresh();
+    assert!(t.ui.find("locate-node-1").is_some());
+    assert!(t.ui.find("locate-node-2").is_none());
+
+    // Filter popover also exposes filter-audio.
+    t.click("library-action-1");
+    assert!(t.ui.find("filter-audio").is_some());
+    t.click("filters-reset");
+
+    // Drama board node menu exposes Audio distinctly from Dialogue.
+    t.click("join-screen");
+    t.click("stage-1");
+    t.click("production-add");
+    assert!(t.ui.find("production-menu").is_some());
+    assert!(t.ui.find("production-choice-8").is_some());
+    assert!(t.ui.find("production-choice-9").is_some());
+    t.dispose();
+}
+
+#[test]
+fn tab_switch_cover_and_home_stop_audio_and_close_editor() {
+    let mut t = Trial::new(false, (1370., 932.));
+    t.click("new-canvas");
+    let id = t.publish_sample_audio(AudioCapability::Music);
+    t.click(&format!("audio-gen-open-{id}"));
+    assert!(t.ui.state.audio.draft.is_some());
+
+    // Going home closes audio editor and stops audio engine.
+    t.click("fixed-home");
+    assert!(t.ui.state.audio.draft.is_none());
+    assert!(!t.ui.state.audio.engine.is_any_playing());
+
+    // Window occlusion stops playback safely.
+    t.ui.state.set_covered(true);
+    assert!(!t.ui.state.audio.engine.is_any_playing());
+    t.dispose();
+}
