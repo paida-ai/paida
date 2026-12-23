@@ -1,4 +1,15 @@
-use super::{Credential, Dimensions, HttpMapping, Result, Workflow};
+mod model;
+mod presets;
+mod validate;
+
+pub use model::{
+    AudioControl, EditSizeProfile, GenParams, ImageSizeProfile, ModelEntry, ModelModality,
+    ModelSource, ReconcileIntent, reconcile_params,
+};
+pub use presets::{PROVIDER_PRESETS, ProviderPreset, apply_preset};
+pub use validate::validate_profile;
+
+use crate::{Credential, Dimensions, HttpMapping, Result, Workflow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,6 +39,7 @@ impl Driver {
         }
     }
 }
+
 #[derive(
     Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Ord, PartialOrd, JsonSchema,
 )]
@@ -39,15 +51,28 @@ pub enum Capability {
     Panorama,
     Video,
     ImageToVideo,
+    FirstLastFrame,
+    ReferenceToVideo,
 }
 impl Capability {
-    pub const ALL: [Self; 6] = [
+    /// Original 6 capabilities shipped in 0.1.x examples.
+    pub const CORE: [Self; 6] = [
         Self::Image,
         Self::Edit,
         Self::Inpaint,
         Self::Panorama,
         Self::Video,
         Self::ImageToVideo,
+    ];
+    pub const ALL: [Self; 8] = [
+        Self::Image,
+        Self::Edit,
+        Self::Inpaint,
+        Self::Panorama,
+        Self::Video,
+        Self::ImageToVideo,
+        Self::FirstLastFrame,
+        Self::ReferenceToVideo,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -57,10 +82,15 @@ impl Capability {
             Self::Panorama => "全景扩展",
             Self::Video => "文生视频",
             Self::ImageToVideo => "图生视频",
+            Self::FirstLastFrame => "首尾帧视频",
+            Self::ReferenceToVideo => "多图参考视频",
         }
     }
     pub fn video(self) -> bool {
-        matches!(self, Self::Video | Self::ImageToVideo)
+        matches!(
+            self,
+            Self::Video | Self::ImageToVideo | Self::FirstLastFrame | Self::ReferenceToVideo
+        )
     }
     pub fn mask(self) -> bool {
         matches!(self, Self::Inpaint | Self::Panorama)
@@ -69,6 +99,7 @@ impl Capability {
         !matches!(self, Self::Video | Self::Image)
     }
 }
+
 fn yes() -> bool {
     true
 }
@@ -94,6 +125,10 @@ pub struct Profile {
     pub base_url: String,
     #[serde(default)]
     pub model: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
     pub capabilities: Vec<Capability>,
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -120,6 +155,7 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub download_origins: Vec<String>,
 }
+
 impl Profile {
     pub fn new(driver: Driver, id: String) -> Self {
         Self {
@@ -133,6 +169,8 @@ impl Profile {
             .into(),
             driver,
             model: String::new(),
+            models: vec![],
+            preset_id: None,
             capabilities: vec![Capability::Image],
             enabled: true,
             credential: None,
@@ -148,21 +186,93 @@ impl Profile {
             download_origins: vec![],
         }
     }
-    pub fn summary(&self) -> Value {
-        json!({"service_id":self.id,"name":self.name,"driver":self.driver,"model":self.model,
-            "capabilities":self.capabilities,"max_references":self.reference_limit(),
-            "default_size":self.size,"default_seconds":self.seconds})
+
+    pub fn effective_models(&self) -> Vec<ModelEntry> {
+        if !self.models.is_empty() {
+            return self.models.clone();
+        }
+        let id = if !self.model.trim().is_empty() {
+            self.model.trim().to_owned()
+        } else {
+            self.driver.label().to_owned()
+        };
+        let modality = if self.capabilities.iter().any(|c| c.video())
+            && !self.capabilities.iter().any(|c| !c.video())
+        {
+            ModelModality::Video
+        } else {
+            ModelModality::Image
+        };
+        vec![ModelEntry {
+            id: id.clone(),
+            label: id,
+            modality,
+            source: ModelSource::Manual,
+            capabilities: self.capabilities.clone(),
+            audio_control: AudioControl::Unknown,
+            aspect_ratios: vec![],
+            resolutions: vec![],
+            image_profiles: vec![],
+            edit_profiles: vec![],
+            durations: self.seconds.into_iter().collect(),
+            max_input_images: self.max_references,
+            max_input_videos: None,
+            unlisted: false,
+        }]
     }
+
+    pub fn find_model(&self, id: &str) -> Option<ModelEntry> {
+        self.effective_models().into_iter().find(|m| m.id == id)
+    }
+
+    pub fn summary(&self) -> Value {
+        let mut obj = json!({
+            "service_id": self.id,
+            "name": self.name,
+            "driver": self.driver,
+            "model": self.model,
+            "capabilities": self.capabilities,
+            "max_references": self.reference_limit(),
+            "default_size": self.size,
+            "default_seconds": self.seconds
+        });
+        if !self.models.is_empty() {
+            let safe_models: Vec<Value> = self
+                .models
+                .iter()
+                .map(|m| {
+                    json!({
+                        "id": m.id,
+                        "label": m.display_name(),
+                        "modality": m.modality,
+                        "capabilities": m.capabilities,
+                        "audio_control": m.audio_control,
+                    })
+                })
+                .collect();
+            obj["models"] = Value::Array(safe_models);
+        }
+        obj
+    }
+
     pub fn reference_limit(&self) -> usize {
         self.max_references.unwrap_or(match self.driver {
             Driver::Tela => 8,
-            Driver::Openai if !self.capabilities.contains(&Capability::ImageToVideo) => 8,
+            Driver::Openai
+                if !self.capabilities.contains(&Capability::ImageToVideo)
+                    || self.capabilities.contains(&Capability::ReferenceToVideo) =>
+            {
+                8
+            }
+            Driver::Openai if self.capabilities.contains(&Capability::FirstLastFrame) => 2,
             _ => 1,
         })
     }
+
     pub fn url(&self) -> Result<Url> {
-        endpoint(&self.base_url)
+        validate::endpoint(&self.base_url)
     }
+
     pub fn supports(&self, c: Capability) -> bool {
         self.enabled && self.capabilities.contains(&c)
     }
@@ -172,127 +282,6 @@ pub(crate) fn nonce() -> Result<String> {
     let mut buf = [0u8; 16];
     getrandom::fill(&mut buf).map_err(|_| "无法分配标识")?;
     Ok(buf.iter().map(|v| format!("{v:02x}")).collect())
-}
-fn endpoint(raw: &str) -> Result<Url> {
-    let url = Url::parse(raw).map_err(|_| "请填写完整的 HTTP 或 HTTPS 服务地址")?;
-    if !matches!(url.scheme(), "https" | "http")
-        || url.host_str().is_none()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.cannot_be_a_base()
-    {
-        return Err("服务地址只能包含协议、主机、端口和路径，不可嵌入密钥、查询参数或片段".into());
-    }
-    Ok(url)
-}
-/// Only device configuration controls routing. Even result downloads must
-/// stay on the same origin or an explicitly approved HTTPS origin.
-pub fn validate_profile(p: &Profile) -> Result<()> {
-    if p.id.is_empty()
-        || p.id.len() > 64
-        || !p
-            .id
-            .bytes()
-            .all(|v| v.is_ascii_alphanumeric() || b"._-".contains(&v))
-    {
-        return Err("服务编号需为 1 至 64 位字母、数字、点、下划线或横线".into());
-    }
-    if p.name.trim().is_empty()
-        || p.name.chars().count() > 64
-        || p.model.len() > 256
-        || p.name.contains(['\n', '\r'])
-        || p.model.contains(['\n', '\r'])
-    {
-        return Err("请填写有效的服务名称和模型标识".into());
-    }
-    let url = p.url()?;
-    if let Some(ref credential) = p.credential {
-        credential.validate()?;
-        if url.scheme() == "http"
-            && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-        {
-            return Err("带密钥的服务须使用 HTTPS 或本机回环地址".into());
-        }
-    }
-    let h = p.auth_header.to_ascii_lowercase();
-    if !matches!(h.as_str(), "authorization" | "api-key") && !h.starts_with("x-")
-        || reqwest::header::HeaderName::from_bytes(h.as_bytes()).is_err()
-    {
-        return Err("凭据请求头仅支持 Authorization、api-key 或 X- 前缀".into());
-    }
-    if !(1..=3600).contains(&p.timeout_seconds)
-        || !(50..=60000).contains(&p.poll_ms)
-        || !(1..=16).contains(&p.reference_limit())
-    {
-        return Err("请检查超时、轮询间隔和参考图数量上限".into());
-    }
-    if let Some(v) = p.size {
-        v.checked()?;
-    }
-    if p.seconds.is_some_and(|v| !(1..=600).contains(&v)) {
-        return Err("视频时长超出允许范围".into());
-    }
-    if p.capabilities.is_empty()
-        || p.capabilities.iter().collect::<HashSet<_>>().len() != p.capabilities.len()
-    {
-        return Err("至少选择一项能力，且不能重复".into());
-    }
-    if p.capabilities.contains(&Capability::Panorama)
-        && let Some(size) = p.size
-        && (!(256..=8192).contains(&size.width) || size.width != size.height * 2)
-    {
-        return Err("全景服务需要 2∶1 画幅，宽度 256 到 8192 像素".into());
-    }
-    if p.options.keys().any(|v| {
-        matches!(
-            v.to_ascii_lowercase().as_str(),
-            "prompt"
-                | "model"
-                | "image"
-                | "mask"
-                | "inpaint_mask"
-                | "image[]"
-                | "ref"
-                | "input_reference"
-                | "refs"
-                | "n"
-                | "api_key"
-                | "token"
-                | "authorization"
-                | "password"
-                | "stream"
-        )
-    }) {
-        return Err("扩展参数不能覆盖提示词、模型、输入素材、鉴权或输出数量".into());
-    }
-    for origin in &p.download_origins {
-        let u = endpoint(origin)?;
-        if u.scheme() != "https" || u.path() != "/" {
-            return Err("附加下载来源只能填完整的 HTTPS 来源，不含路径".into());
-        }
-    }
-    match p.driver {
-        Driver::Openai if p.model.trim().is_empty() => return Err("请填写模型标识".into()),
-        Driver::Openai
-            if p.capabilities.contains(&Capability::ImageToVideo) && p.reference_limit() != 1 =>
-        {
-            return Err("OpenAI 兼容视频一次只能发送一张首帧".into());
-        }
-        Driver::Comfyui => p
-            .workflow
-            .as_ref()
-            .ok_or("请导入 ComfyUI API 格式工作流")?
-            .validate(p)?,
-        Driver::Custom => p
-            .http
-            .as_ref()
-            .ok_or("请为自定义接口设置请求映射")?
-            .validate(p)?,
-        _ => {}
-    }
-    Ok(())
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -338,6 +327,7 @@ impl Settings {
         Ok(())
     }
 }
+
 pub fn config_path() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("PAIDA_GENERATION_CONFIG") {
         let p = PathBuf::from(path);
@@ -360,6 +350,7 @@ pub fn config_path() -> Result<PathBuf> {
         .join("Paida")
         .join("generation.json"))
 }
+
 #[derive(Clone, Default)]
 pub struct Catalogue {
     settings: Settings,
@@ -468,8 +459,6 @@ impl Catalogue {
             profile.credential = Some(Credential::create(key)?);
         }
         let updated = profile.credential.clone();
-        // Editing a name or credential must not downgrade a provider that
-        // is explicitly preferred for just a subset of its capabilities.
         next.defaults.retain(|cap, v| {
             v != &profile.id || (profile.supports(*cap) && make_default != Some(false))
         });

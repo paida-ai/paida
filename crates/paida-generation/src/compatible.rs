@@ -1,25 +1,42 @@
 //! OpenAI-compatible image endpoints, multipart video providers and Tela serve.
 use crate::{
-    Capability, Driver, Input, Result,
-    client::{Reply, Wire},
+    AudioControl, Capability, Driver, Input, Result,
+    client::{GenError, Reply, Wire},
     custom, template,
 };
 use reqwest::multipart::Form;
 use serde_json::{Map, Value, json};
 
-pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
+pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>, GenError> {
     let tela = w.p.driver == Driver::Tela;
     let mode = input.capability;
     let mut fields = Map::from_iter(w.p.options.clone());
     fields.insert("prompt".into(), json!(input.prompt));
-    if !w.p.model.trim().is_empty() {
-        fields.insert("model".into(), json!(w.p.model));
+    let active_model = w.active_model();
+    if !active_model.trim().is_empty() {
+        fields.insert("model".into(), json!(active_model));
     }
     if let Some(size) = input.dimensions.or(w.p.size) {
         fields.insert(
             "size".into(),
             json!(format!("{}x{}", size.width, size.height)),
         );
+    }
+    if let Some(extras) = w.extras {
+        if let Some(ratio) = extras.aspect_ratio.as_deref().filter(|s| !s.is_empty()) {
+            fields.insert("aspect_ratio".into(), json!(ratio));
+        }
+        if let Some(res) = extras.resolution.as_deref().filter(|s| !s.is_empty()) {
+            fields.insert("resolution".into(), json!(res));
+        }
+        // Only emit `generate_audio` when the selected model declares `Toggle`.
+        if let Some(audio) = extras.generate_audio
+            && w.p
+                .find_model(active_model)
+                .is_some_and(|m| m.audio_control == AudioControl::Toggle)
+        {
+            fields.insert("generate_audio".into(), json!(audio));
+        }
     }
     if let Some(seed) = input.seed
         && (tela || !mode.mask())
@@ -29,7 +46,10 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
     if mode.video() {
         if let Some(seconds) = input.seconds.or(w.p.seconds) {
             if fields.contains_key("frames") {
-                return Err("请在帧数和秒数中只指定一项".into());
+                return Err(GenError::rejected(
+                    "invalid_duration",
+                    "请在帧数和秒数中只指定一项",
+                ));
             }
             fields.insert("seconds".into(), json!(seconds));
         }
@@ -41,10 +61,14 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
     }
     let path = match mode {
         Capability::Image => "/v1/images/generations",
-        Capability::Video | Capability::ImageToVideo => "/v1/videos",
+        Capability::Video
+        | Capability::ImageToVideo
+        | Capability::FirstLastFrame
+        | Capability::ReferenceToVideo => "/v1/videos",
         _ => "/v1/images/edits",
     };
-    let req = w.post(path)?;
+    let req = w.post(path).map_err(|m| GenError::rejected("invalid_path", m))?;
+    let last_frame = w.extras.and_then(|e| e.last_frame.as_deref());
     let req = if tela || mode == Capability::Image {
         if input.images.len() == 1 {
             let field = if mode.video() {
@@ -65,6 +89,9 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
                 ),
             );
         }
+        if let Some(last) = last_frame {
+            fields.insert("last_frame".into(), json!(template::image_url(last)));
+        }
         if let Some(mask) = &input.mask {
             fields.insert("mask".into(), json!(template::image_url(mask)));
         }
@@ -73,7 +100,7 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
         let mut form = Form::new();
         for (k, v) in fields {
             if k.contains(['\r', '\n', '"']) {
-                return Err("表单字段名称无效".into());
+                return Err(GenError::rejected("invalid_field", "表单字段名称无效"));
             }
             form = form.text(
                 k,
@@ -83,35 +110,55 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
             );
         }
         for (i, bytes) in input.images.iter().enumerate() {
-            let key = if mode.video() {
+            let key = if mode == Capability::FirstLastFrame && i == 1 {
+                "last_frame"
+            } else if mode == Capability::ReferenceToVideo {
+                "reference_images[]"
+            } else if mode.video() {
                 "input_reference"
             } else if input.images.len() > 1 {
                 "image[]"
             } else {
                 "image"
             };
-            form = form.part(key, custom::part(bytes, &format!("input-{i}.png"))?);
+            form = form.part(
+                key,
+                custom::part(bytes, &format!("input-{i}.png"))
+                    .map_err(|m| GenError::rejected("upload_encode", m))?,
+            );
+        }
+        if let Some(last) = last_frame {
+            form = form.part(
+                "last_frame",
+                custom::part(last, "last-frame.png")
+                    .map_err(|m| GenError::rejected("upload_encode", m))?,
+            );
         }
         if let Some(mask) = &input.mask {
-            form = form.part("mask", custom::part(mask, "mask.png")?);
+            form = form.part(
+                "mask",
+                custom::part(mask, "mask.png")
+                    .map_err(|m| GenError::rejected("upload_encode", m))?,
+            );
         }
         req.multipart(form)
     };
-    let data = match w.response(req).await? {
+    let data = match w.response_checked(req).await? {
         Reply::Bytes(b) => return Ok(b),
         Reply::Json(v) => v,
     };
-    if !mode.video() {
-        return extract(w, &data).await;
+    if !mode.video() || has_media(&data) {
+        return extract(w, &data)
+            .await
+            .map_err(|m| GenError::unknown("download_failed", m));
     }
-    if has_media(&data) {
-        return extract(w, &data).await;
-    }
-    let id = w.accepted(
-        data.get("id")
-            .and_then(template::text_id)
-            .ok_or("服务未返回视频任务编号，未自动重发")?,
-    )?;
+    let id = w
+        .accepted(
+            data.get("id")
+                .and_then(template::text_id)
+                .ok_or_else(|| GenError::unknown("missing_job_id", "服务未返回视频任务编号，未自动重发"))?,
+        )
+        .map_err(|m| GenError::unknown("invalid_job_id", m))?;
     let path = format!("/v1/videos/{id}");
     let mut state = data;
     loop {
@@ -122,27 +169,45 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
             .as_str()
         {
             "completed" | "succeeded" | "success" | "done" => {
+                // Persist `Succeeded` BEFORE downloading media bytes.
+                w.mark_succeeded();
                 if has_media(&state) {
-                    return extract(w, &state).await;
+                    return extract(w, &state)
+                        .await
+                        .map_err(|m| GenError::unknown("download_failed", m));
                 }
-                return w.fetch(w.get(&format!("{path}/content"))?).await;
+                let content_req = w
+                    .get(&format!("{path}/content"))
+                    .map_err(|m| GenError::unknown("invalid_path", m))?;
+                return w
+                    .fetch(content_req)
+                    .await
+                    .map_err(|m| GenError::unknown("download_failed", m));
             }
             "error" | "failed" | "canceled" | "cancelled" | "expired" | "rejected" => {
-                return Err("视频任务失败或已取消，请在外部服务核对".into());
+                w.mark_failed();
+                return Err(GenError::unknown(
+                    "remote_failed",
+                    "视频任务失败或已取消，请在外部服务核对",
+                ));
             }
             _ => {}
         }
         w.note("外部服务制作视频", custom::percent(&state["progress"]));
         w.pause().await;
-        state = match w.response(w.get(&path)?).await? {
-            Reply::Bytes(b) => return Ok(b),
+        state = match w.poll_get(&path).await? {
+            Reply::Bytes(b) => {
+                w.mark_succeeded();
+                return Ok(b);
+            }
             Reply::Json(v) => v,
         };
         if state.get("status").is_none() {
-            return Err("轮询结果缺少视频状态".into());
+            return Err(GenError::unknown("missing_status", "轮询结果缺少视频状态"));
         }
     }
 }
+
 fn first(v: &Value) -> &Value {
     v.pointer("/data/0").unwrap_or(v)
 }

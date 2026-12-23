@@ -1,4 +1,7 @@
-use paida_generation::{Credential, Dimensions, Driver, HttpMapping, Profile, Workflow};
+use paida_generation::{
+    CatalogModel, Credential, CredentialStatus, Dimensions, Driver, HttpMapping, ModelEntry,
+    Profile, Workflow, apply_preset,
+};
 use rune::{SecretInput, TextEdit};
 use serde_json::Value;
 use std::path::Path;
@@ -26,15 +29,18 @@ pub(super) enum Field {
     Origins,
     Extra,
     Limit,
+    NewModel,
     Size,
 }
-#[derive(Clone, Copy, PartialEq)]
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Auth {
     None,
     Password,
     Environment,
     File,
 }
+
 pub(super) struct Form {
     pub profile: Profile,
     pub fields: Vec<TextEdit>,
@@ -46,11 +52,18 @@ pub(super) struct Form {
     pub existing: bool,
     pub deleting: bool,
     pub status: String,
+    pub status_hint: Option<String>,
+    pub cred_status: CredentialStatus,
+    pub model_filter: usize,
+    pub selected_model: usize,
+    pub catalog_models: Vec<CatalogModel>,
+    pub catalog_message: String,
 }
 
 fn text(value: impl Into<String>) -> TextEdit {
     TextEdit::new(value.into())
 }
+
 impl Form {
     pub fn blank() -> Self {
         Self::from(
@@ -62,8 +75,20 @@ impl Form {
             false,
         )
     }
+
+    pub fn from_preset(preset_id: &str) -> Self {
+        let id = format!("svc-{}", paida_core::project::uid());
+        let profile = apply_preset(preset_id, id.clone())
+            .unwrap_or_else(|| Profile::new(Driver::Openai, id));
+        Self::from(profile, false, false)
+    }
+
     pub fn from(profile: Profile, existing: bool, default_for: bool) -> Self {
         use Field::*;
+        let cred_status = profile
+            .credential
+            .as_ref()
+            .map_or(CredentialStatus::None, Credential::status);
         let mut f = Self {
             fields: (0..Size as usize).map(|_| text("")).collect(),
             password: SecretInput::empty().single_line(),
@@ -74,6 +99,12 @@ impl Form {
             changed_default: false,
             deleting: false,
             status: String::new(),
+            status_hint: None,
+            cred_status,
+            model_filter: 0,
+            selected_model: 0,
+            catalog_models: Vec::new(),
+            catalog_message: String::new(),
             profile,
         };
         let p = &f.profile;
@@ -108,9 +139,11 @@ impl Form {
         f.load_mapping();
         f
     }
+
     pub fn value(&self, k: Field) -> &str {
         self.fields[k as usize].text.trim()
     }
+
     pub fn switch(&mut self, driver: Driver) {
         if self.profile.driver == driver {
             return;
@@ -129,6 +162,7 @@ impl Form {
         self.changed_default = changed_default;
         self.tab = tab;
     }
+
     pub fn load_mapping(&mut self) {
         use Field::*;
         if let Some(http) = &self.profile.http {
@@ -155,24 +189,31 @@ impl Form {
             }
         }
     }
+
     fn opt(&self, k: Field) -> Option<String> {
         let value = self.value(k);
         (!value.is_empty()).then(|| value.to_owned())
     }
-    pub fn build(&self) -> std::result::Result<Profile, String> {
-        use Field::*;
+
+    pub fn draft_profile(&self) -> Profile {
         let mut p = self.profile.clone();
-        p.name = self.value(Name).to_owned();
-        p.model = self.value(Model).to_owned();
-        p.base_url = self.value(Address).trim_end_matches('/').to_owned();
+        p.name = self.value(Field::Name).to_owned();
+        p.model = self.value(Field::Model).to_owned();
+        p.base_url = self.value(Field::Address).trim_end_matches('/').to_owned();
         p.credential = match self.auth {
             Auth::None => None,
-            Auth::Environment => Some(Credential::Env(self.value(Key).to_string())),
-            Auth::File => Some(Credential::File(self.value(Key).into())),
+            Auth::Environment => Some(Credential::Env(self.value(Field::Key).to_string())),
+            Auth::File => Some(Credential::File(self.value(Field::Key).into())),
             Auth::Password => p
                 .credential
                 .filter(|v| matches!(v, Credential::Keychain(_))),
         };
+        p
+    }
+
+    pub fn build(&self) -> std::result::Result<Profile, String> {
+        use Field::*;
+        let mut p = self.draft_profile();
         if (self.value(Width).is_empty()) != (self.value(Height).is_empty()) {
             return Err("请同时指定宽和高".into());
         }
@@ -242,6 +283,7 @@ impl Form {
         paida_generation::validate_profile(&p)?;
         Ok(p)
     }
+
     pub fn import(&mut self, path: &Path) -> std::result::Result<(), String> {
         if !path
             .metadata()
@@ -262,5 +304,56 @@ impl Form {
         }
         self.load_mapping();
         Ok(())
+    }
+
+    pub fn add_model(&mut self, id: String, source: paida_generation::ModelSource) {
+        let id = id.trim().to_owned();
+        if id.is_empty() || self.profile.models.iter().any(|m| m.id == id) {
+            return;
+        }
+        let modality = if self.profile.capabilities.iter().any(|c| c.video())
+            && !self.profile.capabilities.iter().any(|c| !c.video())
+        {
+            paida_generation::ModelModality::Video
+        } else {
+            paida_generation::ModelModality::Image
+        };
+        let caps = if self.profile.capabilities.is_empty() {
+            vec![paida_generation::Capability::Image]
+        } else {
+            self.profile.capabilities.clone()
+        };
+        let unlisted = !self.catalog_models.is_empty()
+            && !self.catalog_models.iter().any(|c| c.id == id);
+        self.profile.models.push(ModelEntry {
+            id: id.clone(),
+            label: id.clone(),
+            modality,
+            source,
+            capabilities: caps,
+            audio_control: paida_generation::AudioControl::Unknown,
+            aspect_ratios: vec![],
+            resolutions: vec![],
+            image_profiles: vec![],
+            edit_profiles: vec![],
+            durations: vec![],
+            max_input_images: None,
+            max_input_videos: None,
+            unlisted,
+        });
+        if self.profile.model.trim().is_empty() {
+            self.profile.model = id.clone();
+            self.fields[Field::Model as usize] = text(id);
+        }
+        self.selected_model = self.profile.models.len().saturating_sub(1);
+    }
+
+    pub fn reconcile_unlisted(&mut self) {
+        if self.catalog_models.is_empty() {
+            return;
+        }
+        for m in &mut self.profile.models {
+            m.unlisted = !self.catalog_models.iter().any(|c| c.id == m.id);
+        }
     }
 }

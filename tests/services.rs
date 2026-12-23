@@ -57,11 +57,13 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
     }
     click(&mut rt, "driver-1");
     click(&mut rt, "cfg-tab-1");
+    visible(&rt, "cfg-fetch-models", size);
+    click(&mut rt, "cfg-tab-2");
     visible(&rt, "cfg-post", size);
     visible(&rt, "load-mapping", size);
     click(&mut rt, "cfg-tab-0");
     click(&mut rt, "driver-2");
-    click(&mut rt, "cfg-tab-1");
+    click(&mut rt, "cfg-tab-2");
     visible(&rt, "cfg-output", size);
     visible(&rt, "load-mapping", size);
     click(&mut rt, "cfg-tab-0");
