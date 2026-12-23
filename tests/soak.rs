@@ -159,7 +159,7 @@ fn run_repeated_interaction_sequence() {
                     updates += 1;
                 }
                 rt.pointer_move(x + sign * j as f32 * 1.6, y + sign * j as f32 * 0.3);
-                let point = trace.stamp();
+                let point = trace.point();
                 rt.frame(1. / 60.);
                 input.push(now.elapsed().as_micros());
                 trace.end(
@@ -177,7 +177,7 @@ fn run_repeated_interaction_sequence() {
             let mark = trace.stamp();
             let now = Instant::now();
             rt.pointer_up(x + sign * 38.4, y + sign * 7.2);
-            let point = trace.stamp();
+            let point = trace.point();
             rt.frame(1. / 60.);
             release.push(now.elapsed().as_micros());
             trace.end("release", mark, point, t0);
@@ -188,7 +188,7 @@ fn run_repeated_interaction_sequence() {
                 let mark = trace.stamp();
                 let now = Instant::now();
                 rt.pointer_move(x + sign * j as f32 * 0.62, y - sign * j as f32);
-                let point = trace.stamp();
+                let point = trace.point();
                 rt.frame(1. / 60.);
                 input.push(now.elapsed().as_micros());
                 trace.end("pan", mark, point, t0);
@@ -230,19 +230,57 @@ fn run_repeated_interaction_sequence() {
         assert_eq!(rt.state.board.get(3).unwrap().roll.main().unwrap().id, 1);
         loops += 1;
         if production {
+            // Arm the 280 ms debounce before the idle pause, trigger the
+            // background writer during idle, and wait for it to finish before
+            // the next timed drag/pan loop so self-inflicted fsync does not
+            // overlap measured frame samples.
             rt.state.session.storage_tick();
+            let debounce = Duration::from_millis(300);
+            let remaining = Duration::from_secs(3).saturating_sub(cycle.elapsed());
+            if remaining > debounce {
+                sleep(debounce);
+                rt.state.session.storage_tick();
+                sleep(Duration::from_secs(3).saturating_sub(cycle.elapsed()));
+            } else {
+                sleep(remaining);
+                rt.state.session.save_soon();
+            }
+            if rt.state.session.storage.project.is_some() {
+                while rt.state.session.is_saving() {
+                    rt.state.session.storage_tick();
+                    if rt.state.session.is_saving() {
+                        sleep(Duration::from_millis(5));
+                    }
+                }
+            }
             assert!(rt.state.storage.error.is_none());
-        }
-        // A short idle interval is part of the same repeatable editing loop.
-        sleep(Duration::from_secs(3).saturating_sub(cycle.elapsed()));
-        if production {
-            rt.state.session.storage_tick();
+        } else {
+            // A short idle interval is part of the same repeatable editing loop.
+            sleep(Duration::from_secs(3).saturating_sub(cycle.elapsed()));
         }
         let elapsed = t0.elapsed().as_secs();
         if elapsed / 60 > report_index || elapsed >= seconds {
-            let mut row = json!({"workspace":production,"command_updates":updates,"s":elapsed,"loops":loops,"presented_clips":presented,"rss_kib":rss_kib(),
-                "nodes":rt.state.board.nodes.len(),"visible":rt.state.board.visible([1440.,900.]).len(),"active":rt.state.deck.active().is_some(),
-                "input_cpu_us":measure(&mut input),"release_cpu_us":measure(&mut release)});
+            // `input` and `release` measure wall-clock elapsed time (including
+            // scheduler waits). Emit explicit `*_wall_us` fields and keep
+            // `input_cpu_us` / `release_cpu_us` as legacy aliases; actual
+            // thread CPU time is reported separately in `timing.thread_cpu_us`.
+            let input_wall = measure(&mut input);
+            let release_wall = measure(&mut release);
+            let mut row = json!({
+                "workspace": production,
+                "command_updates": updates,
+                "s": elapsed,
+                "loops": loops,
+                "presented_clips": presented,
+                "rss_kib": rss_kib(),
+                "nodes": rt.state.board.nodes.len(),
+                "visible": rt.state.board.visible([1440., 900.]).len(),
+                "active": rt.state.deck.active().is_some(),
+                "input_wall_us": input_wall,
+                "release_wall_us": release_wall,
+                "input_cpu_us": input_wall,
+                "release_cpu_us": release_wall,
+            });
             trace.report(&mut row);
             println!("SOAK {row}");
             writeln!(report, "{row}").unwrap();
@@ -262,5 +300,38 @@ fn run_repeated_interaction_sequence() {
         assert_eq!(reopened.board.to_json().unwrap(), saved);
         drop(reopened);
         fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn frame_time_records_wall_cpu_and_os_counters_on_slow_sample() {
+    let origin = Instant::now();
+    let mut trace = frame_time::Trace::active_for_test(origin);
+    let start = trace.stamp();
+    let mid = trace.point();
+    sleep(Duration::from_millis(60));
+    trace.end("synthetic", start, mid, origin);
+    let mut row = json!({});
+    trace.report(&mut row);
+    let timing = &row["timing"];
+    assert_eq!(timing["timer_late_threshold_ms"], 10);
+    assert!(timing["wall_us"]["max"].as_u64().unwrap() >= 50_000);
+    assert_eq!(timing["wall_us"], timing["elapsed_us"]);
+    let slow = timing["over_50_ms"].as_array().unwrap();
+    assert_eq!(slow.len(), 1);
+    let entry = &slow[0];
+    assert_eq!(entry["operation"], "synthetic");
+    assert_eq!(entry["wall_us"], entry["elapsed_us"]);
+    if cfg!(target_os = "macos") {
+        assert!(timing["thread_cpu_us"]["n"].as_u64().unwrap() == 1);
+        assert!(entry["thread_cpu_us"].is_u64());
+        assert!(entry["voluntary_csw"].is_u64());
+        assert!(entry["involuntary_csw"].is_u64());
+        assert!(entry["minor_faults"].is_u64());
+        assert!(entry["major_faults"].is_u64());
+        assert!(entry["thread_user_us"].is_u64());
+        assert!(entry["thread_sys_us"].is_u64());
+        assert!(entry["thread_suspend_count"].is_i64());
+        assert!(entry["thread_flags"].is_i64());
     }
 }
