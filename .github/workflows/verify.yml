@@ -5,7 +5,7 @@ on:
       platform:
         description: "Limit this manual verification to one platform"
         type: choice
-        options: [all, linux, windows, windows-cpu-preview, linux-cpu-preview]
+        options: [all, linux, windows, windows-capture, windows-cpu-preview, linux-cpu-preview]
         default: all
       timing:
         description: "Record native presentation timings in addition to the CPU test"
@@ -135,9 +135,60 @@ jobs:
           name: ${{ runner.os == 'Windows' && 'windows-cpu-comparison' || 'linux-cpu-comparison' }}
           path: evidence/
           retention-days: 5
+  capture-windows:
+    needs: source-limit
+    if: inputs.platform == 'windows-capture'
+    runs-on: windows-2025
+    timeout-minutes: 65
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      RUNE_GPU_LOG: '1'
+      CARGO_BUILD_JOBS: '3'
+      RUST_MIN_STACK: '16777216'
+      PAIDA_CRASH_DIAG: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-release-v2
+          restore-keys: |
+            ${{ runner.os }}-paida-
+      - name: Build capture harness
+        run: |
+          rustup update stable --no-self-update
+          python -X utf8 tools/test_capture_states.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --features verify --locked --bin paida
+      - name: Compare default and serialized DX12 pipeline startup
+        shell: bash
+        run: |
+          set -eo pipefail
+          status=0
+          for i in {1..12}; do
+            modes="default serial"
+            if (( i % 2 == 0 )); then modes="serial default"; fi
+            for mode in $modes; do
+              unset RUNE_GPU_PIPELINES
+              if [[ "$mode" == serial ]]; then export RUNE_GPU_PIPELINES=serial; fi
+              python -X utf8 tools/capture-states.py --scenes canvas --dest "evidence/$mode/$i" || status=1
+            done
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: canvas-startup
+          path: evidence/
+          retention-days: 5
   verify:
     needs: source-limit
-    if: "!endsWith(inputs.platform, '-cpu-preview')"
+    if: "!endsWith(inputs.platform, '-cpu-preview') && inputs.platform != 'windows-capture'"
     name: Native Rune · ${{ matrix.os }}
     strategy:
       fail-fast: false

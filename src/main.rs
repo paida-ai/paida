@@ -4,6 +4,8 @@
 )]
 
 fn main() {
+    // Capture failures during device setup as well as native playback.
+    paida::crash_diag::install_if_requested();
     #[cfg(target_os = "windows")]
     if std::env::var_os("RUNE_SPATIAL_NODES").is_none() {
         // Work around Rune 31baa59 Windows D3D12 WARP blank `.scroll(ScrollSpec)`

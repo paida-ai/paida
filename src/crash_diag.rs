@@ -2,11 +2,13 @@
 //! so platform exception codes stay outside UI token boundary checks.
 
 /// Registers a minimal Windows unhandled-exception logger when
-/// `PAIDA_SMOKE_REPORT` is set. Keeps default crash termination via
+/// `PAIDA_SMOKE_REPORT` or explicit diagnostic capture is set. Keeps termination via
 /// `EXCEPTION_CONTINUE_SEARCH`. No-op on non-Windows targets.
-pub fn install_if_smoke() {
+pub fn install_if_requested() {
     #[cfg(windows)]
-    if std::env::var_os("PAIDA_SMOKE_REPORT").is_some() {
+    if std::env::var_os("PAIDA_SMOKE_REPORT").is_some()
+        || std::env::var("PAIDA_CRASH_DIAG").is_ok_and(|v| v == "1")
+    {
         win::install();
     }
 }
@@ -162,11 +164,8 @@ mod win {
         fn SetUnhandledExceptionFilter(
             filter: Option<UnhandledExceptionFilter>,
         ) -> Option<UnhandledExceptionFilter>;
-        fn GetModuleHandleExW(
-            flags: u32,
-            module_name: *const u16,
-            module: *mut *mut c_void,
-        ) -> i32;
+        fn GetModuleHandleExW(flags: u32, module_name: *const u16, module: *mut *mut c_void)
+        -> i32;
         fn GetModuleFileNameW(module: *mut c_void, filename: *mut u16, size: u32) -> u32;
         fn GetStdHandle(std_handle: u32) -> *mut c_void;
         fn WriteFile(
@@ -223,11 +222,7 @@ mod win {
                 };
                 if ok != 0 && !module.is_null() {
                     let len = unsafe {
-                        GetModuleFileNameW(
-                            module,
-                            path_utf16.as_mut_ptr(),
-                            path_utf16.len() as u32,
-                        )
+                        GetModuleFileNameW(module, path_utf16.as_mut_ptr(), path_utf16.len() as u32)
                     } as usize;
                     let len = len.min(path_utf16.len());
                     let offset = (addr as usize).wrapping_sub(module as usize);
@@ -274,7 +269,9 @@ mod tests {
 
     #[test]
     fn formats_exception_code_module_and_offset_without_heap() {
-        let path: Vec<u16> = r"C:\Windows\System32\d3d10warp.dll".encode_utf16().collect();
+        let path: Vec<u16> = r"C:\Windows\System32\d3d10warp.dll"
+            .encode_utf16()
+            .collect();
         let mut buf = StackBuf::<256>::new();
         write_crash_line(
             &mut buf,
