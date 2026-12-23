@@ -51,7 +51,7 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
         .fill(c(tone::MEDIA_TILE))
         .clip_rounded(r)
         .radius(r);
-    if t.node == 3 && t.take == 1 && s.probe.as_ref().is_some_and(probe::Probe::measuring) {
+    if t.node == 3 && !large && s.probe.as_ref().is_some_and(probe::Probe::measuring) {
         card = card.on_layout(|s: &mut Studio, rect| {
             if let Some(probe) = &mut s.probe {
                 probe.card_bounds(rect);

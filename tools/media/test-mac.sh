@@ -28,4 +28,5 @@ python3 tools/check-service.py "$target/Contents/MacOS/Paida" --desktop --media 
 python3 tools/check-generation.py "$target/Contents/MacOS/Paida" --desktop --evidence "$(dirname "$evidence")/generation-mac.json"
 if [[ "$mode" != --reader-only ]]; then
     python3 tools/check-generation.py "$target/Contents/MacOS/Paida" --live --evidence "$(dirname "$evidence")/generation-live.json"
+    python3 tools/studio11_fixture.py "$target/Contents/MacOS/Paida" --evidence "$(dirname "$evidence")/real-mac.json"
 fi

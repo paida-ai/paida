@@ -53,6 +53,7 @@ for backend in x11 wayland; do
     fi
     "${opts[@]}" python3 tools/check-service.py "$app" --live --media --evidence "$out/mcp-$backend.json"
     "${opts[@]}" python3 tools/check-generation.py "$app" --live --evidence "$out/generation-$backend.json"
+    "${opts[@]}" python3 tools/studio11_fixture.py "$app" --evidence "$out/real-$backend.json"
     record="$XDG_RUNTIME_DIR/$backend.pcm"
     parec -d paida_sample.monitor --format=s16le --rate=48000 --channels=1 >"$record" 2>"$out/$backend-audio.log" &
     pid=$!

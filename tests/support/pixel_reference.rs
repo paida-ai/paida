@@ -119,7 +119,7 @@ fn held_boundary(samples: &[Value], opening: &[Value]) -> Option<usize> {
     if first["pts"].as_f64() != Some(0.)
         || first["preroll"] != true
         || edge <= 0.
-        || edge >= 0.8
+        || edge > 0.25
         || first["rgb"].as_array()?.len() != 17
         || first["color"].is_null()
         || later["pts"].as_f64()? < 0.8
@@ -135,27 +135,54 @@ fn held_boundary(samples: &[Value], opening: &[Value]) -> Option<usize> {
     if picture["preroll"] != false
         || picture["pts"].as_f64() != Some(edge)
         || readback < edge
-        || readback >= 0.8
+        || readback - edge > 0.25
         || picture["size"] != first["size"]
         || picture["color"] != first["color"]
         || picture["rgb"] != first["rgb"]
     {
         return None;
     }
-    // Once the decoder has moved on, never excuse a frozen or repeated
-    // picture by calling it part of the preroll.
-    if opening[idx + 1..]
-        .iter()
-        .any(|v| v["pts"].as_f64().is_some_and(|at| at > edge) && v["rgb"] == first["rgb"])
+    // Require affirmative evidence of motion in the next opening paint.
+    // A later 0.8s checkpoint by itself cannot rule out a frozen start.
+    let next = opening.get(idx + 1)?;
+    if next["pts"].as_f64()? < readback
+        || next["pts"].as_f64()? >= 0.8
+        || next["size"] != first["size"]
+        || next["color"] != first["color"]
+        || opening[idx + 1..].iter().any(|v| v["rgb"] == first["rgb"])
+        || !ordered(opening)
     {
         return None;
     }
     Some(samples.len() + idx)
 }
 
+/// Before a movie starts the card has no PTS. Once it starts, a missing
+/// timestamp, a reversed clock or a return to preroll cannot certify playback.
+fn ordered(opening: &[Value]) -> bool {
+    let mut last = 0.;
+    for sample in opening {
+        if sample["pts"].is_null() && last == 0. {
+            continue;
+        }
+        let Some(at) = sample["pts"].as_f64() else {
+            return false;
+        };
+        if at < last || (at > 0. && sample["preroll"] != false) {
+            return false;
+        }
+        last = at;
+    }
+    true
+}
+
 pub fn measure<const W: usize, const H: usize>(path: &Path, inspection: &Value) -> Vec<Value> {
     let samples = inspection["samples"].as_array().unwrap();
     let opening = inspection["opening"].as_array().unwrap();
+    assert!(
+        ordered(opening),
+        "opening timestamps regressed or returned to preroll"
+    );
     let held = held_boundary(samples, opening);
     let size = &samples[0]["size"];
     let movie = reference::<W, H>(
@@ -171,8 +198,9 @@ pub fn measure<const W: usize, const H: usize>(path: &Path, inspection: &Value) 
         .map(|(index, sample)| {
             let start = sample["pts"].as_f64().unwrap_or(0.);
             let end = sample["readback_pts"].as_f64().unwrap_or(start).max(start);
-            let retained=held==Some(index);
-            let still = index < 2 || sample["preroll"] == true || sample["pts"].is_null()||retained;
+            let retained = held == Some(index);
+            let still =
+                index < 2 || sample["preroll"] == true || sample["pts"].is_null() || retained;
             let (from, to) = if still {
                 (0, 0)
             } else {
@@ -197,9 +225,62 @@ pub fn measure<const W: usize, const H: usize>(path: &Path, inspection: &Value) 
                 })
                 .min()
                 .unwrap();
-            json!({"from":from,"to":to,"frame":n,"max":peak,"mean":f64::from(sum)/48., "held_at_handoff":retained,"request_pts":sample["pts"],"readback_pts":sample["readback_pts"]})
+            json!({
+                "from": from,
+                "to": to,
+                "frame": n,
+                "max": peak,
+                "mean": f64::from(sum)/48.,
+                "held_at_handoff": retained,
+                "request_pts": sample["pts"],
+                "readback_pts": sample["readback_pts"],
+            })
         })
         .collect()
+}
+
+/// The paused deck must match its own source frame. Comparing with the other
+/// take as well catches a stale image even when the input reference is similar.
+pub fn audition(folder: &Path, inspection: &Value) -> Value {
+    let steps = inspection["steps"].as_array().unwrap();
+    let size = &steps[0]["size"];
+    let clips = ["tram-a", "tram-b"].map(|name| {
+        reference::<768, 448>(
+            &folder.join(format!("{name}.preview.mp4")),
+            size[0].as_u64().unwrap() as usize,
+            size[1].as_u64().unwrap() as usize,
+            steps[0]["cpu_pictures"].as_u64().is_some_and(|n| n > 0),
+        )
+    });
+    let mut out = Vec::new();
+    for sample in steps {
+        assert_eq!(size, &sample["size"]);
+        let slot = sample["take"].as_u64().unwrap() as usize - 1;
+        let frame = sample["frame"].as_u64().unwrap() as usize;
+        let delta = |which: usize| {
+            let mut max = 0;
+            let mut sum = 0;
+            for (i, rgb) in clips[which][frame].iter().enumerate() {
+                for (j, value) in rgb.iter().enumerate() {
+                    let diff = u64::from(*value).abs_diff(sample["rgb"][i][j].as_u64().unwrap());
+                    max = max.max(diff);
+                    sum += diff;
+                }
+            }
+            (max, sum as f64 / 48.)
+        };
+        let (max, mean) = delta(slot);
+        let (_, other) = delta(1 - slot);
+        out.push(json!({
+            "take":slot+1,
+            "frame":frame,
+            "max":max,
+            "mean":mean,
+            "other_mean":other,
+            "cpu_pictures":sample["cpu_pictures"],
+        }));
+    }
+    Value::Array(out)
 }
 
 #[test]
@@ -214,7 +295,10 @@ fn startup_boundary_accepts_only_one_exact_initial_picture() {
     sample["readback_pts"] = json!(0.25);
     sample["preroll"] = json!(false);
     let samples = vec![zero.clone(), zero.clone(), later.clone()];
-    let check = |v: Value| held_boundary(&samples, &[v]);
+    let mut next = later.clone();
+    next["pts"] = json!(0.25);
+    next["readback_pts"] = json!(0.5);
+    let check = |v: Value| held_boundary(&samples, &[v, next.clone()]);
     assert_eq!(check(sample.clone()), Some(3));
     for at in 0..17 {
         let mut off = sample.clone();
@@ -231,6 +315,23 @@ fn startup_boundary_accepts_only_one_exact_initial_picture() {
         changed[key] = value;
         assert_eq!(check(changed), None);
     }
+    assert_eq!(held_boundary(&samples, std::slice::from_ref(&sample)), None);
+    for invalid in [json!(-0.1), json!(0.0), json!(0.05), Value::Null] {
+        let mut rewound = sample.clone();
+        rewound["pts"] = invalid;
+        let reverse = [sample.clone(), next.clone(), rewound];
+        assert!(!ordered(&reverse));
+        assert_eq!(held_boundary(&samples, &reverse), None);
+    }
+    let mut identical = next.clone();
+    identical["rgb"] = zero["rgb"].clone();
+    assert_eq!(held_boundary(&samples, &[sample.clone(), identical]), None);
+    let mut too_long = samples.clone();
+    too_long[1]["readback_pts"] = json!(0.75);
+    let mut late = sample.clone();
+    late["pts"] = json!(0.75);
+    late["readback_pts"] = json!(0.79);
+    assert_eq!(held_boundary(&too_long, &[late]), None);
     let mut stalled = sample.clone();
     stalled["pts"] = json!(0.25);
     assert_eq!(held_boundary(&samples, &[sample.clone(), stalled]), None);

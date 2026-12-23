@@ -14,36 +14,61 @@ pub(super) fn requested() -> bool {
 
 pub(super) struct Raster {
     wake: Arc<Wake>,
+    pub slot: FrameSlot,
+    pub rendered: usize,
+}
+
+/// A native surface key is an allocation address. It can be reused after
+/// closing a player, including when two projects use the same node numbers.
+#[derive(Default)]
+pub(super) struct FrameSlot {
     key: usize,
     frame: Option<u64>,
     pub pixels: Option<Pixels>,
     fallback: bool,
-    pub rendered: usize,
 }
+
+impl FrameSlot {
+    pub fn replace(&mut self, key: usize) {
+        *self = Self {
+            key,
+            ..Self::default()
+        };
+    }
+
+    // A seek may reopen the decoder on Windows. Keep the last picture of
+    // this take until the exact seek completes instead of flashing its poster.
+    pub fn seek(&mut self, key: usize) {
+        let last = self.pixels.take();
+        self.replace(key);
+        self.pixels = last;
+    }
+
+    pub fn belongs_to(&self, key: usize) -> bool {
+        self.key == key
+    }
+
+    pub fn enabled(&self) -> bool {
+        !self.fallback
+    }
+}
+
 impl Raster {
     pub fn create(waker: Waker) -> Option<Self> {
         requested().then(|| Self {
             wake: Wake::new(waker),
-            key: 0,
-            frame: None,
-            pixels: None,
-            fallback: false,
+            slot: FrameSlot::default(),
             rendered: 0,
         })
     }
-    pub fn enabled(&self) -> bool {
-        !self.fallback
-    }
     pub fn update(&mut self, active: Option<&Player>, tx: &mut Tx) -> bool {
         let key = active.map_or(0, |p| p.surface().key());
-        if self.key != key {
-            self.key = key;
-            self.frame = None;
-            self.pixels = None;
-            self.fallback = false;
+        let slot = &mut self.slot;
+        if !slot.belongs_to(key) {
+            slot.replace(key);
         }
         let Some(p) = active else { return false };
-        if self.fallback {
+        if !slot.enabled() {
             return false;
         }
         let surface = p.surface();
@@ -59,21 +84,21 @@ impl Raster {
         let Some(f) = surface.latest() else {
             return false;
         };
-        if self.frame == Some(f.id) {
+        if slot.frame == Some(f.id) {
             return false;
         }
         if f.orient == Orient::UP
             && let Some(bytes) = f.bytes()
             && let Some(data) = rgba(bytes)
         {
-            self.frame = Some(f.id);
-            self.pixels = Some(Pixels::from_rgba(bytes.width, bytes.height, data));
+            slot.frame = Some(f.id);
+            slot.pixels = Some(Pixels::from_rgba(bytes.width, bytes.height, data));
             self.rendered += 1;
         } else {
             // HDR, rotated video, decoded GPU planes or a different upload
             // layout still belong to Rune's normal surface compositor.
-            self.pixels = None;
-            self.fallback = true;
+            slot.pixels = None;
+            slot.fallback = true;
         }
         true
     }
@@ -139,6 +164,29 @@ fn rgba(f: &ByteFrame) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use rune::native_surface::ColorInfo;
+    #[test]
+    fn seek_keeps_only_this_take_and_new_players_never_reuse_previous_pixels() {
+        let mut slot = FrameSlot {
+            key: 45,
+            frame: Some(1),
+            pixels: Some(Pixels::from_rgba(1, 1, vec![28, 32, 41, 255])),
+            fallback: false,
+        };
+        slot.seek(92);
+        assert!(!slot.belongs_to(45));
+        assert!(slot.belongs_to(92));
+        assert!(slot.pixels.is_some());
+        assert!(
+            slot.frame.is_none(),
+            "the new surface can restart its frame counter"
+        );
+        slot.replace(92);
+        assert!(slot.pixels.is_none(), "address reuse across takes");
+        slot.fallback = true;
+        slot.replace(105);
+        assert!(slot.enabled());
+    }
+
     fn sample() -> ByteFrame {
         ByteFrame::new(
             2,

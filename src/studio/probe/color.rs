@@ -4,7 +4,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Transition {
-    bounds: Option<[f32; 4]>,
+    pub(super) bounds: Option<[f32; 4]>,
     pending: Option<Instant>,
     opening_pending: bool,
     cover_attempts: usize,
@@ -106,11 +106,22 @@ impl Probe {
         if intermediate && state.opening.len() >= if index == 1 { 5 } else { 24 } {
             return false;
         }
-        let color = s
-            .player
-            .as_ref()
-            .and_then(|(_, p)| p.surface().latest())
-            .map(|f| format!("{:?} {:?}", f.format, f.color));
+        // A fast CPU compositor can spend all 24 slots reading the same
+        // PTS-zero picture. Keep the first repaints, then reserve the rest
+        // for real frame changes up to the 0.8s checkpoint.
+        if intermediate
+            && index == 2
+            && state.opening.len() >= 6
+            && state
+                .opening
+                .last()
+                .is_some_and(|v| v["pts"].as_f64() == pts)
+        {
+            return false;
+        }
+        let frame = s.player.as_ref().and_then(|(_, p)| p.surface().latest());
+        let frame_id = frame.as_ref().map(|f| f.id);
+        let color = frame.map(|f| format!("{:?} {:?}", f.format, f.color));
         let requested = Instant::now();
         let preroll = s.preroll.is_some();
         if intermediate {
@@ -143,6 +154,10 @@ impl Probe {
                         let sample = json!({
                             "pts": pts,
                             "readback_pts": s.shown_time(),
+                            "request_frame_id": frame_id,
+                            "readback_frame_id": s.player.as_ref()
+                                .and_then(|(_, p)| p.surface().latest()).map(|f| f.id),
+                            "readback_preroll": s.preroll.is_some(),
                             "preroll": preroll,
                             "color": color,
                             "rgb": rgb,
@@ -187,7 +202,7 @@ impl Probe {
     }
 }
 
-fn swatches(picture: &rune::FramePixels) -> Vec<[u8; 3]> {
+pub(super) fn swatches(picture: &rune::FramePixels) -> Vec<[u8; 3]> {
     let (w, h) = (picture.width, picture.height);
     let rgba = &picture.rgba;
     let sample = |x: u32, y: u32| {

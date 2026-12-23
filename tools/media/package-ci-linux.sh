@@ -5,6 +5,7 @@ docker build --tag paida-ubuntu-clean --file tools/media/Dockerfile.clean tools/
 mkdir -p evidence
 docker run --rm --network none --shm-size 1g \
   -v "$PWD/dist:/packages:ro" -v "$PWD/tools:/test/tools:ro" -v "$PWD/samples:/test/samples:ro" \
+  -v "$PWD/tests/fixtures/studio11:/test/tests/fixtures/studio11:ro" \
   -v "$PWD/evidence:/evidence" paida-ubuntu-clean bash -euc '
     chown tester /evidence
     dpkg -i /packages/*.deb

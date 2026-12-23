@@ -4,6 +4,7 @@ use super::*;
 use serde_json::{Value, json};
 use std::io::Write;
 
+mod audition;
 mod color;
 
 pub(super) struct Probe {
@@ -23,6 +24,7 @@ pub(super) struct Probe {
     start_count: usize,
     finished: bool,
     color: Option<color::Transition>,
+    audition: Option<audition::Audition>,
 }
 #[derive(Default)]
 enum PhaseCheck {
@@ -56,6 +58,9 @@ impl Probe {
             start_count: 0,
             finished: false,
             color: std::env::var_os("PAIDA_COLOR_CHECK").map(|_| color::Transition::default()),
+            audition: std::env::var_os("PAIDA_COLOR_CHECK")
+                .is_some_and(|check| check == "audition")
+                .then(audition::Audition::default),
         })
     }
     // A hidden native window has no presentable surface. Exclude only
@@ -85,6 +90,9 @@ impl Probe {
         }
         let elapsed = self.began.elapsed().as_secs_f64();
         tx.wake_after(Duration::from_millis(12));
+        if self.audition.is_some() {
+            return self.check_audition(s, tx);
+        }
         if self.color.is_some() {
             return self.check_color(s, tx);
         }

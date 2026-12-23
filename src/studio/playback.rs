@@ -79,6 +79,10 @@ impl Studio {
                     player.preload();
                 }
             }
+            #[cfg(feature = "software-preview")]
+            if let Some(buffer) = &mut self.software {
+                buffer.slot.replace(player.surface().key());
+            }
             self.player = Some((target, player));
             self.scrub = None;
             self.last_state = None;
@@ -161,6 +165,10 @@ impl Studio {
             self.preroll = None;
             self.last_state = None;
             self.last_fast_seek = rough.then(Instant::now);
+            #[cfg(feature = "software-preview")]
+            if let Some(buffer) = &mut self.software {
+                buffer.slot.seek(next.surface().key());
+            }
             self.player = Some((t, next.clone()));
             next.preload();
         } else if rough {
@@ -236,8 +244,14 @@ impl Studio {
     }
     pub(super) fn video_element(&self, p: &Player, layer: El) -> El {
         #[cfg(feature = "software-preview")]
-        if let Some(buffer) = self.software.as_ref().filter(|v| v.enabled()) {
-            if let Some(px) = &buffer.pixels {
+        if let Some(buffer) = self.software.as_ref() {
+            if !buffer.slot.belongs_to(p.surface().key()) {
+                return layer;
+            }
+            if !buffer.slot.enabled() {
+                return layer.video(p, SurfaceFit::Fit);
+            }
+            if let Some(px) = &buffer.slot.pixels {
                 return layer.pixels_fit(px, SurfaceFit::Fit);
             }
             return layer;
@@ -246,7 +260,9 @@ impl Studio {
     }
     pub(super) fn software_presentations(&self) -> Option<usize> {
         #[cfg(feature = "software-preview")]
-        if let Some(buffer) = &self.software {
+        if let Some(buffer) = &self.software
+            && buffer.slot.enabled()
+        {
             return Some(buffer.rendered);
         }
         None

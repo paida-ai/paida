@@ -41,32 +41,6 @@ pub(super) fn chip(
         })
 }
 
-pub(super) fn small_chip(
-    key: &str,
-    name: &str,
-    w: f32,
-    h: f32,
-    active: bool,
-    act: impl Fn(&mut Studio) + 'static,
-) -> El {
-    row()
-        .key(key.to_owned())
-        .label(name.to_owned())
-        .button_role()
-        .center()
-        .size(w, h)
-        .radius(radius::SMALL)
-        .fill(c(if active { ACCENT_SOFT } else { CARD }))
-        .border(space::HAIR, c(if active { BLUE } else { EDGE }))
-        .hover(c(if active { ACCENT_ACTIVE } else { HOVER }))
-        .cursor(Cursor::Pointer)
-        .child(label(name, font::CAPTION, if active { BLUE } else { SECONDARY }).truncate())
-        .on_press(move |s: &mut Studio, tx: &mut Tx| {
-            act(s);
-            tx.instant();
-        })
-}
-
 pub(super) fn primary(
     key: &str,
     name: &str,

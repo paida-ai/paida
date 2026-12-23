@@ -83,6 +83,7 @@ jobs:
           sparse-checkout: |
             tools
             samples
+            tests/fixtures/studio11
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
           name: Paida-macOS-arm64
@@ -283,6 +284,7 @@ jobs:
           sparse-checkout: |
             tools
             samples
+            tests/fixtures/studio11
       - name: Check origin before reusing an installation package
         if: inputs.linux_package_run != ''
         env:

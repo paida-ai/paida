@@ -14,13 +14,14 @@ python3 tools/test-pilot-11.py
 python3 tools/check-pilot-loopback.py target/release/paida
 python3 tools/studio11_fixture.py target/release/paida
 python3 tools/record-studio11.py target/release/paida target/studio11 --film
-PAIDA_COLOR_CASES=tram-a,tram-b python3 tools/paida-cargo.py test --release --locked --features verify --test color -- --ignored --nocapture
+python3 tools/paida-cargo.py test --release --locked --features verify --test color -- --ignored --nocapture
 ```
 
 - `check-pilot-loopback.py` 使用进程内回环服务与临时设备配置。覆盖只读重开、两版选用顺序、凭据脱敏、失败不重发等行为。`--live` 额外启用原生窗口。
 - `studio11_fixture.py` 把本目录两条真实回片作为本地文件重新导入，用桌面 MCP 在不授权生成的条件下预览两版。必须读到实际推进的视频时间。比较和关闭后，重开仍应采用第二版。
 - `record-studio11.py` 在两种主题下检查真实 UI 操作和窗口元素位置。用 `--scale 2` 生成 Retina 截图。此脚本使用既有测试素材作为布局参考，生成时使用的原始参考图保存在独立的验收项目里。
-- 色彩测试会重新制作预览和封面。原有校验阈值不变。采样首帧和播放中的颜色，并按时间戳和 FFmpeg 解码结果交叉检查。
+- 色彩测试重建预览和封面，先跑 14 组检查。对原片按时间戳匹配预览，核对 16 处色块、运动标记及切换时的连续画面。另在同一窗口走 A → B → A，每次都在第 24 帧定位，前进一帧再后退，核对 9 次实际读回与两段源视频的差异。备用候选始终不替换主视频。
+- 只看单条回片可以设 `PAIDA_COLOR_CASES=tram-a`。指定分组会跳过跨候选验证。保存报告可设置 `PAIDA_EVIDENCE` 指向空目录。Windows 仅有软件适配器时用 `--features verify,software-preview` 验证自动切换，加 `PAIDA_TEST_REQUIRE_CPU=1` 会在缺少实际软件帧时判定失败。
 
 ## 外部服务预检
 

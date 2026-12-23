@@ -95,6 +95,7 @@ jobs:
           status=0
           for mode in 1 0; do
             export PAIDA_CPU_PREVIEW="$mode" PAIDA_EVIDENCE="$PWD/evidence/compositor-$mode"
+            if [[ "$mode" == 1 ]]; then export PAIDA_TEST_REQUIRE_CPU=1; else unset PAIDA_TEST_REQUIRE_CPU; fi
             bash tools/linux-display.sh || status=1
           done
           exit "$status"
@@ -265,6 +266,13 @@ jobs:
             PAIDA_COLOR_CASES=hover,tram-a,tram-b run_check color 2>&1 | tee "$PAIDA_EVIDENCE/color.log" || status=1
           done
           exit "$status"
+      - name: Time an unpinned software-only Windows canvas
+        if: "!cancelled() && inputs.timing && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p evidence
+          python -X utf8 tools/native-trace.py --pan-only --seconds 10 --sizes 500 --trials 3 --keep-traces 2>&1 | tee evidence/pan-auto.log
       - name: Preview both real takes with the default Windows renderer
         if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
         run: python -X utf8 tools/studio11_fixture.py target/release/paida.exe --evidence evidence/live-windows.json

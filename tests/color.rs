@@ -27,21 +27,29 @@ fn reel(case: &str) -> bool {
 
 fn fixture(root: &Path, case: &str) {
     let mut project = Studio::open_sample(root.to_path_buf()).unwrap();
-    if reel(case) {
+    if reel(case) || case == "audition" {
         // Use the production importer and preview path for the two original
         // H3 exports. Only the provider metadata atom has been removed.
-        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/studio11")
-            .join(format!("{case}.mp4"));
-        let file = Path::new(MEDIA).join(format!("{case}.mp4"));
-        fs::copy(src, root.join(&file)).unwrap();
-        let clip = paida::media::inspect_video(root, file, 1).unwrap();
-        assert_eq!([clip.width, clip.height], [768, 448]);
-        assert!((clip.duration - 124. / 24.).abs() < 0.001);
         let mut node = project.board.get(3).unwrap().clone();
         node.size = [576., 336.];
         node.roll = Default::default();
-        node.roll.receive(clip);
+        let both = ["tram-a", "tram-b"];
+        let files: &[&str] = if case == "audition" {
+            &both
+        } else {
+            std::slice::from_ref(&case)
+        };
+        for (slot, name) in files.iter().enumerate() {
+            let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/studio11")
+                .join(format!("{name}.mp4"));
+            let file = Path::new(MEDIA).join(format!("{name}.mp4"));
+            fs::copy(src, root.join(&file)).unwrap();
+            let clip = paida::media::inspect_video(root, file, slot as u64 + 1).unwrap();
+            assert_eq!([clip.width, clip.height], [768, 448]);
+            assert!((clip.duration - 124. / 24.).abs() < 0.001);
+            node.roll.receive(clip);
+        }
         project.board.put(node);
         project.flush().unwrap();
         return;
@@ -265,7 +273,11 @@ fn readback(case: &str) -> Value {
     )
     .env(
         "PAIDA_COLOR_CHECK",
-        if case == "hover" { "hover" } else { "1" },
+        if matches!(case, "hover" | "audition") {
+            case
+        } else {
+            "1"
+        },
     )
     .env("PAIDA_SMOKE_REPORT", &report)
     .env("RUNE_MARKS", marks)
@@ -322,7 +334,12 @@ fn readback(case: &str) -> Value {
         );
     }
     let mut result: Value = serde_json::from_slice(&bytes).unwrap();
-    if case != "generated" && !reel(case) {
+    if case == "audition" {
+        if result["error"].is_null() {
+            let measured = pixel_reference::audition(&root.join(MEDIA), &result["inspection"]);
+            result["source_frames"] = measured;
+        }
+    } else if case != "generated" && !reel(case) {
         result["master"] = serde_json::json!(master_swatches(&input, case));
     } else if result["error"].is_null() {
         let measured = if reel(case) {
@@ -426,7 +443,7 @@ fn poster_first_video_frame_and_running_video_agree() {
                 || peak > 12
                 || mean > 2.
                 || motion < 12
-                || rows[1]["pts"].as_f64().is_none_or(|pts| pts > 0.0)
+                || rows[1]["pts"].as_f64() != Some(0.0)
                 || rows[2]["pts"].as_f64().is_none_or(|pts| pts < 0.8)
             {
                 failures.push(case);
@@ -458,6 +475,29 @@ fn poster_first_video_frame_and_running_video_agree() {
         {
             failures.push(case);
         }
+    }
+    // One continuous client process goes A → B → A without adopting B.
+    // A seek and two opposite frame steps must show the intended pixels.
+    if filter.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        let result = readback("audition");
+        assert!(result["error"].is_null(), "audition: {}", result["error"]);
+        assert_eq!(result["inspection"]["main_take"], 1);
+        let rows = result["source_frames"].as_array().unwrap();
+        assert_eq!(rows.len(), 9);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row["take"], [1, 2, 1][i / 3]);
+            assert_eq!(row["frame"], [24, 25, 24][i % 3]);
+            assert!(row["max"].as_u64().unwrap() <= 12, "{row}");
+            let mean = row["mean"].as_f64().unwrap();
+            assert!(
+                mean <= 2. && mean < row["other_mean"].as_f64().unwrap(),
+                "{row}"
+            );
+            if std::env::var_os("PAIDA_TEST_REQUIRE_CPU").is_some() {
+                assert!(row["cpu_pictures"].as_u64().unwrap_or(0) > 0, "{row}");
+            }
+        }
+        println!("AUDITION verified 9 source pictures across A → B → A");
     }
     assert!(failures.is_empty(), "poster / frame mismatch: {failures:?}");
 }
