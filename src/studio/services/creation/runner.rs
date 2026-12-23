@@ -23,7 +23,10 @@ pub(super) enum JobEvent {
         external_id: Option<String>,
     },
     Done {
-        bytes: Vec<u8>,
+        temp_path: std::path::PathBuf,
+        poster_path: Option<std::path::PathBuf>,
+        ext: &'static str,
+        byte_len: usize,
     },
     Failed {
         kind: ErrorKind,
@@ -114,6 +117,7 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
         mask: None,
     };
     let service_id = profile.id.clone();
+    let temp_dir = cs.temp_dir.clone();
     std::thread::spawn(move || {
         let obs = |p: paida_generation::Progress| {
             let _ = send.send(JobEvent::Progress {
@@ -126,7 +130,34 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
             }
         };
         let event = match generate_with(&profile, input, Some(&extras), &stop_worker, &obs) {
-            Ok(bytes) => JobEvent::Done { bytes },
+            Ok(bytes) => {
+                let is_video = mode == super::super::CreateMode::Video;
+                let ext = detect_extension(&bytes, is_video);
+                let byte_len = bytes.len();
+                match store_temp(&temp_dir, id, ext, &bytes) {
+                    Ok(temp_path) => {
+                        let poster_path = if is_video {
+                            let rel = std::path::PathBuf::from(format!("gen-{id}.{ext}"));
+                            crate::media::inspect_video(&temp_dir, rel, id)
+                                .ok()
+                                .map(|clip| temp_dir.join(clip.poster()))
+                                .filter(|p| p.is_file())
+                        } else {
+                            None
+                        };
+                        JobEvent::Done {
+                            temp_path,
+                            poster_path,
+                            ext,
+                            byte_len,
+                        }
+                    }
+                    Err(message) => JobEvent::Failed {
+                        kind: ErrorKind::Unknown,
+                        message,
+                    },
+                }
+            }
             Err(err) => JobEvent::Failed {
                 kind: err.kind,
                 message: err.message,
@@ -189,8 +220,13 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                     }
                     changed = true;
                 }
-                Ok(JobEvent::Done { bytes }) => {
-                    finished = Some(Ok(bytes));
+                Ok(JobEvent::Done {
+                    temp_path,
+                    poster_path,
+                    ext,
+                    byte_len,
+                }) => {
+                    finished = Some(Ok((temp_path, poster_path, ext, byte_len)));
                     break;
                 }
                 Ok(JobEvent::Failed { kind, message }) => {
@@ -212,49 +248,25 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
         let job = s.gen_ui.creation.active_job.take().unwrap();
         let stopped = job.stop.load(Ordering::Acquire);
         let entry = match outcome {
-            Ok(bytes) => {
-                let ext = detect_extension(&bytes, job.mode == super::super::CreateMode::Video);
-                let byte_len = bytes.len();
-                let saved = store_temp(&s.gen_ui.creation.temp_dir, job.id, ext, &bytes);
-                match saved {
-                    Ok(temp_path) => {
-                        s.gen_ui.creation.status = "生成完成，已暂存临时目录（未写入项目）".into();
-                        s.gen_ui.creation.error = None;
-                        s.gen_ui.creation.error_kind = None;
-                        HistoryEntry {
-                            id: job.id,
-                            mode: job.mode,
-                            prompt: job.prompt,
-                            service_id: job.service_id,
-                            model_id: job.model_id,
-                            params: job.params,
-                            temp_path: Some(temp_path),
-                            extension: ext,
-                            byte_len,
-                            status: HistoryStatus::Succeeded,
-                            error: None,
-                            error_kind: None,
-                            handed_off_node: None,
-                        }
-                    }
-                    Err(e) => {
-                        s.gen_ui.creation.error = Some(e.clone());
-                        HistoryEntry {
-                            id: job.id,
-                            mode: job.mode,
-                            prompt: job.prompt,
-                            service_id: job.service_id,
-                            model_id: job.model_id,
-                            params: job.params,
-                            temp_path: None,
-                            extension: ext,
-                            byte_len: 0,
-                            status: HistoryStatus::Failed,
-                            error: Some(e),
-                            error_kind: Some(ErrorKind::Unknown),
-                            handed_off_node: None,
-                        }
-                    }
+            Ok((temp_path, poster_path, ext, byte_len)) => {
+                s.gen_ui.creation.status = "生成完成，已暂存临时目录（未写入项目）".into();
+                s.gen_ui.creation.error = None;
+                s.gen_ui.creation.error_kind = None;
+                HistoryEntry {
+                    id: job.id,
+                    mode: job.mode,
+                    prompt: job.prompt,
+                    service_id: job.service_id,
+                    model_id: job.model_id,
+                    params: job.params,
+                    temp_path: Some(temp_path),
+                    poster_path,
+                    extension: ext,
+                    byte_len,
+                    status: HistoryStatus::Succeeded,
+                    error: None,
+                    error_kind: None,
+                    handed_off_node: None,
                 }
             }
             Err((kind, message)) => {
@@ -275,6 +287,7 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                     model_id: job.model_id,
                     params: job.params,
                     temp_path: None,
+                    poster_path: None,
                     extension: if job.mode == super::super::CreateMode::Video {
                         "mp4"
                     } else {
@@ -294,10 +307,13 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
         };
         s.gen_ui.creation.history.insert(0, entry);
         if s.gen_ui.creation.history.len() > 60 {
-            if let Some(old) = s.gen_ui.creation.history.pop()
-                && let Some(p) = old.temp_path
-            {
-                let _ = fs::remove_file(p);
+            if let Some(old) = s.gen_ui.creation.history.pop() {
+                if let Some(p) = old.temp_path {
+                    let _ = fs::remove_file(p);
+                }
+                if let Some(p) = old.poster_path {
+                    let _ = fs::remove_file(p);
+                }
             }
         }
         changed = true;

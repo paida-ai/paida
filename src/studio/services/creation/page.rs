@@ -522,13 +522,40 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
         }
         HistoryStatus::Succeeded => {
             let kb = (entry.byte_len as f32 / 1024.).max(0.1);
-            el().key(format!("create-result-{eid}"))
+            let mut box_el = el()
+                .key(format!("create-result-{eid}"))
                 .size(stage_w, stage_h)
                 .absolute(sx, y)
                 .radius(radius::MENU)
                 .clip_rounded(radius::MENU)
-                .fill(c(MEDIA))
-                .child(paida_ui::scenes::inspiration(true, 1, stage_w, stage_h).layer_opacity(0.45))
+                .fill(c(MEDIA));
+            if let Some(poster) = &entry.poster_path
+                && poster.is_file()
+            {
+                let handle = s.pictures.file_resized(
+                    poster,
+                    [
+                        (stage_w * 2.).clamp(128., 1536.),
+                        (stage_h * 2.).clamp(128., 864.),
+                    ],
+                    1.,
+                    SurfaceFit::Fill,
+                );
+                if s.snapshot {
+                    let _ = handle.wait();
+                }
+                box_el = box_el.pixels_fit(handle.pixels(), SurfaceFit::Fill);
+            } else {
+                box_el = box_el
+                    .child(paida_ui::scenes::inspiration(true, 1, stage_w, stage_h).layer_opacity(0.65));
+            }
+            box_el
+                .child(
+                    box_at(0., stage_h * 0.68, stage_w, stage_h * 0.32).linear_gradient(
+                        std::f32::consts::PI,
+                        [(0., c(MEDIA).alpha(0.)), (1., c(MEDIA).alpha(0.62))],
+                    ),
+                )
                 .child(
                     rect(
                         (stage_w - 42.) * 0.5,
@@ -618,9 +645,28 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
                 rect(3., 3., 54., 33., 6., LAYER)
             }
         }
-        HistoryStatus::Succeeded => rect(3., 3., 54., 33., 6., MEDIA)
-            .center()
-            .child(icon("play", 14., ON_MEDIA)),
+        HistoryStatus::Succeeded => {
+            if let Some(poster) = &entry.poster_path
+                && poster.is_file()
+            {
+                let handle = s
+                    .pictures
+                    .file_resized(poster, [120., 78.], 1., SurfaceFit::Fill);
+                if s.snapshot {
+                    let _ = handle.wait();
+                }
+                el().size(54., 33.)
+                    .absolute(3., 3.)
+                    .radius(6.)
+                    .clip_rounded(6.)
+                    .fill(c(MEDIA))
+                    .pixels_fit(handle.pixels(), SurfaceFit::Fill)
+            } else {
+                rect(3., 3., 54., 33., 6., MEDIA)
+                    .center()
+                    .child(icon("play", 14., ON_MEDIA))
+            }
+        }
         _ => rect(3., 3., 54., 33., 6., LAYER)
             .center()
             .child(icon("warning", 14., MUTED)),

@@ -6,7 +6,7 @@ use paida_ui::{
     paint::*,
     tokens::*,
 };
-use rune::{Cursor, El, TextEdit, TextStyle, Tx, el, row, text_input};
+use rune::{Cursor, El, TextEdit, TextStyle, Tx, col, el, row, text_input};
 
 pub(super) fn chip(
     key: &str,
@@ -251,26 +251,31 @@ pub(super) fn settings_input<G>(
 where
     G: Fn(&mut Studio) -> Option<&mut TextEdit> + 'static,
 {
-    let total_h = 20. + input_h;
-    el().size(w, total_h)
+    let focused = value.focused;
+    col()
+        .w(w)
         .shrink_by(0.)
-        .child(label(caption_text, font::CAPTION, LESS).absolute(0., 0.))
+        .gap(6.)
+        .child(label(caption_text, font::CAPTION, LESS).h(16.))
         .child(
-            el().size(w, input_h)
-                .absolute(0., 20.)
+            row()
+                .size(w, input_h)
+                .shrink_by(0.)
+                .px(11.)
+                .items_center()
                 .fill(c(PANEL))
-                .border(space::HAIR, c(EDGE))
+                .border(space::HAIR, c(if focused { FIELD.focus } else { EDGE }))
                 .radius(radius::ELEMENT)
                 .child(
                     text_input(value, TextStyle::new(font::BODY, font::NORMAL))
                         .key(key)
                         .label(caption_text.to_owned())
                         .on_edit_opt(getter)
+                        .single_line()
                         .color(c(INK))
                         .placeholder(hint.to_owned(), c(PLACEHOLDER))
                         .caret(c(BLUE), c(SELECTION))
-                        .size(w - 22., (input_h - 8.).max(20.))
-                        .absolute(11., 4.),
+                        .size((w - 22.).max(40.), 19.),
                 ),
         )
 }

@@ -80,7 +80,7 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32) -> El {
             .w(w)
             .shrink_by(0.)
             .gap(6.)
-            .child(label("API 格式", font::CAPTION, LESS))
+            .child(label("API 格式", font::CAPTION, LESS).h(16.))
             .child(dropdown),
     );
 
@@ -172,10 +172,22 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32) -> El {
                 "cfg-secret-toggle",
                 tip,
             );
-            el().size(w, input_h)
+            row()
+                .size(w, input_h)
                 .shrink_by(0.)
+                .pl(11.)
+                .pr(4.)
+                .gap(4.)
+                .items_center()
                 .fill(c(PANEL))
-                .border(space::HAIR, c(EDGE))
+                .border(
+                    space::HAIR,
+                    c(if f.password.is_focused() {
+                        FIELD.focus
+                    } else {
+                        EDGE
+                    }),
+                )
                 .radius(radius::ELEMENT)
                 .child(
                     secret_input(&f.password, TextStyle::new(font::BODY, font::NORMAL))
@@ -187,10 +199,9 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32) -> El {
                         .color(c(INK))
                         .placeholder(hint_txt, c(PLACEHOLDER))
                         .caret(c(BLUE), c(SELECTION))
-                        .size((w - 50.).max(40.), (input_h - 8.).max(20.))
-                        .absolute(11., 4.),
+                        .size((w - 50.).max(40.), 19.),
                 )
-                .child(eye.absolute(w - 34., 3.))
+                .child(eye)
         }
         Auth::Environment | Auth::File => {
             let hint_txt = if f.auth == Auth::Environment {
@@ -198,10 +209,20 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32) -> El {
             } else {
                 "仅在本机读取的密钥文件绝对路径"
             };
-            el().size(w, input_h)
+            row()
+                .size(w, input_h)
                 .shrink_by(0.)
+                .px(11.)
+                .items_center()
                 .fill(c(PANEL))
-                .border(space::HAIR, c(EDGE))
+                .border(
+                    space::HAIR,
+                    c(if f.fields[Field::Key as usize].focused {
+                        FIELD.focus
+                    } else {
+                        EDGE
+                    }),
+                )
                 .radius(radius::ELEMENT)
                 .child(
                     text_input(
@@ -220,11 +241,11 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32) -> El {
                             .as_mut()
                             .map(|v| &mut v.fields[Field::Key as usize])
                     })
+                    .single_line()
                     .color(c(INK))
                     .placeholder(hint_txt, c(PLACEHOLDER))
                     .caret(c(BLUE), c(SELECTION))
-                    .size((w - 22.).max(40.), (input_h - 8.).max(20.))
-                    .absolute(11., 4.),
+                    .size((w - 22.).max(40.), 19.),
                 )
         }
     };

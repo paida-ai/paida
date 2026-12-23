@@ -3,6 +3,7 @@
 use super::super::services::{CreateMode, SettingsSection};
 use super::*;
 use paida_ui::appearance::Elevation;
+use rune::row;
 
 const BAR: f32 = metrics::TITLE_BAR;
 
@@ -21,20 +22,27 @@ fn nav_link(
         .radius(radius::ELEMENT)
         .fill(c(if selected { RAIL_ACTIVE } else { NAV }))
         .hover_fill(c(ROW.hover))
-        .press_fill(c(ROW.pressed))
-        .child(icon(glyph, 20., INK).absolute(10., 6.));
+        .press_fill(c(ROW.pressed));
     if small {
+        entry = entry.center().child(icon(glyph, 20., INK));
         entry = paida_ui::hint::<Studio>(entry, key, text);
     } else {
         entry = entry.child(
-            caption(
-                text,
-                font::BODY,
-                if selected { font::BOLD } else { font::NORMAL },
-                INK,
-            )
-            .layer_opacity(opacity)
-            .absolute(40., 6.),
+            row()
+                .size(w, metrics::HIT)
+                .px(10.)
+                .gap(10.)
+                .items_center()
+                .child(icon(glyph, 20., INK))
+                .child(
+                    caption(
+                        text,
+                        font::BODY,
+                        if selected { font::BOLD } else { font::NORMAL },
+                        INK,
+                    )
+                    .layer_opacity(opacity),
+                ),
         );
     }
     entry
@@ -55,22 +63,22 @@ fn quick_link(
     .radius(radius::ELEMENT)
     .fill(c(NAV))
     .hover_fill(c(CARD))
-    .press_fill(c(ROW.pressed))
-    .child(icon(glyph, 20., LINK).absolute(10., 6.));
+    .press_fill(c(ROW.pressed));
     if small {
+        entry = entry.center().child(icon(glyph, 20., LINK));
         entry = paida_ui::hint::<Studio>(entry, key, text);
     } else {
-        entry = entry
-            .child(
-                caption(text, font::BODY, font::MEDIUM, SKY)
-                    .layer_opacity(opacity)
-                    .absolute(40., 6.),
-            )
-            .child(
-                icon("right", 13., DIM)
-                    .layer_opacity(opacity)
-                    .absolute(w - 22., 9.5),
-            );
+        entry = entry.child(
+            row()
+                .size(w, metrics::HIT)
+                .px(10.)
+                .gap(10.)
+                .items_center()
+                .child(icon(glyph, 20., LINK))
+                .child(caption(text, font::BODY, font::MEDIUM, SKY).layer_opacity(opacity))
+                .child(el().grow(1.))
+                .child(icon("right", 13., DIM).layer_opacity(opacity)),
+        );
     }
     entry
 }
@@ -221,8 +229,15 @@ fn navigation(s: &Studio, width: f32, h: f32, small: bool) -> El {
                 .hover_fill(c(PAPER))
                 .press_fill(c(ROW.pressed))
                 .layer_opacity(opacity)
-                .child(icon("sliders", 16., LESS).absolute(10., 10.))
-                .child(txt("生成服务", font::BODY, LESS, 37., 9.))
+                .child(
+                    row()
+                        .size(116., metrics::ROW)
+                        .px(10.)
+                        .gap(10.)
+                        .items_center()
+                        .child(icon("sliders", 16., LESS))
+                        .child(label("生成服务", font::BODY, LESS)),
+                )
                 .absolute(12., body_h - 49.),
             );
         }
@@ -245,8 +260,15 @@ fn utilities(right_x: f32) -> El {
             .border(space::HAIR, c(EDGE))
             .hover_fill(c(PAPER))
             .press_fill(c(ROW.pressed))
-            .child(icon("folder", 17., INK).absolute(12., 9.))
-            .child(txt("打开项目", font::BODY, INK, 38., 8.))
+            .child(
+                row()
+                    .size(104., metrics::ROW)
+                    .px(12.)
+                    .gap(8.)
+                    .items_center()
+                    .child(icon("folder", 17., INK))
+                    .child(label("打开项目", font::BODY, INK)),
+            )
             .absolute(0., 0.),
         );
     }
@@ -286,9 +308,10 @@ fn hero(s: &Studio, w: f32, h: f32) -> El {
     let mut panel = el()
         .size(w, h)
         .key("home-create")
+        .fill(c(HOME_SHEET))
         .clip_rounded(radius::TILE)
         .radius(radius::TILE)
-        .linear_gradient(std::f32::consts::PI, [(0., c(HOME_SHEET)), (1., c(BG))]);
+        .border(1., c(EDGE_SOFT));
     let centre = w * 0.5;
     let t = s.shell.launch.at();
     let dots = &s.editor.grid[usize::from(appearance::dark())];
@@ -297,11 +320,6 @@ fn hero(s: &Studio, w: f32, h: f32) -> El {
             box_at(0., 0., w, h)
                 .pixels_wrap(dots, [0., 0., 19., 19.], rune::PixelsWrap::Repeat)
                 .layer_opacity(0.68),
-        )
-        .child(
-            box_at(0., 0., w, h)
-                .radius(radius::TILE)
-                .border_gradient(1., c(OUTLINE), c(BG)),
         )
         .child(rect(13., 13., 5., 5., 2.5, MUTED))
         .child(rect(23., 13., 5., 5., 2.5, MUTED))
@@ -467,34 +485,6 @@ pub(super) fn view(s: &Studio, w: f32, h: f32) -> El {
     let tools_y = hero_y + hh + 18.;
     let recent_y = tools_y + 74. + 24.;
 
-    // Subtle atmospheric storyboard vignettes behind the top gradient veil (05 lobby touch).
-    let deco_w = 136.;
-    let deco_h = 77.;
-    let content_bg = el()
-        .size(w, h)
-        .child(
-            paida_ui::scenes::inspiration(true, 0, deco_w, deco_h)
-                .radius(radius::CHIP)
-                .layer_opacity(0.14)
-                .absolute((hero_left - 110.).max(rail + 18.), hero_y + 22.),
-        )
-        .child(
-            paida_ui::scenes::inspiration(true, 2, deco_w, deco_h)
-                .radius(radius::CHIP)
-                .layer_opacity(0.28)
-                .absolute((hero_left + hero_w - 30.).min(w - deco_w - 16.), hero_y - 26.),
-        )
-        .child(
-            box_at(rail, BAR, rw, hh + 120.).linear_gradient(
-                std::f32::consts::PI,
-                [
-                    (0., c(BG).alpha(0.08)),
-                    (0.45, c(BG).alpha(0.55)),
-                    (1., c(BG)),
-                ],
-            ),
-        );
-
     let header = box_at(hero_left, heading_y, hero_w, 38.).center().child(caption(
         "你好，今天想拍点什么？",
         font::PAGE,
@@ -502,7 +492,6 @@ pub(super) fn view(s: &Studio, w: f32, h: f32) -> El {
         INK,
     ));
     page = page
-        .child(content_bg)
         .child(utilities(w - 20.))
         .child(header)
         .child(hero(s, hero_w, hh).absolute(hero_left, hero_y))

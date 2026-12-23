@@ -293,10 +293,11 @@ pub(super) fn rename_overlay(rename: &GroupRename, w: f32, h: f32) -> El {
                         .key_layer(Studio::group_name_key)
                         .key("group-name")
                         .label("编组名称")
+                        .single_line()
                         .color(c(tone::INK))
                         .placeholder("输入编组名称…", c(tone::PLACEHOLDER))
                         .caret(c(tone::BLUE), c(tone::SELECTION))
-                        .size(dw - space::LG * 2. - 20., 24.),
+                        .size(dw - space::LG * 2. - 20., 20.),
                 ),
         );
 

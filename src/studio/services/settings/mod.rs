@@ -297,7 +297,7 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
         .child(content);
 
     // Driver dropdown Y offset inside card (below header + Base URL + API 格式 button)
-    let driver_y_in_card = body_top + (20. + input_h) + 14. + (20. + input_h) + 4.;
+    let driver_y_in_card = body_top + (22. + input_h) + 14. + (22. + input_h) + 4.;
     (card, pad, driver_y_in_card, body_top)
 }
 

@@ -283,10 +283,20 @@ pub(super) fn render(f: &Form, w: f32) -> El {
                 .gap(6.)
                 .items_center()
                 .child(
-                    el().size(input_w, 32.)
+                    row()
+                        .size(input_w, 32.)
+                        .px(10.)
+                        .items_center()
                         .radius(radius::ELEMENT)
                         .fill(c(PANEL))
-                        .border(space::HAIR, c(EDGE))
+                        .border(
+                            space::HAIR,
+                            c(if f.fields[Field::NewModel as usize].focused {
+                                FIELD.focus
+                            } else {
+                                EDGE
+                            }),
+                        )
                         .child(
                             text_input(
                                 &f.fields[Field::NewModel as usize],
@@ -300,11 +310,11 @@ pub(super) fn render(f: &Form, w: f32) -> El {
                                     .as_mut()
                                     .map(|v| &mut v.fields[Field::NewModel as usize])
                             })
+                            .single_line()
                             .color(c(INK))
                             .placeholder("输入模型 ID，如 gpt-image-1", c(PLACEHOLDER))
                             .caret(c(BLUE), c(SELECTION))
-                            .size((input_w - 20.).max(40.), 22.)
-                            .absolute(10., 5.),
+                            .size((input_w - 20.).max(40.), 19.),
                         ),
                 )
                 .child(widgets::solid_action(

@@ -67,13 +67,23 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
         .filter(|p| p.preset_id.is_none() && matches_query(p, query))
         .collect();
 
-    let search = el()
+    let search = row()
         .size(w, 32.)
         .absolute(0., 0.)
+        .px(10.)
+        .gap(6.)
+        .items_center()
         .radius(radius::ELEMENT)
         .fill(c(INPUT))
-        .border(space::HAIR, c(EDGE_SOFT))
-        .child(icon("search", 13., MUTED).absolute(10., 9.5))
+        .border(
+            space::HAIR,
+            c(if s.gen_ui.provider_search.focused {
+                FIELD.focus
+            } else {
+                EDGE_SOFT
+            }),
+        )
+        .child(icon("search", 13., MUTED))
         .child(
             text_input(
                 &s.gen_ui.provider_search,
@@ -82,11 +92,11 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
             .key("provider-search")
             .label("筛选供应商")
             .on_edit(|s: &mut Studio| &mut s.gen_ui.provider_search)
+            .single_line()
             .color(c(INK))
             .placeholder("筛选供应商…", c(PLACEHOLDER))
             .caret(c(BLUE), c(SELECTION))
-            .size((w - 38.).max(40.), 22.)
-            .absolute(28., 5.),
+            .size((w - 38.).max(40.), 17.),
         );
 
     let list_top = 42.;

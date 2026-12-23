@@ -262,7 +262,7 @@ pub(super) fn dock(
     // Bottom borderless toolbar row matching 05 day-gimg.png.
     let mut bx = space::MD;
     let mode_x = bx;
-    let mode_w = if wide { 102. } else { 93. };
+    let mode_w = if wide { 112. } else { 104. };
     let mode_text = match cs.mode {
         CreateMode::Image => "图片生成",
         CreateMode::Video => "视频生成",
@@ -396,7 +396,11 @@ pub(super) fn dock(
     }
 
     if dock_w - bx > 125. {
-        shell = shell.child(txt("本机预检", font::MICRO, MUTED, dock_w - 108., bar_y + 8.));
+        shell = shell.child(
+            box_at(dock_w - 110., bar_y, 54., metrics::HIT)
+                .center_y()
+                .child(label("本机预检", font::MICRO, MUTED)),
+        );
     }
 
     let send_bg = if busy {
@@ -485,21 +489,24 @@ fn toolbar_item(
     chevron: bool,
     act: impl Fn(&mut Studio) + 'static,
 ) -> El {
-    let mut item = controls::action(key, text, w, metrics::HIT, move |s: &mut Studio, _| act(s))
+    let mut inner = row()
+        .size(w, metrics::HIT)
+        .px(7.)
+        .gap(4.)
+        .items_center()
+        .child(icon(ic, 16., tone))
+        .child(
+            caption(text, font::CAPTION, font::MEDIUM, tone)
+                .single_line()
+                .truncate_fade(),
+        );
+    if chevron {
+        inner = inner.child(el().grow(1.)).child(icon("drop", 13., tone));
+    }
+    controls::action(key, text, w, metrics::HIT, move |s: &mut Studio, _| act(s))
         .radius(radius::ELEMENT)
         .fill(if open { c(LAYER) } else { Color::TRANSPARENT })
         .hover_fill(c(ROW.hover))
         .press_fill(c(ROW.pressed))
-        .child(icon(ic, 16., tone).absolute(6., 8.))
-        .child(
-            caption(text, font::CAPTION, font::MEDIUM, tone)
-                .max_w((w - if chevron { 42. } else { 30. }).max(20.))
-                .single_line()
-                .truncate_fade()
-                .absolute(26., 7.),
-        );
-    if chevron {
-        item = item.child(icon("drop", 13., tone).absolute(w - 18., 10.));
-    }
-    item
+        .child(inner)
 }

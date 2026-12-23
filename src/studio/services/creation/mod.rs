@@ -48,6 +48,7 @@ pub(super) struct HistoryEntry {
     pub model_id: String,
     pub params: GenParams,
     pub temp_path: Option<PathBuf>,
+    pub poster_path: Option<PathBuf>,
     pub extension: &'static str,
     pub byte_len: usize,
     pub status: HistoryStatus,

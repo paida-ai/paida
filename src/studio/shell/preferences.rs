@@ -407,17 +407,35 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
             .fill(c(CARD))
             .hover_fill(c(ROW.hover))
             .press_fill(c(ROW.pressed))
-            .child(icon("back", 15., LESS).absolute(10., 9.5))
-            .child(caption("返回工作区", font::BODY, font::MEDIUM, INK).absolute(32., 8.))
+            .child(
+                row()
+                    .size(item_w, 34.)
+                    .px(10.)
+                    .gap(8.)
+                    .items_center()
+                    .child(icon("back", 15., LESS))
+                    .child(caption("返回工作区", font::BODY, font::MEDIUM, INK)),
+            )
             .absolute(14., top_y),
         )
         .child(
-            el().size(item_w, 34.)
+            row()
+                .size(item_w, 34.)
                 .absolute(14., top_y + 44.)
+                .px(10.)
+                .gap(6.)
+                .items_center()
                 .radius(radius::ELEMENT)
                 .fill(c(INPUT))
-                .border(space::HAIR, c(EDGE))
-                .child(icon("search", 15., MUTED).absolute(10., 9.5))
+                .border(
+                    space::HAIR,
+                    c(if s.gen_ui.settings_search.focused {
+                        FIELD.focus
+                    } else {
+                        EDGE
+                    }),
+                )
+                .child(icon("search", 15., MUTED))
                 .child(
                     text_input(
                         &s.gen_ui.settings_search,
@@ -426,11 +444,11 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
                     .key("settings-search")
                     .label("搜索设置")
                     .on_edit(|s: &mut Studio| &mut s.gen_ui.settings_search)
+                    .single_line()
                     .color(c(INK))
                     .placeholder("搜索设置", c(PLACEHOLDER))
                     .caret(c(BLUE), c(SELECTION))
-                    .size((item_w - 40.).max(40.), 24.)
-                    .absolute(30., 5.),
+                    .size((item_w - 42.).max(40.), 19.),
                 ),
         );
 
@@ -491,15 +509,19 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
                 .radius(radius::ELEMENT)
                 .fill(c(if active { RAIL_ACTIVE } else { NAV }))
                 .hover_fill(c(if active { RAIL_ACTIVE } else { HOVER_SOFT }))
-                .child(icon(ic, 16., if active { INK } else { LESS }).absolute(10., 10.))
                 .child(
-                    caption(
-                        *name,
-                        font::BODY,
-                        if active { font::MEDIUM } else { font::NORMAL },
-                        if active { INK } else { SECONDARY },
-                    )
-                    .absolute(34., 9.),
+                    row()
+                        .size(item_w, 36.)
+                        .px(10.)
+                        .gap(8.)
+                        .items_center()
+                        .child(icon(ic, 16., if active { INK } else { LESS }))
+                        .child(caption(
+                            *name,
+                            font::BODY,
+                            if active { font::MEDIUM } else { font::NORMAL },
+                            if active { INK } else { SECONDARY },
+                        )),
                 )
                 .absolute(14., ny),
             );

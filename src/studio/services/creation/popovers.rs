@@ -202,20 +202,33 @@ pub(super) fn popover_layer(
                 ph,
             );
             p = p.child(
-                el().size(pw - 20., 32.)
+                row()
+                    .size(pw - 20., 32.)
                     .absolute(10., 10.)
+                    .px(10.)
+                    .gap(6.)
+                    .items_center()
                     .radius(radius::ELEMENT)
                     .fill(c(INPUT))
+                    .border(
+                        space::HAIR,
+                        c(if cs.model_search.focused {
+                            FIELD.focus
+                        } else {
+                            EDGE_SOFT
+                        }),
+                    )
+                    .child(icon("search", 14., MUTED))
                     .child(
                         text_input(&cs.model_search, TextStyle::new(font::BODY, font::NORMAL))
                             .key("model-search")
                             .label("搜索模型")
                             .on_edit(|s: &mut Studio| &mut s.gen_ui.creation.model_search)
+                            .single_line()
                             .color(c(INK))
                             .placeholder("搜索模型或供应商…", c(PLACEHOLDER))
                             .caret(c(BLUE), c(SELECTION))
-                            .size(pw - 36., 24.)
-                            .absolute(8., 4.),
+                            .size((pw - 56.).max(40.), 19.),
                     ),
             );
             let mut list = rune::col()
@@ -272,9 +285,12 @@ pub(super) fn popover_layer(
                     );
                     let mut cx = 44.;
                     for tag in model.chip_tags().into_iter().take(3) {
-                        let tw = (tag.chars().count() as f32 * 9.5 + 12.).max(28.);
+                        let tw = tag
+                            .chars()
+                            .fold(12.0_f32, |a, ch| a + if ch.is_ascii() { 6.2 } else { 10.6 })
+                            .max(28.);
                         if cx + tw < pw - 50. {
-                            item = item.child(widgets::badge_chip(&tag, LESS, SLOT).absolute(cx, 24.));
+                            item = item.child(widgets::muted_tag(&tag, LESS, SLOT).absolute(cx, 24.));
                             cx += tw + 4.;
                         }
                     }
@@ -583,18 +599,25 @@ fn dim_box(
     w: f32,
     get: fn(&mut Studio) -> &mut rune::TextEdit,
 ) -> El {
-    el().size(w, 32.)
+    row()
+        .size(w, 32.)
         .absolute(x, y)
+        .px(8.)
+        .items_center()
         .radius(radius::SMALL)
         .fill(c(INPUT))
+        .border(
+            space::HAIR,
+            c(if val.focused { FIELD.focus } else { EDGE_SOFT }),
+        )
         .child(
             text_input(val, TextStyle::new(font::CAPTION, font::NORMAL))
                 .key(key)
                 .label(key)
                 .on_edit(get)
+                .single_line()
                 .color(c(INK))
                 .caret(c(BLUE), c(SELECTION))
-                .size(w - 14., 22.)
-                .absolute(7., 5.),
+                .size((w - 16.).max(20.), 17.),
         )
 }

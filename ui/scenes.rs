@@ -47,64 +47,90 @@ fn glow(x: f32, y: f32, rx: f32, ry: f32, tone: Swatch, alpha: f32, w: f32, h: f
 
 fn img_portrait(base: El, w: f32, h: f32) -> El {
     let [bg, bright, deep, hair, glint, skin, coat, coat_hi] = artwork::PORTRAIT;
-    let subject = Shape::new()
-        // Sweeping dark editorial hair waves framing the shoulders
+    let scene = Shape::new()
+        // Minimal editorial studio backdrop arch & angled light shaft
         .fill_svg(
-            "M120 14C86 24 72 64 78 96C83 122 96 138 118 144C142 151 174 148 190 120C205 94 202 42 178 18C162 4 138 8 120 14Z",
+            "M18 232V108C18 48 66 12 126 12C186 12 222 50 222 108V232Z",
+            c(deep).alpha(0.22),
+        )
+        .fill_svg(
+            "M0 0H126L242 232H64Z",
+            c(bright).alpha(0.20),
+        )
+        // Diagonal sunlit horizon sweep on studio seamless paper
+        .fill_svg(
+            "M0 164Q104 146 202 172Q266 188 320 176V232H0Z",
+            c(deep).alpha(0.32),
+        )
+        // Soft sunlit window slats casting angled editorial studio shadow beams
+        .stroke_svg(
+            "M42 18L118 214M88 8L170 218",
+            14.,
+            LineCap::Round,
+            c(ON_MEDIA).alpha(0.08),
+        )
+        // High-contrast fashion silhouette turned away in golden backlight (zero blank oval)
+        .fill_svg(
+            "M126 24C98 28 84 56 88 84C92 106 102 126 96 154L198 158C188 124 182 94 184 68C186 38 162 20 126 24Z",
             c(hair),
         )
         .fill_svg(
-            "M118 20C96 34 90 66 98 92C105 114 128 130 152 126C174 122 184 96 180 68C176 42 154 14 118 20Z",
-            c(glint).alpha(0.55),
+            "M136 28C118 36 110 60 116 86C122 110 132 132 126 154L168 156C162 124 156 96 158 68C160 44 150 30 136 28Z",
+            c(glint).alpha(0.45),
         )
-        // Neck & sunlit jawline profile
-        .fill_svg(
-            "M148 114L178 118L192 172L144 176L146 132Z",
-            c(skin),
+        // Warm rim-lit edge highlight along flowing hair wave and neck contour
+        .stroke_svg(
+            "M168 28C182 42 188 66 184 92C180 116 186 136 196 154",
+            2.6,
+            LineCap::Round,
+            c(skin).alpha(0.88),
         )
-        .fill_svg(
-            "M142 42C122 48 114 70 118 92C122 114 138 128 158 128C176 128 188 112 189 88C190 60 168 34 142 42Z",
-            c(skin),
+        .stroke_svg(
+            "M106 42C94 64 94 92 102 116M120 34C108 58 110 86 118 110",
+            1.6,
+            LineCap::Round,
+            c(bright).alpha(0.42),
         )
+        // Sculpted cobalt-blue tailored blazer shoulders & sharp editorial lapel lines
         .fill_svg(
-            "M122 68C128 48 150 38 168 44C150 48 134 62 128 84C123 102 132 118 146 125C124 120 114 96 122 68Z",
-            c(deep).alpha(0.26),
-        )
-        // Cobalt tailored blazer sweeping across lower frame
-        .fill_svg(
-            "M72 232C82 188 114 152 156 146C198 140 248 162 284 232Z",
+            "M34 232C58 184 104 150 158 148C212 146 266 172 298 232Z",
             c(coat),
         )
         .fill_svg(
-            "M92 232C110 190 138 160 168 154L198 192L162 232Z",
+            "M80 232L134 150L178 194L134 232Z",
             c(coat_hi),
         )
-        .stroke_svg(
-            "M148 150L188 184L228 166M146 106L150 116",
-            2.2,
-            LineCap::Round,
-            c(bright).alpha(0.75),
-        )
-        // Subtle editorial hair wisps & earring glint
-        .stroke_svg(
-            "M96 60C82 78 86 104 102 118M174 26C194 42 198 72 190 96",
-            2.6,
-            LineCap::Round,
-            c(hair),
+        .fill_svg(
+            "M176 148L232 160L258 232L178 232L196 188Z",
+            c(coat_hi).alpha(0.58),
         )
         .stroke_svg(
-            "M124 102L119 116M116 112L126 112",
+            "M134 150L178 194L224 160M76 178C104 158 132 150 158 148",
+            2.0,
+            LineCap::Round,
+            c(skin).alpha(0.68),
+        )
+        // Subtle editorial hoop earring glint catching side light
+        .stroke_svg(
+            "M176 106A6 6 0 1 1 175.9 106Z",
             1.6,
             LineCap::Round,
-            c(ON_MEDIA).alpha(0.85),
+            c(ON_MEDIA).alpha(0.82),
+        )
+        .stroke_svg(
+            "M184 104V112M180 108H188",
+            1.0,
+            LineCap::Round,
+            c(ON_MEDIA).alpha(0.75),
         );
     base.linear_gradient(
         std::f32::consts::FRAC_PI_4,
-        [(0., c(bg)), (0.55, c(bright)), (1., c(deep))],
+        [(0., c(bg)), (0.52, c(bright)), (1., c(deep))],
     )
-    .child(glow(0.32, 0.25, 0.42, 0.42, bright, 0.55, w, h))
-    .child(glow(0.82, 0.72, 0.35, 0.38, deep, 0.48, w, h))
-    .child(layer(subject, w, h))
+    .child(glow(0.32, 0.24, 0.44, 0.42, bright, 0.56, w, h))
+    .child(glow(0.82, 0.72, 0.36, 0.38, deep, 0.52, w, h))
+    .child(glow(0.58, 0.42, 0.24, 0.26, skin, 0.22, w, h))
+    .child(layer(scene, w, h))
 }
 
 fn img_summer(base: El, w: f32, h: f32) -> El {
@@ -342,90 +368,121 @@ fn img_space(base: El, w: f32, h: f32) -> El {
 fn vid_push(base: El, w: f32, h: f32) -> El {
     let [ext, bounce, bokeh, frame, sil, cheek, cool] = artwork::VID_PUSH;
     let scene = Shape::new()
-        // Outer tram roof & vertical window divider
-        .fill_svg("M0 0H320V28H0ZM108 0H120V232H108Z", c(frame))
-        // Character turning toward warm window light
+        // Outer tram carriage roof, sill & vertical window mullions
+        .fill_svg("M0 0H320V26H0ZM0 198H320V232H0ZM96 0H110V232H96ZM268 0H282V232H268Z", c(frame))
+        // Diagonal interior warm light bar pouring across window pane
+        .fill_svg("M110 26H198L142 198H110Z", c(bounce).alpha(0.34))
+        // Distant platform awning & warm illuminated carriage seats
+        .fill_svg("M18 140H86V198H18ZM126 136H252V198H126Z", c(sil).alpha(0.82))
+        .stroke_svg("M132 138H246", 3.2, LineCap::Round, c(cheek).alpha(0.55))
+        // Vertical brushed-metal grab pole & cool glass reflection sheen
+        .fill_svg("M212 26H219V198H212Z", c(cool).alpha(0.55))
+        .stroke_svg("M34 38L52 130M152 34L178 148M244 40L258 118", 2.0, LineCap::Round, c(ON_MEDIA).alpha(0.16))
+        // Atmospheric shoulder/collar silhouette backlit from the platform window
         .fill_svg(
-            "M158 46C124 46 102 74 102 108C102 140 118 162 138 166L108 232H238L222 172C212 148 206 136 206 112C206 72 190 46 158 46Z",
+            "M140 232C150 182 174 152 204 148C234 144 258 176 268 232Z",
             c(sil),
         )
-        .fill_svg(
-            "M138 72C126 88 128 118 144 138C158 152 178 146 184 126C190 104 182 72 158 66C148 64 142 66 138 72Z",
-            c(cheek).alpha(0.85),
-        )
         .stroke_svg(
-            "M144 136Q158 148 174 136",
-            1.6,
+            "M142 196C154 166 176 150 202 148",
+            2.2,
             LineCap::Round,
-            c(frame).alpha(0.45),
-        )
-        .stroke_svg("M24 38V200M286 42V196", 3., LineCap::Round, c(cool).alpha(0.28));
+            c(cheek).alpha(0.75),
+        );
     base.linear_gradient(std::f32::consts::FRAC_PI_4, [(0., c(ext)), (0.55, c(bounce)), (1., c(ext))])
-        .child(glow(0.22, 0.42, 0.16, 0.22, bokeh, 0.5, w, h))
-        .child(glow(0.82, 0.36, 0.18, 0.24, bokeh, 0.42, w, h))
-        .child(glow(0.56, 0.52, 0.25, 0.26, cheek, 0.35, w, h))
+        .child(glow(0.18, 0.36, 0.14, 0.18, bokeh, 0.62, w, h))
+        .child(glow(0.46, 0.32, 0.12, 0.16, cheek, 0.48, w, h))
+        .child(glow(0.76, 0.40, 0.16, 0.22, bokeh, 0.45, w, h))
+        .child(glow(0.32, 0.62, 0.10, 0.12, cool, 0.36, w, h))
         .child(layer(scene, w, h))
 }
 
 fn vid_act(base: El, w: f32, h: f32) -> El {
     let [teal, wash, streak, hair, skin, jacket] = artwork::VID_ACT;
     let scene = Shape::new()
-        // Soft vertical glass sheen streaks
-        .fill_svg("M26 0H66V232H26ZM268 0H300V232H268Z", c(streak).alpha(0.16))
-        // Teal jacket shoulders
-        .fill_svg(
-            "M118 232C132 184 162 156 208 154C254 152 288 182 308 232Z",
-            c(jacket),
-        )
-        // Downcast profile silhouette with warm skin bounce
-        .fill_svg(
-            "M192 26C152 28 128 60 128 98C128 134 148 156 178 160C208 164 238 148 242 110C246 66 226 24 192 26Z",
-            c(hair),
-        )
-        .fill_svg(
-            "M158 76C146 92 146 126 164 144C182 158 206 150 212 128C218 106 208 78 182 74Z",
-            c(skin).alpha(0.88),
-        )
-        // Short bangs draping softly over brow
-        .fill_svg(
-            "M136 60Q168 48 204 68Q184 80 144 84Z",
-            c(hair),
-        )
+        // Atmospheric carriage paneling, recessed doorway slit & vertical window dividers
+        .fill_svg("M0 0H42V232H0ZM282 0H320V232H282Z", c(hair).alpha(0.68))
+        .fill_svg("M148 16H172V188H148Z", c(wash).alpha(0.24))
+        // Diagonal misty window light wash across teal interior
+        .fill_svg("M42 0H124L198 232H74Z", c(streak).alpha(0.14))
+        .fill_svg("M208 0H268L310 232H238Z", c(streak).alpha(0.10))
+        // Hanging overhead straps & vertical handrail pole
+        .fill_svg("M92 0H98V192H92ZM224 0H229V188H224Z", c(wash).alpha(0.45))
         .stroke_svg(
-            "M166 112Q176 118 186 114",
+            "M66 26V58M128 26V52M194 26V56M252 26V54",
             1.8,
             LineCap::Round,
-            c(hair).alpha(0.8),
+            c(streak).alpha(0.42),
+        )
+        // Subtle teal coat shoulder silhouette gazing toward doorway light
+        .fill_svg(
+            "M18 232C34 186 72 158 118 156C164 154 202 184 218 232Z",
+            c(jacket).alpha(0.75),
+        )
+        .stroke_svg(
+            "M42 188C72 162 104 156 138 158",
+            2.2,
+            LineCap::Round,
+            c(skin).alpha(0.45),
+        )
+        // Fine diagonal rain streaks on window glass
+        .stroke_svg(
+            "M56 38L44 106M116 24L104 94M188 44L176 112M246 62L234 126",
+            1.3,
+            LineCap::Round,
+            c(streak).alpha(0.32),
         );
     base.linear_gradient(std::f32::consts::FRAC_PI_2, [(0., c(wash)), (0.52, c(teal)), (1., c(hair))])
-        .child(glow(0.32, 0.42, 0.30, 0.42, streak, 0.34, w, h))
+        .child(glow(0.50, 0.36, 0.24, 0.38, streak, 0.30, w, h))
+        .child(glow(0.26, 0.42, 0.22, 0.30, wash, 0.26, w, h))
+        .child(glow(0.72, 0.50, 0.20, 0.28, skin, 0.16, w, h))
         .child(layer(scene, w, h))
 }
 
 fn vid_rain(base: El, w: f32, h: f32) -> El {
     let [blue, mist, warm, cyan, shadow, lit, rain] = artwork::VID_RAIN;
     let scene = Shape::new()
-        // Close-up profile lit from left neon avenue
-        .fill_svg(
-            "M208 26C174 36 164 78 176 110C184 134 202 150 220 156L208 232H320V20C274 10 236 16 208 26Z",
-            c(shadow),
-        )
-        .fill_svg(
-            "M184 64C174 86 178 122 200 140C214 148 234 142 238 120C242 96 226 60 198 58Z",
-            c(lit).alpha(0.9),
-        )
-        // Diagonal rain streaks sweeping across the glass
+        // Layered dark urban buildings & glowing vertical neon signboards
+        .fill_svg("M0 0H76V154H0ZM244 0H320V162H244Z", c(shadow))
+        .fill_svg("M14 26H34V82H14ZM44 48H62V112H44Z", c(cyan).alpha(0.52))
+        .fill_svg("M258 32H278V98H258ZM286 58H304V116H286Z", c(warm).alpha(0.58))
+        // Rain-slick asphalt street & converging gleaming steel tram tracks
+        .fill_svg("M0 148H320V232H0Z", c(shadow).alpha(0.92))
         .stroke_svg(
-            "M18 16L6 78M68 28L52 104M122 8L108 76M156 122L142 192M94 144L82 214M38 134L22 208",
+            "M148 148L34 232M172 148L286 232M156 148L102 232M164 148L218 232",
+            2.2,
+            LineCap::Round,
+            c(rain).alpha(0.42),
+        )
+        // Distant neon storefront puddle reflections shimmering vertically
+        .stroke_svg(
+            "M28 164V216M62 172V224M116 184V218M204 176V214M262 162V222M292 174V226",
+            3.6,
+            LineCap::Round,
+            c(warm).alpha(0.32),
+        )
+        .stroke_svg(
+            "M44 168V210M184 180V220M276 168V216",
+            2.8,
+            LineCap::Round,
+            c(cyan).alpha(0.30),
+        )
+        // Distant approaching tram glow down center of tracks
+        .fill_svg("M144 114H176V146H144Z", c(shadow))
+        .fill_svg("M149 120H171V133H149Z", c(lit).alpha(0.88))
+        // Diagonal falling rain streaks catching neon bounce
+        .stroke_svg(
+            "M26 14L12 78M84 22L68 96M136 10L122 80M218 18L202 92M164 116L148 188M94 136L80 208M244 128L230 202",
             1.3,
             LineCap::Round,
-            c(rain).alpha(0.45),
+            c(rain).alpha(0.48),
         );
-    base.linear_gradient(std::f32::consts::FRAC_PI_2, [(0., c(blue)), (0.48, c(mist)), (1., c(shadow))])
-        .child(glow(0.18, 0.48, 0.14, 0.18, warm, 0.72, w, h))
-        .child(glow(0.36, 0.28, 0.11, 0.14, cyan, 0.65, w, h))
-        .child(glow(0.46, 0.66, 0.16, 0.20, warm, 0.56, w, h))
-        .child(glow(0.12, 0.22, 0.10, 0.12, cyan, 0.52, w, h))
+    base.linear_gradient(std::f32::consts::PI, [(0., c(blue)), (0.58, c(mist)), (1., c(shadow))])
+        .child(glow(0.20, 0.36, 0.16, 0.22, cyan, 0.42, w, h))
+        .child(glow(0.80, 0.34, 0.18, 0.24, warm, 0.46, w, h))
+        .child(glow(0.50, 0.56, 0.22, 0.20, lit, 0.40, w, h))
+        .child(glow(0.34, 0.26, 0.10, 0.12, warm, 0.54, w, h))
+        .child(glow(0.66, 0.22, 0.10, 0.12, cyan, 0.48, w, h))
         .child(layer(scene, w, h))
 }
 

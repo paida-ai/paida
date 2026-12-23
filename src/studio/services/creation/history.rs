@@ -222,10 +222,24 @@ fn thumb(s: &Studio, entry: &HistoryEntry) -> El {
                 .center()
                 .child(icon("image", 15., MUTED))
         }
-        HistoryStatus::Succeeded => base
-            .fill(c(MEDIA))
-            .center()
-            .child(icon("play", 13., ON_MEDIA)),
+        HistoryStatus::Succeeded => {
+            if let Some(poster) = &entry.poster_path
+                && poster.is_file()
+            {
+                let handle = s
+                    .pictures
+                    .file_resized(poster, [64., 68.], 1., SurfaceFit::Fill);
+                if s.snapshot {
+                    let _ = handle.wait();
+                }
+                return base
+                    .fill(c(MEDIA))
+                    .pixels_fit(handle.pixels(), SurfaceFit::Fill);
+            }
+            base.fill(c(MEDIA))
+                .center()
+                .child(icon("play", 13., ON_MEDIA))
+        }
         HistoryStatus::Failed if entry.error_kind == Some(ErrorKind::Rejected) => base
             .fill(c(WARNING_BG))
             .center()
