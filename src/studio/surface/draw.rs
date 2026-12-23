@@ -133,7 +133,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         let [x, y] = s.location(id);
         let selected = s.session.selected.contains(&id);
         let (nw, nh) = (n.size[0] * eye.zoom, n.size[1] * eye.zoom);
-        let main = n.roll.main();
+        let main = s.visible_clip(n);
         if selected {
             page = page.child(
                 el().size(nw + 8., nh + 8.)
@@ -153,14 +153,14 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 nh,
                 false,
             );
-            el().size(nw, nh).child(video).on_secondary_press_local(
-                move |s: &mut Studio, p, tx| {
+            el().size(nw, nh)
+                .child(video)
+                .on_secondary_press_local(move |s: &mut Studio, p, tx| {
                     if s.shell.enabled {
                         s.open_node_popup(id, [x + p.x, y + p.y]);
                         tx.instant();
                     }
-                },
-            )
+                })
         } else if let Some(scene) = lab::card(s, id, nw, nh) {
             scene.on_secondary_press_local(move |s: &mut Studio, p, tx| {
                 if s.shell.enabled {
@@ -282,7 +282,8 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             } else {
                 "正在导入".to_owned()
             };
-            let bw = (badge_text.chars().count() as f32 * 9.5 + 34.).clamp(100., (nw - 20.).max(100.));
+            let bw =
+                (badge_text.chars().count() as f32 * 9.5 + 34.).clamp(100., (nw - 20.).max(100.));
             page = page.child(
                 rune::row()
                     .key(format!("working-{id}"))

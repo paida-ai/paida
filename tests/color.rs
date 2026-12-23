@@ -21,8 +21,31 @@ impl Drop for Sandbox {
     }
 }
 
+fn reel(case: &str) -> bool {
+    matches!(case, "tram-a" | "tram-b")
+}
+
 fn fixture(root: &Path, case: &str) {
     let mut project = Studio::open_sample(root.to_path_buf()).unwrap();
+    if reel(case) {
+        // Use the production importer and preview path for the two original
+        // H3 exports. Only the provider metadata atom has been removed.
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/studio11")
+            .join(format!("{case}.mp4"));
+        let file = Path::new(MEDIA).join(format!("{case}.mp4"));
+        fs::copy(src, root.join(&file)).unwrap();
+        let clip = paida::media::inspect_video(root, file, 1).unwrap();
+        assert_eq!([clip.width, clip.height], [768, 448]);
+        assert!((clip.duration - 124. / 24.).abs() < 0.001);
+        let mut node = project.board.get(3).unwrap().clone();
+        node.size = [576., 336.];
+        node.roll = Default::default();
+        node.roll.receive(clip);
+        project.board.put(node);
+        project.flush().unwrap();
+        return;
+    }
     if case == "generated" {
         // Keep both real model takes, their preview files, audio and node UI.
         return;
@@ -173,7 +196,7 @@ fn master_swatches(input: &Path, case: &str) -> Vec<[u8; 3]> {
         .collect()
 }
 
-const ALL_CASES: [&str; 12] = [
+const ALL_CASES: [&str; 14] = [
     "gray",
     "hover",
     "color",
@@ -186,6 +209,8 @@ const ALL_CASES: [&str; 12] = [
     "proxy",
     "legacy",
     "generated",
+    "tram-a",
+    "tram-b",
 ];
 
 fn code_hex(code: Option<i32>) -> Option<String> {
@@ -297,11 +322,16 @@ fn readback(case: &str) -> Value {
         );
     }
     let mut result: Value = serde_json::from_slice(&bytes).unwrap();
-    if case != "generated" {
+    if case != "generated" && !reel(case) {
         result["master"] = serde_json::json!(master_swatches(&input, case));
     } else if result["error"].is_null() {
-        let video = root.join("samples/window.preview.mp4");
-        let measured = pixel_reference::measure(&video, &result["inspection"]);
+        let measured = if reel(case) {
+            let video = root.join(MEDIA).join(format!("{case}.preview.mp4"));
+            pixel_reference::measure::<768, 448>(&video, &result["inspection"])
+        } else {
+            let video = root.join("samples/window.preview.mp4");
+            pixel_reference::measure::<512, 288>(&video, &result["inspection"])
+        };
         result["source_frames"] = serde_json::json!(measured);
     }
     if let Some(folder) = std::env::var_os("PAIDA_EVIDENCE") {
@@ -341,7 +371,7 @@ fn poster_first_video_frame_and_running_video_agree() {
         assert_eq!(rows.len(), 3);
         let rgb = |r: usize, i: usize, j: usize| rows[r]["rgb"][i][j].as_u64().unwrap() as i32;
         let opening = result["inspection"]["opening"].as_array().unwrap();
-        let generated = case == "generated";
+        let generated = case == "generated" || reel(case);
         let mut peak = 0;
         let mut sum = 0;
         let mut count = 0;
@@ -433,7 +463,7 @@ fn readback_diagnostics_format_hex_and_tail_lines() {
     assert_eq!(code_hex(Some(1)), Some("0x00000001".into()));
     assert_eq!(code_hex(None), None);
     assert_eq!(stderr_tail("a\nb\nc\nd\n", 2), vec!["c", "d"]);
-    assert_eq!(selected_cases(None).len(), 12);
+    assert_eq!(selected_cases(None).len(), 14);
     assert_eq!(selected_cases(Some("proxy")), vec!["proxy"]);
     assert_eq!(selected_cases(Some("gray, proxy")), vec!["gray", "proxy"]);
 }

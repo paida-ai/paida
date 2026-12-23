@@ -152,6 +152,14 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
     if w < 135. || h < 84. {
         return card;
     }
+    if !compare && node.roll.main().is_some_and(|main| main.id != t.take) {
+        let badge =
+            paida_ui::paint::center("候选预览", tone::font::CAPTION, tone::ON_MEDIA, 76., 25.)
+                .key(format!("audition-{name}"))
+                .radius(tone::radius::ELEMENT)
+                .fill(c(tone::MEDIA).alpha(0.68));
+        card = card.child(badge.absolute(tone::space::XS, tone::space::XS));
+    }
     if !large && !compare && node.roll.len() > 1 {
         // Only warm the first alternative of the focused card. Its first
         // paint in the comparison should not race a file read or upload.

@@ -3,12 +3,10 @@
 use serde_json::{Value, json};
 use std::{path::Path, process::Command};
 
-// The fixed two-second window.preview.mp4 fixture is untagged SD 4:2:0.
+// Compare the opening two seconds of 24fps SD limited-range 4:2:0 previews.
+// The 512×288 sample and 768×448 ComfyUI masters use their native dimensions.
 // Decode its original planes so the host's swscale version or SIMD path
 // cannot choose a different chroma interpolation at a high-contrast edge.
-const W: usize = 512;
-const H: usize = 288;
-const FRAME_BYTES: usize = W * H * 3 / 2;
 
 fn interpolate(w: usize, h: usize, u: f64, v: f64, at: impl Fn(usize, usize) -> u8) -> f64 {
     let x = u * w as f64 - 0.5;
@@ -32,7 +30,7 @@ fn bt601(y: f64, cb: f64, cr: f64) -> [u8; 3] {
     .map(|value| value.round().clamp(0., 255.) as u8)
 }
 
-fn pixel(frame: &[u8], u: f64, v: f64, rgb_first: bool) -> [u8; 3] {
+fn pixel<const W: usize, const H: usize>(frame: &[u8], u: f64, v: f64, rgb_first: bool) -> [u8; 3] {
     let (y, uv) = frame.split_at(W * H);
     let (cb, cr) = uv.split_at(W * H / 4);
     if rgb_first {
@@ -58,7 +56,12 @@ fn pixel(frame: &[u8], u: f64, v: f64, rgb_first: bool) -> [u8; 3] {
     )
 }
 
-fn reference(path: &Path, w: usize, h: usize, rgb_first: bool) -> Vec<Vec<[u8; 3]>> {
+fn reference<const W: usize, const H: usize>(
+    path: &Path,
+    w: usize,
+    h: usize,
+    rgb_first: bool,
+) -> Vec<Vec<[u8; 3]>> {
     assert!(w >= 160 && h >= 90);
     let clip = Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-i"])
@@ -81,18 +84,17 @@ fn reference(path: &Path, w: usize, h: usize, rgb_first: bool) -> Vec<Vec<[u8; 3
         "{}",
         String::from_utf8_lossy(&clip.stderr)
     );
-    assert_eq!(clip.stdout.len(), 48 * FRAME_BYTES);
+    let frame_bytes = W * H * 3 / 2;
+    assert_eq!(clip.stdout.len(), 48 * frame_bytes);
     clip.stdout
-        .as_chunks::<FRAME_BYTES>()
-        .0
-        .iter()
+        .chunks_exact(frame_bytes)
         .map(|frame| {
             let mut colors = Vec::with_capacity(16);
             for y in [78, 202] {
                 for x in (36..576).step_by(72) {
                     let u = ((x * w / 576) as f64 + 0.5) / w as f64;
                     let v = ((y * h / 324) as f64 + 0.5) / h as f64;
-                    colors.push(pixel(frame, u, v, rgb_first));
+                    colors.push(pixel::<W, H>(frame, u, v, rgb_first));
                 }
             }
             colors
@@ -100,11 +102,11 @@ fn reference(path: &Path, w: usize, h: usize, rgb_first: bool) -> Vec<Vec<[u8; 3
         .collect()
 }
 
-pub fn measure(path: &Path, inspection: &Value) -> Vec<Value> {
+pub fn measure<const W: usize, const H: usize>(path: &Path, inspection: &Value) -> Vec<Value> {
     let samples = inspection["samples"].as_array().unwrap();
     let opening = inspection["opening"].as_array().unwrap();
     let size = &samples[0]["size"];
-    let movie = reference(
+    let movie = reference::<W, H>(
         path,
         size[0].as_u64().unwrap() as usize,
         size[1].as_u64().unwrap() as usize,

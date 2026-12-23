@@ -2,6 +2,15 @@
 use super::*;
 
 impl Studio {
+    /// The compositor must mount the requested surface even when a desktop
+    /// tool auditions a different candidate. Adoption is a separate command.
+    pub(super) fn visible_clip<'a>(&self, node: &'a crate::canvas::Node) -> Option<&'a Clip> {
+        self.deck
+            .active()
+            .filter(|t| t.node == node.id)
+            .and_then(|t| node.roll.clip(t.take))
+            .or_else(|| node.roll.main())
+    }
     pub fn set_covered(&mut self, hidden: bool) {
         if hidden {
             if self.covered.is_some() {
