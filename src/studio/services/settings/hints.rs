@@ -28,13 +28,17 @@ pub(super) fn credential_badge(status: CredentialStatus) -> El {
         CredentialStatus::MissingEnv | CredentialStatus::MissingFile => (WARNING, WARNING_BG),
     };
     let text = status.label();
-    let w = (text.chars().count() as f32 * 11. + 18.).min(260.);
+    let chars = text.chars().fold(0.0_f32, |acc, ch| {
+        acc + if ch.is_ascii() { 6.2 } else { 10.6 }
+    });
+    let w = (chars + 14.).min(260.);
     el_badge(text, w, fg, bg)
 }
 
 fn el_badge(text: &str, w: f32, fg: Swatch, bg: Swatch) -> El {
     rune::el()
         .size(w, 20.)
+        .shrink_by(0.)
         .radius(radius::CHIP)
         .fill(c(bg))
         .center()
@@ -52,13 +56,14 @@ pub(super) fn probe_banner(message: &str, hint: Option<&str>, w: f32) -> Option<
         (WARNING, WARNING_BG)
     };
     let display = if let Some(h) = hint {
-        format!("{h}")
+        h.to_owned()
     } else {
         message.to_owned()
     };
     Some(
         row()
             .size(w, 28.)
+            .shrink_by(0.)
             .radius(radius::SMALL)
             .fill(c(bg))
             .px(10.)

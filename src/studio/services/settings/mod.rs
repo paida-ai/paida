@@ -1,5 +1,6 @@
-//! Split provider settings panes reused by both the standalone dialog
-//! (`!shell.enabled` / review fallback) and the 3-column Settings modal.
+//! Single-card provider settings panes matching Reference Screenshot 1.
+//! Reused by both the full-window Settings switch (`shell/preferences.rs`)
+//! and the compact fallback (`settings_view`, used by `Studio::demo()` / review return).
 mod editor_basic;
 mod editor_models;
 mod editor_protocol;
@@ -7,157 +8,450 @@ mod hints;
 mod list_col;
 mod presets;
 
-use super::{SettingsAction, Studio, widgets};
-use paida_ui::{controls::ButtonExt, paint::*, tokens::*};
-use rune::{Cursor, El, Tx, el};
+use super::{Form, SettingsAction, Studio, widgets};
+use paida_generation::Driver;
+use paida_ui::{appearance::Elevation, controls, controls::ButtonExt, glyph::icon, paint::*, tokens::*};
+use rune::{Cursor, El, Tx, col, el, row};
 
-fn editor_card(s: &Studio, w: f32, h: f32, managed: bool) -> El {
-    let editor = s.gen_ui.editor.as_ref().unwrap();
-    let reg = &s.session.services;
-    let inner = w - 36.;
-    let room = h - 42.;
-    let mut form = el()
-        .size(w, h)
-        .radius(radius::TILE)
-        .fill(c(PANEL))
-        .border(space::HAIR, c(EDGE));
-
-    for (i, tab_name) in ["连接与鉴权", "模型与能力", "接口与高级"]
-        .into_iter()
-        .enumerate()
-    {
-        form = form.child(
-            widgets::chip(
-                &format!("cfg-tab-{i}"),
-                tab_name,
-                98.,
-                editor.tab == i,
-                move |s| {
-                    if let Some(f) = s.gen_ui.editor.as_mut() {
-                        f.tab = i;
-                    }
-                },
-            )
-            .absolute(18. + i as f32 * 104., 11.),
-        );
+impl Studio {
+    /// Close active provider settings dropdowns or collapsible drawers before leaving Settings.
+    pub(in crate::studio) fn close_settings_transient(&mut self) -> bool {
+        if self.gen_ui.preset_menu {
+            self.gen_ui.preset_menu = false;
+            return true;
+        }
+        if let Some(edit) = self.gen_ui.editor.as_mut() {
+            return edit.close_transient();
+        }
+        false
     }
-    if editor.existing && !managed {
-        form = form.child(
-            el().key("cfg-delete")
-                .label("删除服务")
-                .button_role()
-                .absolute(w - 108., 11.)
-                .size(90., 32.)
-                .radius(radius::ELEMENT)
-                .center()
-                .cursor(Cursor::Pointer)
-                .hover(c(DANGER_BG))
-                .child(label(
-                    if editor.deleting {
-                        "确认删除"
-                    } else {
-                        "删除服务"
-                    },
+}
+
+fn overflow_menu_overlay(
+    f: &Form,
+    managed: bool,
+    win_w: f32,
+    win_h: f32,
+    anchor_right: f32,
+    anchor_y: f32,
+) -> El {
+    let mw = 192.;
+    let rows = 3 + usize::from(f.existing && !managed);
+    let divider_h = if f.existing && !managed { 9. } else { 0. };
+    let mh = rows as f32 * 34. + (rows.saturating_sub(1)) as f32 * 2. + divider_h + 12.;
+    let mx = (anchor_right - mw).clamp(12., (win_w - mw - 12.).max(12.));
+    let my = anchor_y.clamp(12., (win_h - mh - 12.).max(12.));
+
+    let mut panel = col()
+        .key("cfg-overflow-menu")
+        .role("menu")
+        .label("供应商更多操作")
+        .size(mw, mh)
+        .absolute(mx, my)
+        .padding(6.)
+        .gap(2.)
+        .radius(radius::MENU)
+        .fill(c(MENU))
+        .border(space::HAIR, c(OUTLINE))
+        .elevation(POPOVER_SHADOW);
+
+    let item = |key: &'static str,
+                text_val: &'static str,
+                checked: bool,
+                danger: bool,
+                act: Box<dyn Fn(&mut Studio, &mut Tx)>| {
+        row()
+            .key(key)
+            .label(text_val)
+            .button_role()
+            .a11y_selected(checked)
+            .size(mw - 12., 34.)
+            .shrink_by(0.)
+            .radius(radius::ELEMENT)
+            .hover(c(if danger { DANGER_BG } else { ROW.hover }))
+            .press(c(ROW.pressed))
+            .px(10.)
+            .items_center()
+            .cursor(Cursor::Pointer)
+            .child(
+                caption(
+                    text_val,
                     font::BODY,
-                    DANGER,
-                ))
-                .on_press(|s: &mut Studio, tx: &mut Tx| {
-                    s.apply_connection(SettingsAction::Remove, tx);
-                }),
-        );
-    }
-
-    form = match editor.tab {
-        1 => editor_models::render(editor, inner, room, form),
-        2 => editor_protocol::render(editor, inner, room, form),
-        _ => editor_basic::render(editor, inner, room, form),
+                    if checked { font::MEDIUM } else { font::NORMAL },
+                    if danger { DANGER } else { INK },
+                )
+                .truncate(),
+            )
+            .child(el().grow(1.))
+            .child(if checked {
+                icon("check", 13., INK)
+            } else {
+                el().size(13., 13.)
+            })
+            .on_press(move |s: &mut Studio, tx: &mut Tx| {
+                act(s, tx);
+                tx.instant();
+            })
     };
 
-    if managed {
-        form = form.child(
-            el().absolute(0., 48.)
-                .size(w, h - 48.)
-                .hit()
-                .fill(c(SHADE).alpha(0.22)),
-        );
+    panel = panel
+        .child(item(
+            "cfg-meta-open",
+            "编辑名称与默认能力",
+            f.editing_meta,
+            false,
+            Box::new(|s, _| {
+                if let Some(edit) = s.gen_ui.editor.as_mut() {
+                    edit.editing_meta = !edit.editing_meta;
+                    edit.overflow_menu = false;
+                }
+            }),
+        ))
+        .child(item(
+            "cfg-default",
+            if f.default_for {
+                "取消默认服务"
+            } else {
+                "设为默认服务"
+            },
+            f.default_for,
+            false,
+            Box::new(|s, _| {
+                if let Some(edit) = s.gen_ui.editor.as_mut() {
+                    edit.default_for = !edit.default_for;
+                    edit.changed_default = true;
+                    edit.overflow_menu = false;
+                }
+            }),
+        ))
+        .child(item(
+            "cfg-advanced-open",
+            "高级接口与工作流",
+            f.show_advanced,
+            false,
+            Box::new(|s, _| {
+                if let Some(edit) = s.gen_ui.editor.as_mut() {
+                    edit.show_advanced = !edit.show_advanced;
+                    edit.overflow_menu = false;
+                }
+            }),
+        ));
+
+    if f.existing && !managed {
+        panel = panel
+            .child(
+                el().size(mw - 12., 9.)
+                    .shrink_by(0.)
+                    .center()
+                    .child(widgets::hairline(mw - 24., HAIRLINE)),
+            )
+            .child(item(
+                "cfg-delete",
+                if f.deleting {
+                    "确认删除供应商"
+                } else {
+                    "删除供应商"
+                },
+                false,
+                true,
+                Box::new(|s, tx| {
+                    s.apply_connection(SettingsAction::Remove, tx);
+                }),
+            ));
     }
 
-    let status = reg.issue.as_deref().unwrap_or(&editor.status);
+    el().size(win_w, win_h)
+        .absolute(0., 0.)
+        .child(
+            el().size(win_w, win_h)
+                .absolute(0., 0.)
+                .fill(c(SCRIM).alpha(0.01))
+                .on_press(|s: &mut Studio, tx: &mut Tx| {
+                    if let Some(edit) = s.gen_ui.editor.as_mut() {
+                        edit.overflow_menu = false;
+                        edit.deleting = false;
+                    }
+                    tx.instant();
+                }),
+        )
+        .child(panel)
+}
+
+fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El, f32, f32, f32) {
+    let f = s.gen_ui.editor.as_ref().unwrap();
+    let reg = &s.session.services;
+    let pad = if compact { 16. } else { 24. };
+    let input_h = if compact { 34. } else { 38. };
+    let inner = (w - pad * 2.).max(180.);
+    let title_text = if f.value(super::Field::Name).is_empty() {
+        "新供应商"
+    } else {
+        f.value(super::Field::Name)
+    };
+
+    let mut header = row()
+        .w(inner)
+        .h(32.)
+        .shrink_by(0.)
+        .items_center()
+        .gap(8.)
+        .child(icon(list_col::provider_icon(&f.profile), 18., INK))
+        .child(
+            caption(title_text, font::SECTION, font::BOLD, INK)
+                .size((inner - if managed { 96. } else { 184. }).max(60.), 22.)
+                .truncate(),
+        )
+        .child(el().grow(1.));
+
+    if !managed {
+        header = header.child(widgets::solid_action(
+            "cfg-save",
+            "保存",
+            None,
+            52.,
+            28.,
+            |s, tx| s.apply_connection(SettingsAction::Save, tx),
+        ));
+    }
+    header = header
+        .child(controls::switch(
+            "cfg-enabled",
+            "启用供应商",
+            [42., 24.],
+            f.profile.enabled,
+            !managed,
+            |s: &mut Studio, _| {
+                if let Some(edit) = s.gen_ui.editor.as_mut() {
+                    edit.profile.enabled = !edit.profile.enabled;
+                }
+            },
+        ))
+        .child(paida_ui::hint::<Studio>(
+            controls::action("cfg-more", "更多操作", 30., 30., |s: &mut Studio, tx| {
+                s.gen_ui.preset_menu = false;
+                if let Some(edit) = s.gen_ui.editor.as_mut() {
+                    edit.overflow_menu = !edit.overflow_menu;
+                    edit.driver_menu = false;
+                    if !edit.overflow_menu {
+                        edit.deleting = false;
+                    }
+                }
+                tx.instant();
+            })
+            .radius(radius::ELEMENT)
+            .fill(c(if f.overflow_menu { RAIL_ACTIVE } else { PANEL }))
+            .hover_fill(c(ROW.hover))
+            .center()
+            .child(icon("more", 16., if f.overflow_menu { INK } else { LESS })),
+            "cfg-more",
+            "更多操作",
+        ));
+
+    let body_top = pad + 32. + if compact { 12. } else { 18. };
+    let scroll_h = (h - body_top - pad).max(120.);
+    let mut content = col()
+        .key("cfg-card-scroll")
+        .size(inner, scroll_h)
+        .absolute(pad, body_top)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .clip_rounded(0.)
+        .gap(if compact { 14. } else { 18. });
+
+    let basic = editor_basic::render(f, inner, input_h);
+    content = content.child(if managed { basic.inert() } else { basic });
+
+    if matches!(f.profile.driver, Driver::Custom | Driver::Comfyui) || f.show_advanced {
+        content = content.child(editor_protocol::render(f, inner, managed));
+    }
+
+    let models = editor_models::render(f, inner);
+    content = content.child(if managed { models.inert() } else { models });
+
+    // Quiet status / hint footer
+    let status = reg.issue.as_deref().unwrap_or(&f.status);
     let note = if !status.is_empty() {
         status.to_owned()
     } else if reg.managed {
-        "由服务配置文件管理，修改后重启拍嗒。".to_owned()
-    } else if editor.existing {
-        format!("服务 ID  {}  ·  仅本机保存，不随项目分享", editor.profile.id)
+        "由部署配置文件管理，只读。修改后重启拍嗒。".into()
+    } else if f.existing {
+        format!("服务 ID  {}  ·  仅本机保存，不写入项目 JSON 或 MCP", f.profile.id)
     } else {
-        "仅连接外部服务，拍嗒不下载模型或启动推理进程。".into()
+        "仅接入外部生成服务；拍嗒不下载权重或启动推理进程。".into()
     };
-    form.child(
-        label(
-            note,
-            font::CAPTION,
-            if status.is_empty() { LESS } else { WARNING },
-        )
-        .size(inner, 22.)
-        .truncate()
-        .absolute(18., h - 28.),
-    )
+    content = content.child(
+        label(note, font::DETAIL, if status.is_empty() { MUTED } else { WARNING })
+            .size(inner, 18.)
+            .shrink_by(0.)
+            .truncate(),
+    );
+
+    let card = el()
+        .key("provider-editor-card")
+        .size(w, h)
+        .radius(radius::PANEL)
+        .fill(c(PANEL))
+        .border(space::HAIR, c(EDGE_SOFT))
+        .child(header.absolute(pad, pad))
+        .child(content);
+
+    // Driver dropdown Y offset inside card (below header + Base URL + API 格式 button)
+    let driver_y_in_card = body_top + (20. + input_h) + 14. + (20. + input_h) + 4.;
+    (card, pad, driver_y_in_card, body_top)
 }
 
-/// Embedded middle + right columns for `shell/preferences.rs` Settings modal.
-pub(in crate::studio) fn providers_pane(s: &Studio, w: f32, h: f32) -> El {
-    let reg = &s.session.services;
-    let managed = reg.managed || reg.issue.is_some();
-    let list_w = (w * 0.29).clamp(184., 254.);
-    let body_w = (w - list_w - 44.).max(260.);
-    let body_h = (h - 114.).max(300.);
-    let mut pane = el()
-        .key("providers-settings-pane")
-        .size(w, h)
-        .child(title("模型供应商", font::TITLE, 16., 22.))
-        .child(
-            label(
-                if managed {
-                    "部署配置 · 只读"
-                } else {
-                    "本机配置 / 绝不写入项目 JSON 或 MCP"
-                },
-                font::CAPTION,
-                LESS,
-            )
-            .absolute(124., 27.),
-        );
-    if !managed {
-        pane = pane
-            .child(
-                widgets::secondary("cfg-test", "测试连接", 96., 34., |s, tx| {
-                    s.apply_connection(SettingsAction::Test, tx);
-                })
-                .absolute(w - 284., 18.),
-            )
-            .child(
-                widgets::primary("cfg-save", "保存配置", "check", 122., |s, tx| {
-                    s.apply_connection(SettingsAction::Save, tx);
-                })
-                .absolute(w - 180., 17.),
-            );
-    }
-    pane = pane.child(list_col::render(s, list_w, body_h, managed).absolute(16., 66.));
-    if s.gen_ui.editor.is_some() {
-        pane = pane.child(editor_card(s, body_w, body_h, managed).absolute(list_w + 28., 66.));
+fn render_overlays(
+    s: &Studio,
+    w: f32,
+    h: f32,
+    managed: bool,
+    preset_ax: f32,
+    preset_ay: f32,
+    driver_ax: f32,
+    driver_ay: f32,
+    driver_w: f32,
+    more_right: f32,
+    more_ay: f32,
+) -> Option<El> {
+    let mut layer = el().size(w, h).absolute(0., 0.);
+    let mut any = false;
+    if let Some(f) = s.gen_ui.editor.as_ref() {
+        if f.driver_menu {
+            layer = layer.child(editor_basic::driver_menu_overlay(
+                f, w, h, driver_ax, driver_ay, driver_w,
+            ));
+            any = true;
+        }
+        if f.overflow_menu {
+            layer = layer.child(overflow_menu_overlay(
+                f, managed, w, h, more_right, more_ay,
+            ));
+            any = true;
+        }
     }
     if s.gen_ui.preset_menu {
-        pane = pane.child(presets::overlay(s, w, h, list_w - 20., 140.));
+        layer = layer.child(presets::overlay(s, w, h, preset_ax, preset_ay));
+        any = true;
     }
     if s.gen_ui.saving.is_some() {
-        pane = pane.child(
+        layer = layer.child(
             el().absolute(0., 0.)
                 .size(w, h)
                 .hit()
                 .center()
-                .fill(c(SHADE).alpha(0.42))
-                .child(label("正在处理服务设置…", font::CONTROL, BLUE)),
+                .fill(c(SHADE).alpha(0.32))
+                .child(
+                    row()
+                        .size(186., 40.)
+                        .radius(radius::MENU)
+                        .fill(c(MENU))
+                        .border(space::HAIR, c(OUTLINE))
+                        .elevation(POPOVER_SHADOW)
+                        .center()
+                        .gap(8.)
+                        .child(icon("refresh", 14., BLUE))
+                        .child(label("正在处理服务设置…", font::BODY, INK)),
+                ),
         );
+        any = true;
+    }
+    any.then_some(layer)
+}
+
+/// Embedded right main area for full-window `shell/preferences.rs` Settings view.
+pub(in crate::studio) fn providers_pane(s: &Studio, w: f32, h: f32) -> El {
+    let reg = &s.session.services;
+    let managed = reg.managed || reg.issue.is_some();
+    let top_y = if cfg!(target_os = "macos") { 50. } else { 22. };
+    let cw = (w - 72.).clamp(480., 920.).min((w - 24.).max(320.));
+    let cx = (w - cw) * 0.5;
+    let list_w = (cw * 0.27).clamp(184., 236.);
+    let gap = 20.;
+    let card_w = (cw - list_w - gap).max(260.);
+    let header_btn_y = top_y + 34.;
+    let divider_y = top_y + 78.;
+    let body_y = divider_y + 18.;
+    let body_h = (h - body_y - 20.).max(260.);
+
+    let mut pane = el()
+        .key("providers-settings-pane")
+        .size(w, h)
+        .child(caption("模型设置", 26., font::BOLD, INK).absolute(cx, top_y))
+        .child(
+            label(
+                if managed {
+                    "由部署配置文件管理（只读），修改后请重启拍嗒。"
+                } else {
+                    "管理外部生成服务供应商与模型目录，配置仅保存在本机。"
+                },
+                font::BODY,
+                LESS,
+            )
+            .size((cw - 170.).max(180.), 20.)
+            .truncate()
+            .absolute(cx, top_y + 40.),
+        )
+        .child(widgets::hairline(cw, EDGE_SOFT).absolute(cx, divider_y));
+
+    let test_btn = widgets::square_icon_btn(
+        "cfg-test",
+        "refresh",
+        "测试连接",
+        34.,
+        false,
+        |s, tx| s.apply_connection(SettingsAction::Test, tx),
+    );
+    pane = pane.child(test_btn.absolute(cx + cw - 156., header_btn_y));
+    if !managed {
+        pane = pane.child(
+            widgets::solid_action(
+                "cfg-preset-open",
+                "添加供应商",
+                Some("add"),
+                114.,
+                34.,
+                |s, _| {
+                    s.gen_ui.preset_menu = !s.gen_ui.preset_menu;
+                    if let Some(edit) = s.gen_ui.editor.as_mut() {
+                        edit.driver_menu = false;
+                        edit.overflow_menu = false;
+                    }
+                },
+            )
+            .absolute(cx + cw - 114., header_btn_y),
+        );
+    }
+
+    pane = pane.child(list_col::render(s, list_w, body_h).absolute(cx, body_y));
+
+    let card_x = cx + list_w + gap;
+    let mut overlay_anchor = (card_x + 24., body_y + 180., card_w - 48., body_y + 60.);
+    if s.gen_ui.editor.is_some() {
+        let (card, pad, driver_y, body_top) = editor_card(s, card_w, body_h, managed, h < 620.);
+        pane = pane.child(card.absolute(card_x, body_y));
+        overlay_anchor = (
+            card_x + pad,
+            body_y + driver_y,
+            card_w - pad * 2.,
+            body_y + body_top - 4.,
+        );
+    }
+
+    if let Some(overlays) = render_overlays(
+        s,
+        w,
+        h,
+        managed,
+        cx + cw - 360.,
+        header_btn_y + 40.,
+        overlay_anchor.0,
+        overlay_anchor.1,
+        overlay_anchor.2,
+        card_x + card_w - 16.,
+        overlay_anchor.3,
+    ) {
+        pane = pane.child(overlays);
     }
     pane
 }
@@ -166,83 +460,98 @@ pub(in crate::studio) fn providers_pane(s: &Studio, w: f32, h: f32) -> El {
 pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
     let reg = &s.session.services;
     let managed = reg.managed || reg.issue.is_some();
-    let width = (w - 32.).min(1136.);
-    let outer = (h - 20.).min(821.);
-    let x = (w - width) * 0.5;
-    let y = (h - outer) * 0.5;
-    let title_row = s.shell.enabled && y < metrics::TITLE_BAR;
-    let sx = if title_row { x.max(92.) } else { x };
-    let end = if title_row {
-        (x + width).min(w - 148.)
-    } else {
-        x + width
-    };
-    let side = (width * 0.24).clamp(186., 254.);
-    let body = width - side - 14.;
-    let height = outer - 56.;
+    let pad_x = 18.;
+    let inner_w = (w - pad_x * 2.).max(520.);
+    let list_w = (inner_w * 0.25).clamp(184., 236.);
+    let gap = 16.;
+    let card_w = (inner_w - list_w - gap).max(300.);
+    let body_y = 64.;
+    let body_h = (h - body_y - 12.).max(280.);
+    let compact = h < 640.;
+
     let mut page = el().key("service-settings").size(w, h).fill(c(BG));
+    let back_label = if s.shell.home_visible {
+        "返回首页"
+    } else if s.gen_ui.review.is_some() {
+        "返回确认"
+    } else {
+        "返回画布"
+    };
     page = page
         .child(
-            widgets::chip(
-                "cfg-close",
-                if s.shell.home_visible {
-                    "返回首页"
-                } else if s.gen_ui.review.is_some() {
-                    "返回确认"
-                } else {
-                    "返回画布"
-                },
-                95.,
-                false,
-                Studio::close_service_dialog,
-            )
-            .absolute(sx, y + 5.),
+            widgets::soft_btn("cfg-close", back_label, Some("back"), 96., 32., |s, _| {
+                s.close_service_dialog();
+            })
+            .absolute(pad_x, 12.),
         )
-        .child(label("生成服务", font::TITLE, INK).absolute(sx + 112., y + 9.))
+        .child(caption("模型设置", font::TITLE, font::BOLD, INK).absolute(pad_x + 112., 16.))
         .child(
             label(
-                if end - sx < 632. {
-                    ""
-                } else if managed {
-                    "部署配置  ·  只读"
+                if managed {
+                    "部署配置 · 只读"
                 } else {
-                    "设备设置  /  不随项目分享"
+                    "设备设置 · 不写入项目 JSON"
                 },
                 font::CAPTION,
                 LESS,
             )
-            .absolute(sx + 212., y + 14.),
+            .absolute(pad_x + 200., 21.),
+        )
+        .child(
+            widgets::square_icon_btn(
+                "cfg-test",
+                "refresh",
+                "测试连接",
+                32.,
+                false,
+                |s, tx| s.apply_connection(SettingsAction::Test, tx),
+            )
+            .absolute(w - pad_x - 152., 12.),
         );
     if !managed {
-        page = page
-            .child(
-                widgets::secondary("cfg-test", "测试连接", 102., 36., |s, tx| {
-                    s.apply_connection(SettingsAction::Test, tx);
-                })
-                .absolute(end - 242., y + 4.),
+        page = page.child(
+            widgets::solid_action(
+                "cfg-preset-open",
+                "添加供应商",
+                Some("add"),
+                112.,
+                32.,
+                |s, _| s.gen_ui.preset_menu = !s.gen_ui.preset_menu,
             )
-            .child(
-                widgets::primary("cfg-save", "保存服务", "check", 132., |s, tx| {
-                    s.apply_connection(SettingsAction::Save, tx);
-                })
-                .absolute(end - 132., y + 3.),
-            );
+            .absolute(w - pad_x - 112., 12.),
+        );
     }
     page = page
-        .child(list_col::render(s, side, height, managed).absolute(x, y + 54.))
-        .child(editor_card(s, body, height, managed).absolute(x + side + 14., y + 54.));
-    if s.gen_ui.preset_menu {
-        page = page.child(presets::overlay(s, w, h, x + side - 20., y + 140.));
-    }
-    if s.gen_ui.saving.is_some() {
-        page = page.child(
-            el().absolute(0., 0.)
-                .size(w, h)
-                .hit()
-                .center()
-                .fill(c(SHADE).alpha(0.46))
-                .child(label("正在处理服务设置…", font::CONTROL, BLUE)),
+        .child(widgets::hairline(inner_w, EDGE_SOFT).absolute(pad_x, 52.))
+        .child(list_col::render(s, list_w, body_h).absolute(pad_x, body_y));
+
+    let card_x = pad_x + list_w + gap;
+    let mut overlay_anchor = (card_x + 16., body_y + 150., card_w - 32., body_y + 52.);
+    if s.gen_ui.editor.is_some() {
+        let (card, pad, driver_y, body_top) = editor_card(s, card_w, body_h, managed, compact);
+        page = page.child(card.absolute(card_x, body_y));
+        overlay_anchor = (
+            card_x + pad,
+            body_y + driver_y,
+            card_w - pad * 2.,
+            body_y + body_top - 4.,
         );
+    }
+
+    if let Some(overlays) = render_overlays(
+        s,
+        w,
+        h,
+        managed,
+        w - pad_x - 360.,
+        50.,
+        overlay_anchor.0,
+        overlay_anchor.1,
+        overlay_anchor.2,
+        card_x + card_w - 16.,
+        overlay_anchor.3,
+    ) {
+        page = page.child(overlays);
     }
     page
 }

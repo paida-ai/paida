@@ -54,10 +54,15 @@ pub(super) struct Form {
     pub status: String,
     pub status_hint: Option<String>,
     pub cred_status: CredentialStatus,
-    pub model_filter: usize,
     pub selected_model: usize,
     pub catalog_models: Vec<CatalogModel>,
     pub catalog_message: String,
+    pub driver_menu: bool,
+    pub overflow_menu: bool,
+    pub adding_model: bool,
+    pub editing_model: Option<usize>,
+    pub editing_meta: bool,
+    pub show_advanced: bool,
 }
 
 fn text(value: impl Into<String>) -> TextEdit {
@@ -101,10 +106,15 @@ impl Form {
             status: String::new(),
             status_hint: None,
             cred_status,
-            model_filter: 0,
             selected_model: 0,
             catalog_models: Vec::new(),
             catalog_message: String::new(),
+            driver_menu: false,
+            overflow_menu: false,
+            adding_model: false,
+            editing_model: None,
+            editing_meta: !existing,
+            show_advanced: false,
             profile,
         };
         let p = &f.profile;
@@ -158,9 +168,11 @@ impl Form {
         let existing = self.existing;
         let tab = self.tab;
         let changed_default = self.changed_default;
+        let editing_meta = self.editing_meta;
         *self = Self::from(new, existing, self.default_for);
         self.changed_default = changed_default;
         self.tab = tab;
+        self.editing_meta = editing_meta;
     }
 
     pub fn load_mapping(&mut self) {
@@ -355,5 +367,66 @@ impl Form {
         for m in &mut self.profile.models {
             m.unlisted = !self.catalog_models.iter().any(|c| c.id == m.id);
         }
+    }
+
+    pub fn remove_model(&mut self, idx: usize) {
+        if idx >= self.profile.models.len() {
+            return;
+        }
+        let removed_id = self.profile.models.remove(idx).id;
+        if self.profile.model == removed_id {
+            let next = self
+                .profile
+                .models
+                .first()
+                .map(|m| m.id.clone())
+                .unwrap_or_default();
+            self.profile.model = next.clone();
+            self.fields[Field::Model as usize] = text(next);
+        }
+        self.selected_model = self.selected_model.saturating_sub(1);
+        self.editing_model = match self.editing_model {
+            Some(open) if open == idx => None,
+            Some(open) if open > idx => Some(open - 1),
+            other => other,
+        };
+    }
+
+    pub fn toggle_default_model(&mut self, idx: usize, allow_clear: bool) {
+        let Some(model) = self.profile.models.get(idx) else {
+            return;
+        };
+        let next = if allow_clear && self.profile.model == model.id {
+            String::new()
+        } else {
+            model.id.clone()
+        };
+        self.profile.model = next.clone();
+        self.fields[Field::Model as usize] = text(next);
+    }
+
+    pub fn close_transient(&mut self) -> bool {
+        if self.driver_menu || self.overflow_menu {
+            self.driver_menu = false;
+            self.overflow_menu = false;
+            return true;
+        }
+        if self.adding_model {
+            self.adding_model = false;
+            return true;
+        }
+        if self.editing_model.is_some() {
+            self.editing_model = None;
+            return true;
+        }
+        if self.show_advanced {
+            self.show_advanced = false;
+            return true;
+        }
+        if self.editing_meta && self.existing {
+            self.editing_meta = false;
+            return true;
+        }
+        false
     }
 }

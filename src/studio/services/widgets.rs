@@ -6,7 +6,7 @@ use paida_ui::{
     paint::*,
     tokens::*,
 };
-use rune::{Cursor, El, TextEdit, TextStyle, Tx, el, row, secret_input, text_input};
+use rune::{Cursor, El, TextEdit, TextStyle, Tx, el, row, text_input};
 
 pub(super) fn chip(
     key: &str,
@@ -119,14 +119,6 @@ pub(super) fn secondary(
         })
 }
 
-/// Lightweight rounded grouped card used in settings sections.
-pub(super) fn card_group(w: f32, h: f32) -> El {
-    el().size(w, h)
-        .radius(radius::MENU)
-        .fill(c(PANEL))
-        .border(space::HAIR, c(EDGE_SOFT))
-}
-
 pub(super) fn status_dot(size: f32, tone: Swatch) -> El {
     el().size(size, size).radius(size * 0.5).fill(c(tone))
 }
@@ -162,68 +154,142 @@ pub(super) fn icon_btn(
     )
 }
 
-pub(super) fn input_field<G>(
+/// High-contrast solid action button (matches Settings `+ 添加供应商` / `保存`).
+pub(super) fn solid_action(
+    key: &str,
+    name: &str,
+    ic: Option<&str>,
+    w: f32,
+    h: f32,
+    act: impl Fn(&mut Studio, &mut Tx) + 'static,
+) -> El {
+    let mut btn = row()
+        .key(key.to_owned())
+        .label(name.to_owned())
+        .button_role()
+        .gap(5.)
+        .center()
+        .size(w, h)
+        .radius(radius::ELEMENT)
+        .fill(c(ACTION.normal))
+        .hover(c(ACTION.hover))
+        .press(c(ACTION.pressed))
+        .cursor(Cursor::Pointer);
+    if let Some(name_ic) = ic {
+        btn = btn.child(glyph(name_ic, 14., ON_PRIMARY));
+    }
+    btn.child(caption(name, font::BODY, font::MEDIUM, ON_PRIMARY))
+        .on_press(move |s: &mut Studio, tx: &mut Tx| {
+            act(s, tx);
+            tx.instant();
+        })
+}
+
+/// Square hairline icon button (used for refresh / overflow actions in Settings header).
+pub(super) fn square_icon_btn(
+    key: impl Into<String>,
+    ic: &str,
+    tip: &str,
+    size: f32,
+    active: bool,
+    run: impl Fn(&mut Studio, &mut Tx) + 'static,
+) -> El {
+    let key = key.into();
+    let control = controls::action::<Studio>(&key, tip, size, size, run)
+        .radius(radius::ELEMENT)
+        .fill(c(if active { RAIL_ACTIVE } else { PANEL }))
+        .border(space::HAIR, c(EDGE))
+        .hover_fill(c(ROW.hover))
+        .press_fill(c(ROW.pressed))
+        .center()
+        .child(glyph(ic, 15., if active { INK } else { LESS }));
+    paida_ui::hint::<Studio>(control, &key, tip)
+}
+
+/// Subtle neutral button (`+ 添加模型`, `保存` variants).
+pub(super) fn soft_btn(
+    key: &str,
+    name: &str,
+    ic: Option<&str>,
+    w: f32,
+    h: f32,
+    act: impl Fn(&mut Studio, &mut Tx) + 'static,
+) -> El {
+    let mut btn = row()
+        .key(key.to_owned())
+        .label(name.to_owned())
+        .button_role()
+        .gap(5.)
+        .center()
+        .size(w, h)
+        .radius(radius::ELEMENT)
+        .fill(c(CARD))
+        .border(space::HAIR, c(EDGE))
+        .hover(c(ROW.hover))
+        .press(c(ROW.pressed))
+        .cursor(Cursor::Pointer);
+    if let Some(ic_name) = ic {
+        btn = btn.child(glyph(ic_name, 13., INK));
+    }
+    btn.child(caption(name, font::CAPTION, font::MEDIUM, INK).truncate())
+        .on_press(move |s: &mut Studio, tx: &mut Tx| {
+            act(s, tx);
+            tx.instant();
+        })
+}
+
+/// Airy full-width input styled after Reference Screenshot 1 (`PANEL` fill + `EDGE` hairline).
+pub(super) fn settings_input<G>(
     key: String,
     value: &TextEdit,
     caption_text: &str,
     hint: &str,
     w: f32,
+    input_h: f32,
     getter: G,
 ) -> El
 where
     G: Fn(&mut Studio) -> Option<&mut TextEdit> + 'static,
 {
-    el().size(w, 56.)
+    let total_h = 20. + input_h;
+    el().size(w, total_h)
+        .shrink_by(0.)
         .child(label(caption_text, font::CAPTION, LESS).absolute(0., 0.))
         .child(
-            el().size(w, 35.)
+            el().size(w, input_h)
                 .absolute(0., 20.)
-                .fill(c(INPUT))
+                .fill(c(PANEL))
                 .border(space::HAIR, c(EDGE))
                 .radius(radius::ELEMENT)
                 .child(
-                    text_input(value, TextStyle::new(font::CONTROL, font::NORMAL))
+                    text_input(value, TextStyle::new(font::BODY, font::NORMAL))
                         .key(key)
                         .label(caption_text.to_owned())
                         .on_edit_opt(getter)
                         .color(c(INK))
                         .placeholder(hint.to_owned(), c(PLACEHOLDER))
                         .caret(c(BLUE), c(SELECTION))
-                        .size(w - 18., 27.)
-                        .absolute(9., 4.),
+                        .size(w - 22., (input_h - 8.).max(20.))
+                        .absolute(11., 4.),
                 ),
         )
 }
 
-pub(super) fn secret_field<G>(
-    key: String,
-    value: &rune::SecretInput,
-    caption_text: &str,
-    hint: &str,
-    w: f32,
-    getter: G,
-) -> El
-where
-    G: Fn(&mut Studio) -> Option<&mut rune::SecretInput> + 'static,
-{
-    el().size(w, 56.)
-        .child(label(caption_text, font::CAPTION, LESS).absolute(0., 0.))
-        .child(
-            el().size(w, 35.)
-                .absolute(0., 20.)
-                .fill(c(INPUT))
-                .border(space::HAIR, c(EDGE))
-                .radius(radius::ELEMENT)
-                .child(
-                    secret_input(value, TextStyle::new(font::CONTROL, font::NORMAL))
-                        .key(key)
-                        .label(caption_text.to_owned())
-                        .on_secret_edit_opt(getter)
-                        .color(c(INK))
-                        .placeholder(hint.to_owned(), c(PLACEHOLDER))
-                        .caret(c(BLUE), c(SELECTION))
-                        .size(w - 18., 27.)
-                        .absolute(9., 4.),
-                ),
-        )
+/// Hairline separator sized for flex columns (`shrink_by(0.)`).
+pub(super) fn hairline(w: f32, tone: Swatch) -> El {
+    el().size(w, space::HAIR).shrink_by(0.).fill(c(tone))
+}
+
+/// Muted pill tag (used for capability/audio tags on model rows).
+pub(super) fn muted_tag(text: &str, fg: Swatch, bg: Swatch) -> El {
+    let chars = text.chars().fold(0.0_f32, |acc, ch| {
+        acc + if ch.is_ascii() { 6.2 } else { 10.6 }
+    });
+    let w = (chars + 12.).max(28.);
+    el().size(w, 19.)
+        .shrink_by(0.)
+        .radius(radius::SMALL)
+        .fill(c(bg))
+        .center()
+        .child(caption(text, font::DETAIL, font::MEDIUM, fg).truncate())
 }

@@ -47,29 +47,54 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
     for k in [
         "cfg-close",
         "cfg-address",
+        "cfg-driver-select",
         "cfg-save",
         "cfg-test",
         "cfg-secret",
         "cap-5",
-        "cfg-default",
+        "cfg-more",
     ] {
         visible(&rt, k, size);
     }
+    click(&mut rt, "cfg-more");
+    visible(&rt, "cfg-default", size);
+    click(&mut rt, "cfg-default");
+
+    // Collapse inline name/caps section so protocol mapping sits comfortably above the fold.
+    click(&mut rt, "cfg-meta-close");
+
+    // Driver 1: Custom HTTP
+    click(&mut rt, "cfg-driver-select");
+    visible(&rt, "driver-1", size);
     click(&mut rt, "driver-1");
-    click(&mut rt, "cfg-tab-1");
-    visible(&rt, "cfg-fetch-models", size);
-    click(&mut rt, "cfg-tab-2");
     visible(&rt, "cfg-post", size);
     visible(&rt, "load-mapping", size);
-    click(&mut rt, "cfg-tab-0");
+    // Scroll down to verify model catalog fetch button is reachable too.
+    rt.wheel(560., 360., -360.);
+    rt.frame(0.02);
+    visible(&rt, "cfg-fetch-models", size);
+    rt.wheel(560., 360., 360.);
+    rt.frame(0.02);
+
+    // Driver 2: ComfyUI
+    click(&mut rt, "cfg-driver-select");
     click(&mut rt, "driver-2");
-    click(&mut rt, "cfg-tab-2");
-    visible(&rt, "cfg-output", size);
     visible(&rt, "load-mapping", size);
-    click(&mut rt, "cfg-tab-0");
+    rt.wheel(560., 360., -180.);
+    rt.frame(0.02);
+    visible(&rt, "cfg-output", size);
+    rt.wheel(560., 360., 180.);
+    rt.frame(0.02);
+
+    // Driver 3: Tela (advanced routes/origins toggled from overflow menu)
+    click(&mut rt, "cfg-driver-select");
     click(&mut rt, "driver-3");
-    click(&mut rt, "cfg-tab-2");
+    click(&mut rt, "cfg-more");
+    click(&mut rt, "cfg-advanced-open");
+    rt.wheel(560., 360., -240.);
+    rt.frame(0.02);
     visible(&rt, "cfg-origins", size);
+
     click(&mut rt, "cfg-close");
     assert!(rt.find("generate").is_some());
     assert_eq!(rt.state.jobs.receipts().count(), 0);
@@ -129,4 +154,107 @@ fn existing_image_can_be_used_as_reference_or_left_out() {
     click(&mut rt, "generate");
     assert!(rt.find("confirm-generation").is_some());
     assert_eq!(rt.state.jobs.receipts().count(), 0);
+}
+
+fn press_esc(rt: &mut Runtime<Studio>) {
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::default(),
+    });
+    rt.frame(0.02);
+}
+
+#[test]
+fn full_window_settings_switch_day_night_models_and_escape_order() {
+    let lib = std::env::temp_dir().join(format!(
+        "paida-settings-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&lib).unwrap();
+    let mut studio = Studio::home(lib.clone());
+    let config: Settings = serde_json::from_str(include_str!(
+        "../examples/generation/generation.example.json"
+    ))
+    .unwrap();
+    studio.session.services = Catalogue::new(config).unwrap();
+    let size = (1280., 800.);
+    let mut rt = Runtime::new(studio, view, size, Env::new(true, 1.));
+    for _ in 0..4 {
+        rt.frame(0.05);
+    }
+
+    click(&mut rt, "preferences");
+    visible(&rt, "settings-view", size);
+    assert!(rt.find("settings-dialog").is_none());
+    visible(&rt, "settings-back", size);
+    visible(&rt, "settings-search", size);
+
+    // Day/Night switching on full-window Appearance page.
+    visible(&rt, "appearance-system", size);
+    click(&mut rt, "appearance-day");
+    click(&mut rt, "appearance-night");
+
+    // Visit single-user sections (no account/remote/plugin bloat).
+    click(&mut rt, "settings-sec-preferences");
+    visible(&rt, "restore-tabs", size);
+    visible(&rt, "reduce-motion", size);
+    click(&mut rt, "settings-sec-mcp");
+    visible(&rt, "settings-mcp-toggle", size);
+    click(&mut rt, "settings-sec-about");
+
+    // Model Settings full-window 2-column layout.
+    click(&mut rt, "settings-providers");
+    visible(&rt, "providers-settings-pane", size);
+    visible(&rt, "provider-search", size);
+    visible(&rt, "provider-editor-card", size);
+    visible(&rt, "cfg-address", size);
+    visible(&rt, "cfg-driver-select", size);
+    visible(&rt, "cfg-fetch-models", size);
+    visible(&rt, "cfg-add-model-open", size);
+
+    // Password reveal toggle works in Password auth mode.
+    click(&mut rt, "auth-0");
+    visible(&rt, "cfg-secret-toggle", size);
+    click(&mut rt, "cfg-secret-toggle");
+    click(&mut rt, "cfg-secret-toggle");
+
+    // Preset picker lists all 11 presets AND blank custom provider.
+    click(&mut rt, "cfg-preset-open");
+    for preset in paida_generation::PROVIDER_PRESETS {
+        visible(&rt, &format!("cfg-add-preset-{}", preset.id), size);
+    }
+    visible(&rt, "cfg-add-blank", size);
+    // Escape closes preset menu first, keeping settings-view open.
+    press_esc(&mut rt);
+    assert!(rt.find("preset-picker").is_none());
+    assert!(rt.find("settings-view").is_some());
+
+    // Add a model, open inline drawer, toggle default, remove it.
+    click(&mut rt, "cfg-add-model-open");
+    click(&mut rt, "cfg-add-model");
+    rt.ime(rune::Ime::Commit("demo-video-v1".into()));
+    rt.frame(0.02);
+    click(&mut rt, "cfg-add-model-btn");
+    visible(&rt, "model-row-0", size);
+    click(&mut rt, "model-edit-0");
+    visible(&rt, "model-drawer-0", size);
+    visible(&rt, "model-mod-1", size);
+    visible(&rt, "model-audio-3", size);
+    click(&mut rt, "model-default-0");
+    // Escape closes model drawer before closing Settings.
+    press_esc(&mut rt);
+    assert!(rt.find("model-drawer-0").is_none());
+    assert!(rt.find("settings-view").is_some());
+    click(&mut rt, "model-remove-0");
+    assert!(rt.find("model-row-0").is_none());
+
+    // Escape from clean state exits full-window Settings back to workspace.
+    press_esc(&mut rt);
+    assert!(rt.find("settings-view").is_none());
+    assert_eq!(rt.state.jobs.receipts().count(), 0);
+    let _ = std::fs::remove_dir_all(lib);
 }
