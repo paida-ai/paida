@@ -86,6 +86,7 @@ impl Session {
         let board = project.load()?.unwrap_or_default();
         let mut session = Self::preview(board, project.root.clone());
         session.storage.project = Some(Arc::new(project));
+        session.load_journal_for_project();
         Ok(session)
     }
     /// Reserve a fresh directory without touching an existing project, file

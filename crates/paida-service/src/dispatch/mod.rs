@@ -81,7 +81,8 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         "title":n.title,"position":n.pos,"size":n.size,"prompt":n.prompt,"inputs":session.board.inputs(id),
         "outputs":session.board.outputs(id),"main_take":n.roll.main().map(|t|t.id),"takes":clips,
         "has_image":n.image.is_some(),"image_available":n.image.as_ref().is_some_and(|f|session.root.join(f).is_file()),
-        "recipe":detail,"generation":n.generation,"busy":session.jobs.waiting(id)}),
+        "recipe":detail,"generation":n.generation,"busy":session.jobs.waiting(id),
+        "pending_tasks":session.jobs.pending_count(id),"recoverable_tasks":session.jobs.recoverable_for(id).len()}),
     )
 }
 fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
@@ -106,7 +107,7 @@ fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
 }
 fn task(r: &paida_core::jobs::Receipt) -> Value {
     let mut result = json!(r);
-    if r.status == "failed" {
+    if !matches!(r.status, "completed" | "running" | "stopping" | "pending") {
         // Keep command diagnostics and paths in the local UI only.
         let safe = if r.message.contains('/') || r.message.contains('\\') {
             "处理失败，请检查项目素材和服务运行环境"
@@ -430,6 +431,7 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             } else {
                 let opts = paida_core::render::Options {
                     service_id: a.service_id,
+                    model: a.model,
                     references: a.reference_ids,
                     size: a.size,
                     seconds: a.seconds,
@@ -449,6 +451,25 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         }
         Op::Generate(a) => queued(s.generate(a.node_id, Kind::Video, &a.prompt, a.options())?),
         Op::Task(a) => task(s.jobs.receipt(a.task_id).ok_or("找不到本次会话的任务")?),
+        Op::TaskList(a) => {
+            let include_completed = a.include_completed.unwrap_or(true);
+            let recoverable_only = a.recoverable_only.unwrap_or(false);
+            let tasks = s.list_tasks(include_completed, recoverable_only);
+            let recoverable_count = s.jobs.receipts().filter(|r| r.recoverable).count();
+            json!({
+                "tasks": tasks.iter().map(task).collect::<Vec<_>>(),
+                "recoverable_count": recoverable_count,
+            })
+        }
+        Op::TaskReconcile(a) => {
+            let id = s.reconcile_task(a.task_id, a.attach_as_new)?;
+            task_id = Some(id);
+            json!({"task_id": id, "source_task_id": a.task_id, "status": "queued"})
+        }
+        Op::TaskDismiss(a) => {
+            let dismissed = s.dismiss_task(a.task_id)?;
+            json!({"dismissed": dismissed, "task_id": a.task_id})
+        }
         Op::Cancel(a) => json!({"stopping":s.jobs.cancel(a.task_id)}),
         Op::Player(_) => return Err("未连接桌面播放器".into()),
     };

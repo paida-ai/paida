@@ -23,6 +23,7 @@ use std::{
 #[derive(Default, Clone, Debug)]
 pub struct Options {
     pub service_id: Option<String>,
+    pub model: Option<String>,
     pub references: Option<Vec<Id>>,
     pub size: Option<Dimensions>,
     pub seconds: Option<u32>,
@@ -31,6 +32,8 @@ pub struct Options {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Origin {
     pub service_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub capability: Capability,
     pub references: Vec<Id>,
     pub seed: Option<u32>,
@@ -38,6 +41,7 @@ pub struct Origin {
 pub(crate) struct Plan {
     pub node: Id,
     pub profile: Profile,
+    pub active_model: String,
     pub capability: Capability,
     pub prompt: String,
     pub originals: Vec<(Id, PathBuf)>,
@@ -113,6 +117,27 @@ impl Session {
         }
         let cap = capability(kind, !originals.is_empty())?;
         let profile = self.services.resolve(cap, options.service_id.as_deref())?;
+        let selected_model = options
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(ref model_id) = selected_model
+            && !profile
+                .effective_models()
+                .into_iter()
+                .any(|m| m.id == *model_id && m.capabilities.contains(&cap))
+        {
+            return Err("服务未声明此模型或不支持该能力".into());
+        }
+        let active_model = selected_model
+            .clone()
+            .unwrap_or_else(|| profile.model.trim().to_owned());
+        let extras = selected_model.as_ref().map(|m| RequestExtras {
+            model_override: Some(m.clone()),
+            ..RequestExtras::default()
+        });
         generation::validate_inputs_with(
             profile,
             cap,
@@ -120,11 +145,12 @@ impl Session {
             originals.len(),
             options.size,
             options.seconds,
-            None,
+            extras.as_ref(),
         )?;
         Ok(Plan {
             node: id,
             profile: profile.clone(),
+            active_model,
             capability: cap,
             originals,
             prior: n.image.clone(),
@@ -279,6 +305,111 @@ impl Session {
             }
         }
     }
+
+    pub(crate) fn publish_recovered(
+        &mut self,
+        data: Generated,
+        attach_as_new: bool,
+    ) -> Result<(Id, Option<Id>, &'static str)> {
+        if !attach_as_new {
+            let Some(current) = self.board.get(data.node) else {
+                return Err("原节点已删除，请使用「作为新节点导入」挂接结果".into());
+            };
+            let kind_matches = matches!(
+                (&data.media, current.kind),
+                (Returned::Video(_), Kind::Video) | (Returned::Image(..), Kind::Image)
+            );
+            if !kind_matches {
+                return Err("原节点类型已变更，请使用「作为新节点导入」挂接结果".into());
+            }
+            if current.image != data.prior
+                || data.originals.iter().any(|(id, file)| {
+                    self.board.get(*id).and_then(|n| n.image.as_ref()) != Some(file)
+                })
+            {
+                return Err("原图或参考已改变，请使用「作为新节点导入」挂接结果".into());
+            }
+            return self.publish_generation(data);
+        }
+        let (kind, size) = match &data.media {
+            Returned::Video(clip) => {
+                let aspect = clip.width as f32 / clip.height as f32;
+                let w = 426_f32.min(430. * aspect);
+                (Kind::Video, [w, w / aspect])
+            }
+            Returned::Image(_, sz) => (Kind::Image, *sz),
+        };
+        let pos = self
+            .beside(data.node, size)
+            .unwrap_or_else(|_| {
+                self.centered_placement(
+                    kind,
+                    self.board.view.world(self.viewport.center()),
+                    "恢复结果",
+                )
+                .0
+            });
+        let new_id = self.board.add(kind, pos, "恢复结果");
+        let mut n = self.node(new_id)?.clone();
+        n.size = size;
+        n.prompt = data.prompt;
+        let take_id = match data.media {
+            Returned::Video(mut clip) => {
+                let take = clip.id;
+                clip.prompt = Some(n.prompt.clone());
+                clip.generation = Some(data.origin);
+                self.jobs.ready_posters.push(clip.file.clone());
+                n.roll.receive(clip);
+                Some(take)
+            }
+            Returned::Image(file, _) => {
+                n.image = Some(file);
+                n.recipe = None;
+                n.generation = Some(data.origin);
+                None
+            }
+        };
+        self.board.put(n);
+        self.record(Change::Remove(vec![new_id]));
+        Ok((new_id, take_id, "已作为新节点导入恢复结果"))
+    }
+}
+
+pub(crate) fn cleanup_returned(root: &Path, media_probe: std::result::Result<PathBuf, PathBuf>) {
+    match media_probe {
+        Ok(rel) => {
+            let path = root.join(rel);
+            for f in [
+                path.with_extension("poster.png"),
+                path.with_extension("preview.mp4"),
+                path,
+            ] {
+                let _ = fs::remove_file(f);
+            }
+        }
+        Err(rel) => {
+            let _ = fs::remove_file(root.join(rel));
+        }
+    }
+}
+
+pub(crate) fn materialize_media(
+    root: &Path,
+    cap: Capability,
+    bytes: &[u8],
+    take: Id,
+    stop: &AtomicBool,
+) -> Result<Returned> {
+    imagery::check(stop)?;
+    if cap.video() {
+        Ok(Returned::Video(video(root, bytes, take, stop)?))
+    } else {
+        let img = decode(bytes)?;
+        let size = imagery::display_size(img.width(), img.height(), 300.);
+        let rel = Path::new(MEDIA).join(format!("generated-{}.png", uid()));
+        imagery::write(DynamicImage::ImageRgba8(img), &root.join(&rel))?;
+        Ok(Returned::Image(rel, size))
+    }
 }
 
 pub(crate) fn encode(image: &RgbaImage) -> Result<Vec<u8>> {
@@ -346,10 +477,48 @@ fn video(root: &Path, bytes: &[u8], take: Id, stop: &AtomicBool) -> Result<Clip>
     clip
 }
 impl Plan {
+    pub(crate) fn seed_for(&self, take: Id) -> Option<u32> {
+        self.options.seed.or_else(|| {
+            (self.profile.driver != generation::Driver::Openai)
+                .then_some((take % 2_147_483_647) as u32)
+        })
+    }
+
+    pub(crate) fn request_key(&self, root: &Path, seed: Option<u32>) -> Result<String> {
+        let mut blobs = Vec::with_capacity(self.originals.len());
+        let mut total = 0u64;
+        for (_, rel) in &self.originals {
+            let path = root.join(rel);
+            let md = fs::metadata(&path).map_err(|_| "参考图片缺失，未提交")?;
+            total = total.saturating_add(md.len());
+            if total > 96 * 1024 * 1024 {
+                return Err("参考图合计超过 96 MiB，请减少参考".into());
+            }
+            if md.len() <= 16 * 1024 * 1024 {
+                blobs.push(fs::read(&path).map_err(|_| "参考图片不可读，未提交")?);
+            } else {
+                let sig = format!("{}:{}", rel.to_string_lossy(), md.len());
+                blobs.push(sig.into_bytes());
+            }
+        }
+        Ok(generation::idempotency_key(
+            &self.profile.id,
+            &self.active_model,
+            self.capability,
+            &self.prompt,
+            self.options.size.or(self.profile.size),
+            self.options.seconds.or(self.profile.seconds),
+            seed,
+            &blobs,
+        ))
+    }
+
     pub fn run(
         self,
         root: &Path,
         take: Id,
+        seed: Option<u32>,
+        idem_key: String,
         stop: &AtomicBool,
         observer: &Observer<'_>,
     ) -> Result<Generated> {
@@ -367,23 +536,11 @@ impl Plan {
             }
             images.push(image);
         }
-        let seed = self.options.seed.or_else(|| {
-            (self.profile.driver != generation::Driver::Openai)
-                .then_some((take % 2_147_483_647) as u32)
-        });
+        let model_override = (!self.active_model.trim().is_empty())
+            .then(|| self.active_model.clone());
         let extras = RequestExtras {
-            model_override: (!self.profile.model.trim().is_empty())
-                .then(|| self.profile.model.clone()),
-            idempotency_key: Some(generation::idempotency_key(
-                &self.profile.id,
-                &self.profile.model,
-                self.capability,
-                &self.prompt,
-                self.options.size.or(self.profile.size),
-                self.options.seconds.or(self.profile.seconds),
-                seed,
-                &images,
-            )),
+            model_override: model_override.clone(),
+            idempotency_key: Some(idem_key),
             ..RequestExtras::default()
         };
         let input = Input {
@@ -397,18 +554,10 @@ impl Plan {
         };
         let bytes = generation::generate_with(&self.profile, input, Some(&extras), stop, observer)
             .map_err(|e| e.message)?;
-        imagery::check(stop)?;
-        let media = if self.capability.video() {
-            Returned::Video(video(root, &bytes, take, stop)?)
-        } else {
-            let img = decode(&bytes)?;
-            let size = imagery::display_size(img.width(), img.height(), 300.);
-            let rel = Path::new(MEDIA).join(format!("generated-{}.png", uid()));
-            imagery::write(DynamicImage::ImageRgba8(img), &root.join(&rel))?;
-            Returned::Image(rel, size)
-        };
+        let media = materialize_media(root, self.capability, &bytes, take, stop)?;
         let origin = Origin {
             service_id: self.profile.id,
+            model: model_override,
             capability: self.capability,
             seed,
             references: self.originals.iter().map(|(i, _)| *i).collect(),

@@ -197,7 +197,9 @@ impl Session {
             return self.publish_generation(*data);
         }
         let kind = match &media {
-            ResultMedia::Copy(_) | ResultMedia::Generated(_) => unreachable!(),
+            ResultMedia::Copy(_) | ResultMedia::Generated(_) | ResultMedia::Recovery(_) => {
+                unreachable!()
+            }
             ResultMedia::Still(..) | ResultMedia::Derived(..) => Kind::Image,
             ResultMedia::Video(_) => Kind::Video,
         };
@@ -255,7 +257,10 @@ impl Session {
         };
         let before = self.node(id)?.clone();
         let result = match media {
-            ResultMedia::Copy(_) | ResultMedia::Derived(..) | ResultMedia::Generated(_) => {
+            ResultMedia::Copy(_)
+            | ResultMedia::Derived(..)
+            | ResultMedia::Generated(_)
+            | ResultMedia::Recovery(_) => {
                 unreachable!()
             }
             ResultMedia::Still(path, size) => {
@@ -302,7 +307,10 @@ impl Session {
         let source = &self.board.nodes[&owner];
         let (kind, size, title) = match media {
             ResultMedia::Still(_, size) => (Kind::Image, *size, "参考图"),
-            ResultMedia::Copy(_) | ResultMedia::Derived(..) | ResultMedia::Generated(_) => {
+            ResultMedia::Copy(_)
+            | ResultMedia::Derived(..)
+            | ResultMedia::Generated(_)
+            | ResultMedia::Recovery(_) => {
                 unreachable!()
             }
             ResultMedia::Video(v) => {

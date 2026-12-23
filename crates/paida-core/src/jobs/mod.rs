@@ -2,6 +2,7 @@
 use crate::{
     Session,
     canvas::{Id, Kind, Point},
+    generation::{ReceiptStatus, ReceiptStore, receipts_path},
     project::uid,
     session::{Change, Wake},
     video::Clip,
@@ -20,6 +21,11 @@ use std::{
 };
 
 mod import;
+pub mod journal;
+mod recover;
+pub use journal::{JournalEntry, OriginalRef, TaskJournal, TaskScope, project_key, task_journal_path};
+use journal::{current_epoch_s, sanitize_message, update_journal_entry};
+use recover::{RecoveryMeta, RecoveryOutcome};
 
 pub(crate) enum Origin {
     Bytes(Vec<u8>),
@@ -31,8 +37,9 @@ pub(crate) enum ResultMedia {
     Video(Clip),
     Still(PathBuf, [f32; 2]),
     Derived(Box<crate::imagery::Output>, Option<crate::render::Origin>),
+    Recovery(Box<RecoveryOutcome>),
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum Destination {
     Copy,
     New,
@@ -41,12 +48,24 @@ pub(crate) enum Destination {
     ReferenceFor(Id),
     Generate(Id),
     Picture(Id),
+    Recover {
+        source_task_id: Id,
+        attach_as_new: bool,
+        data_meta: Box<RecoveryMeta>,
+    },
 }
 impl Destination {
-    pub(crate) fn node(self) -> Option<Id> {
+    pub(crate) fn node(&self) -> Option<Id> {
         match self {
             Self::New | Self::NewAt(_) | Self::Copy => None,
-            Self::Into(n) | Self::ReferenceFor(n) | Self::Generate(n) | Self::Picture(n) => Some(n),
+            Self::Into(n) | Self::ReferenceFor(n) | Self::Generate(n) | Self::Picture(n) => {
+                Some(*n)
+            }
+            Self::Recover {
+                attach_as_new,
+                data_meta,
+                ..
+            } => (!attach_as_new).then_some(data_meta.node_id).flatten(),
         }
     }
 }
@@ -60,6 +79,12 @@ pub struct Receipt {
     pub service_id: Option<String>,
     pub external_id: Option<String>,
     pub percent: Option<u8>,
+    pub kind: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    pub recoverable: bool,
+    pub created_epoch_s: u64,
+    pub updated_epoch_s: u64,
 }
 struct Done {
     id: Id,
@@ -72,6 +97,7 @@ pub struct Jobs {
     receiver: Receiver<Done>,
     milestones: (Sender<Milestone>, Receiver<Milestone>),
     pub(crate) waiting: BTreeMap<Id, (Destination, Arc<AtomicBool>)>,
+    pub(crate) active_keys: BTreeMap<Id, (Id, String)>,
     pub(crate) receipts: VecDeque<Receipt>,
     pub ready_projects: Vec<PathBuf>,
     pub ready_posters: Vec<PathBuf>,
@@ -82,8 +108,28 @@ pub struct Jobs {
 impl Jobs {
     pub fn generating(&self, id: Id) -> Option<Id> {
         self.waiting.iter().find_map(|(&task, (dest, _))| {
-            matches!(dest,Destination::Generate(target)if *target==id).then_some(task)
+            matches!(dest, Destination::Generate(target) if *target == id).then_some(task)
         })
+    }
+    pub fn generating_all(&self, id: Id) -> Vec<Id> {
+        self.waiting
+            .iter()
+            .filter_map(|(&task, (dest, _))| {
+                matches!(dest, Destination::Generate(target) if *target == id).then_some(task)
+            })
+            .collect()
+    }
+    pub fn pending_count(&self, id: Id) -> usize {
+        self.waiting
+            .values()
+            .filter(|(dest, _)| dest.node() == Some(id))
+            .count()
+    }
+    pub fn recoverable_for(&self, id: Id) -> Vec<&Receipt> {
+        self.receipts
+            .iter()
+            .filter(|r| r.node_id == Some(id) && r.recoverable)
+            .collect()
     }
     fn admission(&self, id: Id) -> Result<(), String> {
         if self.waiting(id) {
@@ -91,6 +137,37 @@ impl Jobs {
         }
         if self.waiting.len() >= 8 {
             return Err("已有 8 个任务在执行，请稍后再试".into());
+        }
+        Ok(())
+    }
+    fn admission_generate(
+        &self,
+        id: Id,
+        is_video: bool,
+        idempotency_key: Option<&str>,
+    ) -> Result<(), String> {
+        if self.waiting.len() >= 8 {
+            return Err("已有 8 个任务在执行，请稍后再试".into());
+        }
+        if !is_video {
+            return self.admission(id);
+        }
+        let non_generate_busy = self.waiting.values().any(|(dest, _)| {
+            dest.node() == Some(id) && !matches!(dest, Destination::Generate(_))
+        });
+        if non_generate_busy {
+            return Err("此节点正在执行其他任务，请稍候".into());
+        }
+        if self.generating_all(id).len() >= 4 {
+            return Err("此视频节点已有 4 个并发生成任务，请稍后再试".into());
+        }
+        if let Some(key) = idempotency_key
+            && self
+                .active_keys
+                .values()
+                .any(|(nid, k)| *nid == id && k == key)
+        {
+            return Err("相同参数的任务正在执行，未重复提交".into());
         }
         Ok(())
     }
@@ -109,6 +186,7 @@ impl Jobs {
             receiver,
             milestones: mpsc::channel(),
             waiting: BTreeMap::new(),
+            active_keys: BTreeMap::new(),
             receipts: VecDeque::new(),
             ready_projects: Vec::new(),
             ready_posters: vec![],
@@ -150,26 +228,33 @@ impl Jobs {
         f: impl FnOnce() -> Result<ResultMedia, String> + Send + 'static,
     ) {
         let send = self.sender.clone();
-        self.waiting.insert(id, (target, stop));
+        let node_id = target.node();
+        self.waiting.insert(id, (target.clone(), stop));
         while self.receipts.len() >= 64 {
             let Some(pos) = self
                 .receipts
                 .iter()
-                .position(|r| !self.waiting.contains_key(&r.task_id))
+                .position(|r| !self.waiting.contains_key(&r.task_id) && !r.recoverable)
             else {
                 break;
             };
             self.receipts.remove(pos);
         }
+        let now = current_epoch_s();
         self.receipts.push_back(Receipt {
             task_id: id,
             status: "running",
-            node_id: target.node(),
+            node_id,
             take_id: None,
             message: String::new(),
             service_id: None,
             external_id: None,
             percent: None,
+            kind: None,
+            model_id: None,
+            recoverable: false,
+            created_epoch_s: now,
+            updated_epoch_s: now,
         });
         let worker = thread::spawn(move || {
             let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
@@ -187,7 +272,10 @@ impl Jobs {
     }
     pub(crate) fn stop_worker(&mut self) {
         for (target, stop) in self.waiting.values() {
-            if matches!(target, Destination::Generate(_) | Destination::Picture(_)) {
+            if matches!(
+                target,
+                Destination::Generate(_) | Destination::Picture(_) | Destination::Recover { .. }
+            ) {
                 stop.store(true, Ordering::Release);
             }
         }
@@ -232,13 +320,32 @@ impl Session {
         prompt: &str,
         options: crate::render::Options,
     ) -> Result<Id, String> {
-        self.jobs.admission(id)?;
+        let is_video = kind == Kind::Video;
+        self.jobs.admission_generate(id, is_video, None)?;
         let plan = self.plan(id, kind, prompt, options)?;
-        let service_id = plan.profile.id.clone();
         let task = uid();
+        let seed = plan.seed_for(task);
+        let idem_key = plan.request_key(&self.root, seed)?;
+        self.jobs.admission_generate(id, is_video, Some(&idem_key))?;
+        let service_id = plan.profile.id.clone();
+        let model_id = (!plan.active_model.trim().is_empty()).then(|| plan.active_model.clone());
+        let kind_label = if is_video { "video" } else { "image" };
+        let cap = plan.capability;
+        let originals = plan
+            .originals
+            .iter()
+            .map(|(nid, path)| OriginalRef {
+                node_id: *nid,
+                path: path.clone(),
+            })
+            .collect();
+        let prior = plan.prior.clone();
+        let previous_prompt = plan.previous_prompt.clone();
+        let prompt_owned = plan.prompt.clone();
         let root = self.root.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let progress = self.jobs.milestones.0.clone();
+        let idem_for_worker = idem_key.clone();
         self.jobs.note(format!("已送往 {}", plan.profile.name));
         let wake = self.wake.clone();
         self.jobs.start(
@@ -253,11 +360,49 @@ impl Session {
                         w();
                     }
                 };
-                plan.run(&root, task, &stop, &update)
+                plan.run(&root, task, seed, idem_for_worker, &stop, &update)
                     .map(|out| ResultMedia::Generated(Box::new(out)))
             },
         );
-        self.jobs.receipts.back_mut().unwrap().service_id = Some(service_id);
+        self.jobs.active_keys.insert(task, (id, idem_key.clone()));
+        let now = current_epoch_s();
+        if let Some(r) = self.jobs.receipts.back_mut() {
+            r.service_id = Some(service_id.clone());
+            r.model_id = model_id.clone();
+            r.kind = Some(kind_label);
+            r.created_epoch_s = now;
+            r.updated_epoch_s = now;
+        }
+        if self.should_persist_journal() {
+            let pkey = project_key(&self.root);
+            update_journal_entry(|j| {
+                j.upsert(JournalEntry {
+                    task_id: task,
+                    project_key: Some(pkey),
+                    scope: TaskScope::CanvasNode,
+                    node_id: Some(id),
+                    kind: Some(kind_label.into()),
+                    capability: Some(cap),
+                    service_id,
+                    model_id,
+                    external_id: None,
+                    account_hash: None,
+                    idempotency_key: Some(idem_key),
+                    prompt: prompt_owned,
+                    seed,
+                    originals,
+                    prior,
+                    previous_prompt,
+                    status: "running".into(),
+                    result_node_id: None,
+                    result_take_id: None,
+                    message: String::new(),
+                    created_epoch_s: now,
+                    updated_epoch_s: now,
+                });
+                true
+            });
+        }
         Ok(task)
     }
     pub fn stop_generation(&mut self, node: Id) -> bool {
@@ -270,15 +415,22 @@ impl Session {
     pub fn collect_media(&mut self) -> bool {
         let mut changed = false;
         while let Ok((id, stage)) = self.jobs.milestones.1.try_recv() {
+            let mut ext_update: Option<(String, String)> = None;
+            let now = current_epoch_s();
             if let Some(entry) = self
                 .jobs
                 .receipts
                 .iter_mut()
-                .find(|r| r.task_id == id && r.status == "running")
+                .find(|r| r.task_id == id && matches!(r.status, "running" | "stopping"))
             {
                 entry.message = stage.stage.into();
-                if stage.external_id.is_some() {
-                    entry.external_id = stage.external_id;
+                entry.updated_epoch_s = now;
+                if let Some(ext) = stage.external_id {
+                    let newly_set = entry.external_id.as_deref() != Some(ext.as_str());
+                    entry.external_id = Some(ext.clone());
+                    if newly_set && let Some(svc) = entry.service_id.clone() {
+                        ext_update = Some((svc, ext));
+                    }
                 }
                 if let Some(p) = stage.percent {
                     entry.percent = Some(p);
@@ -286,13 +438,76 @@ impl Session {
                 self.jobs.note(stage.stage);
                 changed = true;
             }
+            if let Some((svc, ext)) = ext_update
+                && self.should_persist_journal()
+            {
+                let acct = receipts_path().ok().and_then(|p| {
+                    ReceiptStore::load(&p)
+                        .get(&svc, &ext)
+                        .map(|r| r.account_hash.clone())
+                });
+                update_journal_entry(|j| {
+                    if let Some(e) = j.get_mut(id) {
+                        e.external_id = Some(ext);
+                        if acct.is_some() {
+                            e.account_hash = acct;
+                        }
+                        e.message = sanitize_message(stage.stage);
+                        e.updated_epoch_s = now;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
         }
         while let Ok(done) = self.jobs.receiver.try_recv() {
             changed = true;
             let Some((_, stop)) = self.jobs.waiting.remove(&done.id) else {
                 continue;
             };
+            self.jobs.active_keys.remove(&done.id);
             self.jobs.workers.remove(&done.id);
+            if let Destination::Recover {
+                source_task_id,
+                attach_as_new,
+                ..
+            } = done.target
+            {
+                let cancelled = stop.load(Ordering::Acquire);
+                if cancelled {
+                    if let Some(r) = self
+                        .jobs
+                        .receipts
+                        .iter_mut()
+                        .find(|r| r.task_id == done.id)
+                    {
+                        r.status = "cancelled";
+                        r.message = "已停止核对，外部任务状态未变更".into();
+                        r.updated_epoch_s = current_epoch_s();
+                    }
+                    self.jobs.note("已停止核对，外部任务状态未变更");
+                    continue;
+                }
+                match done.response {
+                    Ok(ResultMedia::Recovery(outcome)) => {
+                        self.finish_recovery(done.id, source_task_id, attach_as_new, *outcome);
+                    }
+                    Ok(_) => unreachable!(),
+                    Err(e) => {
+                        self.finish_recovery(
+                            done.id,
+                            source_task_id,
+                            attach_as_new,
+                            RecoveryOutcome::Error {
+                                code: "recovery_failed".into(),
+                                message: e,
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
             if let Ok(ResultMedia::Copy(path)) = done.response {
                 self.jobs.ready_projects.push(path);
                 if let Some(receipt) = self.jobs.receipts.iter_mut().find(|r| r.task_id == done.id)
@@ -300,6 +515,7 @@ impl Session {
                     receipt.status = "completed";
                     receipt.percent = Some(100);
                     receipt.message = "已创建项目副本".into();
+                    receipt.updated_epoch_s = current_epoch_s();
                 }
                 self.jobs.note("已创建项目副本");
                 continue;
@@ -311,7 +527,7 @@ impl Session {
                     .receipt(done.id)
                     .is_some_and(|r| r.service_id.is_some())
                 {
-                    "已停止接收，外部任务状态请向服务核对"
+                    "已停止接收，外部任务可能仍在执行，可稍后只读核对"
                 } else {
                     "任务已停止，原节点保留"
                 }
@@ -320,27 +536,78 @@ impl Session {
                 done.response
                     .and_then(|media| self.attach(done.target, media))
             };
+            let now = current_epoch_s();
+            let (svc_opt, ext_opt) = self
+                .jobs
+                .receipt(done.id)
+                .map(|r| (r.service_id.clone(), r.external_id.clone()))
+                .unwrap_or((None, None));
+            let receipt_record = svc_opt
+                .as_deref()
+                .zip(ext_opt.as_deref())
+                .and_then(|(svc, ext)| {
+                    receipts_path()
+                        .ok()
+                        .and_then(|p| ReceiptStore::load(&p).get(svc, ext).cloned())
+                });
+            let (status, recoverable, msg, out_node, out_take) = match result {
+                Ok((id, take, msg)) => ("completed", false, msg.to_owned(), Some(id), take),
+                Err(e) => {
+                    if ext_opt.is_some() {
+                        let remote_failed = !cancelled
+                            && receipt_record
+                                .as_ref()
+                                .is_some_and(|r| r.status == ReceiptStatus::Failed);
+                        if remote_failed {
+                            ("failed", false, e, None, None)
+                        } else {
+                            ("needs_reconciliation", true, e, None, None)
+                        }
+                    } else if cancelled {
+                        ("cancelled", false, e, None, None)
+                    } else {
+                        ("failed", false, e, None, None)
+                    }
+                }
+            };
             let entry = self
                 .jobs
                 .receipts
                 .iter_mut()
                 .find(|r| r.task_id == done.id)
                 .unwrap();
-            match result {
-                Ok((id, take, msg)) => {
-                    entry.status = "completed";
-                    entry.percent = Some(100);
-                    entry.node_id = Some(id);
-                    entry.take_id = take;
-                    entry.message = msg.into();
-                }
-                Err(e) => {
-                    entry.status = if cancelled { "cancelled" } else { "failed" };
-                    entry.message = e;
-                }
+            entry.status = status;
+            entry.recoverable = recoverable;
+            if status == "completed" {
+                entry.percent = Some(100);
+                entry.node_id = out_node;
+                entry.take_id = out_take;
             }
-            let message = entry.message.clone();
-            self.jobs.note(message);
+            entry.message = msg.clone();
+            entry.updated_epoch_s = now;
+            if svc_opt.is_some() && self.should_persist_journal() {
+                let acct = receipt_record.map(|r| r.account_hash);
+                let msg_clean = sanitize_message(&msg);
+                update_journal_entry(|j| {
+                    if let Some(je) = j.get_mut(done.id) {
+                        je.status = status.into();
+                        je.result_node_id = out_node;
+                        je.result_take_id = out_take;
+                        je.message = msg_clean;
+                        je.updated_epoch_s = now;
+                        if je.external_id.is_none() && ext_opt.is_some() {
+                            je.external_id = ext_opt;
+                        }
+                        if acct.is_some() {
+                            je.account_hash = acct;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
+            self.jobs.note(msg);
         }
         changed
     }
@@ -428,10 +695,19 @@ impl Session {
             .zip(work.service_capability())
             .map(|(p, capability)| crate::render::Origin {
                 service_id: p.id.clone(),
+                model: (!p.model.trim().is_empty()).then(|| p.model.trim().to_owned()),
                 capability,
                 references: vec![source_id],
                 seed: (p.driver != crate::generation::Driver::Openai).then_some(seed),
             });
+        let cap_opt = work.service_capability();
+        let previous_prompt = node.prompt.clone();
+        let prompt_for_journal = prompt.clone();
+        let source_for_journal = source.clone();
+        let model_id = profile
+            .as_ref()
+            .map(|p| p.model.trim().to_owned())
+            .filter(|m| !m.is_empty());
         let req = crate::imagery::Request {
             profile,
             source,
@@ -460,7 +736,53 @@ impl Session {
                     .map(|data| ResultMedia::Derived(Box::new(data), origin))
             },
         );
-        self.jobs.receipts.back_mut().unwrap().service_id = service;
+        let kind_label = cap_opt.map(|c| match c {
+            crate::generation::Capability::Panorama => "panorama",
+            _ => "inpaint",
+        });
+        let now = current_epoch_s();
+        if let Some(r) = self.jobs.receipts.back_mut() {
+            r.service_id = service.clone();
+            r.model_id = model_id.clone();
+            r.kind = kind_label;
+            r.created_epoch_s = now;
+            r.updated_epoch_s = now;
+        }
+        if let Some(svc_id) = service
+            && self.should_persist_journal()
+        {
+            let pkey = project_key(&self.root);
+            update_journal_entry(|j| {
+                j.upsert(JournalEntry {
+                    task_id: id,
+                    project_key: Some(pkey),
+                    scope: TaskScope::CanvasNode,
+                    node_id: Some(source_id),
+                    kind: kind_label.map(str::to_owned),
+                    capability: cap_opt,
+                    service_id: svc_id,
+                    model_id,
+                    external_id: None,
+                    account_hash: None,
+                    idempotency_key: None,
+                    prompt: prompt_for_journal,
+                    seed: Some(seed),
+                    originals: vec![OriginalRef {
+                        node_id: source_id,
+                        path: source_for_journal.clone(),
+                    }],
+                    prior: Some(source_for_journal),
+                    previous_prompt,
+                    status: "running".into(),
+                    result_node_id: None,
+                    result_take_id: None,
+                    message: String::new(),
+                    created_epoch_s: now,
+                    updated_epoch_s: now,
+                });
+                true
+            });
+        }
         Ok(id)
     }
     pub fn set_camera(&mut self, id: Id, view: crate::imagery::Lens) -> Result<(), String> {

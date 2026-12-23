@@ -103,6 +103,7 @@ impl Studio {
                 node_id: r.id,
                 prompt: r.prompt.text.clone(),
                 service_id: Some(provider.id.clone()),
+                model: None,
                 reference_ids: Some(r.uploads.clone()),
                 size: None,
                 seconds: None,

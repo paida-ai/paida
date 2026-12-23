@@ -1,0 +1,492 @@
+//! Read-only GET reconciliation and dismissal for persisted generation tasks.
+//! Never sends a POST request, never auto-retries on startup, and always
+//! enforces `account_hash` verification against `receipts.json`.
+use super::{
+    Destination, Receipt, ResultMedia,
+    journal::{
+        TaskJournal, TaskScope, current_epoch_s, kind_str, project_key, sanitize_message,
+        task_journal_path, update_journal_entry,
+    },
+};
+use crate::{
+    Session,
+    canvas::Id,
+    generation::{Capability, ReceiptStore, receipts_path, recover_receipt},
+    project::uid,
+    render::{Generated, Origin, cleanup_returned, materialize_media},
+};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RecoveryMeta {
+    pub node_id: Option<Id>,
+    pub capability: Capability,
+    pub kind: Option<&'static str>,
+    pub service_id: String,
+    pub model_id: Option<String>,
+    pub external_id: String,
+    pub prompt: String,
+    pub seed: Option<u32>,
+    pub originals: Vec<(Id, PathBuf)>,
+    pub prior: Option<PathBuf>,
+    pub previous_prompt: String,
+}
+
+pub(crate) enum RecoveryOutcome {
+    Ready(Box<Generated>),
+    StillRunning,
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+fn infer_capability(kind: Option<&str>, has_originals: bool) -> Result<Capability, String> {
+    match kind {
+        Some("image") => Ok(if has_originals {
+            Capability::Edit
+        } else {
+            Capability::Image
+        }),
+        Some("video") => Ok(if has_originals {
+            Capability::ImageToVideo
+        } else {
+            Capability::Video
+        }),
+        Some("edit") => Ok(Capability::Edit),
+        Some("inpaint") => Ok(Capability::Inpaint),
+        Some("panorama") => Ok(Capability::Panorama),
+        Some("image_to_video") => Ok(Capability::ImageToVideo),
+        Some("first_last_frame") => Ok(Capability::FirstLastFrame),
+        Some("reference_to_video") => Ok(Capability::ReferenceToVideo),
+        _ => Err("任务缺少有效的生成能力标记，无法恢复".into()),
+    }
+}
+
+impl Session {
+    pub(crate) fn load_journal_for_project(&mut self) {
+        if self.storage.project.is_none() {
+            return;
+        }
+        let Ok(path) = task_journal_path() else {
+            return;
+        };
+        let key = project_key(&self.root);
+        let mut journal = TaskJournal::load(&path);
+        let now = current_epoch_s();
+        let mut dirty = false;
+        let mut task_ids: Vec<Id> = journal
+            .for_project(&key)
+            .into_iter()
+            .map(|e| e.task_id)
+            .collect();
+        task_ids.sort_by_key(|id| {
+            journal
+                .get(*id)
+                .map(|e| (e.created_epoch_s, e.task_id))
+                .unwrap_or((0, *id))
+        });
+        for id in task_ids {
+            let Some(entry) = journal.get_mut(id) else {
+                continue;
+            };
+            if entry.status == "running" {
+                if entry.external_id.is_some() {
+                    entry.status = "interrupted".into();
+                    entry.message = "上次退出前任务尚未完成，可尝试只读核对外部结果".into();
+                } else {
+                    entry.status = "failed".into();
+                    entry.message =
+                        "上次退出前尚未取得外部任务号，请先向服务商核对，切勿盲目重发".into();
+                }
+                entry.updated_epoch_s = now;
+                dirty = true;
+            }
+            self.jobs.receipts.push_back(entry.to_receipt());
+        }
+        if dirty {
+            let _ = journal.save(&path);
+        }
+    }
+
+    pub(crate) fn should_persist_journal(&self) -> bool {
+        self.storage.project.is_some() || std::env::var_os("PAIDA_TASK_JOURNAL_PATH").is_some()
+    }
+
+    pub fn reconcile_task(&mut self, task_id: Id, attach_as_new: bool) -> Result<Id, String> {
+        if self.storage.project.is_none() {
+            return Err("请先打开项目".into());
+        }
+        if self.jobs.waiting.len() >= 8 {
+            return Err("已有 8 个任务在执行，请稍后再试".into());
+        }
+        if self.jobs.waiting.contains_key(&task_id)
+            || self.jobs.waiting.values().any(|(d, _)| {
+                matches!(d, Destination::Recover { source_task_id, .. } if *source_task_id == task_id)
+            })
+        {
+            return Err("此任务正在执行或核对中，请稍候".into());
+        }
+        let jpath = task_journal_path()?;
+        let journal = TaskJournal::load(&jpath);
+        let key = project_key(&self.root);
+        let entry = journal
+            .get(task_id)
+            .filter(|e| e.scope == TaskScope::CanvasNode && e.project_key.as_deref() == Some(&key))
+            .ok_or("找不到当前项目的任务记录")?
+            .clone();
+        if !entry.is_recoverable() {
+            return Err("此任务不可恢复或缺少外部任务号".into());
+        }
+        let ext_id = entry
+            .external_id
+            .clone()
+            .ok_or("任务缺少外部任务号，无法恢复")?;
+        let node_id = entry
+            .node_id
+            .ok_or("任务缺少原节点记录，无法恢复到画布")?;
+        let cap = match entry.capability {
+            Some(c) => c,
+            None => infer_capability(entry.kind.as_deref(), !entry.originals.is_empty())?,
+        };
+        if !entry.has_relative_paths() {
+            return Err("任务记录包含非法路径，已拒绝恢复".into());
+        }
+        let profile = self
+            .services
+            .resolve(cap, Some(&entry.service_id))
+            .map_err(|_| format!("找不到可用服务 {} 或该服务已停用/不支持{}", entry.service_id, cap.label()))?
+            .clone();
+        let rpath = receipts_path()?;
+        let rstore = ReceiptStore::load(&rpath);
+        let gen_receipt = rstore
+            .get(&entry.service_id, &ext_id)
+            .cloned()
+            .ok_or("缺少本地任务凭据记录，无法校验账号归属，已拒绝恢复")?;
+        if let Some(ref expected) = entry.account_hash
+            && expected != &gen_receipt.account_hash
+        {
+            return Err("任务日志与本地凭据账号归属不一致，已拒绝恢复".into());
+        }
+        let originals: Vec<(Id, PathBuf)> = entry
+            .originals
+            .iter()
+            .map(|o| (o.node_id, o.path.clone()))
+            .collect();
+        let meta = RecoveryMeta {
+            node_id: Some(node_id),
+            capability: cap,
+            kind: entry.kind.as_deref().and_then(kind_str),
+            service_id: entry.service_id.clone(),
+            model_id: entry.model_id.clone(),
+            external_id: ext_id,
+            prompt: entry.prompt.clone(),
+            seed: entry.seed,
+            originals: originals.clone(),
+            prior: entry.prior.clone(),
+            previous_prompt: entry.previous_prompt.clone(),
+        };
+        let reconcile_task_id = uid();
+        let root = self.root.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let dest = Destination::Recover {
+            source_task_id: task_id,
+            attach_as_new,
+            data_meta: Box::new(meta.clone()),
+        };
+        let svc_id = entry.service_id.clone();
+        let ext_copy = meta.external_id.clone();
+        let model_copy = meta.model_id.clone();
+        let kind_copy = meta.kind;
+        let stop_flag = stop.clone();
+        let wake = self.wake.clone();
+        self.jobs.note("正在只读核对外部任务…");
+        self.jobs.start(reconcile_task_id, stop, dest, wake, move || {
+            match recover_receipt(&profile, &gen_receipt, &stop_flag) {
+                Ok(Some(bytes)) => {
+                    let media = materialize_media(&root, cap, &bytes, reconcile_task_id, &stop_flag)?;
+                    let origin = Origin {
+                        service_id: meta.service_id,
+                        model: meta.model_id.filter(|m| !m.trim().is_empty()),
+                        capability: cap,
+                        references: meta.originals.iter().map(|(id, _)| *id).collect(),
+                        seed: meta.seed,
+                    };
+                    let generated = Generated {
+                        node: node_id,
+                        originals: meta.originals,
+                        prior: meta.prior,
+                        previous_prompt: meta.previous_prompt,
+                        origin,
+                        prompt: meta.prompt,
+                        media,
+                    };
+                    Ok(ResultMedia::Recovery(Box::new(RecoveryOutcome::Ready(
+                        Box::new(generated),
+                    ))))
+                }
+                Ok(None) => Ok(ResultMedia::Recovery(Box::new(RecoveryOutcome::StillRunning))),
+                Err(err) => Ok(ResultMedia::Recovery(Box::new(RecoveryOutcome::Error {
+                    code: err.code,
+                    message: err.message,
+                }))),
+            }
+        });
+        if let Some(r) = self.jobs.receipts.back_mut() {
+            r.service_id = Some(svc_id);
+            r.external_id = Some(ext_copy);
+            r.model_id = model_copy;
+            r.kind = kind_copy;
+            r.message = "正在只读核对外部任务…".into();
+        }
+        Ok(reconcile_task_id)
+    }
+
+    pub(super) fn finish_recovery(
+        &mut self,
+        reconcile_id: Id,
+        source_task_id: Id,
+        attach_as_new: bool,
+        outcome: RecoveryOutcome,
+    ) {
+        let now = current_epoch_s();
+        match outcome {
+            RecoveryOutcome::Ready(data) => {
+                let media_probe = match &data.media {
+                    crate::render::Returned::Video(c) => Ok(c.file.clone()),
+                    crate::render::Returned::Image(p, _) => Err(p.clone()),
+                };
+                match self.publish_recovered(*data, attach_as_new) {
+                    Ok((node_id, take_id, msg)) => {
+                        if let Some(r) = self
+                            .jobs
+                            .receipts
+                            .iter_mut()
+                            .find(|r| r.task_id == reconcile_id)
+                        {
+                            r.status = "completed";
+                            r.percent = Some(100);
+                            r.node_id = Some(node_id);
+                            r.take_id = take_id;
+                            r.recoverable = false;
+                            r.message = msg.into();
+                            r.updated_epoch_s = now;
+                        }
+                        if let Some(src) = self
+                            .jobs
+                            .receipts
+                            .iter_mut()
+                            .find(|r| r.task_id == source_task_id)
+                        {
+                            src.status = "completed";
+                            src.percent = Some(100);
+                            src.node_id = Some(node_id);
+                            src.take_id = take_id;
+                            src.recoverable = false;
+                            src.message = msg.into();
+                            src.updated_epoch_s = now;
+                        }
+                        update_journal_entry(|j| {
+                            if let Some(e) = j.get_mut(source_task_id) {
+                                e.status = "completed".into();
+                                e.result_node_id = Some(node_id);
+                                e.result_take_id = take_id;
+                                e.message = msg.into();
+                                e.updated_epoch_s = now;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        self.jobs.note(msg);
+                    }
+                    Err(err) => {
+                        cleanup_returned(&self.root, media_probe);
+                        let safe = sanitize_message(&err);
+                        if let Some(r) = self
+                            .jobs
+                            .receipts
+                            .iter_mut()
+                            .find(|r| r.task_id == reconcile_id)
+                        {
+                            r.status = "failed";
+                            r.recoverable = false;
+                            r.message = safe.clone();
+                            r.updated_epoch_s = now;
+                        }
+                        if let Some(src) = self
+                            .jobs
+                            .receipts
+                            .iter_mut()
+                            .find(|r| r.task_id == source_task_id)
+                        {
+                            src.recoverable = true;
+                            src.message = safe.clone();
+                            src.updated_epoch_s = now;
+                        }
+                        update_journal_entry(|j| {
+                            if let Some(e) = j.get_mut(source_task_id) {
+                                e.message = safe.clone();
+                                e.updated_epoch_s = now;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        self.jobs.note(safe);
+                    }
+                }
+            }
+            RecoveryOutcome::StillRunning => {
+                let msg = "外部任务仍在生成，未重复提交，稍后可再次核对";
+                if let Some(r) = self
+                    .jobs
+                    .receipts
+                    .iter_mut()
+                    .find(|r| r.task_id == reconcile_id)
+                {
+                    r.status = "pending";
+                    r.node_id = None;
+                    r.take_id = None;
+                    r.recoverable = true;
+                    r.message = msg.into();
+                    r.updated_epoch_s = now;
+                }
+                if let Some(src) = self
+                    .jobs
+                    .receipts
+                    .iter_mut()
+                    .find(|r| r.task_id == source_task_id)
+                {
+                    src.status = "needs_reconciliation";
+                    src.recoverable = true;
+                    src.message = msg.into();
+                    src.updated_epoch_s = now;
+                }
+                update_journal_entry(|j| {
+                    if let Some(e) = j.get_mut(source_task_id) {
+                        e.status = "needs_reconciliation".into();
+                        e.message = msg.into();
+                        e.updated_epoch_s = now;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                self.jobs.note(msg);
+            }
+            RecoveryOutcome::Error { code, message } => {
+                let safe = sanitize_message(&message);
+                let terminal = code == "remote_failed";
+                if let Some(r) = self
+                    .jobs
+                    .receipts
+                    .iter_mut()
+                    .find(|r| r.task_id == reconcile_id)
+                {
+                    r.status = "failed";
+                    r.recoverable = false;
+                    r.message = safe.clone();
+                    r.updated_epoch_s = now;
+                }
+                if let Some(src) = self
+                    .jobs
+                    .receipts
+                    .iter_mut()
+                    .find(|r| r.task_id == source_task_id)
+                {
+                    if terminal {
+                        src.status = "failed";
+                        src.recoverable = false;
+                    } else {
+                        src.recoverable = true;
+                    }
+                    src.message = safe.clone();
+                    src.updated_epoch_s = now;
+                }
+                update_journal_entry(|j| {
+                    if let Some(e) = j.get_mut(source_task_id) {
+                        if terminal {
+                            e.status = "failed".into();
+                        }
+                        e.message = safe.clone();
+                        e.updated_epoch_s = now;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                self.jobs.note(safe);
+            }
+        }
+    }
+
+    pub fn dismiss_task(&mut self, task_id: Id) -> Result<bool, String> {
+        if self.jobs.waiting.contains_key(&task_id)
+            || self.jobs.waiting.values().any(|(d, _)| {
+                matches!(d, Destination::Recover { source_task_id, .. } if *source_task_id == task_id)
+            })
+        {
+            return Err("任务仍在执行中，无法移除".into());
+        }
+        let mut removed = false;
+        let mut svc_ext: Option<(String, String)> = None;
+        if self.should_persist_journal()
+            && let Ok(jpath) = task_journal_path()
+        {
+            let mut journal = TaskJournal::load(&jpath);
+            let key = project_key(&self.root);
+            if let Some(existing) = journal.get(task_id) {
+                if existing.scope != TaskScope::CanvasNode
+                    || existing.project_key.as_deref() != Some(&key)
+                {
+                    return Err("只能移除当前项目的任务".into());
+                }
+                if let Some(ext) = existing.external_id.clone() {
+                    svc_ext = Some((existing.service_id.clone(), ext));
+                }
+                journal.remove(task_id);
+                let _ = journal.save(&jpath);
+                removed = true;
+            }
+        }
+        if let Some(pos) = self.jobs.receipts.iter().position(|r| r.task_id == task_id) {
+            let entry = self.jobs.receipts.remove(pos).unwrap();
+            if svc_ext.is_none()
+                && let (Some(s), Some(e)) = (entry.service_id, entry.external_id)
+            {
+                svc_ext = Some((s, e));
+            }
+            removed = true;
+        }
+        if let Some((svc, ext)) = svc_ext
+            && let Ok(rpath) = receipts_path()
+        {
+            let mut rstore = ReceiptStore::load(&rpath);
+            if rstore.get(&svc, &ext).is_some() {
+                rstore.remove(&svc, &ext);
+                let _ = rstore.save(&rpath);
+            }
+        }
+        Ok(removed)
+    }
+
+    pub fn list_tasks(&self, include_completed: bool, recoverable_only: bool) -> Vec<Receipt> {
+        self.jobs
+            .receipts()
+            .filter(|r| {
+                if recoverable_only {
+                    r.recoverable
+                } else if !include_completed {
+                    r.status != "completed"
+                } else {
+                    true
+                }
+            })
+            .cloned()
+            .collect()
+    }
+}

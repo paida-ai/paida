@@ -67,6 +67,16 @@ args!(Page{
 });
 args!(One{pub node_id:Id,});
 args!(Task{pub task_id:Id,});
+args!(TaskFilter{
+    pub include_completed:Option<bool>,
+    pub recoverable_only:Option<bool>,
+});
+args!(TaskReconcile{
+    pub task_id:Id,
+    /// When true, import the recovered media as a new node without touching existing nodes.
+    #[serde(default)]
+    pub attach_as_new:bool,
+});
 args!(Many{pub node_ids:Vec<Id>,});
 args!(Link{pub from:Id,pub to:Id,});
 args!(Move{pub node_ids:Vec<Id>,pub delta:Point,});
@@ -117,6 +127,7 @@ args!(Plan{
     #[serde(default)]
     pub prompt:String,
     pub service_id:Option<String>,
+    pub model:Option<String>,
     pub reference_ids:Option<Vec<Id>>,
     pub size:Option<paida_core::generation::Dimensions>,
     pub seconds:Option<u32>,
@@ -127,6 +138,8 @@ args!(Generate{
     pub prompt:String,
     /// An existing service ID from generation_services. Omit for the default.
     pub service_id:Option<String>,
+    /// Optional model ID declared on the selected service.
+    pub model:Option<String>,
     /// Keep ordering. Omit to use linked images. Send [] for text only.
     pub reference_ids:Option<Vec<Id>>,
     pub size:Option<paida_core::generation::Dimensions>,
@@ -140,6 +153,7 @@ impl Generate {
     pub fn options(&self) -> paida_core::render::Options {
         paida_core::render::Options {
             service_id: self.service_id.clone(),
+            model: self.model.clone(),
             references: self.reference_ids.clone(),
             size: self.size,
             seconds: self.seconds,
@@ -329,6 +343,9 @@ operations! {
     Generate(Generate) "video_generate" Generation "提交文生视频或图生视频，追加候选，保留原选片。";
     Choose(Choose) "video_choose" Write "选用已有视频候选，不会生成新片。";
     Task(Task) "task_get" Read "查询任务进度、输出节点与候选编号。";
+    TaskList(TaskFilter) "task_list" Read "列出当前项目的持久化与在途任务及可恢复数量，不含地址、密钥与宿主机路径。";
+    TaskReconcile(TaskReconcile) "task_reconcile" Generation "对已中断或待核对的外部任务执行只读 GET 恢复查询，不会重发生成请求。";
+    TaskDismiss(Task) "task_dismiss" Write "移除已结束或已中断的任务记录，拒绝移除仍在执行中的任务。";
     Cancel(Task) "task_cancel" Write "请求停止仍在处理的任务。";
     Player(Player) "video_player" Display "控制已连接桌面的播放、定位、逐帧、静音、放大和候选比较。";
 }

@@ -86,6 +86,7 @@ fn native_and_wire_calls_require_a_grant_and_explicit_generation_consent() {
                     node_id: 1,
                     prompt: "窗边".into(),
                     service_id: None,
+                    model: None,
                     reference_ids: None,
                     size: None,
                     seconds: None,
