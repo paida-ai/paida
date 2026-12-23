@@ -5,7 +5,7 @@ on:
       platform:
         description: "Limit this manual verification to one platform"
         type: choice
-        options: [all, linux, windows, windows-capture, windows-studio, windows-pilot, windows-color, windows-cpu-preview, linux-cpu-preview]
+        options: [all, linux, windows, windows-capture, windows-studio, windows-pilot, windows-color, windows-auto, windows-cpu-preview, linux-cpu-preview]
         default: all
       windows_package_run:
         description: "Optional successful packaged-media run on this branch for Windows pilot validation"
@@ -193,7 +193,7 @@ jobs:
           retention-days: 5
   capture-windows:
     needs: source-limit
-    if: contains(fromJSON('["windows-capture","windows-studio","windows-color"]'), inputs.platform)
+    if: contains(fromJSON('["windows-capture","windows-studio","windows-color","windows-auto"]'), inputs.platform)
     runs-on: windows-2025
     timeout-minutes: 65
     env:
@@ -217,6 +217,8 @@ jobs:
             ${{ runner.os }}-paida-
       - name: Build capture harness
         id: harness
+        env:
+          RUN_AUTO: ${{ inputs.platform == 'windows-auto' }}
         run: |
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
             choco install ffmpeg -y --no-progress
@@ -227,17 +229,55 @@ jobs:
           rustup update stable --no-self-update
           python -X utf8 tools/test_capture_states.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo build --release --features verify --locked --bin paida
+          if ($env:RUN_AUTO -eq 'true') {
+            python tools/prepare-media-qa.py --windows-software
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            New-Item -Type Directory -Path .cargo -Force | Out-Null
+            Copy-Item target/windows-qa/paths.toml .cargo/config.toml
+            cargo test --locked --release --features 'verify,software-preview' --bin paida --lib --test color
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cargo build --locked --release --features 'verify,software-preview' --bin paida
+          } else {
+            cargo build --release --features verify --locked --bin paida
+          }
+      - name: Require software pictures on an unconfigured software-only desktop
+        if: inputs.platform == 'windows-auto'
+        shell: bash
+        env:
+          PAIDA_TEST_REQUIRE_CPU: '1'
+          TRIALS: ${{ inputs.repeat_color && '10' || '0' }}
+        run: |
+          set -eo pipefail
+          # No PAIDA_CPU_PREVIEW, RUNE_VIDEO_DECODE or adapter override.
+          # The test-only flag above checks the child report, it cannot select a backend.
+          mkdir -p evidence
+          export PAIDA_EVIDENCE=evidence
+          run_check() {
+            cargo test --locked --release --features verify,software-preview --test "$1" -- --ignored --nocapture
+          }
+          status=0
+          run_check run-demo 2>&1 | tee evidence/start.log || status=1
+          PAIDA_HD_TEST=1 run_check run-demo 2>&1 | tee evidence/hd.log || status=1
+          run_check color 2>&1 | tee evidence/color.log || status=1
+          for ((trial=1; trial<=TRIALS; trial++)); do
+            export PAIDA_EVIDENCE="evidence/repeat-$trial"
+            mkdir -p "$PAIDA_EVIDENCE"
+            PAIDA_COLOR_CASES=hover,tram-a,tram-b run_check color 2>&1 | tee "$PAIDA_EVIDENCE/color.log" || status=1
+          done
+          exit "$status"
+      - name: Preview both real takes with the default Windows renderer
+        if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
+        run: python -X utf8 tools/studio11_fixture.py target/release/paida.exe --evidence evidence/live-windows.json
       - name: Exercise the desktop against loopback only
         if: inputs.platform == 'windows-studio'
         run: |
           New-Item -Type Directory -Force -Path evidence | Out-Null
           python -X utf8 tools/check-pilot-loopback.py target/release/paida.exe --evidence evidence/pilot.json
       - name: Capture Studio 11 independently of the loopback test
-        if: "!cancelled() && inputs.platform == 'windows-studio' && steps.harness.outcome == 'success'"
+        if: "!cancelled() && (inputs.platform == 'windows-studio' || inputs.platform == 'windows-auto') && steps.harness.outcome == 'success'"
         run: python -X utf8 tools/record-studio11.py target/release/paida.exe evidence/studio-11
       - name: Capture the project library for the same comparison
-        if: "!cancelled() && inputs.platform == 'windows-studio' && steps.harness.outcome == 'success'"
+        if: "!cancelled() && (inputs.platform == 'windows-studio' || inputs.platform == 'windows-auto') && steps.harness.outcome == 'success'"
         run: python -X utf8 tools/record-projects.py target/release/paida.exe evidence/projects
       - name: Check all 14 Windows swatches independently
         if: inputs.platform == 'windows-color'

@@ -197,6 +197,7 @@ jobs:
           sparse-checkout: |
             tools
             samples
+            tests/fixtures/studio11
       - name: Check origin before reusing an installation package
         shell: bash
         if: inputs.windows_package_run != ''

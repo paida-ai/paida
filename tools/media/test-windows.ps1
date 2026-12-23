@@ -32,6 +32,19 @@ $before = Get-FileHash "$dir\media\bin\ffmpeg.exe"
 if ($LASTEXITCODE) { throw 'Installed media test failed' }
 & $python $check $exe "$evidence\windows-cpu.json" --window --cpu
 if ($LASTEXITCODE) { throw 'Installed CPU media test failed' }
+# The hosted runner has only the Basic Render Driver. Both unconfigured
+# launch and the manual CPU launcher must present actual decoded pictures.
+foreach ($mode in 'windows', 'windows-cpu') {
+    $report = Get-Content -Raw "$evidence\$mode.json" | ConvertFrom-Json
+    foreach ($shot in $report.window.shots) {
+        if ([int]$shot.cpu_pictures -lt 4) { throw "No SDR frames in $mode" }
+    }
+    if ([int]$report.handoff.inspection.cpu_pictures -lt 1) { throw "No CPU handoff in $mode" }
+}
+& $python -X utf8 "$PSScriptRoot/../studio11_fixture.py" $exe --evidence "$evidence/live-candidates.json"
+if ($LASTEXITCODE) { throw 'Installed two-candidate playback failed' }
+& $python -X utf8 "$PSScriptRoot/../check-pilot-loopback.py" $exe --live --evidence "$evidence/pilot-live.json"
+if ($LASTEXITCODE) { throw 'Installed generation loopback failed' }
 # An in-place reinstallation should also restore an interrupted tools copy.
 $other = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\outside helpers"
 Move-Item "$dir\media\bin\ffprobe.exe" "$other\ffprobe.exe"

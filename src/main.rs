@@ -3,9 +3,14 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(any(test, all(windows, feature = "software-preview")))]
+mod windows_preview;
+
 fn main() {
     // Capture failures during device setup as well as native playback.
     paida::crash_diag::install_if_requested();
+    #[cfg(all(windows, feature = "software-preview"))]
+    windows_preview::configure();
     #[cfg(target_os = "windows")]
     if std::env::var_os("RUNE_SPATIAL_NODES").is_none() {
         // Work around Rune 31baa59 Windows D3D12 WARP blank `.scroll(ScrollSpec)`

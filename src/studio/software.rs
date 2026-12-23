@@ -1,5 +1,5 @@
-//! Experimental CPU composition of Rune decoder frames. Only compiled in
-//! the separate software-preview build for hosts without an accelerated GPU.
+//! CPU composition of Rune decoder frames for the software-preview feature.
+//! Windows packages also select this on verified software-only DXGI hosts.
 use rune::native_surface::{ByteFrame, Clock, Format, Matrix, Orient, Transfer};
 use rune::{Pixels, Player, Tx, Waker, live::Wake};
 use std::{

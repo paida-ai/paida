@@ -367,6 +367,12 @@ fn poster_first_video_frame_and_running_video_agree() {
             case == "hover",
             "{case}: playback mode"
         );
+        if std::env::var_os("PAIDA_TEST_REQUIRE_CPU").is_some() {
+            assert!(
+                result["inspection"]["cpu_pictures"].as_u64().unwrap_or(0) >= 1,
+                "{case}: no decoded software pictures reached the canvas"
+            );
+        }
         let rows = result["inspection"]["samples"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
         let rgb = |r: usize, i: usize, j: usize| rows[r]["rgb"][i][j].as_u64().unwrap() as i32;

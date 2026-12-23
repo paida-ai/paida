@@ -25,8 +25,8 @@ paida-core = { path = "crates/paida-core" }
 paida-service = { path = "crates/paida-service" }
 rune = { workspace = true }
 paida-ui = { path = "ui" }
-# Optional diagnostic build only. This lets the test compare actual decoder
-# frames on Rune's CPU painter and on a fallback GPU. It is off by default.
+# SDR decoder frames for the optional CPU painter. Windows and Linux packages
+# enable this feature, including the Windows software-only adapter path.
 rune-media-surface = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367", optional = true, default-features = false, features = ["test-hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

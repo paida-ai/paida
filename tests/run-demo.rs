@@ -116,7 +116,9 @@ fn presented_video_keeps_advancing_in_a_native_window() {
             .all(|shot| shot["expanded"] == true)
     );
     for shot in result["shots"].as_array().unwrap() {
-        if std::env::var("PAIDA_CPU_PREVIEW").is_ok_and(|v| v == "1") {
+        if std::env::var("PAIDA_CPU_PREVIEW").is_ok_and(|v| v == "1")
+            || std::env::var_os("PAIDA_TEST_REQUIRE_CPU").is_some()
+        {
             assert!(
                 shot["cpu_pictures"].as_u64().unwrap_or(0) >= 4,
                 "CPU comparison requires actual decoded images"

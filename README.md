@@ -34,7 +34,7 @@
 | 平台 | 安装与启动 |
 | --- | --- |
 | macOS · Apple Silicon | 打开 `Paida-0.1.4-arm64.dmg`，将 Paida 拖到应用程序文件夹。内置工具最低要求 macOS 13。预览版为临时签名，尚未公证。 |
-| Windows x64 | 运行 `Paida-Setup-0.1.4-x64.exe`，从开始菜单打开 Paida。也可以完整解压 `Paida-win-x64.zip`。保留同目录的 `media` 文件夹。播放使用系统 Media Foundation。预览版安装包暂无发行商签名。 |
+| Windows x64 | 运行 `Paida-Setup-0.1.4-x64.exe`，从开始菜单打开 Paida。也可以完整解压 `Paida-win-x64.zip`。保留同目录的 `media` 文件夹。播放使用系统 Media Foundation。只有软件显示适配器时自动走软件预览。预览版安装包暂无发行商签名。 |
 | Ubuntu 24.04 · amd64 / arm64 | 按处理器选择并安装 `paida-preview_0.1.4_amd64.deb` 或 `paida-preview_0.1.4_arm64.deb`，在应用菜单中打开拍嗒。可在 X11 和 Wayland 使用。 |
 
 若提示内置工具缺失，重新运行安装程序或将便携包完整解压到新目录。升级前请退出旧窗口。项目默认保存在用户目录的 `Documents/Paida`。详见[安装与播放测试记录](https://github.com/paida-ai/wrokspace/blob/main/docs/installed-media.md)。
@@ -184,11 +184,11 @@ python3 tools/paida-cargo.py test --release --locked --features verify --test re
 
 ### 无硬件加速时的对照实验
 
-可选特性 `software-preview` 用于比较 Windows WARP 和 Linux llvmpipe 的开销。当前 Windows 便携包直接启动 `Paida.exe` 沿用原生表面，运行 `Software-preview.cmd` 则对同一播放器输出的 SDR 字节帧使用 Rune 的 CPU 绘制。实验只处理紧密排列的 NV12、BGRA、BGRX 与 RGBX，遇到 HDR、旋转或 GPU 专用平面时回到原生表面。
+Windows 和 Linux 安装包启用 `software-preview`。在 Windows，拍嗒先通过 DXGI 枚举适配器。仅当确认没有 Rune 可用的硬件适配器时，普通窗口和 `--mcp-window` 自动选择软件预览，绕开 WARP 驱动。发现硬件、探测失败或调用方显式指定了解码、绘制或适配器选项时，保留原有选择。无窗口的 `--mcp` 和 `--check-media` 跳过探测。仅当前进程生效，项目文件和系统设置不变。
 
-这一实验需要 Rune 锁定版本的内部 `test-hooks` 接口。常规构建不启用。开发验证时可执行 `PAIDA_CPU_PREVIEW=1 python3 tools/paida-cargo.py test --release --locked --features software-preview --test run-demo -- --ignored --nocapture`，要求报告中的每条视频都有实际 CPU 图像。播放、寻帧、声音和时钟仍由同一个 Rune 播放器负责。
+软件预览仍使用同一个播放器处理解码、播放、寻帧、音频和时钟。Rune 的 CPU 绘制路径通过锁定版本的 `test-hooks` 接口读取紧密排列的 SDR 帧，包括 NV12、BGRA、BGRX 与 RGBX。HDR、旋转和 GPU 专用平面交回原生表面，这些格式需要单独验证。便携包的 `Software-preview.cmd` 仍可用于手动切换。
 
-Windows 独立实验先运行 `python tools/prepare-media-qa.py --windows-software`，编译时使用 `cargo --config target/windows-qa/paths.toml build --release --locked --features software-preview`。实验启动脚本同时设置 `PAIDA_CPU_PREVIEW=1` 和 `RUNE_VIDEO_DECODE=software`。两者同时启用时，跳过等待不会出现的 D3D 呈现设备。默认硬件路径保持不变。
+Windows 开发验证使用 `python tools/paida-cargo.py test --release --locked --features software-preview --test run-demo -- --ignored --nocapture`。只有 `PAIDA_CPU_PREVIEW=1` 和 `RUNE_VIDEO_DECODE=software` 同时生效时才会跳过等待 D3D 呈现设备。可用 `PAIDA_CPU_PREVIEW=0` 对照标准路径。在只有软件适配器的宿主上，用 `PAIDA_TEST_REQUIRE_CPU=1` 要求每条视频有实际的 CPU 输出帧，测试标记本身不切换绘制模式。
 
 Ubuntu 24.04 桌面用户可完整解压便携包。直接运行大写开头的 `Paida` 使用标准路径，运行同目录的 `software-preview.sh` 使用 CPU 绘制。使用 `bash tools/package-linux.sh --projects` 生成的 07 版 DEB 安装后可用 `paida-studio-07-cpu`。标准 DEB 安装版也可以通过 `paida-preview-cpu` 启动。两种启动方式共用本地项目，同一个项目请只用一个窗口编辑。
 
