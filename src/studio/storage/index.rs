@@ -3,7 +3,7 @@
 use super::*;
 use crate::project::Summary;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::Path,
     sync::mpsc,
 };
@@ -11,6 +11,8 @@ type Report = (PathBuf, Result<Summary, io::ErrorKind>);
 
 #[derive(Default)]
 pub(in crate::studio) struct Index {
+    revisions: HashMap<PathBuf, u64>,
+    queued: HashSet<PathBuf>,
     entries: HashMap<PathBuf, Result<Summary, io::ErrorKind>>,
     pending: VecDeque<PathBuf>,
     reading: Option<mpsc::Receiver<Report>>,
@@ -36,13 +38,33 @@ impl Index {
             _ => "项目暂不可读",
         })
     }
+    pub fn sync(&mut self, session: &Session) {
+        if session.storage.project.is_none()
+            || session.is_saving()
+            || session.storage.error.is_some()
+        {
+            return;
+        }
+        if self.revisions.get(&session.root) != Some(&session.revision) {
+            self.revisions
+                .insert(session.root.clone(), session.revision);
+            self.request(session.root.clone());
+        }
+    }
+    pub fn ensure(&mut self, path: &Path) {
+        if !self.entries.contains_key(path) && !self.revisions.contains_key(path) {
+            self.request(path.to_owned());
+        }
+    }
     pub fn request(&mut self, path: PathBuf) {
-        if !self.pending.contains(&path) {
+        if self.queued.insert(path.clone()) {
             self.pending.push_back(path);
         }
     }
     pub fn forget(&mut self, path: &Path) {
         self.entries.remove(path);
+        self.revisions.remove(path);
+        self.queued.remove(path);
         self.pending.retain(|p| p != path);
     }
     pub fn tick(&mut self, tx: &mut Tx) -> bool {
@@ -65,6 +87,9 @@ impl Index {
                 .pending
                 .drain(..self.pending.len().min(16))
                 .collect::<Vec<_>>();
+            for path in &batch {
+                self.queued.remove(path);
+            }
             let (writer, reader) = mpsc::channel();
             if std::thread::Builder::new()
                 .name("paida-overviews".to_owned())

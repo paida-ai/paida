@@ -157,6 +157,8 @@ fn tile(s: &Studio, i: usize, w: f32, h: f32, full: bool) -> El {
     let id = format!("project-more-{i}");
     let anchor = id.clone();
     let target = path.clone();
+    let focused = s.shell.gallery.control_focus.as_ref() == Some(path);
+    let focus_target = path.clone();
     let menu_button = controls::tool(
         &id,
         "more",
@@ -171,8 +173,17 @@ fn tile(s: &Studio, i: usize, w: f32, h: f32, full: bool) -> El {
             }
         },
     )
+    .on_focus_change(move |s: &mut Studio, on, tx| {
+        let focus = &mut s.shell.gallery.control_focus;
+        if on {
+            *focus = Some(focus_target.clone());
+        } else if focus.as_ref() == Some(&focus_target) {
+            *focus = None;
+        }
+        tx.instant();
+    })
     .absolute(w - 25., y - 4.);
-    card.child(if hover || pressed {
+    card.child(if hover || pressed || focused {
         menu_button
     } else {
         menu_button.layer_opacity(0.)

@@ -56,11 +56,11 @@ def setup(exe, folder):
     return paths
 
 
-def reset(folder, paths):
+def reset(folder, paths, tab_count=3):
     device = {
         "appearance": "system",
         "recent": paths,
-        "tabs": paths[:3],
+        "tabs": paths[:tab_count],
         "favorites": [paths[2]],
     }
     (folder / "preferences.json").write_text(json.dumps(device), encoding="utf8")
@@ -102,11 +102,147 @@ def record(exe, destination, folder, theme, scale, steps):
         print(f"OK  {file.name}")
 
 
+def film(exe, dest, folder):
+    events = []
+    cursor = [535.0, 559.0]
+
+    def glide(t, x, y, span=0.55):
+        start = cursor.copy()
+        n = max(3, round(30 * span))
+        for i in range(n + 1):
+            r = i / n
+            k = r * r * (3 - 2 * r)
+            events.append(
+                point(
+                    t - span + r * span,
+                    start[0] + (x - start[0]) * k,
+                    start[1] + (y - start[1]) * k,
+                    type="move",
+                )
+            )
+        cursor[:] = [x, y]
+
+    glide(0.9, 710, 580)
+    glide(1.87, 1290, 502, 0.7)
+    events.append(act(2.05, "all-projects"))
+    glide(3.2, 691, 245, 0.82)
+    events.append(point(3.43, 691, 245, button="secondary"))
+    glide(4.18, 776, 276, 0.38)
+    events.append(act(4.38, "card-rename"))
+    events.append(
+        {"t": 5.07, "type": "type", "text": "雨夜来电 · 序幕", "every": 0.117}
+    )
+    glide(6.5, 842, 563)
+    events.append(act(6.76, "rename-confirm"))
+    glide(7.86, 785, 185, 0.73)
+    events.append(act(8.12, "star-0"))
+    glide(9.1, 424, 123, 0.68)
+    events.append(act(9.28, "library-filter"))
+    glide(9.95, 465, 208, 0.36)
+    events.append(act(10.12, "filter-stars"))
+    glide(11.09, 427, 225, 0.53)
+    events.append(act(11.31, "library-project-0"))
+    glide(12.56, 186, 74, 0.76)
+    events.append(act(12.75, "project-actions"))
+    glide(13.63, 133, 194)
+    events.append(act(13.88, "visit-project-1"))
+    glide(15.22, 375, 22, 0.79)
+    events.append(
+        {
+            "t": 15.46,
+            "type": "drag",
+            "key": "current-project",
+            "dx": 156,
+            "dy": 0,
+            "dur": 0.63,
+        }
+    )
+    cursor[:] = [543, 22]
+    glide(17.36, 1338, 73, 0.91)
+    events.append(act(17.6, "preferences"))
+    glide(18.76, 771, 368, 0.74)
+    events.append(act(18.97, "appearance-day"))
+    glide(20.21, 1107, 254, 0.64)
+    events.append(act(20.43, "dismiss-modal"))
+    glide(21.84, 105, 21, 0.96)
+    events.append(act(22.07, "fixed-home"))
+    glide(23.43, 518, 428, 0.81)
+    stages = {
+        1.3: "recent-0",
+        3.12: "library-create",
+        3.9: "card-rename",
+        5.94: "rename-dialog",
+        7.4: "library-grid",
+        8.51: "star-0",
+        9.84: "filter-stars",
+        10.65: "library-project-2",
+        12.25: "node-body-1",
+        13.32: "visit-project-1",
+        14.61: "current-project",
+        16.31: "current-project",
+        18.47: "appearance-day",
+        19.77: "settings-dialog",
+        21.2: "node-body-1",
+        23.79: "library-grid",
+    }
+    recipe = folder / "review.json"
+    recipe.write_text(json.dumps({"events": events}), encoding="utf8")
+    command = [
+        str(exe),
+        "--size",
+        "1370x932",
+        "--fps",
+        "24",
+        "--scale",
+        "1",
+        "--theme",
+        "dark",
+        "--script",
+        str(recipe),
+        "--frames",
+        "588",
+        "--tree",
+        str(folder / "frame.json"),
+        "--tree-at",
+        ",".join(map(str, stages)),
+        "--settle",
+        "--pointer",
+        "--crf",
+        "16",
+        "--video",
+        str(dest / "projects.mp4"),
+    ]
+    env = fixtures["environment"](folder)
+    env["PAIDA_GENERATION_CONFIG"] = str(folder / "unused.json")
+    subprocess.run(command, cwd=ROOT, env=env, timeout=180, check=True)
+    for i, (timepoint, target) in enumerate(stages.items()):
+        tree = json.loads((folder / f"frame.{i}.json").read_text(encoding="utf8"))[
+            "elements"
+        ]
+        assert lookup(tree, target), (timepoint, target)
+        if timepoint == 10.65:
+            assert tests["projects"](tree) == [
+                "打开 雨夜来电 · 序幕",
+                "打开 林岚 · 角色造型",
+            ]
+        if timepoint == 14.61:
+            assert tests["active"](tree) == "末班电车"
+        if timepoint == 16.31:
+            assert tests["tabs"](tree)[-1] == "末班电车"
+    assert env.get("PAIDA_DESKTOP_STATE")
+    print(f"OK  588 frames, {len(stages)} checkpoints")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
+    parser.add_argument(
+        "--film",
+        action="store_true",
+        help="record the 24.5 second interaction as well (record feature)",
+    )
     args = parser.parse_args()
     exe = args.executable.resolve()
     dest = args.destination.resolve()
@@ -137,6 +273,9 @@ def main():
             for name, spec in steps.items():
                 reset(folder, paths)
                 record(exe, dest, folder, theme, args.scale, {name: spec})
+        if args.film:
+            reset(folder, paths)
+            film(exe, dest, folder)
 
 
 if __name__ == "__main__":

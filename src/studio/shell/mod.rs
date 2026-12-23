@@ -47,6 +47,7 @@ pub(super) struct Shell {
     favorites: std::collections::BTreeSet<PathBuf>,
     skip_restore: bool,
     device: Option<PathBuf>,
+    writer: Option<device::DeviceWriter>,
     save_error: bool,
     reduce: bool,
     hints: Hints,
@@ -91,7 +92,7 @@ impl Shell {
     }
     pub fn remember_project(&mut self, path: PathBuf) {
         self.recent.retain(|p| p != &path);
-        self.index.request(path.clone());
+        self.index.ensure(&path);
         self.recent.insert(0, path);
     }
     pub fn reveal(&mut self, path: PathBuf) {
@@ -154,6 +155,7 @@ impl Shell {
         }
         let mut changed = self.desk.tick(tx, &mut self.index, &mut self.copies);
         changed |= self.index.tick(tx);
+        changed |= self.poll_preferences(tx);
         changed |= self.poll_name(clock);
         changed |= self.gallery.tick(clock, self.reduce);
         if let Some(menu) = &mut self.projects {
@@ -201,9 +203,7 @@ impl Studio {
         self.compare = None;
         self.bridge.menu = false;
         self.shell.home_visible = true;
-        for path in &self.shell.recent {
-            self.shell.index.request(path.clone());
-        }
+        self.shell.index.sync(&self.session);
         self.shell.save_device();
         self.shell.reset_hover();
     }

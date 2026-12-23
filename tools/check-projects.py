@@ -21,7 +21,7 @@ DOC = "episodes/ep01/canvases/main.canvas.json"
 def wait_for_library(t):
     # The replay clock runs faster than file IO. The refresh button becomes
     # available when the name dialog, copy and background index have settled.
-    return {"t":t,"type":"move","key":"library-refresh","wait_s":10}
+    return {"t": t, "type": "move", "key": "library-refresh", "wait_s": 10}
 
 
 def paste(t, text):
@@ -304,6 +304,7 @@ def scale(exe, root, theme):
         [
             act(0.38, "nav-library"),
             wait_for_library(1.07),
+            {"t": 1.15, "type": "move", "key": "project-tab-1"},
             point(1.84, 353, 260, type="scroll", dy=-2200, dur=0.38),
             act(3.15, "overflow"),
             act(3.76, "visit-project-11"),
@@ -317,6 +318,10 @@ def scale(exe, root, theme):
     assert 1 <= len(projects(first)) <= 30 and 1 <= len(projects(last)) <= 30
     assert projects(first) != projects(last)
     assert len(tabs(first)) < 12
+    assert (
+        lookup(first, "action-hint").get("label")
+        == lookup(first, "project-tab-1")["label"]
+    )
     for view in views:
         in_window(view, "overflow", 840, 560)
     in_window(menu, "project-menu", 840, 560)

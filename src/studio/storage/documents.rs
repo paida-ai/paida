@@ -45,7 +45,7 @@ impl Documents {
                     .extend(item.session.jobs.ready_posters.drain(..));
             }
             if item.session.is_saving() && item.session.storage_tick() {
-                index.request(item.session.root.clone());
+                index.sync(&item.session);
                 changed = true;
             }
             if item.session.busy() || item.session.is_saving() {
@@ -96,9 +96,7 @@ impl Studio {
     pub(super) fn install(&mut self, mut next: Self, close: &[PathBuf]) {
         if self.shell.enabled {
             self.shell.desk.remove(close);
-            if self.session.storage.project.is_some() {
-                self.shell.index.request(self.session.root.clone());
-            }
+            self.shell.index.sync(&self.session);
             let mut shelf = std::mem::take(&mut self.shell.shelf);
             self.shell.shelf = std::mem::take(&mut next.shell.shelf);
             if self.session.storage.project.is_some() && !close.contains(&self.session.root) {
@@ -115,6 +113,7 @@ impl Studio {
             }
             next.shell = std::mem::take(&mut self.shell);
         }
+        next.shell.index.sync(&next.session);
         next.shell.bind(
             next.session
                 .storage

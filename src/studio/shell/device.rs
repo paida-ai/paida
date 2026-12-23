@@ -6,6 +6,8 @@ use std::{
     fs,
     io::{self, Write},
     path::Path,
+    sync::{Arc, Mutex, mpsc},
+    thread::{self, JoinHandle},
 };
 
 #[derive(Default, Serialize, Deserialize)]
@@ -66,7 +68,77 @@ fn write(path: &Path, state: &Device) -> io::Result<()> {
     Ok(())
 }
 
+/// Only the newest not-yet-started preference snapshot matters. A capacity-one
+/// signal bounds memory even while a network home directory stalls. The writer
+/// drains the last submission on drop, and never touches a Rune object.
+pub(super) struct DeviceWriter {
+    pending: Arc<Mutex<Option<(u64, Device)>>>,
+    signal: Option<mpsc::SyncSender<()>>,
+    done: mpsc::Receiver<(u64, bool)>,
+    thread: Option<JoinHandle<()>>,
+    sequence: u64,
+    saved: u64,
+}
+impl DeviceWriter {
+    fn start(path: PathBuf) -> io::Result<Self> {
+        let (signal, commands) = mpsc::sync_channel(1);
+        let (reply, done) = mpsc::channel();
+        let pending = Arc::new(Mutex::new(None::<(u64, Device)>));
+        let inbox = pending.clone();
+        let thread = thread::Builder::new()
+            .name("paida-preferences".into())
+            .spawn(move || {
+                while commands.recv().is_ok() {
+                    let plan = inbox.lock().expect("preference queue").take();
+                    if let Some((seq, device)) = plan {
+                        let failed = write(&path, &device).is_err();
+                        let _ = reply.send((seq, failed));
+                    }
+                }
+            })?;
+        Ok(Self {
+            pending,
+            signal: Some(signal),
+            done,
+            thread: Some(thread),
+            sequence: 0,
+            saved: 0,
+        })
+    }
+    fn send(&mut self, value: Device) {
+        self.sequence += 1;
+        *self.pending.lock().expect("preference queue") = Some((self.sequence, value));
+        // Full means that the reader has already been notified.
+        let _ = self.signal.as_ref().unwrap().try_send(());
+    }
+}
+impl Drop for DeviceWriter {
+    fn drop(&mut self) {
+        self.signal.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Shell {
+    pub(super) fn poll_preferences(&mut self, tx: &mut Tx) -> bool {
+        let Some(writer) = &mut self.writer else {
+            return false;
+        };
+        let previous = self.save_error;
+        if let Some((seq, failed)) = writer.done.try_iter().last() {
+            writer.saved = seq;
+            self.save_error = failed;
+        }
+        if writer.thread.as_ref().is_some_and(|h| h.is_finished()) {
+            self.writer = None;
+            self.save_error = true;
+        } else if writer.saved != writer.sequence {
+            tx.wake_after(std::time::Duration::from_millis(85));
+        }
+        self.save_error != previous
+    }
     pub(crate) fn load_device(&mut self) -> Option<PathBuf> {
         self.device = file();
         if let Some(device) = self.device.as_deref()
@@ -134,12 +206,41 @@ impl Shell {
             },
             restore_tabs: Some(!self.skip_restore),
         };
-        self.save_error = write(path, &state).is_err();
+        if self.writer.is_none() {
+            self.writer = DeviceWriter::start(path.to_path_buf()).ok();
+        }
+        match &mut self.writer {
+            Some(writer) => writer.send(state),
+            None => self.save_error = write(path, &state).is_err(),
+        }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quick_reorders_drain_the_last_preference_snapshot_on_quit() {
+        let dir = std::env::temp_dir().join(format!("paida-pref-{}", crate::project::uid()));
+        let prefs = dir.join("desktop.json");
+        {
+            let mut shell = Shell::home(dir.clone());
+            shell.device = Some(prefs.clone());
+            for i in 0..98 {
+                shell.bind(Some(dir.join(format!("project-{}", i % 3))));
+            }
+        }
+        let device: Device = serde_json::from_slice(&fs::read(&prefs).unwrap()).unwrap();
+        assert_eq!(device.active, Some(dir.join("project-1")));
+        assert_eq!(device.recent[0], dir.join("project-1"));
+        assert_eq!(device.recent.len(), 3);
+        assert_eq!(device.tabs.len(), 3);
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary device file should survive"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn locating_a_moved_project_is_an_atomic_bookmark_change() {
         let dir = std::env::temp_dir().join(format!("paida-relink-{}", crate::project::uid()));
@@ -170,6 +271,7 @@ mod tests {
         assert!(app.shell.favorites.contains(&old));
         app.begin_relocate(old.clone(), new.clone()).unwrap();
         settle(&mut app);
+        drop(app.shell.writer.take());
         let data: Device =
             serde_json::from_slice(&fs::read(dir.join("prefs.json")).unwrap()).unwrap();
         assert_eq!(data.tabs, vec![new.clone(), other]);

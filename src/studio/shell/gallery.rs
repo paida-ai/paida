@@ -55,6 +55,7 @@ pub(super) struct Gallery {
     pub days: u32,
     pub order: Order,
     pub hover: Option<PathBuf>,
+    control_focus: Option<PathBuf>,
     halo: Slide,
     animated: Option<PathBuf>,
     reveal: Slide,

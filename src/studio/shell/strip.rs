@@ -93,6 +93,8 @@ fn item(s: &Studio, slot: Slot<usize>, slots: &Rc<Vec<Slot<usize>>>) -> El {
     } else {
         format!("project-tab-{i}")
     };
+    let clipped = tabs::measure(&label) > tw - 55.;
+    let help = clipped.then(|| (key.clone(), label.clone()));
     let mut tab = tabs::tab(&key, &label, x + shift, tw, active, hover || held)
         .on_pointer_move_local(move |s: &mut Studio, _, tx| {
             if s.shell.strip.over == Some(i) || s.shell.strip.moving.is_some() {
@@ -103,6 +105,10 @@ fn item(s: &Studio, slot: Slot<usize>, slots: &Rc<Vec<Slot<usize>>>) -> El {
             }
         })
         .on_hover_change(move |s: &mut Studio, on, tx| {
+            if let Some((key, title)) = &help {
+                s.shell.hints.enter(key, title, on);
+                tx.wake_after(std::time::Duration::ZERO);
+            }
             if !on && s.shell.strip.over == Some(i) {
                 s.shell.strip.over = None;
                 tx.instant();
@@ -201,11 +207,7 @@ fn item(s: &Studio, slot: Slot<usize>, slots: &Rc<Vec<Slot<usize>>>) -> El {
             .absolute(tw - 26., 5.5),
         );
     }
-    if tabs::measure(&label) > tw - 55. {
-        tab.help(label)
-    } else {
-        tab
-    }
+    if clipped { tab.help(label) } else { tab }
 }
 
 pub(super) fn view(s: &Studio, w: f32, margin: ChromeInsets) -> El {

@@ -248,7 +248,7 @@ impl Studio {
     pub(super) fn storage_tick(&mut self, tx: &mut Tx) -> bool {
         let changed = self.session.storage_tick();
         if changed && self.shell.enabled && !self.session.is_saving() {
-            self.shell.index.request(self.session.root.clone());
+            self.shell.index.sync(&self.session);
         }
         if self.session.is_saving() {
             tx.wake_after(Duration::from_millis(100));

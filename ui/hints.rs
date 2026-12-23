@@ -23,7 +23,9 @@ impl Hints {
         self.alpha.snap(0.);
     }
 
-    fn enter(&mut self, key: &str, name: &str, over: bool) {
+    /// Share the normal tooltip delay with controls that own their hover
+    /// handler, such as a truncated title that also reveals a close button.
+    pub fn enter(&mut self, key: &str, name: &str, over: bool) {
         if over {
             let immediate = self.alpha.at() > 0.15;
             self.current = Some(Hint {

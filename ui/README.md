@@ -41,9 +41,13 @@ python3 tools/check-playback-color.py --theme dark
 ```sh
 python3 tools/paida-cargo.py build --locked --release --features record --bin paida --example studio
 python3 tools/record-workbench.py target/release/paida target/workbench-video
+python3 tools/record-projects.py target/release/paida target/project-views --film
+python3 tools/measure-projects.py target/release/paida target/project-switches.json --iterations 1200
 python3 tools/record-workbench.py target/release/paida target/workbench-video --sample-only
 python3 examples/studio/check-interactions.py
 python3 examples/studio/check-motion.py
 ```
+
+07 的项目回放会在临时目录用 MCP 导入仓库里的样图，生成五对日夜截图。加 `--film` 时同时记录一次连续操作。压力测试在五个项目间循环切换，按间隔核对标题与素材节点，分别记录进程 RSS 和渲染帧 CPU 耗时。回放使用虚拟时钟，不能直接据此推算真实屏幕帧率或鼠标响应延迟。
 
 片段一从空画布到输入文字和切换外观。片段二用本机样图和两条已存在的短片，经 MCP 导入临时项目后在界面内播放和选用，最后由只读连接核对候选及主版本。两段都不访问生成服务。最后一条命令仅打包单独的「雨夜试拍」样例，可以使用带媒体工具的安装版程序。解压后在首页点「打开项目」，选择「雨夜试拍」目录。
