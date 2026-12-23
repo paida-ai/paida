@@ -5,7 +5,7 @@ on:
       platform:
         description: "Limit this manual verification to one platform"
         type: choice
-        options: [all, linux, windows, windows-capture, windows-studio, windows-pilot, windows-color, windows-auto, windows-cpu-preview, linux-cpu-preview]
+        options: [all, linux, windows, windows-capture, windows-studio, windows-pilot, windows-color, windows-auto, windows-cpu-preview, linux-cpu-preview, linux-retention]
         default: all
       windows_package_run:
         description: "Optional successful packaged-media run on this branch for Windows pilot validation"
@@ -47,6 +47,49 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tools/check-lines.py --staged
+  linux-retention:
+    name: Isolate Linux canvas and video memory
+    needs: source-limit
+    if: inputs.platform == 'linux-retention'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_BUILD_JOBS: '3'
+      RUST_MIN_STACK: '16777216'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-release-v2
+          restore-keys: |
+            ${{ runner.os }}-paida-
+      - run: bash tools/linux-deps.sh
+      - name: Build an isolated Linux diagnostic executable
+        run: |
+          set -eo pipefail
+          rustup update stable --no-self-update
+          cargo clean -p paida --release --locked
+          python3 tools/prepare-media-qa.py
+          mkdir -p .cargo evidence
+          cp target/linux-qa/paths.toml .cargo/config.toml
+          cargo test --release --locked --features verify --test retention --no-run --message-format=json |
+            jq -r 'select(.executable and .profile.test and .target.name=="retention") | "DRIVER=" + .executable' >> "$GITHUB_ENV"
+      - name: Match 620 cycles in separate processes on one host
+        timeout-minutes: 49
+        run: bash tools/retention-linux.sh "$DRIVER" evidence
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: linux-retention
+          path: evidence
+          retention-days: 7
   cpu-preview:
     needs: source-limit
     if: endsWith(inputs.platform, '-cpu-preview')

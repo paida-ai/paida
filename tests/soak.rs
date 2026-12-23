@@ -2,12 +2,13 @@
 //! runtime and native video seeking. It does not measure physical scan-out.
 #[path = "support/frame_time.rs"]
 mod frame_time;
-use paida::{
-    canvas::Kind,
-    studio::{Studio, view},
-};
+#[path = "support/soak_scene.rs"]
+mod soak_scene;
+
+use paida::studio::{Studio, view};
 use rune::{Env, Runtime};
 use serde_json::json;
+use soak_scene::{hit, project, switch_takes};
 use std::{
     fs::{self, File},
     io::Write,
@@ -42,58 +43,6 @@ fn measure(values: &mut [u128]) -> serde_json::Value {
     let at = |n: usize| values[((values.len() - 1) * n) / 100];
     json!({"p50":at(50),"p95":at(95),"p99":at(99),"max":at(100),"n":values.len(),"gt50ms":values.iter().filter(|t|**t>50000).count()})
 }
-fn hit(rt: &mut Runtime<Studio>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1. / 60.);
-}
-fn project(path: Option<&std::path::Path>) -> Studio {
-    let mut s = if let Some(dir) = path {
-        drop(Studio::open_sample(dir.to_owned()).unwrap());
-        Studio::open_project(dir.to_owned()).unwrap()
-    } else {
-        Studio::demo()
-    };
-    for i in 3..500_u64 {
-        let x = if i < 22 {
-            1200. + (i % 4) as f32 * 214.
-        } else {
-            150. + (i % 20) as f32 * 220.
-        };
-        let y = if i < 22 {
-            76. + ((i - 3) / 4) as f32 * 165.
-        } else {
-            780. + ((i - 22) / 20) as f32 * 168.
-        };
-        let id = s.board.add(
-            if i % 6 == 0 { Kind::Video } else { Kind::Image },
-            [x, y],
-            &format!("节点 {i}"),
-        );
-        let mut n = s.board.get(id).unwrap().clone();
-        n.size = [188., 106.];
-        if i % 6 == 0 {
-            n.roll = s.board.get(3).unwrap().roll.clone();
-        } else {
-            n.image = s
-                .board
-                .get(if i % 2 == 0 { 1 } else { 2 })
-                .unwrap()
-                .image
-                .clone();
-        }
-        s.board.put(n);
-        s.board.connect(id - 1, id);
-        if id.is_multiple_of(2) && id > 10 {
-            s.board.connect(id - 10, id);
-        }
-    }
-    s.board.view.zoom = 0.735;
-    s
-}
-
 #[test]
 #[ignore = "set PAIDA_SOAK_SECONDS for an extended validation run"]
 fn run_repeated_interaction_sequence() {
@@ -199,35 +148,8 @@ fn run_repeated_interaction_sequence() {
         }
         hit(&mut rt, "zoom-in");
         hit(&mut rt, "zoom-out");
-        hit(&mut rt, "play-3");
-        for _ in 0..6 {
-            rt.frame(1. / 12.);
-        }
-        assert!(
-            rt.state.shown_time().is_some_and(|pts| pts > 0.),
-            "first candidate did not advance on loop {loops}: {:?} {:?} {:?}",
-            rt.state.deck.active(),
-            rt.state.playback_state(),
-            rt.state.shown_time()
-        );
-        hit(&mut rt, "expand-3");
-        hit(&mut rt, "collapse");
-        hit(&mut rt, "open-history-3");
-        hit(&mut rt, "play-3-2");
-        for _ in 0..6 {
-            rt.frame(1. / 12.);
-        }
-        assert!(
-            rt.state.shown_time().is_some_and(|pts| pts > 0.),
-            "alternate did not advance on loop {loops}: {:?} {:?} {:?}",
-            rt.state.deck.active(),
-            rt.state.playback_state(),
-            rt.state.shown_time()
-        );
+        switch_takes(&mut rt, loops);
         presented += 2;
-        hit(&mut rt, "close-history");
-        assert_eq!(rt.state.deck.active(), None);
-        assert_eq!(rt.state.board.get(3).unwrap().roll.main().unwrap().id, 1);
         loops += 1;
         if production {
             // Arm the 280 ms debounce before the idle pause, trigger the

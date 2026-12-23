@@ -1,0 +1,106 @@
+//! Isolate repeated view changes from media opens. Each case runs in its
+//! own test process. Nothing in the desktop application calls malloc_trim.
+#[path = "support/retention.rs"]
+mod retention;
+#[path = "support/soak_scene.rs"]
+mod soak_scene;
+
+use paida::studio::{Studio, view};
+use rune::{Env, Runtime};
+use serde_json::json;
+use std::{
+    fs::File,
+    io::Write,
+    path::PathBuf,
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+fn motion(rt: &mut Runtime<Studio>) {
+    for sign in [1., -1.] {
+        for (x, y, dx, dy) in [
+            {
+                let (x, y) = rt.find("node-body-1").expect("actor");
+                (x, y, sign * 1.6, sign * 0.3)
+            },
+            (21., 812., sign * 0.62, -sign),
+        ] {
+            rt.pointer_down(x, y);
+            rt.frame(0.);
+            for step in 1..=24 {
+                rt.pointer_move(x + dx * step as f32, y + dy * step as f32);
+                rt.frame(1. / 60.);
+                sleep(Duration::from_millis(8));
+            }
+            rt.pointer_up(x + 24. * dx, y + 24. * dy);
+            rt.frame(1. / 60.);
+        }
+    }
+    soak_scene::hit(rt, "zoom-in");
+    soak_scene::hit(rt, "zoom-out");
+    assert!(rt.state.deck.active().is_none());
+}
+
+#[test]
+#[ignore = "run each case in a new process with its own evidence directory"]
+fn retained_objects() {
+    let mode = std::env::var("PAIDA_RETENTION").expect("choose canvas, playback or mixed");
+    assert!(matches!(mode.as_str(), "canvas" | "playback" | "mixed"));
+    let rounds = std::env::var("PAIDA_RETENTION_ROUNDS")
+        .map_or(Ok(620), |s| s.parse::<u64>())
+        .unwrap();
+    assert!((1..=1240).contains(&rounds));
+    let dest = PathBuf::from(std::env::var_os("PAIDA_EVIDENCE").expect("choose empty directory"));
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut report = File::create_new(dest.join("retention.jsonl")).unwrap();
+    let origin = Instant::now();
+    let mut record = |stage: &str, round: u64, trimmed: Option<bool>| {
+        let data = retention::sample();
+        let line = json!({
+            "stage":stage, "mode":mode,"round":round,"clock_s":origin.elapsed().as_secs_f64(),
+            "memory":data,"allocator_trim":trimmed,
+            "arena_limit":std::env::var("MALLOC_ARENA_MAX").ok(),
+            "opens":if mode=="canvas"{0}else{round*2},
+            "movements":if mode=="playback"{0}else{round*96},
+        });
+        writeln!(report, "{line}").unwrap();
+        report.flush().unwrap();
+        println!("RETENTION {line}");
+    };
+    record("before", 0, None);
+    let mut rt = Runtime::new(
+        soak_scene::project(None),
+        view,
+        (1440., 900.),
+        Env::new(true, 1.),
+    );
+    rt.frame(0.);
+    let start = rt.state.board.view;
+    record("loaded", 0, None);
+    for n in 1..=rounds {
+        let tick = Instant::now();
+        if mode != "playback" {
+            motion(&mut rt);
+        }
+        if mode != "canvas" {
+            soak_scene::switch_takes(&mut rt, n);
+        }
+        assert_eq!(rt.state.board.nodes.len(), 500);
+        assert!(rt.state.deck.active().is_none());
+        assert!((rt.state.board.view.zoom - start.zoom).abs() < 0.001);
+        sleep(Duration::from_secs(3).saturating_sub(tick.elapsed()));
+        if n == 1 || n % 20 == 0 || n == rounds {
+            record("idle", n, None);
+        }
+    }
+    // Never run allocator diagnostics during the timed workload.
+    record("trim_live", rounds, Some(retention::trim_for_diagnostics()));
+    drop(rt);
+    sleep(Duration::from_secs(2));
+    record("dropped", rounds, None);
+    record(
+        "trim_released",
+        rounds,
+        Some(retention::trim_for_diagnostics()),
+    );
+}
