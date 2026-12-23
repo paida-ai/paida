@@ -1,187 +1,240 @@
-//! Collapsible left history rail with NO vertical divider line (per #11).
-use super::super::{CreateMode, widgets};
-use super::HistoryStatus;
+//! Borderless collapsible history rail restoring the 05 prototype layout.
+use super::super::CreateMode;
+use super::{HistoryEntry, HistoryStatus};
 use crate::studio::Studio;
-use paida_ui::{controls::ButtonExt, glyph::icon, paint::*, tokens::*};
-use rune::{Cursor, El, Tx, el, row};
+use paida_generation::ErrorKind;
+use paida_ui::{controls, glyph::icon, paint::*, tokens::*};
+use rune::{El, SurfaceFit, el};
 
 pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
     let cs = &s.gen_ui.creation;
+    let t = s.shell.history_rail.read(s.shell.history_collapsed);
+    let small = w < 125.;
+    let fade = ((w - 89.) / 109.).clamp(0., 1.);
+    let body_h = (h - top_bar).max(0.);
+
+    // Same CANVAS background as the page — zero separate fill, zero vertical divider.
     let mut rail = el()
         .key("creation-history-rail")
-        .size(w, h - top_bar)
+        .size(w, body_h)
         .absolute(0., top_bar)
-        .fill(c(NAV));
+        .clip_rounded(0.);
 
-    if !cs.sidebar_open {
-        return rail
-            .child(
-                widgets::icon_btn("create-rail-toggle", "side", "展开历史栏", false, |s, _| {
-                    s.gen_ui.creation.sidebar_open = true;
-                })
-                .absolute(14., 10.),
+    let brand = controls::action(
+        "maker-home",
+        "返回首页",
+        if small { 40. } else { 118. },
+        40.,
+        |s: &mut Studio, _| {
+            s.gen_ui.close_page();
+            s.shell.home_visible = true;
+            s.shell.reset_hover();
+        },
+    )
+    .child(mark(25.).absolute(7., 7.));
+    rail = rail.child(
+        if small {
+            brand
+        } else {
+            brand.child(
+                caption("拍嗒 AI", 19., font::BOLD, INK)
+                    .layer_opacity(fade)
+                    .absolute(40., 6.),
             )
-            .child(
-                widgets::icon_btn(
-                    "create-rail-home",
-                    "home",
-                    "返回首页",
-                    false,
-                    |s, _| {
-                        s.gen_ui.close_page();
-                        s.shell.home_visible = true;
-                    },
-                )
-                .absolute(14., 52.),
-            )
-            .child(
-                widgets::icon_btn(
-                    "create-rail-img",
-                    "image",
-                    "图片生成",
-                    cs.mode == CreateMode::Image,
-                    |s, _| s.gen_ui.creation.set_mode(CreateMode::Image),
-                )
-                .absolute(14., 92.),
-            )
-            .child(
-                widgets::icon_btn(
-                    "create-rail-vid",
-                    "video",
-                    "视频生成",
-                    cs.mode == CreateMode::Video,
-                    |s, _| s.gen_ui.creation.set_mode(CreateMode::Video),
-                )
-                .absolute(14., 132.),
-            );
-    }
-
-    rail = rail
-        .child(
-            row()
-                .size(w - 60., 32.)
-                .absolute(14., 10.)
-                .gap(8.)
-                .items_center()
-                .child(mark(22.))
-                .child(caption("生成工作台", font::CONTROL, font::BOLD, INK)),
-        )
-        .child(
-            widgets::icon_btn("create-rail-toggle", "side", "收起历史栏", false, |s, _| {
-                s.gen_ui.creation.sidebar_open = false;
-            })
-            .absolute(w - 42., 10.),
-        )
-        .child(
-            widgets::secondary("create-back-home", "返回首页", w - 24., 32., |s, _| {
-                s.gen_ui.close_page();
-                s.shell.home_visible = true;
-            })
-            .absolute(12., 50.),
-        )
-        .child(label("本机生成历史（暂存）", font::CAPTION, LESS).absolute(14., 96.));
-
-    let mut y = 122.;
-    if cs.history.is_empty() && cs.active_job.is_none() {
-        rail = rail.child(
-            label("尚未发起生成\n结果暂存临时目录，退出自动清理", font::CAPTION, MUTED)
-                .size(w - 28., 44.)
-                .absolute(14., y),
-        );
-    }
-    if let Some(job) = &cs.active_job {
-        rail = rail.child(
-            el().size(w - 24., 54.)
-                .absolute(12., y)
-                .radius(radius::CONTROL)
-                .fill(c(ACCENT_SOFT))
-                .child(widgets::status_dot(7., BLUE).absolute(10., 13.))
-                .child(
-                    caption(&job.prompt, font::CAPTION, font::MEDIUM, BLUE)
-                        .size(w - 54., 18.)
-                        .absolute(24., 7.)
-                        .truncate(),
-                )
-                .child(
-                    label(&job.stage, font::DETAIL, LESS)
-                        .size(w - 54., 16.)
-                        .absolute(24., 28.)
-                        .truncate(),
-                ),
-        );
-        y += 62.;
-    }
-    for entry in &cs.history {
-        if y + 58. > h - top_bar - 16. {
-            break;
         }
-        let eid = entry.id;
-        let dot = match entry.status {
-            HistoryStatus::Succeeded => SUCCESS,
-            HistoryStatus::Failed => DANGER,
-            HistoryStatus::Cancelled => WARNING,
-        };
-        let status_text = match entry.status {
-            HistoryStatus::Succeeded => {
-                if entry.handed_off_node.is_some() {
-                    "已入画布"
-                } else {
-                    "已完成"
-                }
+        .absolute(12., 14.),
+    );
+
+    rail = rail.child(
+        controls::tool(
+            "create-rail-toggle",
+            "side",
+            if s.shell.history_collapsed {
+                "展开历史"
+            } else {
+                "收起历史"
+            },
+            metrics::HIT,
+            metrics::HIT,
+            controls::Style::Plain,
+            |s: &mut Studio, _| {
+                s.shell.history_collapsed = !s.shell.history_collapsed;
+                s.gen_ui.creation.sidebar_open = !s.shell.history_collapsed;
+            },
+        )
+        .absolute(w - 49., 21. + 40. * t),
+    );
+
+    for (i, (name, ic)) in [("新建创作", "newchat"), ("默认创作", "bubble")]
+        .into_iter()
+        .enumerate()
+    {
+        let key = format!("creation-fresh-{i}");
+        let mut item = controls::action(
+            &key,
+            name,
+            (w - 24.).max(36.),
+            metrics::ROW,
+            move |s: &mut Studio, _| {
+            if i == 0 {
+                s.gen_ui.creation.fresh_draft();
+            } else {
+                s.gen_ui.creation.selected_history = None;
+                s.gen_ui.creation.popover = None;
             }
-            HistoryStatus::Failed => "失败",
-            HistoryStatus::Cancelled => "已停止",
-        };
-        rail = rail.child(
-            el().key(format!("history-item-{eid}"))
-                .label(format!("复用 {}", entry.prompt))
-                .button_role()
-                .size(w - 24., 52.)
-                .absolute(12., y)
-                .radius(radius::CONTROL)
-                .fill(c(CARD))
-                .hover(c(ROW.hover))
-                .cursor(Cursor::Pointer)
-                .child(widgets::status_dot(6., dot).absolute(10., 13.))
-                .child(
-                    label(&entry.prompt, font::CAPTION, INK)
-                        .size(w - 54., 18.)
-                        .absolute(22., 6.)
-                        .truncate(),
-                )
-                .child(
-                    icon(
-                        if entry.mode == CreateMode::Video {
-                            "video"
-                        } else {
-                            "image"
-                        },
-                        12.,
-                        LESS,
-                    )
-                    .absolute(10., 29.),
-                )
-                .child(
-                    label(format!("{status_text} · 点击恢复参数"), font::DETAIL, LESS)
-                        .size(w - 54., 16.)
-                        .absolute(26., 27.)
-                        .truncate(),
-                )
-                .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                    if let Some(item) = s
-                        .gen_ui
-                        .creation
-                        .history
-                        .iter()
-                        .find(|e| e.id == eid)
-                        .cloned()
-                    {
-                        s.gen_ui.creation.restore_entry(&item);
-                    }
-                    tx.instant();
-                }),
+        })
+        .radius(radius::ELEMENT)
+        .hover_fill(c(ROW.hover))
+        .press_fill(c(ROW.pressed))
+        .child(
+            rect(6., 6., 24., 24., radius::SMALL, LAYER)
+                .center()
+                .child(icon(ic, 16., if i == 0 { INK } else { MUTED })),
         );
-        y += 58.;
+        if small {
+            item = paida_ui::hint::<Studio>(item, &key, name);
+        } else {
+            item = item.child(txt(name, font::BODY, LESS, 39., 9.).layer_opacity(fade));
+        }
+        rail = rail.child(item.absolute(12., 78. + i as f32 * 40. + 21. * t));
     }
-    rail
+
+    let top = 173. + 21. * t;
+    if cs.history.is_empty() && cs.active_job.is_none() && !small {
+        rail = rail.child(txt("暂无历史创作", font::CAPTION, SUBTLE, 20., top).layer_opacity(fade));
+    }
+
+    let vh = (body_h - top - space::MD).max(0.);
+    let mut list = rune::col()
+        .key("creation-history-list")
+        .size(w, vh)
+        .absolute(0., top)
+        .gap(5.)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .clip_rounded(0.);
+
+    if let Some(job) = &cs.active_job {
+        let jid = job.id;
+        let on = cs.selected_history == Some(jid);
+        let jmode = job.mode;
+        let mut cell = controls::action(
+            format!("creation-entry-{jid}"),
+            &job.prompt,
+            (w - 24.).max(36.),
+            56.,
+            move |s: &mut Studio, _| {
+                s.gen_ui.creation.selected_history = Some(jid);
+                s.gen_ui.creation.mode = jmode;
+                s.gen_ui.creation.popover = None;
+            },
+        )
+        .radius(radius::CONTROL)
+        .fill(if on { c(LAYER) } else { rune::Color::TRANSPARENT })
+        .hover_fill(c(ROW.hover))
+        .child(
+            rect(5., 11., 32., 34., radius::SMALL, ACCENT_SOFT)
+                .center()
+                .child(icon("clock", 16., BLUE)),
+        );
+        if !small {
+            cell = cell
+                .child(
+                    label(&job.prompt, font::BODY, INK)
+                        .single_line()
+                        .max_w((w - 84.).max(20.))
+                        .truncate_fade()
+                        .absolute(46., 7.),
+                )
+                .child(txt(&job.stage, font::MICRO, BLUE, 46., 30.).layer_opacity(fade));
+        }
+        list = list.child(el().size(w, 56.).shrink_by(0.).child(cell.absolute(12., 0.)));
+    }
+
+    for entry in &cs.history {
+        let eid = entry.id;
+        let on = cs.selected_history == Some(eid);
+        let emode = entry.mode;
+        let mut cell = controls::action(
+            format!("creation-entry-{eid}"),
+            &entry.prompt,
+            (w - 24.).max(36.),
+            56.,
+            move |s: &mut Studio, _| {
+                s.gen_ui.creation.selected_history = Some(eid);
+                s.gen_ui.creation.mode = emode;
+                s.gen_ui.creation.popover = None;
+            },
+        )
+        .radius(radius::CONTROL)
+        .fill(if on { c(LAYER) } else { rune::Color::TRANSPARENT })
+        .hover_fill(c(ROW.hover))
+        .child(thumb(s, entry).absolute(5., 11.));
+        if !small {
+            let status_txt = entry_caption(entry);
+            cell = cell
+                .child(
+                    label(&entry.prompt, font::BODY, INK)
+                        .single_line()
+                        .max_w((w - 84.).max(20.))
+                        .truncate_fade()
+                        .absolute(46., 7.),
+                )
+                .child(txt(status_txt, font::MICRO, MUTED, 46., 30.).layer_opacity(fade));
+        }
+        list = list.child(el().size(w, 56.).shrink_by(0.).child(cell.absolute(12., 0.)));
+    }
+    rail.child(list)
+}
+
+fn entry_caption(entry: &HistoryEntry) -> String {
+    match entry.status {
+        HistoryStatus::Succeeded if entry.handed_off_node.is_some() => "已添加到画布".into(),
+        HistoryStatus::Succeeded if entry.mode == CreateMode::Video => {
+            format!("{} 条", entry.params.count.max(1))
+        }
+        HistoryStatus::Succeeded => format!("{} 张", entry.params.count.max(1)),
+        HistoryStatus::Failed if entry.error_kind == Some(ErrorKind::Rejected) => "请求被拒绝".into(),
+        HistoryStatus::Failed => "状态不明".into(),
+        HistoryStatus::Cancelled => "已停止".into(),
+    }
+}
+
+fn thumb(s: &Studio, entry: &HistoryEntry) -> El {
+    let base = el().size(32., 34.).radius(radius::SMALL).clip_rounded(radius::SMALL);
+    match entry.status {
+        HistoryStatus::Succeeded if entry.mode == CreateMode::Image => {
+            if let Some(path) = &entry.temp_path {
+                let handle = s
+                    .pictures
+                    .file_resized(path, [64., 68.], 1., SurfaceFit::Fill);
+                if s.snapshot {
+                    let _ = handle.wait();
+                }
+                return base
+                    .fill(c(MEDIA))
+                    .pixels_fit(handle.pixels(), SurfaceFit::Fill);
+            }
+            base.fill(c(LAYER))
+                .center()
+                .child(icon("image", 15., MUTED))
+        }
+        HistoryStatus::Succeeded => base
+            .fill(c(MEDIA))
+            .center()
+            .child(icon("play", 13., ON_MEDIA)),
+        HistoryStatus::Failed if entry.error_kind == Some(ErrorKind::Rejected) => base
+            .fill(c(WARNING_BG))
+            .center()
+            .child(icon("warning", 14., WARNING)),
+        HistoryStatus::Failed => base
+            .fill(c(DANGER_BG))
+            .center()
+            .child(icon("warning", 14., DANGER)),
+        HistoryStatus::Cancelled => base
+            .fill(c(WARNING_BG))
+            .center()
+            .child(icon("clock", 14., WARNING)),
+    }
 }

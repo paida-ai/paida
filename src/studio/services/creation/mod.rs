@@ -96,6 +96,7 @@ pub(super) struct CreationState {
     pub last_frame: Option<RefItem>,
     pub next_id: u64,
     pub history: Vec<HistoryEntry>,
+    pub selected_history: Option<u64>,
     pub active_job: Option<ActiveJob>,
     pub confirm_open: bool,
     pub status: String,
@@ -131,6 +132,7 @@ impl Default for CreationState {
             last_frame: None,
             next_id: 1,
             history: Vec::new(),
+            selected_history: None,
             active_job: None,
             confirm_open: false,
             status: String::new(),
@@ -159,6 +161,25 @@ impl CreationState {
         self.mode = mode;
         self.popover = None;
         self.error = None;
+        self.error_kind = None;
+        self.handoff_note = None;
+        if let Some(sel) = self.selected_history
+            && self
+                .history
+                .iter()
+                .find(|e| e.id == sel)
+                .is_some_and(|e| e.mode != mode)
+        {
+            self.selected_history = None;
+        }
+        if let Some(sel) = self.selected_history
+            && self
+                .active_job
+                .as_ref()
+                .is_some_and(|j| j.id == sel && j.mode != mode)
+        {
+            self.selected_history = None;
+        }
         self.params = match mode {
             CreateMode::Image => GenParams::image_default(),
             CreateMode::Video => GenParams::video_default(),
@@ -167,6 +188,21 @@ impl CreationState {
             self.last_frame = None;
         }
         self.selected_model_id = None;
+    }
+
+    pub fn fresh_draft(&mut self) {
+        self.prompt = TextEdit::new("");
+        self.refs.clear();
+        self.last_frame = None;
+        self.popover = None;
+        self.error = None;
+        self.error_kind = None;
+        self.handoff_note = None;
+        self.selected_history = None;
+        self.params = match self.mode {
+            CreateMode::Image => GenParams::image_default(),
+            CreateMode::Video => GenParams::video_default(),
+        };
     }
 
     pub fn active_capability(&self) -> Capability {
@@ -314,12 +350,24 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> rune::El {
 
 impl Studio {
     pub(super) fn creation_tick(&mut self, tx: &mut rune::Tx) -> bool {
-        runner::tick(self, tx)
+        let prev = self.gen_ui.creation.history.first().map(|e| e.id);
+        let changed = runner::tick(self, tx);
+        let next = self.gen_ui.creation.history.first().map(|e| e.id);
+        if next != prev && next.is_some() {
+            self.gen_ui.creation.selected_history = next;
+        }
+        changed
     }
 
     /// Pump background standalone generation events (used by headless tests).
     pub fn poll_creation_events(&mut self) -> bool {
-        runner::poll_now(self)
+        let prev = self.gen_ui.creation.history.first().map(|e| e.id);
+        let changed = runner::poll_now(self);
+        let next = self.gen_ui.creation.history.first().map(|e| e.id);
+        if next != prev && next.is_some() {
+            self.gen_ui.creation.selected_history = next;
+        }
+        changed
     }
 
     pub(in crate::studio) fn open_creation(&mut self, mode: CreateMode) {
@@ -327,6 +375,7 @@ impl Studio {
         self.bridge.menu = false;
         self.deck.stop();
         self.reconcile();
+        self.gen_ui.creation.sidebar_open = !self.shell.history_collapsed;
         self.gen_ui.creation.set_mode(mode);
         self.gen_ui.open_page(mode);
     }
@@ -392,6 +441,9 @@ impl Studio {
 
     pub(super) fn confirm_creation_submit(&mut self, tx: &mut rune::Tx) {
         runner::start(self, tx);
+        if let Some(job) = &self.gen_ui.creation.active_job {
+            self.gen_ui.creation.selected_history = Some(job.id);
+        }
     }
 
     pub(super) fn stop_creation_job(&mut self) {

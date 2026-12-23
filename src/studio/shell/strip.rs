@@ -1,13 +1,49 @@
 //! Project tabs share geometry with the reference shell. Stable path identity
 //! is kept out of accessibility IDs and all filenames stay outside captions.
 use super::*;
+use crate::studio::services::CreateMode;
 use rune::{ChromeInsets, Phase};
 use std::rc::Rc;
 use tabs::Slot;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabId {
+    Project(usize),
+    Create(CreateMode),
+}
+
+fn creation_title(mode: CreateMode) -> &'static str {
+    match mode {
+        CreateMode::Image => "图片生成",
+        CreateMode::Video => "视频生成",
+    }
+}
+
+fn creation_icon(mode: CreateMode) -> &'static str {
+    match mode {
+        CreateMode::Image => "image",
+        CreateMode::Video => "video",
+    }
+}
+
+fn creation_key(mode: CreateMode) -> &'static str {
+    match mode {
+        CreateMode::Image => "creation-tab-image",
+        CreateMode::Video => "creation-tab-video",
+    }
+}
+
+fn creation_close_key(mode: CreateMode) -> &'static str {
+    match mode {
+        CreateMode::Image => "close-creation-image",
+        CreateMode::Video => "close-creation-video",
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Strip {
     pub over: Option<usize>,
+    pub over_creation: Option<CreateMode>,
     pub moving: Option<(usize, f32)>,
 }
 impl Studio {
@@ -39,8 +75,15 @@ impl Studio {
             return false;
         }
         let order = &self.shell.desk.order;
+        let open_create = self.gen_ui.open_tabs().to_vec();
         if key.mods.ctrl && key.key == Key::Tab {
-            let i = if self.shell.home_visible {
+            let total = order.len() + open_create.len() + 1;
+            let i = if let Some(mode) = self.gen_ui.page() {
+                open_create
+                    .iter()
+                    .position(|m| *m == mode)
+                    .map_or(0, |k| order.len() + 1 + k)
+            } else if self.shell.home_visible {
                 0
             } else {
                 order
@@ -48,17 +91,28 @@ impl Studio {
                     .position(|v| *v == self.session.root)
                     .map_or(0, |i| i + 1)
             };
-            let next = (i + if key.mods.shift { order.len() } else { 1 }) % (order.len() + 1);
+            let next = (i + if key.mods.shift { total - 1 } else { 1 }) % total;
             if next == 0 {
                 self.go_home()
-            } else {
+            } else if next <= order.len() {
                 self.picked_tab(next - 1)
+            } else {
+                self.open_creation(open_create[next - 1 - order.len()]);
             }
         } else if key.is_command('0') {
             self.go_home()
-        } else if key.is_command('w') && !self.shell.home_visible {
-            let result = self.close_project();
-            self.note_result(result);
+        } else if key.is_command('w') {
+            if let Some(mode) = self.gen_ui.page() {
+                self.gen_ui.close_tab(mode);
+                if self.gen_ui.page().is_none() && self.shell.desk.order.is_empty() {
+                    self.shell.home_visible = true;
+                }
+            } else if !self.shell.home_visible {
+                let result = self.close_project();
+                self.note_result(result);
+            } else {
+                return false;
+            }
         } else if key.is_command('t') {
             if key.mods.shift {
                 self.reopen()
@@ -66,12 +120,17 @@ impl Studio {
                 self.create_workspace()
             }
         } else if let Some(n) = (1..=9u8).find(|n| key.is_command((b'0' + n) as char)) {
+            let count = order.len() + open_create.len();
             let index = if n == 9 {
-                order.len().saturating_sub(1)
+                count.saturating_sub(1)
             } else {
                 n as usize - 1
             };
-            self.picked_tab(index);
+            if index < order.len() {
+                self.picked_tab(index);
+            } else if let Some(mode) = open_create.get(index - order.len()).copied() {
+                self.open_creation(mode);
+            }
         } else {
             return false;
         }
@@ -79,8 +138,11 @@ impl Studio {
         true
     }
 }
-fn item(s: &Studio, slot: Slot<usize>, slots: &Rc<Vec<Slot<usize>>>) -> El {
-    let Slot { page: i, x, w: tw } = slot;
+fn item(s: &Studio, slot: Slot<TabId>, slots: &Rc<Vec<Slot<TabId>>>) -> El {
+    let TabId::Project(i) = slot.page else {
+        return el();
+    };
+    let (x, tw) = (slot.x, slot.w);
     let path = &s.shell.desk.order[i];
     let label = s.title_for(path);
     let live = path == &s.session.root;
@@ -129,12 +191,23 @@ fn item(s: &Studio, slot: Slot<usize>, slots: &Rc<Vec<Slot<usize>>>) -> El {
             tx.instant()
         })
         .on_drag(move |s: &mut Studio, d, tx| {
+            let proj: Vec<Slot<usize>> = motion
+                .iter()
+                .filter_map(|q| match q.page {
+                    TabId::Project(pi) => Some(Slot {
+                        page: pi,
+                        x: q.x,
+                        w: q.w,
+                    }),
+                    TabId::Create(_) => None,
+                })
+                .collect();
             match d.phase {
                 Phase::Down => s.shell.strip.moving = Some((i, 0.)),
                 Phase::Move => {
-                    if let Some(hot) = motion.iter().find(|q| q.page == i) {
-                        let lo = motion[0].x - hot.x;
-                        let hi = motion.last().unwrap().end() - hot.end();
+                    if let Some(hot) = proj.iter().find(|q| q.page == i) {
+                        let lo = proj[0].x - hot.x;
+                        let hi = proj.last().unwrap().end() - hot.end();
                         let dx = d.dx.clamp(lo.min(0.), hi.max(0.));
                         s.shell.strip.moving = Some((i, dx));
                     }
@@ -144,8 +217,8 @@ fn item(s: &Studio, slot: Slot<usize>, slots: &Rc<Vec<Slot<usize>>>) -> El {
                     if !d.cancelled() {
                         if d.dx.abs() < space::XXS {
                             s.picked_tab(i);
-                        } else if let Some(to) = tabs::position(&motion, i, d.dx) {
-                            let pos = motion[0].page + to;
+                        } else if let Some(to) = tabs::position(&proj, i, d.dx) {
+                            let pos = proj[0].page + to;
                             let order = &mut s.shell.desk.order;
                             if i != pos && i < order.len() && pos < order.len() {
                                 let item = order.remove(i);
@@ -216,18 +289,97 @@ fn item(s: &Studio, slot: Slot<usize>, slots: &Rc<Vec<Slot<usize>>>) -> El {
     if clipped { tab.help(label) } else { tab }
 }
 
+fn creation_item(s: &Studio, slot: Slot<TabId>, mode: CreateMode) -> El {
+    let (x, tw) = (slot.x, slot.w);
+    let active = s.gen_ui.page() == Some(mode);
+    let hover = s.shell.strip.over_creation == Some(mode);
+    let fg = if active || hover { INK } else { LESS };
+    let label = creation_title(mode);
+    let mut tab = tabs::tab(creation_key(mode), label, x, tw, active, hover)
+        .on_pointer_move_local(move |s: &mut Studio, _, tx| {
+            if s.shell.strip.over_creation == Some(mode) {
+                tx.live_only();
+            } else {
+                s.shell.strip.over_creation = Some(mode);
+                tx.instant();
+            }
+        })
+        .on_hover_change(move |s: &mut Studio, on, tx| {
+            if !on && s.shell.strip.over_creation == Some(mode) {
+                s.shell.strip.over_creation = None;
+                tx.instant();
+            }
+        })
+        .on_press(move |s: &mut Studio, tx: &mut Tx| {
+            s.open_creation(mode);
+            tx.instant();
+        })
+        .child(icon(creation_icon(mode), 15., fg).absolute(9., 8.5))
+        .child(
+            box_at(30., 0., tw - 55., metrics::HIT)
+                .center_y()
+                .clip_rounded(0.)
+                .child(
+                    caption(
+                        label,
+                        font::BODY,
+                        if active { font::MEDIUM } else { font::NORMAL },
+                        fg,
+                    )
+                    .max_w(tw - 55.)
+                    .single_line()
+                    .truncate_fade(),
+                ),
+        );
+    if hover {
+        tab = tab.child(
+            controls::tool(
+                creation_close_key(mode),
+                "close",
+                "关闭标签页",
+                21.,
+                21.,
+                Style::Plain,
+                move |s: &mut Studio, _| {
+                    s.shell.strip.over_creation = None;
+                    s.gen_ui.close_tab(mode);
+                    if s.gen_ui.page().is_none() && s.shell.desk.order.is_empty() {
+                        s.shell.home_visible = true;
+                    }
+                },
+            )
+            .absolute(tw - 26., 5.5),
+        );
+    }
+    tab
+}
+
 pub(super) fn view(s: &Studio, w: f32, margin: ChromeInsets) -> El {
-    let home = s.shell.home_visible;
+    let on_create = s.gen_ui.page();
+    let home = s.shell.home_visible && on_create.is_none();
     let x = margin.leading.max(if cfg!(target_os = "macos") {
         90.
     } else {
         space::SM
     });
     let order = &s.shell.desk.order;
-    let current = order.iter().position(|p| *p == s.session.root);
-    let ids: Vec<_> = (0..order.len()).collect();
-    let (slots, extra) = tabs::layout(&ids, current, x + 44., w - margin.trailing - 90., |i| {
-        s.title_for(&order[i])
+    let active_id = if let Some(mode) = on_create {
+        Some(TabId::Create(mode))
+    } else {
+        order
+            .iter()
+            .position(|p| *p == s.session.root)
+            .map(TabId::Project)
+    };
+    let ids: Vec<TabId> = (0..order.len())
+        .map(TabId::Project)
+        .chain(s.gen_ui.open_tabs().iter().copied().map(TabId::Create))
+        .collect();
+    let (slots, extra) = tabs::layout(&ids, active_id, x + 44., w - margin.trailing - 90., |id| {
+        match id {
+            TabId::Project(i) => s.title_for(&order[i]),
+            TabId::Create(mode) => creation_title(mode).to_owned(),
+        }
     });
     let slots = Rc::new(slots);
     let mut bar = tabs::strip(w).child(
@@ -245,14 +397,21 @@ pub(super) fn view(s: &Studio, w: f32, margin: ChromeInsets) -> El {
         .fill(c(if home { RAIL_ACTIVE } else { TAB.normal }))
         .absolute(x, 6.),
     );
-    let preview = tabs::preview(&slots, s.shell.strip.moving);
-    let hide = |i| (!home && current == Some(i)) || s.shell.strip.over == Some(i);
-    let moving = s
+    let moving_id = s
         .shell
         .strip
         .moving
         .filter(|(_, dx)| dx.abs() >= space::XXS)
-        .map(|(i, _)| i);
+        .map(|(i, dx)| (TabId::Project(i), dx));
+    let preview = tabs::preview(&slots, moving_id);
+    let hide = |id: TabId| match id {
+        TabId::Project(i) => {
+            (!home && on_create.is_none() && active_id == Some(TabId::Project(i)))
+                || s.shell.strip.over == Some(i)
+        }
+        TabId::Create(mode) => on_create == Some(mode) || s.shell.strip.over_creation == Some(mode),
+    };
+    let moving = moving_id.map(|(id, _)| id);
     if preview.first().is_some_and(|q| !hide(q.page)) {
         bar = bar.child(rect(x + 40., 16., 1., 12., 0., PROJECT_DOT).key("home-separator"));
     }
@@ -263,7 +422,10 @@ pub(super) fn view(s: &Studio, w: f32, margin: ChromeInsets) -> El {
                 rect(q.end() + 2., 16., 1., 12., 0., PROJECT_DOT).key(format!("slot-divider-{n}")),
             );
         }
-        let node = item(s, *q, &slots);
+        let node = match q.page {
+            TabId::Project(_) => item(s, *q, &slots),
+            TabId::Create(mode) => creation_item(s, *q, mode),
+        };
         if moving == Some(q.page) {
             held = Some(node);
         } else {
