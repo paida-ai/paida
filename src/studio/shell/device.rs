@@ -19,6 +19,7 @@ struct Device {
     favorites: Vec<PathBuf>,
     tabs: Vec<PathBuf>,
     active: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     production_views: Vec<(PathBuf, bool)>,
     // None on a pre-07 device.
     restore_tabs: Option<bool>,

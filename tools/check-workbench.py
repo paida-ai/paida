@@ -245,6 +245,49 @@ def drawer(executable, root):
     )
 
 
+def production_views(executable, root):
+    """Only the last asset view belongs in device preferences, never draft content."""
+    before, listing = replay(
+        executable,
+        root,
+        [
+            act(0.22, "nav-studio"),
+            act(0.66, "intake-2"),
+            act(1.04, "open-drama"),
+            wait_for_canvas(1.49),
+            act(1.92, "start-asset-0-0"),
+            act(2.47, "production-list"),
+            act(2.94, "agent-on"),
+            act(3.46, "director-input"),
+            {"t": 3.84, "type": "paste", "text": "临时手记不可进入设备偏好"},
+        ],
+        [2.26, 4.11],
+    )
+    assert lookup(before, "node-body-1") and lookup(before, "production-dock")
+    assert lookup(listing, "production-asset-1") and lookup(listing, "assistant")
+    raw = (root / "device.json").read_text(encoding="utf8")
+    state = json.loads(raw)
+    assert state["production_views"] == [[state["active"], True]]
+    assert "临时手记" not in raw and "asset_role" not in raw
+    restored, board, ordinary = replay(
+        executable,
+        root,
+        [
+            {"t": 0.41, "type": "move", "key": "production-catalog", "wait_s": 8},
+            act(0.92, "production-asset-1"),
+            act(1.37, "production-switch"),
+            act(1.82, "production-choice-1"),
+        ],
+        [0.72, 1.23, 2.18],
+    )
+    assert lookup(restored, "production-catalog") and not lookup(restored, "assistant")
+    assert lookup(board, "production-dock") and lookup(board, "node-body-1")
+    assert lookup(ordinary, "canvas-tools") and not lookup(ordinary, "production-rail")
+    state = json.loads((root / "device.json").read_text(encoding="utf8"))
+    assert "production_views" not in state
+    print("OK  asset list on restart, original role and regular-canvas return, no draft in preferences")
+
+
 def presentation(executable, root):
     frames = replay(
         executable,
@@ -463,6 +506,7 @@ def main():
             corner,
             drawer,
             presentation,
+            production_views,
             themes,
             keyboard,
             permissions,
