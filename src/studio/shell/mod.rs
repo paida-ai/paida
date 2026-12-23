@@ -33,6 +33,10 @@ pub(super) struct Shell {
     pub library: PathBuf,
     pub appearance: Appearance,
     pub preferences: bool,
+    pub(super) home_collapsed: bool,
+    pub(super) history_collapsed: bool,
+    pub(super) home_rail: Slide,
+    pub(super) history_rail: Slide,
     pub(in crate::studio) settings_section: super::services::SettingsSection,
     name: rename::Rename,
     waiting: Option<std::time::Instant>,
@@ -182,6 +186,12 @@ impl Shell {
         changed |= self
             .settings
             .step(clock, self.preferences, duration::DIALOG, self.reduce);
+        changed |=
+            self.home_rail
+                .step(clock, self.home_collapsed, duration::MENU, self.reduce);
+        changed |=
+            self.history_rail
+                .step(clock, self.history_collapsed, duration::MENU, self.reduce);
         for (i, card) in self.cards.iter_mut().enumerate() {
             changed |= card.step(clock, self.hot == Some(i), duration::HOVER, self.reduce);
         }
@@ -271,6 +281,8 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
     let solo = s.gen_ui.visible() || s.lab.expanded || s.deck.expanded() || s.compare.is_some();
     let mut page = if !s.shell.enabled || solo {
         super::workspace(s, w, h)
+    } else if s.shell.preferences {
+        preferences::view(s, w, h, insets)
     } else {
         let mut body = if s.gen_ui.page().is_some() {
             s.creation_page(w, h)
@@ -295,9 +307,6 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
         }
         if let Some(menu) = &s.shell.projects {
             body = body.child(projects::overlay(s, menu, w, h, cx));
-        }
-        if s.shell.preferences || s.shell.settings.at() > 0. {
-            body = preferences::overlay(s, body, w, h);
         }
         rename::overlay(s, body, w, h)
     };

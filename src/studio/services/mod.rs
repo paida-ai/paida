@@ -41,6 +41,7 @@ enum Finish {
 
 pub(super) struct Services {
     page: Option<CreateMode>,
+    open_tabs: Vec<CreateMode>,
     standalone: bool,
     editor: Option<Form>,
     pub review: Option<Review>,
@@ -58,6 +59,7 @@ impl Default for Services {
     fn default() -> Self {
         Self {
             page: None,
+            open_tabs: Vec::new(),
             standalone: false,
             editor: None,
             review: None,
@@ -77,8 +79,20 @@ impl Services {
     pub fn page(&self) -> Option<CreateMode> {
         self.page
     }
+    pub fn open_tabs(&self) -> &[CreateMode] {
+        &self.open_tabs
+    }
     pub fn open_page(&mut self, mode: CreateMode) {
         self.page = Some(mode);
+        if !self.open_tabs.contains(&mode) {
+            self.open_tabs.push(mode);
+        }
+    }
+    pub fn close_tab(&mut self, mode: CreateMode) {
+        self.open_tabs.retain(|m| *m != mode);
+        if self.page == Some(mode) {
+            self.page = self.open_tabs.last().copied();
+        }
     }
     pub fn close_page(&mut self) {
         self.page = None;
@@ -86,6 +100,7 @@ impl Services {
     pub fn handoff_on_switch(&mut self, next: &mut Self) {
         // Keep standalone generation tasks and temporary results alive across tab switches.
         std::mem::swap(&mut self.creation, &mut next.creation);
+        std::mem::swap(&mut self.open_tabs, &mut next.open_tabs);
         next.page = None;
         next.review = None;
         next.standalone = false;
@@ -143,14 +158,14 @@ impl Studio {
                 let cs = &mut self.gen_ui.creation;
                 if cs.confirm_open {
                     cs.confirm_open = false;
+                    tx.instant();
+                    return Some(true);
                 } else if cs.popover.is_some() {
                     cs.popover = None;
-                } else {
-                    self.gen_ui.close_page();
-                    self.shell.home_visible = true;
+                    tx.instant();
+                    return Some(true);
                 }
-                tx.instant();
-                return Some(true);
+                return Some(false);
             }
             return Some(false);
         }

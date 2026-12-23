@@ -287,7 +287,11 @@ fn about_pane(x: f32, span: f32) -> El {
     el().child(title("关于拍嗒", font::TITLE, x, space::XL)).child(card)
 }
 
-pub(super) fn overlay(s: &Studio, page: El, w: f32, h: f32) -> El {
+pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> El {
+    overlay(s, el().size(w, h).fill(c(BG)), w, h)
+}
+
+fn overlay(s: &Studio, page: El, w: f32, h: f32) -> El {
     let open = s.shell.preferences;
     let t = s.shell.settings.read(open);
     let frame = Dialog::settings([w, h], t);
