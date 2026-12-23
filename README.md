@@ -190,6 +190,10 @@ Windows 和 Linux 安装包启用 `software-preview`。在 Windows，拍嗒先�
 
 Windows 开发验证使用 `python tools/paida-cargo.py test --release --locked --features software-preview --test run-demo -- --ignored --nocapture`。只有 `PAIDA_CPU_PREVIEW=1` 和 `RUNE_VIDEO_DECODE=software` 同时生效时才会跳过等待 D3D 呈现设备。可用 `PAIDA_CPU_PREVIEW=0` 对照标准路径。在只有软件适配器的宿主上，用 `PAIDA_TEST_REQUIRE_CPU=1` 要求每条视频有实际的 CPU 输出帧，测试标记本身不切换绘制模式。
 
+Linux 本地视频在窗口可见、仍处于初始预加载、尚未收到第一帧时，等待 4 秒后最多重开同一个本地文件一次。再次等待 8 秒仍无画面就暂停并显示错误，允许用户手动重试。切换候选会重新计时，暂停、拖动进度、已有首帧和窗口被遮挡时不会触发恢复。MCP 的 `video_player` 在执行过这一恢复时附加 `local_reopens: 1`，超时时返回 `playback_error: first_frame_timeout`，解码失败时返回 `decoder_failed`。不重试外部生成请求，也不改变主版本。
+
+在有显示会话的 Linux 机器上可用 `python3 tools/retention_window.py /usr/bin/paida-preview --rounds 160 --evidence 新路径.jsonl` 复核已安装的客户端。可加 `--cpu` 检查软件预览。脚本使用临时项目中的两条回片，记录显示时间推进、主版本、私有库加载和进程资源，不启用生成。
+
 Ubuntu 24.04 桌面用户可完整解压便携包。直接运行大写开头的 `Paida` 使用标准路径，运行同目录的 `software-preview.sh` 使用 CPU 绘制。使用 `bash tools/package-linux.sh --projects` 生成的 07 版 DEB 安装后可用 `paida-studio-07-cpu`。标准 DEB 安装版也可以通过 `paida-preview-cpu` 启动。两种启动方式共用本地项目，同一个项目请只用一个窗口编辑。
 
 ## 开发规范

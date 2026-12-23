@@ -36,6 +36,10 @@ impl Studio {
     }
     pub(super) fn reconcile(&mut self) {
         let Some(target) = self.deck.active() else {
+            #[cfg(any(target_os = "linux", test))]
+            {
+                self.linux_start = Default::default();
+            }
             self.preroll = None;
             if let Some((_, p)) = self.player.take() {
                 p.pause();
@@ -54,6 +58,13 @@ impl Studio {
             return;
         };
         if self.player.as_ref().map(|(t, _)| *t) != Some(target) {
+            #[cfg(any(target_os = "linux", test))]
+            {
+                if self.linux_start.timed_out(target) && self.deck.mode() == Mode::Paused {
+                    return;
+                }
+                self.linux_start = Default::default();
+            }
             if let Some((_, p)) = self.player.take() {
                 p.pause();
             }
@@ -235,6 +246,14 @@ impl Studio {
         self.player.as_ref()?.1.presented_time()
     }
     pub fn playback_state(&self) -> Option<PlayerState> {
+        #[cfg(any(target_os = "linux", test))]
+        if self
+            .deck
+            .active()
+            .is_some_and(|t| self.linux_start.timed_out(t))
+        {
+            return Some(PlayerState::Failed(linux_start::MESSAGE.into()));
+        }
         self.player.as_ref().map(|(_, p)| p.state())
     }
     pub(super) fn player_for(&self, t: Target) -> Option<&Player> {

@@ -10,6 +10,8 @@ mod commands;
 mod compare;
 mod controls;
 mod lab;
+#[cfg(any(target_os = "linux", test))]
+mod linux_start;
 
 mod panel;
 mod playback;
@@ -53,6 +55,8 @@ pub struct Studio {
     pub deck: Deck,
     player: Option<(Target, Player)>,
     preroll: Option<Instant>,
+    #[cfg(any(target_os = "linux", test))]
+    linux_start: linux_start::Attempt,
     waiting_for_draw: bool,
     last_fast_seek: Option<Instant>,
     pictures: ImageCache,
@@ -199,6 +203,8 @@ impl Studio {
             deck: Deck::default(),
             player: None,
             preroll: None,
+            #[cfg(any(target_os = "linux", test))]
+            linux_start: linux_start::Attempt::default(),
             waiting_for_draw: false,
             last_fast_seek: None,
             snapshot: std::env::args_os().any(|arg| arg == "--snap"),
@@ -313,6 +319,11 @@ fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
     }
     if s.deck.pending() {
         tx.wake_after(Duration::from_millis(20));
+    }
+    #[cfg(any(target_os = "linux", test))]
+    if s.recover_linux_start(Instant::now()) {
+        tx.instant();
+        return true;
     }
     if let Some((target, p)) = s.player.as_ref() {
         let state = p.state();

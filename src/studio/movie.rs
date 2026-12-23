@@ -66,6 +66,12 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             None
         }
     });
+    #[cfg(any(target_os = "linux", test))]
+    let failure = failure.or_else(|| {
+        s.linux_start
+            .timed_out(t)
+            .then(|| linux_start::MESSAGE.to_owned())
+    });
     let unavailable = missing || failure.is_some();
     if !unavailable {
         // Keep the same opaque backing while the compositor uploads a new

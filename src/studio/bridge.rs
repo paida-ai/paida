@@ -197,12 +197,19 @@ impl Studio {
                 }
             }
         }
-        Ok(
-            json!({"revision":self.session.revision,"node_id":self.deck.active().map(|v|v.node),
-            "take_id":self.deck.active().map(|v|v.take),"position":self.shown_time(),
-            "mode":format!("{:?}",self.deck.mode()),"muted":self.deck.muted(),"expanded":self.deck.expanded(),
-            "comparing":self.compare.is_some()}),
-        )
+        let status = json!({
+            "revision":self.session.revision,
+            "node_id":self.deck.active().map(|v|v.node),
+            "take_id":self.deck.active().map(|v|v.take),
+            "position":self.shown_time(),
+            "mode":format!("{:?}",self.deck.mode()),
+            "muted":self.deck.muted(),
+            "expanded":self.deck.expanded(),
+            "comparing":self.compare.is_some(),
+        });
+        #[cfg(any(target_os = "linux", test))]
+        let status = self.linux_start_status(status);
+        Ok(status)
     }
 }
 

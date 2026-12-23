@@ -54,6 +54,12 @@ for backend in x11 wayland; do
     "${opts[@]}" python3 tools/check-service.py "$app" --live --media --evidence "$out/mcp-$backend.json"
     "${opts[@]}" python3 tools/check-generation.py "$app" --live --evidence "$out/generation-$backend.json"
     "${opts[@]}" python3 tools/studio11_fixture.py "$app" --evidence "$out/real-$backend.json"
+    # Hot-switch local video readers in the installed app. No generation
+    # capability is granted. Both display protocols must reach actual PTS.
+    "${opts[@]}" python3 tools/retention_window.py "$app" \
+        --evidence "$out/$backend-short-switches.jsonl" --rounds 12
+    "${opts[@]}" python3 tools/retention_window.py "$app" \
+        --evidence "$out/$backend-short-software.jsonl" --rounds 12 --cpu
     record="$XDG_RUNTIME_DIR/$backend.pcm"
     parec -d paida_sample.monitor --format=s16le --rate=48000 --channels=1 >"$record" 2>"$out/$backend-audio.log" &
     pid=$!
