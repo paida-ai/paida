@@ -16,6 +16,52 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Verify the actual mapped objects, not just the requested library search
+/// path. Only the count, never absolute local file names, enters evidence.
+fn private_library_count(mode: &str, round: u64) -> Option<usize> {
+    let folder = PathBuf::from(std::env::var_os("PAIDA_VERIFY_MEDIA_ROOT")?);
+    if mode == "canvas" || round == 0 {
+        return None;
+    }
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    let mut names = std::collections::BTreeSet::new();
+    for line in maps.lines() {
+        let Some((_, file)) = line.split_once('/') else {
+            continue;
+        };
+        let path = PathBuf::from("/").join(file);
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if [
+            "libgst",
+            "libavcodec",
+            "libavformat",
+            "libavutil",
+            "libswscale",
+            "libswresample",
+        ]
+        .iter()
+        .any(|kind| name.starts_with(kind))
+        {
+            assert!(path.starts_with(&folder), "system fallback: {name}");
+            names.insert(name.to_owned());
+        }
+    }
+    for required in [
+        "libgstreamer-1.0.so.",
+        "libgstapp-1.0.so.",
+        "libgstlibav.so",
+        "libavcodec.so.",
+    ] {
+        assert!(
+            names.iter().any(|lib| lib.starts_with(required)),
+            "missing {required}"
+        );
+    }
+    Some(names.len())
+}
+
 fn motion(rt: &mut Runtime<Studio>) {
     for sign in [1., -1.] {
         for (x, y, dx, dy) in [
@@ -59,6 +105,7 @@ fn retained_objects() {
         let line = json!({
             "stage":stage, "mode":mode,"round":round,"clock_s":origin.elapsed().as_secs_f64(),
             "memory":data,"allocator_trim":trimmed,
+            "private_media_libraries":private_library_count(&mode,round),
             "arena_limit":std::env::var("MALLOC_ARENA_MAX").ok(),
             "opens":if mode=="canvas"{0}else{round*2},
             "movements":if mode=="playback"{0}else{round*96},

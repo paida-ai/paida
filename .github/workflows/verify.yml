@@ -11,6 +11,14 @@ on:
         description: "Optional successful packaged-media run on this branch for Windows pilot validation"
         type: string
         required: false
+      retention_package_run:
+        description: "Optional successful Ubuntu x64 package run for a playback memory comparison"
+        type: string
+        required: false
+      retention_package_sha256:
+        description: "Required SHA-256 of the Ubuntu x64 DEB when measuring its private libraries"
+        type: string
+        required: false
       timing:
         description: "Record native presentation timings in addition to the CPU test"
         type: boolean
@@ -49,6 +57,9 @@ jobs:
       - run: python3 tools/check-lines.py --staged
   linux-retention:
     name: Isolate Linux canvas and video memory
+    permissions:
+      contents: read
+      actions: read
     needs: source-limit
     if: inputs.platform == 'linux-retention'
     runs-on: ubuntu-24.04
@@ -81,9 +92,49 @@ jobs:
           cp target/linux-qa/paths.toml .cargo/config.toml
           cargo test --release --locked --features verify --test retention --no-run --message-format=json |
             jq -r 'select(.executable and .profile.test and .target.name=="retention") | "DRIVER=" + .executable' >> "$GITHUB_ENV"
+      - name: Require a successful package from this branch
+        if: inputs.retention_package_run != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.retention_package_run }}
+          DEB_SHA: ${{ inputs.retention_package_sha256 }}
+        run: |
+          set -eo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$DEB_SHA" =~ ^[a-f0-9]{64}$ ]] || exit 2
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e '
+            .head_repository.full_name == env.GITHUB_REPOSITORY and
+            .head_branch == env.GITHUB_REF_NAME and
+            .event == "workflow_dispatch" and
+            .path == ".github/workflows/packaged-media.yml" and
+            .conclusion == "success"' || exit 3
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: inputs.retention_package_run != ''
+        with:
+          name: Paida-Ubuntu-X64
+          path: ${{ runner.temp }}/chosen-package
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.retention_package_run }}
       - name: Match 620 cycles in separate processes on one host
         timeout-minutes: 49
-        run: bash tools/retention-linux.sh "$DRIVER" evidence
+        env:
+          SOURCE_RUN: ${{ inputs.retention_package_run }}
+          DEB_SHA: ${{ inputs.retention_package_sha256 }}
+        run: |
+          if [[ -n "$SOURCE_RUN" ]]; then
+            package=("$RUNNER_TEMP"/chosen-package/*.deb)
+            [[ ${#package[@]} == 1 && -f "${package[0]}" && ! -L "${package[0]}" ]] || exit 2
+            [[ "$(sha256sum "${package[0]}" | cut -d' ' -f1)" == "$DEB_SHA" ]] || exit 3
+            dpkg-deb --extract "${package[0]}" "$RUNNER_TEMP"/probe-package
+            runtime="$RUNNER_TEMP/probe-package/usr/lib/paida-preview/media"
+            [[ -d "$runtime" ]] || exit 4
+            printf '%s %s\n' "$SOURCE_RUN" "$DEB_SHA" > evidence/selected.txt
+            cp "$runtime/runtime.json" evidence/media.json
+            bash tools/retention-linux.sh "$DRIVER" evidence "$runtime"
+          else
+            [[ -z "$DEB_SHA" ]] || exit 5
+            bash tools/retention-linux.sh "$DRIVER" evidence
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
