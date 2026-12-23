@@ -74,17 +74,40 @@ fn navigation(s: &Studio, width: f32, h: f32) -> El {
             )
             .absolute(space::SM, 156.),
         )
-        .child(border(space::LG, 208., width - 40., 1.))
+        .child(border(space::LG, 204., width - 40., 1.))
+        .child(
+            link(
+                "nav-create-image",
+                "图片生成",
+                "image",
+                inside,
+                false,
+                |s, _| s.open_creation(super::super::services::CreateMode::Image),
+            )
+            .absolute(space::SM, 218.),
+        )
+        .child(
+            link(
+                "nav-create-video",
+                "视频生成",
+                "video",
+                inside,
+                false,
+                |s, _| s.open_creation(super::super::services::CreateMode::Video),
+            )
+            .absolute(space::SM, 260.),
+        )
+        .child(border(space::LG, 308., width - 40., 1.))
         .child(
             link(
                 "service-settings",
-                "生成服务",
-                "sliders",
+                "模型供应商",
+                "model",
                 inside,
                 false,
-                |s, _| s.configure(),
+                |s, _| s.open_settings(super::super::services::SettingsSection::Providers),
             )
-            .absolute(space::SM, 224.),
+            .absolute(space::SM, 322.),
         )
         .child(
             link(
@@ -93,7 +116,7 @@ fn navigation(s: &Studio, width: f32, h: f32) -> El {
                 "settings",
                 inside,
                 false,
-                |s, _| s.shell.preferences = true,
+                |s, _| s.open_settings(super::super::services::SettingsSection::Appearance),
             )
             .absolute(space::SM, h - BAR - 56.),
         )

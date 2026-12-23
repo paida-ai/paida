@@ -1,27 +1,29 @@
-//! Local-only settings and explicit consent. Neither the configuration store
-//! nor editable credentials are reachable from dispatch::Operation.
+//! Local-only settings, standalone Creation workspace, and explicit consent.
+//! Neither the configuration store nor editable credentials are reachable from dispatch::Operation.
 use super::controls::{glyph, icon};
 use super::*;
-use paida_generation::{Capability, Catalogue};
+use paida_generation::{Capability, CatalogProbe, Catalogue, GenError, ModelSource};
 use rune::{SecretString, TextEdit, row, text_input};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+mod creation;
 mod form;
 mod settings;
 mod submit;
-use form::{Auth, Form};
-pub(super) use settings::settings_view;
+mod widgets;
+
+use form::{Auth, Field, Form};
+pub(super) use settings::{providers_pane, settings_view};
 use submit::Review;
 pub(super) use submit::{confirmation_view, generate_control};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(in crate::studio) enum CreateMode {
     Image,
     Video,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[allow(dead_code)]
 pub(in crate::studio) enum SettingsSection {
     #[default]
     Appearance,
@@ -33,22 +35,48 @@ pub(in crate::studio) enum SettingsSection {
 
 enum Finish {
     Probe(Result<String, String>),
+    Catalog(std::result::Result<CatalogProbe, GenError>),
     Change(Catalogue, Result<(), String>, Option<String>),
 }
-#[derive(Default)]
+
 pub(super) struct Services {
     page: Option<CreateMode>,
+    standalone: bool,
     editor: Option<Form>,
     pub review: Option<Review>,
     saving: Option<Receiver<Finish>>,
-    top: usize,
+    pub top: usize,
     pub(super) last_result: Option<crate::canvas::Id>,
+    pub provider_search: TextEdit,
+    pub provider_filter: usize,
+    pub preset_menu: bool,
+    pub settings_search: TextEdit,
+    creation: creation::CreationState,
 }
+
+impl Default for Services {
+    fn default() -> Self {
+        Self {
+            page: None,
+            standalone: false,
+            editor: None,
+            review: None,
+            saving: None,
+            top: 0,
+            last_result: None,
+            provider_search: TextEdit::new(""),
+            provider_filter: 0,
+            preset_menu: false,
+            settings_search: TextEdit::new(""),
+            creation: creation::CreationState::default(),
+        }
+    }
+}
+
 impl Services {
     pub fn page(&self) -> Option<CreateMode> {
         self.page
     }
-    #[allow(dead_code)]
     pub fn open_page(&mut self, mode: CreateMode) {
         self.page = Some(mode);
     }
@@ -56,33 +84,71 @@ impl Services {
         self.page = None;
     }
     pub fn handoff_on_switch(&mut self, next: &mut Self) {
+        // Keep standalone generation tasks and temporary results alive across tab switches.
+        std::mem::swap(&mut self.creation, &mut next.creation);
         next.page = None;
         next.review = None;
+        next.standalone = false;
         next.last_result = self.last_result;
     }
     pub fn visible(&self) -> bool {
-        self.editor.is_some() || self.review.is_some()
+        (self.standalone && self.editor.is_some()) || self.review.is_some()
     }
     pub fn settings(&self) -> bool {
-        self.editor.is_some()
+        self.standalone && self.editor.is_some()
     }
 }
+
 impl Studio {
-    #[allow(dead_code)]
     pub(super) fn open_settings(&mut self, section: SettingsSection) {
         if self.shell.enabled {
             self.sync_text();
             self.bridge.menu = false;
+            self.gen_ui.standalone = false;
             self.shell.settings_section = section;
+            if section == SettingsSection::Providers && self.gen_ui.editor.is_none() {
+                self.seed_provider_editor();
+            }
             self.shell.preferences = true;
         } else if section == SettingsSection::Providers {
             self.configure();
         }
     }
+
     pub(super) fn gen_ui_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         if self.gen_ui.visible() {
             if e.key == Key::Escape {
-                self.close_service_dialog();
+                if self.gen_ui.preset_menu {
+                    self.gen_ui.preset_menu = false;
+                } else {
+                    self.close_service_dialog();
+                }
+                tx.instant();
+                return Some(true);
+            }
+            return Some(false);
+        }
+        if self.gen_ui.page().is_some() {
+            // Let project tab shortcuts fall through to `shell_key`.
+            if e.is_command('0')
+                || e.is_command('t')
+                || e.is_command('w')
+                || e.is_command(',')
+                || (e.mods.ctrl && e.key == Key::Tab)
+                || (1..=9u8).any(|n| e.is_command((b'0' + n) as char))
+            {
+                return None;
+            }
+            if e.key == Key::Escape {
+                let cs = &mut self.gen_ui.creation;
+                if cs.confirm_open {
+                    cs.confirm_open = false;
+                } else if cs.popover.is_some() {
+                    cs.popover = None;
+                } else {
+                    self.gen_ui.close_page();
+                    self.shell.home_visible = true;
+                }
                 tx.instant();
                 return Some(true);
             }
@@ -90,25 +156,41 @@ impl Studio {
         }
         None
     }
+
     pub(super) fn gen_ui_poll(&mut self, _clock: f64, _reduce: bool, tx: &mut Tx) -> bool {
-        self.services_tick(tx)
+        let a = self.services_tick(tx);
+        let b = self.creation_tick(tx);
+        a || b
     }
+
     pub(super) fn creation_page(&self, w: f32, h: f32) -> El {
-        el().size(w, h).fill(c(tone::CANVAS))
+        creation::render(self, w, h)
     }
-    pub(super) fn configure(&mut self) {
-        self.sync_text();
-        self.bridge.menu = false;
-        self.deck.stop();
-        self.reconcile();
+
+    fn seed_provider_editor(&mut self) {
         self.gen_ui.top = 0;
+        self.gen_ui.preset_menu = false;
         if let Some(p) = self.session.services.profiles().first() {
             self.edit_service(p.id.clone());
         } else {
             self.gen_ui.editor = Some(Form::blank());
         }
     }
-    fn edit_service(&mut self, id: String) {
+
+    pub(super) fn configure(&mut self) {
+        self.sync_text();
+        self.bridge.menu = false;
+        self.deck.stop();
+        self.reconcile();
+        if self.shell.enabled && self.gen_ui.review.is_none() {
+            self.open_settings(SettingsSection::Providers);
+        } else {
+            self.gen_ui.standalone = true;
+            self.seed_provider_editor();
+        }
+    }
+
+    pub(super) fn edit_service(&mut self, id: String) {
         let reg = &self.session.services;
         if let Some(p) = reg.profiles().iter().find(|p| p.id == id) {
             let selected = p
@@ -118,14 +200,19 @@ impl Studio {
             self.gen_ui.editor = Some(Form::from(p.clone(), true, selected));
         }
     }
+
     pub(super) fn close_service_dialog(&mut self) {
         if self.gen_ui.saving.is_some() {
             return;
         }
-        if self.gen_ui.editor.take().is_none() {
+        self.gen_ui.preset_menu = false;
+        if self.gen_ui.standalone && self.gen_ui.editor.take().is_some() {
+            self.gen_ui.standalone = false;
+        } else {
             self.gen_ui.review = None;
         }
     }
+
     fn import_binding(&mut self, tx: &mut Tx) {
         let Some(edit) = &self.gen_ui.editor else {
             return;
@@ -153,7 +240,8 @@ impl Studio {
             },
         )
     }
-    fn apply_connection(&mut self, job: SettingsAction, tx: &mut Tx) {
+
+    pub(super) fn apply_connection(&mut self, job: SettingsAction, tx: &mut Tx) {
         if self.gen_ui.saving.is_some() {
             return;
         }
@@ -179,11 +267,21 @@ impl Studio {
             });
         } else {
             editor.deleting = false;
-            let profile = match editor.build() {
-                Ok(p) => p,
-                Err(e) => {
+            let profile = if job == SettingsAction::Catalog {
+                let draft = editor.draft_profile();
+                if let Err(e) = draft.url() {
                     editor.status = e;
+                    editor.catalog_message = editor.status.clone();
                     return;
+                }
+                draft
+            } else {
+                match editor.build() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        editor.status = e;
+                        return;
+                    }
                 }
             };
             if editor.auth == Auth::Password
@@ -203,7 +301,7 @@ impl Studio {
             } else {
                 None
             };
-            if job == SettingsAction::Test
+            if matches!(job, SettingsAction::Test | SettingsAction::Catalog)
                 && editor.existing
                 && profile.credential.is_some()
                 && password.is_none()
@@ -217,13 +315,16 @@ impl Studio {
                 return;
             }
             std::thread::spawn(move || {
-                let execute = |key: Option<&str>| {
-                    if job == SettingsAction::Test {
-                        Finish::Probe(paida_generation::probe(&profile, key))
-                    } else {
+                let execute = |key: Option<&str>| match job {
+                    SettingsAction::Test => Finish::Probe(paida_generation::probe(&profile, key)),
+                    SettingsAction::Catalog => {
+                        Finish::Catalog(paida_generation::probe_catalog(&profile, key))
+                    }
+                    SettingsAction::Save => {
                         let result = next.save(profile, key, default_for);
                         Finish::Change(next, result, Some(id))
                     }
+                    SettingsAction::Remove => unreachable!(),
                 };
                 let done = if let Some(secret) = password {
                     secret.expose_secret(|v| execute(Some(v)))
@@ -237,15 +338,16 @@ impl Studio {
             });
         }
         self.gen_ui.saving = Some(rx);
-        editor.status = if job == SettingsAction::Test {
-            "正在检查连接，不发起生成"
-        } else {
-            "正在更新设备设置"
+        editor.status = match job {
+            SettingsAction::Test => "正在检查连接，不发起生成",
+            SettingsAction::Catalog => "正在拉取模型目录，不发起生成",
+            _ => "正在更新设备设置",
         }
         .into();
         tx.wake_after(Duration::from_millis(120));
         tx.instant();
     }
+
     pub(super) fn services_tick(&mut self, tx: &mut Tx) -> bool {
         let Some(rx) = &self.gen_ui.saving else {
             return false;
@@ -261,6 +363,30 @@ impl Studio {
         self.gen_ui.saving = None;
         let mut message = match reply {
             Finish::Probe(v) => v.unwrap_or_else(|e| e),
+            Finish::Catalog(res) => match res {
+                Ok(cat) => {
+                    if let Some(form) = self.gen_ui.editor.as_mut() {
+                        form.catalog_models = cat.models;
+                        form.catalog_message = cat.message.clone();
+                        form.status_hint = cat.hint;
+                        form.reconcile_unlisted();
+                        if form.profile.models.is_empty() && !form.catalog_models.is_empty() {
+                            let first_id = form.catalog_models[0].id.clone();
+                            form.add_model(first_id, ModelSource::Catalog);
+                        }
+                    }
+                    cat.message
+                }
+                Err(err) => {
+                    if let Some(form) = self.gen_ui.editor.as_mut() {
+                        form.catalog_message = err.message.clone();
+                        form.status_hint = err
+                            .status
+                            .map(|st| paida_generation::probe_hint(st).to_owned());
+                    }
+                    err.message
+                }
+            },
             Finish::Change(updated, result, selected) => {
                 self.session.services = updated;
                 if result.is_ok() {
@@ -268,7 +394,7 @@ impl Studio {
                     if let Some(id) = selected {
                         self.edit_service(id)
                     } else {
-                        self.configure();
+                        self.seed_provider_editor();
                     }
                     if let Some(review) = &mut self.gen_ui.review {
                         review.selected = None;
@@ -278,65 +404,33 @@ impl Studio {
             }
         };
         if message.is_empty() {
-            message = "请检查配置".into()
+            message = "请检查配置".into();
         }
         if let Some(form) = self.gen_ui.editor.as_mut() {
-            form.status = message
+            form.status = message;
         }
         true
     }
 }
+
 #[derive(PartialEq, Eq, Clone, Copy)]
-enum SettingsAction {
+pub(super) enum SettingsAction {
     Save,
     Test,
+    Catalog,
     Remove,
 }
 
 fn chip(key: &str, name: &str, w: f32, active: bool, act: impl Fn(&mut Studio) + 'static) -> El {
-    row()
-        .key(key.to_owned())
-        .label(name.to_owned())
-        .button_role()
-        .center()
-        .size(w, 33.)
-        .radius(9.)
-        .fill(c(if active {
-            tone::ACCENT_SOFT
-        } else {
-            tone::PAPER
-        }))
-        .hover(c(tone::ACCENT_ACTIVE))
-        .cursor(Cursor::Pointer)
-        .child(label(name, 13., if active { tone::BLUE } else { tone::SECONDARY }).truncate())
-        .on_press(move |s: &mut Studio, tx: &mut Tx| {
-            act(s);
-            tx.instant();
-        })
+    widgets::chip(key, name, w, active, act)
 }
 
 fn primary(
     key: &str,
     name: &str,
-    icon: &str,
+    ic: &str,
     w: f32,
     act: impl Fn(&mut Studio, &mut Tx) + 'static,
 ) -> El {
-    row()
-        .key(key.to_owned())
-        .label(name.to_owned())
-        .button_role()
-        .gap(7.)
-        .center()
-        .size(w, 37.)
-        .radius(11.)
-        .fill(c(tone::BLUE))
-        .hover(c(tone::LINK))
-        .cursor(Cursor::Pointer)
-        .child(glyph(icon, 17., tone::ON_PRIMARY))
-        .child(label(name, 14., tone::ON_PRIMARY))
-        .on_press(move |s: &mut Studio, tx: &mut Tx| {
-            act(s, tx);
-            tx.instant();
-        })
+    widgets::primary(key, name, ic, w, act)
 }

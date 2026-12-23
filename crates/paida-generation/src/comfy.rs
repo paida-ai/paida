@@ -2,7 +2,7 @@
 //! for named inputs only; model names, node classes and links stay fixed.
 use crate::{
     Capability, Input, Profile, Result,
-    client::Wire,
+    client::{GenError, Reply, Wire},
     custom,
     settings::nonce,
     template::{self, Bindings},
@@ -214,17 +214,31 @@ pub(crate) fn fill(mut graph: Value, values: &Bindings<'_>) -> Result<Value> {
     }
     Ok(graph)
 }
-pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
-    let wf = w.p.workflow.as_ref().ok_or("没有指定工作流")?;
-    let graph = wf.prepare(input.capability, input.images.len(), true)?;
+pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>, GenError> {
+    let wf = w
+        .p
+        .workflow
+        .as_ref()
+        .ok_or_else(|| GenError::rejected("missing_workflow", "没有指定工作流"))?;
+    let graph = wf
+        .prepare(input.capability, input.images.len(), true)
+        .map_err(|m| GenError::rejected("workflow_error", m))?;
     let mut images = Vec::new();
     for bytes in &input.images {
         w.note("上传参考图", None);
-        images.push(upload(w, bytes).await?);
+        images.push(
+            upload(w, bytes)
+                .await
+                .map_err(|m| GenError::rejected("upload_failed", m))?,
+        );
     }
     let mask = if let Some(bytes) = &input.mask {
         w.note("上传蒙版", None);
-        Some(upload(w, bytes).await?)
+        Some(
+            upload(w, bytes)
+                .await
+                .map_err(|m| GenError::rejected("upload_failed", m))?,
+        )
     } else {
         None
     };
@@ -233,25 +247,37 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
         &Bindings {
             profile: w.p,
             input,
+            extras: w.extras,
             images: &images,
             mask: mask.as_deref(),
         },
-    )?;
+    )
+    .map_err(|m| GenError::rejected("workflow_error", m))?;
+    let cid = nonce().map_err(|m| GenError::rejected("nonce_error", m))?;
+    let post = w
+        .post("/prompt")
+        .map_err(|m| GenError::rejected("invalid_path", m))?;
     let val = w
-        .metadata(
-            w.post("/prompt")?
-                .json(&json!({"prompt":prompt,"client_id":format!("paida-{}",nonce()?)})),
-        )
+        .metadata_checked(post.json(&json!({"prompt":prompt,"client_id":format!("paida-{cid}")})))
         .await?;
-    let id = w.accepted(
-        val["prompt_id"]
-            .as_str()
-            .ok_or("ComfyUI 未返回 prompt_id，未自动重发")?
-            .into(),
-    )?;
+    let id = w
+        .accepted(
+            val["prompt_id"]
+                .as_str()
+                .ok_or_else(|| {
+                    GenError::unknown("missing_prompt_id", "ComfyUI 未返回 prompt_id，未自动重发")
+                })?
+                .into(),
+        )
+        .map_err(|m| GenError::unknown("invalid_job_id", m))?;
     loop {
         w.pause().await;
-        let value = w.metadata(w.get(&format!("/history/{id}"))?).await?;
+        let value = match w.poll_get(&format!("/history/{id}")).await? {
+            Reply::Json(v) => v,
+            Reply::Bytes(_) => {
+                return Err(GenError::unknown("invalid_json", "ComfyUI 历史记录格式异常"));
+            }
+        };
         let Some(job) = value.get(&id) else {
             w.note("ComfyUI 排队或执行中", None);
             continue;
@@ -261,12 +287,15 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
             state,
             "error" | "failed" | "interrupted" | "cancelled" | "canceled"
         ) {
-            return Err("ComfyUI 工作流执行失败或已停止".into());
+            w.mark_failed();
+            return Err(GenError::unknown("remote_failed", "ComfyUI 工作流执行失败或已停止"));
         }
         if job["status"]["completed"] == false {
             continue;
         }
-        let outputs = job["outputs"].as_object().ok_or("ComfyUI 任务没有输出")?;
+        let outputs = job["outputs"]
+            .as_object()
+            .ok_or_else(|| GenError::unknown("no_output", "ComfyUI 任务没有输出"))?;
         let wanted: &[&str] = if input.capability.video() {
             &["videos", "gifs", "images"]
         } else {
@@ -298,19 +327,103 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
                 }
             }
         }
-        let &(node, name, folder, kind) = files
-            .first()
-            .ok_or("没有匹配的 ComfyUI 输出，请检查保存节点或输出编号")?;
+        let &(node, name, folder, kind) = files.first().ok_or_else(|| {
+            GenError::unknown(
+                "no_matching_output",
+                "没有匹配的 ComfyUI 输出，请检查保存节点或输出编号",
+            )
+        })?;
         if files.iter().any(|(other, _, _, _)| *other != node) {
-            return Err("工作流有多个结果节点，请在配置指定 output_node".into());
+            return Err(GenError::unknown(
+                "multiple_outputs",
+                "工作流有多个结果节点，请在配置指定 output_node",
+            ));
         }
-        safe_path(name, folder)?;
+        safe_path(name, folder).map_err(|m| GenError::unknown("invalid_output_name", m))?;
+        w.mark_succeeded();
+        let req = w
+            .get("/view")
+            .map_err(|m| GenError::unknown("invalid_path", m))?
+            .query(&[("filename", name), ("subfolder", folder), ("type", kind)]);
         return w
-            .fetch(w.get("/view")?.query(&[
-                ("filename", name),
-                ("subfolder", folder),
-                ("type", kind),
-            ]))
-            .await;
+            .fetch(req)
+            .await
+            .map_err(|m| GenError::unknown("download_failed", m));
     }
+}
+
+pub async fn recover(
+    w: &Wire<'_>,
+    id: &str,
+    history: &Value,
+) -> std::result::Result<Option<Vec<u8>>, GenError> {
+    let wf = w
+        .p
+        .workflow
+        .as_ref()
+        .ok_or_else(|| GenError::rejected("missing_workflow", "没有指定工作流"))?;
+    let Some(job) = history.get(id) else {
+        return Ok(None);
+    };
+    let state = job["status"]["status_str"].as_str().unwrap_or("");
+    if matches!(
+        state,
+        "error" | "failed" | "interrupted" | "cancelled" | "canceled"
+    ) {
+        w.mark_failed();
+        return Err(GenError::unknown("remote_failed", "ComfyUI 工作流执行失败或已停止"));
+    }
+    if job["status"]["completed"] == false {
+        return Ok(None);
+    }
+    let outputs = job["outputs"]
+        .as_object()
+        .ok_or_else(|| GenError::unknown("no_output", "ComfyUI 任务没有输出"))?;
+    let mut files = Vec::new();
+    for (node, out) in outputs {
+        if wf.output_node.as_ref().is_some_and(|v| v != node) {
+            continue;
+        }
+        for field in ["videos", "gifs", "images"] {
+            for asset in out[field].as_array().into_iter().flatten() {
+                let Some(name) = asset["filename"].as_str() else {
+                    continue;
+                };
+                let kind = asset["type"].as_str().unwrap_or("output");
+                if kind != "output" && !(kind == "temp" && wf.output_node.is_some()) {
+                    continue;
+                }
+                let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
+                if matches!(
+                    ext.as_str(),
+                    "mp4" | "mov" | "webm" | "m4v" | "mkv" | "jpg" | "jpeg" | "png" | "webp"
+                ) {
+                    files.push((node, name, asset["subfolder"].as_str().unwrap_or(""), kind));
+                }
+            }
+        }
+    }
+    let &(node, name, folder, kind) = files.first().ok_or_else(|| {
+        GenError::unknown(
+            "no_matching_output",
+            "没有匹配的 ComfyUI 输出，请检查保存节点或输出编号",
+        )
+    })?;
+    if files.iter().any(|(other, _, _, _)| *other != node) {
+        return Err(GenError::unknown(
+            "multiple_outputs",
+            "工作流有多个结果节点，请在配置指定 output_node",
+        ));
+    }
+    safe_path(name, folder).map_err(|m| GenError::unknown("invalid_output_name", m))?;
+    w.mark_succeeded();
+    let req = w
+        .get("/view")
+        .map_err(|m| GenError::unknown("invalid_path", m))?
+        .query(&[("filename", name), ("subfolder", folder), ("type", kind)]);
+    let bytes = w
+        .fetch(req)
+        .await
+        .map_err(|m| GenError::unknown("download_failed", m))?;
+    Ok(Some(bytes))
 }

@@ -16,7 +16,7 @@ fn examples() -> Catalogue {
 #[test]
 fn shipped_examples_are_valid_and_selection_never_leaks_config() {
     let mut c = examples();
-    assert_eq!(c.default_ids().len(), Capability::ALL.len());
+    assert_eq!(c.default_ids().len(), Capability::CORE.len());
     assert!(c.remove("tela").is_err());
     assert!(c.resolve(Image, Some("studio-video")).is_err());
     assert_eq!(c.resolve(Video, None).unwrap().id, "studio-video");

@@ -1,4 +1,4 @@
-use crate::{Input, Profile, Result};
+use crate::{Input, Profile, RequestExtras, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -66,6 +66,7 @@ pub fn variables<'a>(raw: &'a Value, out: &mut Vec<&'a str>) {
 pub struct Bindings<'a> {
     pub profile: &'a Profile,
     pub input: &'a Input,
+    pub extras: Option<&'a RequestExtras>,
     pub images: &'a [String],
     pub mask: Option<&'a str>,
 }
@@ -73,6 +74,11 @@ impl Bindings<'_> {
     fn value(&self, key: &str) -> Result<Value> {
         let input = self.input;
         let dims = input.dimensions.or(self.profile.size);
+        let model = self
+            .extras
+            .and_then(|e| e.model_override.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.profile.model);
         let image = |index: usize| {
             self.images
                 .get(index)
@@ -81,7 +87,7 @@ impl Bindings<'_> {
         };
         Ok(match key {
             "prompt" => json!(input.prompt),
-            "model" => json!(self.profile.model),
+            "model" => json!(model),
             "task" => json!(input.capability),
             "width" => json!(dims.ok_or("接口需要指定宽度")?.width),
             "height" => json!(dims.ok_or("接口需要指定高度")?.height),
@@ -89,6 +95,27 @@ impl Bindings<'_> {
                 let d = dims.ok_or("接口需要指定分辨率")?;
                 json!(format!("{}x{}", d.width, d.height))
             }
+            "aspect_ratio" => json!(
+                self.extras
+                    .and_then(|e| e.aspect_ratio.as_deref())
+                    .ok_or("接口需要指定画幅比例")?
+            ),
+            "resolution" => json!(
+                self.extras
+                    .and_then(|e| e.resolution.as_deref())
+                    .ok_or("接口需要指定分辨率档位")?
+            ),
+            "generate_audio" => json!(
+                self.extras
+                    .and_then(|e| e.generate_audio)
+                    .unwrap_or(false)
+            ),
+            "last_frame" => json!(
+                self.extras
+                    .and_then(|e| e.last_frame.as_deref())
+                    .map(image_url)
+                    .ok_or("缺少尾帧图片")?
+            ),
             "seconds" => json!(
                 input
                     .seconds

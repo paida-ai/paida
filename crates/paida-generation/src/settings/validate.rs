@@ -1,0 +1,141 @@
+use super::{Capability, Driver, Profile};
+use crate::Result;
+use std::collections::HashSet;
+use url::Url;
+
+pub(super) fn endpoint(raw: &str) -> Result<Url> {
+    let url = Url::parse(raw).map_err(|_| "请填写完整的 HTTP 或 HTTPS 服务地址")?;
+    if !matches!(url.scheme(), "https" | "http")
+        || url.host_str().is_none()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.cannot_be_a_base()
+    {
+        return Err("服务地址只能包含协议、主机、端口和路径，不可嵌入密钥、查询参数或片段".into());
+    }
+    Ok(url)
+}
+
+/// Only device configuration controls routing. Even result downloads must
+/// stay on the same origin or an explicitly approved HTTPS origin.
+pub fn validate_profile(p: &Profile) -> Result<()> {
+    if p.id.is_empty()
+        || p.id.len() > 64
+        || !p
+            .id
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || b"._-".contains(&v))
+    {
+        return Err("服务编号需为 1 至 64 位字母、数字、点、下划线或横线".into());
+    }
+    if p.name.trim().is_empty()
+        || p.name.chars().count() > 64
+        || p.model.len() > 256
+        || p.name.contains(['\n', '\r'])
+        || p.model.contains(['\n', '\r'])
+    {
+        return Err("请填写有效的服务名称和模型标识".into());
+    }
+    let url = p.url()?;
+    if let Some(ref credential) = p.credential {
+        credential.validate()?;
+        if url.scheme() == "http"
+            && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        {
+            return Err("带密钥的服务须使用 HTTPS 或本机回环地址".into());
+        }
+    }
+    let h = p.auth_header.to_ascii_lowercase();
+    if !matches!(h.as_str(), "authorization" | "api-key") && !h.starts_with("x-")
+        || reqwest::header::HeaderName::from_bytes(h.as_bytes()).is_err()
+    {
+        return Err("凭据请求头仅支持 Authorization、api-key 或 X- 前缀".into());
+    }
+    if !(1..=3600).contains(&p.timeout_seconds)
+        || !(50..=60000).contains(&p.poll_ms)
+        || !(1..=16).contains(&p.reference_limit())
+    {
+        return Err("请检查超时、轮询间隔和参考图数量上限".into());
+    }
+    if let Some(v) = p.size {
+        v.checked()?;
+    }
+    if p.seconds.is_some_and(|v| !(1..=600).contains(&v)) {
+        return Err("视频时长超出允许范围".into());
+    }
+    if p.capabilities.is_empty()
+        || p.capabilities.iter().collect::<HashSet<_>>().len() != p.capabilities.len()
+    {
+        return Err("至少选择一项能力，且不能重复".into());
+    }
+    if p.capabilities.contains(&Capability::Panorama)
+        && let Some(size) = p.size
+        && (!(256..=8192).contains(&size.width) || size.width != size.height * 2)
+    {
+        return Err("全景服务需要 2∶1 画幅，宽度 256 到 8192 像素".into());
+    }
+    let mut model_ids = HashSet::new();
+    for m in &p.models {
+        m.validate()?;
+        if !model_ids.insert(&m.id) {
+            return Err(format!("模型编号 {} 重复", m.id));
+        }
+    }
+    if p.options.keys().any(|v| {
+        matches!(
+            v.to_ascii_lowercase().as_str(),
+            "prompt"
+                | "model"
+                | "image"
+                | "mask"
+                | "inpaint_mask"
+                | "image[]"
+                | "ref"
+                | "input_reference"
+                | "refs"
+                | "n"
+                | "api_key"
+                | "token"
+                | "authorization"
+                | "password"
+                | "stream"
+                | "generate_audio"
+                | "last_frame"
+        )
+    }) {
+        return Err("扩展参数不能覆盖提示词、模型、输入素材、鉴权、音画或输出数量".into());
+    }
+    for origin in &p.download_origins {
+        let u = endpoint(origin)?;
+        if u.scheme() != "https" || u.path() != "/" {
+            return Err("附加下载来源只能填完整的 HTTPS 来源，不含路径".into());
+        }
+    }
+    match p.driver {
+        Driver::Openai if p.model.trim().is_empty() && p.models.is_empty() => {
+            return Err("请填写模型标识或添加至少一个模型".into());
+        }
+        Driver::Openai
+            if p.capabilities.contains(&Capability::ImageToVideo)
+                && !p.capabilities.contains(&Capability::FirstLastFrame)
+                && !p.capabilities.contains(&Capability::ReferenceToVideo)
+                && p.reference_limit() != 1 =>
+        {
+            return Err("OpenAI 兼容视频一次只能发送一张首帧".into());
+        }
+        Driver::Comfyui => p
+            .workflow
+            .as_ref()
+            .ok_or("请导入 ComfyUI API 格式工作流")?
+            .validate(p)?,
+        Driver::Custom => p
+            .http
+            .as_ref()
+            .ok_or("请为自定义接口设置请求映射")?
+            .validate(p)?,
+        _ => {}
+    }
+    Ok(())
+}

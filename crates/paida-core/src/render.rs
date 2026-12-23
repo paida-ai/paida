@@ -3,7 +3,7 @@
 use crate::{
     Session,
     canvas::{Id, Kind},
-    generation::{self, Capability, Dimensions, Input, Observer, Profile},
+    generation::{self, Capability, Dimensions, Input, Observer, Profile, RequestExtras},
     imagery::{self},
     media,
     project::{MEDIA, uid},
@@ -113,13 +113,14 @@ impl Session {
         }
         let cap = capability(kind, !originals.is_empty())?;
         let profile = self.services.resolve(cap, options.service_id.as_deref())?;
-        generation::validate_inputs(
+        generation::validate_inputs_with(
             profile,
             cap,
             prompt,
             originals.len(),
             options.size,
             options.seconds,
+            None,
         )?;
         Ok(Plan {
             node: id,
@@ -370,6 +371,21 @@ impl Plan {
             (self.profile.driver != generation::Driver::Openai)
                 .then_some((take % 2_147_483_647) as u32)
         });
+        let extras = RequestExtras {
+            model_override: (!self.profile.model.trim().is_empty())
+                .then(|| self.profile.model.clone()),
+            idempotency_key: Some(generation::idempotency_key(
+                &self.profile.id,
+                &self.profile.model,
+                self.capability,
+                &self.prompt,
+                self.options.size.or(self.profile.size),
+                self.options.seconds.or(self.profile.seconds),
+                seed,
+                &images,
+            )),
+            ..RequestExtras::default()
+        };
         let input = Input {
             capability: self.capability,
             prompt: self.prompt.clone(),
@@ -379,7 +395,8 @@ impl Plan {
             seconds: self.options.seconds,
             dimensions: self.options.size,
         };
-        let bytes = generation::generate(&self.profile, input, stop, observer)?;
+        let bytes = generation::generate_with(&self.profile, input, Some(&extras), stop, observer)
+            .map_err(|e| e.message)?;
         imagery::check(stop)?;
         let media = if self.capability.video() {
             Returned::Video(video(root, &bytes, take, stop)?)

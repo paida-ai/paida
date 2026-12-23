@@ -1,7 +1,7 @@
 //! Configurable JSON/multipart POST, optional ID-based polling and result fetch.
 use crate::{
     Input, Profile, Result,
-    client::{Reply, Wire},
+    client::{GenError, Reply, Wire},
     template::{self, Bindings},
 };
 use reqwest::multipart::{Form, Part};
@@ -241,8 +241,12 @@ pub fn percent(v: &Value) -> Option<u8> {
         .or_else(|| v.as_str()?.trim_end_matches('%').parse().ok())
         .map(|p| p.clamp(0., 100.) as u8)
 }
-pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
-    let m = w.p.http.as_ref().ok_or("缺少 HTTP 映射")?;
+pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>, GenError> {
+    let m = w
+        .p
+        .http
+        .as_ref()
+        .ok_or_else(|| GenError::rejected("missing_mapping", "缺少 HTTP 映射"))?;
     let images: Vec<_> = input
         .images
         .iter()
@@ -252,47 +256,119 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> Result<Vec<u8>> {
     let fields = Bindings {
         profile: w.p,
         input,
+        extras: w.extras,
         images: &images,
         mask: encoded.as_deref(),
     };
-    let post = w.post(&m.submit_path)?;
+    let post = w
+        .post(&m.submit_path)
+        .map_err(|msg| GenError::rejected("invalid_path", msg))?;
     let post = match m.encoding {
-        Encoding::Json => post.json(&fields.fill(&m.body)?),
-        Encoding::Multipart => post.multipart(multipart(&m.body, &fields)?),
+        Encoding::Json => post.json(
+            &fields
+                .fill(&m.body)
+                .map_err(|msg| GenError::rejected("template_error", msg))?,
+        ),
+        Encoding::Multipart => post.multipart(
+            multipart(&m.body, &fields)
+                .map_err(|msg| GenError::rejected("template_error", msg))?,
+        ),
     };
-    let first = match w.response(post).await? {
+    let first = match w.response_checked(post).await? {
         Reply::Bytes(b) => return Ok(b),
         Reply::Json(v) => v,
     };
     let Some(path) = &m.poll_path else {
-        return result(w, &first, m).await;
+        return result(w, &first, m)
+            .await
+            .map_err(|msg| GenError::unknown("download_failed", msg));
     };
     let Some(job) = first.pointer(&m.id).and_then(template::text_id) else {
-        return result(w, &first, m).await;
+        return result(w, &first, m)
+            .await
+            .map_err(|msg| GenError::unknown("download_failed", msg));
     };
-    let id = w.accepted(job)?;
+    let id = w
+        .accepted(job)
+        .map_err(|msg| GenError::unknown("invalid_job_id", msg))?;
     let status_path = path.replace("{id}", &id);
     let mut d = first;
     loop {
         if let Some(state) = d.pointer(&m.status).and_then(template::text_id) {
             if m.failed.iter().any(|v| v.eq_ignore_ascii_case(&state)) {
-                return Err("外部任务未完成，请在服务端核对".into());
+                w.mark_failed();
+                return Err(GenError::unknown(
+                    "remote_failed",
+                    "外部任务未完成，请在服务端核对",
+                ));
             }
             if m.completed.iter().any(|v| v.eq_ignore_ascii_case(&state)) {
+                w.mark_succeeded();
                 if let Some(path) = &m.content_path {
-                    return w.fetch(w.get(&path.replace("{id}", &id))?).await;
+                    let req = w
+                        .get(&path.replace("{id}", &id))
+                        .map_err(|msg| GenError::unknown("invalid_path", msg))?;
+                    return w
+                        .fetch(req)
+                        .await
+                        .map_err(|msg| GenError::unknown("download_failed", msg));
                 }
-                return result(w, &d, m).await;
+                return result(w, &d, m)
+                    .await
+                    .map_err(|msg| GenError::unknown("download_failed", msg));
             }
         }
         w.note("外部服务处理中", d.pointer(&m.progress).and_then(percent));
         w.pause().await;
-        d = match w.response(w.get(&status_path)?).await? {
-            Reply::Bytes(b) => return Ok(b),
+        d = match w.poll_get(&status_path).await? {
+            Reply::Bytes(b) => {
+                w.mark_succeeded();
+                return Ok(b);
+            }
             Reply::Json(v) => v,
         };
         if d.pointer(&m.status).is_none() {
-            return Err("轮询结果缺少状态字段".into());
+            return Err(GenError::unknown("missing_status", "轮询结果缺少状态字段"));
         }
     }
+}
+
+pub async fn recover(
+    w: &Wire<'_>,
+    id: &str,
+    state: &Value,
+) -> std::result::Result<Option<Vec<u8>>, GenError> {
+    let m = w
+        .p
+        .http
+        .as_ref()
+        .ok_or_else(|| GenError::rejected("missing_mapping", "缺少 HTTP 映射"))?;
+    if let Some(status) = state.pointer(&m.status).and_then(template::text_id) {
+        if m.failed.iter().any(|v| v.eq_ignore_ascii_case(&status)) {
+            w.mark_failed();
+            return Err(GenError::unknown(
+                "remote_failed",
+                "外部任务未完成，请在服务端核对",
+            ));
+        }
+        if m.completed.iter().any(|v| v.eq_ignore_ascii_case(&status)) {
+            w.mark_succeeded();
+            if let Some(content) = &m.content_path {
+                let req = w
+                    .get(&content.replace("{id}", id))
+                    .map_err(|msg| GenError::unknown("invalid_path", msg))?;
+                let bytes = w
+                    .fetch(req)
+                    .await
+                    .map_err(|msg| GenError::unknown("download_failed", msg))?;
+                return Ok(Some(bytes));
+            }
+            let bytes = result(w, state, m)
+                .await
+                .map_err(|msg| GenError::unknown("download_failed", msg))?;
+            return Ok(Some(bytes));
+        }
+        return Ok(None);
+    }
+    Err(GenError::unknown("missing_status", "恢复查询缺少状态字段"))
 }
