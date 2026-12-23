@@ -1,6 +1,6 @@
 """Offline test projects built via the normal desktop MCP boundary.
 
-Only the two test-only MP4s are read. The device root and project directory
+Only the fixture PNG and two MP4s are read. The device root and project directory
 are supplied by the test and never point at the user's data.
 """
 
@@ -19,6 +19,8 @@ API = runpy.run_path(str(ROOT / "tools/check-service.py"))
 START = API["start"]
 FOOTAGE = ROOT / "tests/fixtures/studio11"
 TAKES = [FOOTAGE / "tram-a.mp4", FOOTAGE / "tram-b.mp4"]
+REFERENCE = FOOTAGE / "tram-reference.png"
+REFERENCE_SHA = "91a3f1dc8078005e872d26402efb9e04ae6f4ee7629aff65d922c8b1ae0053ae"
 SCRIPT = """第一场    外 · 海边车站    蓝调时刻
 
 细雨落在空荡的站台。街角响起两声电车铃。
@@ -50,6 +52,9 @@ def stored(project: Path, folder: Path, home: bool = True) -> None:
 
 
 def create(binary: Path, folder: Path) -> tuple[Path, int, list[int]]:
+    source = REFERENCE.read_bytes()
+    if hashlib.sha256(source).hexdigest() != REFERENCE_SHA:
+        raise ValueError("unexpected image for the two-take trial")
     project = folder / "projects" / "蓝调电车"
     project.parent.mkdir(parents=True, exist_ok=True)
     if project.exists():
@@ -68,8 +73,8 @@ def create(binary: Path, folder: Path) -> tuple[Path, int, list[int]]:
         api.task(
             "media_import",
             node_id=reference,
-            extension="jpg",
-            data_base64=base64.b64encode((ROOT / "samples/tram.jpg").read_bytes()).decode("ascii"),
+            extension="png",
+            data_base64=base64.b64encode(source).decode("ascii"),
         )
         video = api.call(
             "node_create",
@@ -149,6 +154,7 @@ def play(binary: Path, folder: Path, project: Path, node: int, takes: list[int])
     return {
         "live": checks,
         "files": [hashlib.sha256(f.read_bytes()).hexdigest() for f in TAKES],
+        "reference_sha256": REFERENCE_SHA,
         "reopen_kept_second": True,
         "provider_authorized": False,
     }
