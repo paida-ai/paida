@@ -263,6 +263,10 @@ def capture_all(exe: Path, dest: Path, folder: Path, empty_src: Path, board_src:
         clone_project(empty_src, empty)
         clone_project(board_src, board)
         scenes = [
+            ("home", None, [],
+             ["home-view", "new-canvas", "nav-create-image", "nav-create-video", "work-create-image", "recent-0"], 0.65),
+            ("empty", empty, [],
+             ["empty-canvas", "start-0", "start-1", "start-2"], 0.65),
             ("templates", empty, [act(0.35, "start-1")],
              ["empty-canvas", "template-picker", "template-card-0", "template-card-3"], 0.90),
             ("groups", board, [
@@ -272,22 +276,22 @@ def capture_all(exe: Path, dest: Path, folder: Path, empty_src: Path, board_src:
             ("context", board, [act(0.25, "fit"), point(0.60, vx, vy, button="secondary"), act(1.00, "submenu-refs")],
              ["surface", "menu-panel-0", "menu-panel-1", "submenu-refs", "menu-jump-1"], 1.45),
             ("settings", None, [act(0.30, "preferences"), act(0.85, "settings-providers")],
-             ["settings-dialog", "providers-settings-pane", "provider-search", "cfg-preset-open", "service-entry-0", "service-entry-1"], 1.40),
+             ["settings-view", "settings-back", "providers-settings-pane", "provider-search", "cfg-preset-open", "service-entry-0", "service-entry-1", "cfg-fetch-models", "cfg-add-model-open"], 1.40),
             ("create-image", None, [
                 act(0.30, "nav-create-image"), act(0.62, "create-prompt"),
                 {"t": 0.80, "type": "paste", "text": "雨夜霓虹街道，湿地倒影，35mm 电影镜头"},
                 act(1.05, "create-model-btn"),
-            ], ["creation-page", "create-popover-model", "model-search", "create-model-opt-0", "create-send-btn"], 1.50),
+            ], ["creation-page", "creation-tab-image", "create-lib-ref", "create-popover-model", "model-search", "create-model-opt-0", "create-send-btn"], 1.50),
             ("create-video", None, [
                 act(0.30, "nav-create-video"), act(0.62, "create-prompt"),
                 {"t": 0.80, "type": "paste", "text": "海边黄昏缓缓推进，微风吹动白纱窗帘"},
                 act(1.02, "create-audio-toggle"), act(1.24, "create-send-btn"), act(1.56, "create-confirm-send"),
                 {"t": 1.85, "type": "move", "key": "create-to-canvas-1", "wait_s": 12},
-            ], ["creation-page", "create-audio-toggle", "create-duration-btn", "create-result-1", "create-to-canvas-1", "create-send-btn"], 2.30),
+            ], ["creation-page", "creation-tab-video", "create-audio-toggle", "create-duration-btn", "create-result-1", "create-to-canvas-1", "create-send-btn"], 2.30),
         ]
         for name, active, evs, checks, at_t in scenes:
             reset_prefs(folder, [board], [board], active)
-            if name == "templates":
+            if name in ("empty", "templates"):
                 reset_prefs(folder, [empty], [empty], empty)
             snap_scene(exe, dest, folder, theme, scale, name, evs, checks, at_t)
 
@@ -332,7 +336,7 @@ def film_canvas08(exe: Path, dest: Path, folder: Path, empty_src: Path):
     events: list[dict] = []
     glide = make_glider(events, (640.0, 420.0))
 
-    tap(events, glide, 1.00, 580, 466, "start-1", 0.50)
+    tap(events, glide, 1.00, 685, 488, "start-1", 0.50)
     tap(events, glide, 2.40, 520, 395, "template-card-0", 0.55)
     tap(events, glide, 4.25, 36, 898, "undo", 0.55)
     tap(events, glide, 5.80, 36, 360, "add-text", 0.50)
@@ -383,8 +387,8 @@ def film_canvas08(exe: Path, dest: Path, folder: Path, empty_src: Path):
     events.append(point(21.75, mx, my))
     events.append(act(22.65, "wire-unlink"))
     tap(events, glide, 23.95, 1338, 73, "preferences", 0.55)
-    tap(events, glide, 25.10, 771, 368, "appearance-day", 0.45)
-    tap(events, glide, 26.25, 1107, 254, "dismiss-modal", 0.40)
+    tap(events, glide, 25.10, 720, 260, "appearance-day", 0.45)
+    tap(events, glide, 26.25, 92, 68, "settings-back", 0.40)
     events.append(act(26.90, "fit"))
     glide(27.65, 685, 480, 0.45)
 
@@ -392,7 +396,7 @@ def film_canvas08(exe: Path, dest: Path, folder: Path, empty_src: Path):
         0.5: "empty-canvas", 1.6: "template-picker", 3.2: "group-header-*",
         4.9: "empty-canvas", 8.2: "node-body-*", 12.6: "multi-tools",
         14.7: "group-header-*", 18.8: "menu-panel-0", 19.9: "menu-panel-1",
-        22.2: "wire-unlink", 24.6: "settings-dialog", 27.4: "group-header-*",
+        22.2: "wire-unlink", 24.6: "settings-view", 27.4: "group-header-*",
     }
     verify_film(exe, folder, events, 28, stages, dest / "canvas-08.mp4")
 
@@ -407,51 +411,55 @@ def film_generation09(exe: Path, dest: Path, folder: Path, board_src: Path, base
     events: list[dict] = []
     glide = make_glider(events, (640.0, 460.0))
 
-    tap(events, glide, 1.05, 120, 895, "preferences", 0.50)
-    tap(events, glide, 2.30, 310, 290, "settings-providers", 0.50)
-    tap(events, glide, 2.95, 470, 760, "cfg-new", 0.40)
+    tap(events, glide, 1.05, 228, 901, "preferences", 0.50)
+    tap(events, glide, 2.30, 118, 286, "settings-providers", 0.50)
+    tap(events, glide, 2.95, 1210, 78, "cfg-preset-open", 0.40)
+    tap(events, glide, 3.45, 685, 620, "cfg-add-blank", 0.35)
     events += [
-        act(3.45, "cfg-name"), {"t": 3.60, "type": "paste", "text": "本机模拟服务"},
-        act(4.10, "cfg-model"), {"t": 4.25, "type": "paste", "text": "mock-vision-v1"},
-        act(4.75, "cfg-address"), {"t": 4.90, "type": "paste", "text": base_url},
-        act(5.50, "auth-3"), act(5.90, "cap-4"), act(6.30, "cap-5"), act(6.70, "cfg-default"),
-        act(7.25, "cfg-test"), act(8.25, "cfg-tab-1"), act(8.85, "cfg-fetch-models"),
-        {"t": 9.30, "type": "move", "key": "catalog-add-1", "wait_s": 10},
-        act(9.95, "catalog-add-1"), act(10.50, "model-mod-1"), act(10.95, "model-audio-3"),
+        act(3.90, "cfg-name"), {"t": 4.05, "type": "paste", "text": "本机模拟服务"},
+        act(4.45, "cfg-model"), {"t": 4.60, "type": "paste", "text": "mock-vision-v1"},
+        act(5.00, "cfg-address"), {"t": 5.15, "type": "paste", "text": base_url},
+        act(5.60, "auth-3"), act(5.95, "cap-4"), act(6.30, "cap-5"),
+        act(6.70, "cfg-more"), act(7.00, "cfg-default"),
+        act(7.45, "cfg-test"), act(8.25, "cfg-fetch-models"),
+        {"t": 8.75, "type": "move", "key": "catalog-add-1", "wait_s": 10},
+        act(9.35, "catalog-add-1"), act(9.95, "model-edit-0"),
+        act(10.45, "model-mod-1"), act(10.95, "model-audio-3"),
     ]
-    tap(events, glide, 11.75, 1020, 185, "cfg-save", 0.45)
-    tap(events, glide, 12.95, 1107, 175, "dismiss-modal", 0.40)
+    tap(events, glide, 11.75, 1140, 212, "cfg-save", 0.45)
+    tap(events, glide, 12.95, 92, 68, "settings-back", 0.40)
     tap(events, glide, 13.60, 220, 22, "project-tab-0", 0.40)
     events.append({"t": 14.05, "type": "move", "key": "surface", "wait_s": 10})
     tap(events, glide, 14.65, 108, 22, "fixed-home", 0.35)
-    tap(events, glide, 15.35, 120, 238, "nav-create-image", 0.35)
-    tap(events, glide, 16.25, 620, 880, "create-model-btn", 0.40)
+    tap(events, glide, 15.35, 120, 259, "nav-create-image", 0.35)
+    tap(events, glide, 16.25, 580, 884, "create-model-btn", 0.40)
     events += [
         act(17.25, "create-model-opt-0"), act(17.95, "create-ratio-btn"),
         act(18.80, "create-ratio-3"), act(19.20, "create-dim-apply"),
-        act(19.85, "create-tab-video"), act(20.45, "create-prompt"),
-        {"t": 20.65, "type": "paste", "text": "雨夜站台镜头缓缓推进"},
+        act(19.70, "create-mode-btn"), act(20.05, "create-pick-mode-1"),
+        act(20.50, "create-prompt"),
+        {"t": 20.70, "type": "paste", "text": "雨夜站台镜头缓缓推进"},
     ]
-    tap(events, glide, 21.35, 1160, 875, "create-send-btn", 0.45)
-    tap(events, glide, 22.45, 860, 585, "create-confirm-send", 0.40)
+    tap(events, glide, 21.35, 1185, 884, "create-send-btn", 0.45)
+    tap(events, glide, 22.45, 855, 610, "create-confirm-send", 0.40)
     events.append({"t": 22.90, "type": "move", "key": "create-to-canvas-1", "wait_s": 12})
-    tap(events, glide, 23.80, 1060, 180, "create-to-canvas-1", 0.45)
+    tap(events, glide, 23.80, 1110, 668, "create-to-canvas-1", 0.45)
     tap(events, glide, 24.85, 220, 22, "current-project", 0.40)
     events += [
         {"t": 25.25, "type": "move", "key": "surface", "wait_s": 10},
         act(25.75, "fit"),
     ]
     tap(events, glide, 26.55, 1338, 73, "preferences", 0.45)
-    tap(events, glide, 27.10, 310, 175, "settings-sec-appearance", 0.30)
-    tap(events, glide, 27.65, 771, 368, "appearance-day", 0.35)
-    tap(events, glide, 28.30, 1107, 175, "dismiss-modal", 0.30)
+    tap(events, glide, 27.10, 118, 220, "settings-sec-appearance", 0.30)
+    tap(events, glide, 27.65, 720, 260, "appearance-day", 0.35)
+    tap(events, glide, 28.30, 92, 68, "settings-back", 0.30)
     glide(28.85, 685, 470, 0.35)
 
     stages = {
-        0.5: "home-view", 1.6: "settings-dialog", 2.6: "providers-settings-pane",
-        9.6: "cfg-fetch-models", 15.7: "creation-page", 16.7: "create-popover-model",
+        0.5: "home-view", 1.6: "settings-view", 2.6: "providers-settings-pane",
+        9.1: "cfg-fetch-models", 15.7: "creation-page", 16.7: "create-popover-model",
         18.4: "create-popover-ratio", 21.9: "create-confirm-dialog", 23.3: "create-to-canvas-1",
-        25.5: "surface", 27.0: "settings-dialog", 28.6: "surface",
+        25.5: "surface", 27.0: "settings-view", 28.6: "surface",
     }
     verify_film(exe, folder, events, 29, stages, dest / "generation-09.mp4")
 

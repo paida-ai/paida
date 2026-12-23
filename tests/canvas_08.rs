@@ -29,22 +29,24 @@ fn empty_canvas_responsive_grid_and_template_single_undo() {
         let state = Studio::open_project(dir.join(dark.to_string())).unwrap();
         let mut app = Runtime::new(state, test_view, (1360., 850.), Env::new(dark, 1.));
         app.frame(0.);
-        // Wide collapsed: 4x1 single row (all same Y).
-        let ys: Vec<f32> = (0..4)
+        // Wide collapsed: 05 baseline 3x1 single row (all same Y).
+        let ys: Vec<f32> = (0..3)
             .map(|i| app.presented(&format!("start-{i}")).unwrap().0[1])
             .collect();
         assert!(
             ys.windows(2).all(|w| (w[0] - w[1]).abs() < 1.),
-            "wide empty canvas should lay out 4x1: {ys:?}"
+            "wide empty canvas should lay out 3x1: {ys:?}"
         );
-        // Open asset shelf: 2x2 grid (row 0 same Y, row 1 lower).
+        // Open asset shelf: 3x1 row adapts widths cleanly without overlapping or dropping cards.
         click(&mut app, "open-assets");
-        let ys2: Vec<f32> = (0..4)
+        let ys2: Vec<f32> = (0..3)
             .map(|i| app.presented(&format!("start-{i}")).unwrap().0[1])
             .collect();
-        assert!((ys2[0] - ys2[1]).abs() < 1.);
-        assert!((ys2[2] - ys2[3]).abs() < 1.);
-        assert!(ys2[2] > ys2[0] + 100., "drawer open should wrap 2x2: {ys2:?}");
+        assert!(
+            ys2.windows(2).all(|w| (w[0] - w[1]).abs() < 1.),
+            "drawer open empty canvas should keep 3x1 row: {ys2:?}"
+        );
+        assert!(app.find("start-3").is_none());
 
         // Open template picker from starter card 1 and apply a template.
         click(&mut app, "start-1");

@@ -254,7 +254,7 @@ def presentation(executable, root):
             act(0.84, "appearance-day"),
             act(1.26, "appearance-night"),
             act(1.73, "appearance-system"),
-            act(2.04, "dismiss-modal"),
+            act(2.04, "settings-back"),
             act(2.64, "new-canvas"),
             wait_for_canvas(3.01),
             point(3.3, 36, 378, type="move"),
@@ -268,11 +268,10 @@ def presentation(executable, root):
     )
     opening, opened, closing, closed, group, tip, clean, menu, saved = frames
 
-    def height(page):
-        return lookup(page, "settings-dialog")["rect"][3]
-
-    assert 0 < height(opening) < height(opened) and 0 < height(closing) < height(opened)
-    assert not lookup(closed, "settings-dialog")
+    assert lookup(opening, "settings-view") and not lookup(opening, "window-tabs")
+    assert lookup(opened, "settings-view") and not lookup(opened, "window-tabs")
+    assert not lookup(closing, "settings-view") and lookup(closing, "home-view")
+    assert not lookup(closed, "settings-view")
     assert all(lookup(group, f"palette-label-{i}") for i in range(8))
     assert lookup(tip, "action-hint").get("label") == "设置"
     assert not lookup(clean, "action-hint")
@@ -314,14 +313,15 @@ def keyboard(executable, root):
             key(1.56, "Tab"),
             key(1.90, "Tab"),
             key(2.24, "Tab"),
-            key(2.46, "Enter"),
+            key(2.58, "Tab"),
+            key(2.82, "Enter"),
         ],
-        [0.15, 0.45, 0.75, 1.08, 1.46, 1.78, 2.12, 2.86],
+        [0.15, 0.45, 0.75, 1.08, 1.46, 1.78, 2.12, 2.46, 3.22],
     )
     assert lookup(pages[0], "new-canvas")["focusable"]
-    assert all(any(e.get("focusVisible") for e in page) for page in pages[1:7])
-    assert lookup(pages[-1], "settings-dialog")
-    print("OK  keyboard traversal and Enter activation reach the settings dialog")
+    assert all(any(e.get("focusVisible") for e in page) for page in pages[1:8])
+    assert lookup(pages[-1], "settings-view")
+    print("OK  keyboard traversal and Enter activation reach the settings view")
 
 
 def permissions(executable, root):
@@ -370,7 +370,7 @@ def themes(executable, root):
             act(2.32, "appearance-system"),
             act(2.78, "settings-sec-preferences"),
             act(3.10, "reduce-motion"),
-            act(3.50, "dismiss-modal"),
+            act(3.50, "settings-back"),
             act(3.96, "open-assets"),
         ]
         before, day, night, follow, board, panel = replay(
@@ -385,10 +385,12 @@ def themes(executable, root):
             def fill(p, control=tile):
                 return lookup(p, control)["fill"]
 
-            assert fill(day) != fill(night), tile
-            assert fill(before) == fill(follow) == fill(board)
-            assert fill(follow) == fill(day if system == "light" else night)
-        assert not lookup(board, "settings-dialog")
+            assert fill(before) == fill(board), tile
+        assert lookup(day, "settings-view")["fill"] != lookup(night, "settings-view")["fill"]
+        assert lookup(follow, "settings-view")["fill"] == lookup(
+            day if system == "light" else night, "settings-view"
+        )["fill"]
+        assert not lookup(board, "settings-view")
         assert lookup(panel, "project-assets")["rect"][0:3] == [0, 44, 320]
         prefs = json.loads((folder / "device.json").read_text(encoding="utf8"))
         assert prefs["appearance"] == "system" and prefs["reduce_motion"]

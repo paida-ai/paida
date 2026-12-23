@@ -129,7 +129,7 @@ pub(super) fn popover_layer(
                         name,
                         148.,
                         34.,
-                        move |s: &mut Studio, _| s.gen_ui.creation.set_mode(m),
+                        move |s: &mut Studio, _| s.open_creation(m),
                     )
                     .radius(radius::ELEMENT)
                     .fill(c(if active { ACCENT_SOFT } else { MENU }))

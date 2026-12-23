@@ -163,7 +163,7 @@ def film(exe, dest, folder):
     glide(18.76, 771, 368, 0.74)
     events.append(act(18.97, "appearance-day"))
     glide(20.21, 1107, 254, 0.64)
-    events.append(act(20.43, "dismiss-modal"))
+    events.append(act(20.43, "settings-back"))
     glide(21.84, 105, 21, 0.96)
     events.append(act(22.07, "fixed-home"))
     glide(23.43, 518, 428, 0.81)
@@ -181,7 +181,7 @@ def film(exe, dest, folder):
         14.61: "current-project",
         16.31: "current-project",
         18.47: "appearance-day",
-        19.77: "settings-dialog",
+        19.77: "settings-view",
         21.2: "node-body-1",
         23.79: "library-grid",
     }

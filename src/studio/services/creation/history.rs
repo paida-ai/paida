@@ -127,6 +127,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
             move |s: &mut Studio, _| {
                 s.gen_ui.creation.selected_history = Some(jid);
                 s.gen_ui.creation.mode = jmode;
+                s.gen_ui.open_page(jmode);
                 s.gen_ui.creation.popover = None;
             },
         )
@@ -164,6 +165,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
             move |s: &mut Studio, _| {
                 s.gen_ui.creation.selected_history = Some(eid);
                 s.gen_ui.creation.mode = emode;
+                s.gen_ui.open_page(emode);
                 s.gen_ui.creation.popover = None;
             },
         )

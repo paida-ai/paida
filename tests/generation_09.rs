@@ -196,12 +196,12 @@ fn three_column_settings_dual_theme_search_and_presets() {
         rt.frame(0.05);
     }
 
-    // Open unified 3-column Settings modal and switch Day/Night appearances.
+    // Open full-window Settings view and switch Day/Night appearances.
     click(&mut rt, "preferences");
     for _ in 0..8 {
         rt.frame(0.05);
     }
-    assert!(rt.find("settings-dialog").is_some());
+    assert!(rt.find("settings-view").is_some());
     assert!(rt.find("appearance-system").is_some());
     click(&mut rt, "appearance-day");
     click(&mut rt, "appearance-night");
@@ -217,10 +217,9 @@ fn three_column_settings_dual_theme_search_and_presets() {
     click(&mut rt, "settings-providers");
     assert!(rt.find("providers-settings-pane").is_some());
     assert!(rt.find("provider-search").is_some());
-    assert!(rt.find("cfg-fetch-models").is_none()); // tab 0 active
-    click(&mut rt, "cfg-tab-1");
-    assert!(rt.find("cfg-fetch-models").is_some());
-    click(&mut rt, "cfg-tab-2");
+    assert!(rt.find("cfg-fetch-models").is_some()); // single card shows model section directly
+    click(&mut rt, "cfg-more");
+    click(&mut rt, "cfg-advanced-open");
     assert!(rt.find("cfg-origins").is_some());
 
     // Open static preset picker and confirm all 11 presets exist.
@@ -233,7 +232,7 @@ fn three_column_settings_dual_theme_search_and_presets() {
         );
     }
     click(&mut rt, "preset-close");
-    click(&mut rt, "dismiss-modal");
+    click(&mut rt, "settings-back");
     assert_eq!(rt.state.jobs.receipts().count(), 0);
     let _ = fs::remove_dir_all(lib);
 }
@@ -282,7 +281,8 @@ fn standalone_creation_preflight_mock_http_handoff_and_no_auto_retry() {
     click(&mut rt, "nav-create-image");
     for k in [
         "creation-page",
-        "create-at-badge",
+        "creation-tab-image",
+        "create-mode-btn",
         "create-model-btn",
         "create-ratio-btn",
         "create-count-btn",
@@ -352,8 +352,10 @@ fn standalone_creation_preflight_mock_http_handoff_and_no_auto_retry() {
     assert!(!canvas_json.contains(&vid_url));
     assert!(!canvas_json.contains("mock-img"));
 
-    // Switch to Video mode -> dynamic audio toggle appears (AudioControl::Toggle).
-    click(&mut rt, "create-tab-video");
+    // Switch to Video mode via dock mode selector -> video tab appears & dynamic audio toggle appears.
+    click(&mut rt, "create-mode-btn");
+    click(&mut rt, "create-pick-mode-1");
+    assert!(rt.find("creation-tab-video").is_some());
     assert!(rt.find("create-audio-toggle").is_some());
     click(&mut rt, "create-audio-toggle");
     click(&mut rt, "create-send-btn");

@@ -156,7 +156,7 @@ def creation(executable, work, destination):
         act(14.62, "library-close"),
         act(15.42, "preferences"),
         act(16.28, "appearance-day"),
-        act(17.26, "dismiss-modal"),
+        act(17.26, "settings-back"),
         point(18.1, 815, 310, type="move"),
     ]
     render(
@@ -176,7 +176,7 @@ def creation(executable, work, destination):
             11.3: ["node-prompt"],
             13.18: ["split-grip-0"],
             14.2: ["locate-node-1"],
-            16.88: ["settings-dialog"],
+            16.88: ["settings-view"],
             18.68: ["node-body-1"],
         },
     )
@@ -201,7 +201,7 @@ def candidates(executable, work, project, destination):
         act(11.73, "undo"),
         act(12.53, "preferences"),
         act(13.34, "appearance-day"),
-        act(14.26, "dismiss-modal"),
+        act(14.26, "settings-back"),
         point(14.95, 399, 725, type="move"),
     ]
     render(
@@ -223,7 +223,7 @@ def candidates(executable, work, project, destination):
             9.26: [f"toggle-3-{second}"],
             11.22: [f"movie-3-{second}"],
             12.18: [f"movie-3-{first}"],
-            13.92: ["settings-dialog"],
+            13.92: ["settings-view"],
             15.5: [f"movie-3-{first}"],
         },
     )

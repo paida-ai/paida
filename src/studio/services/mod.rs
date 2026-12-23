@@ -143,6 +143,9 @@ impl Studio {
             }
             return Some(false);
         }
+        if self.shell.preferences {
+            return None;
+        }
         if self.gen_ui.page().is_some() {
             // Let project tab shortcuts fall through to `shell_key`.
             if e.is_command('0')

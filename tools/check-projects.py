@@ -268,7 +268,7 @@ def recovery(exe, root, theme):
             act(0.61, "preferences"),
             act(1.02, "settings-sec-preferences"),
             act(1.32, "restore-tabs"),
-            act(1.72, "dismiss-modal"),
+            act(1.72, "settings-back"),
         ],
         [0.35, 1.83],
         theme=theme,
