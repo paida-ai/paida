@@ -273,7 +273,7 @@ def presentation(executable, root):
 
     assert 0 < height(opening) < height(opened) and 0 < height(closing) < height(opened)
     assert not lookup(closed, "settings-dialog")
-    assert all(lookup(group, f"palette-label-{i}") for i in range(7))
+    assert all(lookup(group, f"palette-label-{i}") for i in range(8))
     assert lookup(tip, "action-hint").get("label") == "设置"
     assert not lookup(clean, "action-hint")
     assert lookup(menu, "project-open") and not lookup(saved, "project-save")
@@ -312,12 +312,14 @@ def keyboard(executable, root):
             key(0.86, "Tab"),
             key(1.21, "Tab"),
             key(1.56, "Tab"),
-            key(1.76, "Enter"),
+            key(1.90, "Tab"),
+            key(2.24, "Tab"),
+            key(2.46, "Enter"),
         ],
-        [0.15, 0.45, 0.75, 1.08, 1.46, 2.17],
+        [0.15, 0.45, 0.75, 1.08, 1.46, 1.78, 2.12, 2.86],
     )
     assert lookup(pages[0], "new-canvas")["focusable"]
-    assert all(any(e.get("focusVisible") for e in page) for page in pages[1:5])
+    assert all(any(e.get("focusVisible") for e in page) for page in pages[1:7])
     assert lookup(pages[-1], "settings-dialog")
     print("OK  keyboard traversal and Enter activation reach the settings dialog")
 
