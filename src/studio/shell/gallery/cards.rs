@@ -27,7 +27,10 @@ pub(in crate::studio::shell) fn thumb(s: &Studio, path: &Path, w: f32, h: f32, r
     if s.snapshot {
         let _ = handle.wait();
     }
-    base.pixels_fit(handle.pixels(), SurfaceFit::Fill)
+    base.fill(c(MEDIA_TILE)).child(
+        el().size(w, h)
+            .pixels_fit(handle.pixels(), SurfaceFit::Fill),
+    )
 }
 fn tile(s: &Studio, i: usize, w: f32, h: f32, full: bool) -> El {
     let path = &s.shell.recent[i];

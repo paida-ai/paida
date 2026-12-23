@@ -369,7 +369,11 @@ pub(super) fn preview_plate(px: Option<&rune::Pixels>, glyph: &str, w: f32, h: f
         .center()
         .fill(c(PAPER));
     match px {
-        Some(pixels) => base.pixels_fit(pixels, SurfaceFit::Fill),
+        // RGBA sources must blend with the same matte in both appearances.
+        // Keep the image on a child so it cannot replace the backing paint.
+        Some(pixels) => base
+            .fill(c(MEDIA_TILE))
+            .child(el().size(w, h).pixels_fit(pixels, SurfaceFit::Fill)),
         None => base.child(icon(glyph, (h * 0.45).clamp(16., 22.), LESS)),
     }
 }

@@ -44,7 +44,9 @@ impl Attachment {
         if s.snapshot {
             let _ = image.wait();
         }
-        plate.pixels_fit(image.pixels(), SurfaceFit::Fill)
+        plate
+            .fill(c(MEDIA_TILE))
+            .child(el().size(w, h).pixels_fit(image.pixels(), SurfaceFit::Fill))
     }
     pub(super) fn remove_button(&self, s: &Studio, source: Source) -> El {
         let button = controls::action(

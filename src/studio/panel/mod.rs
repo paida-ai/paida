@@ -398,7 +398,10 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
                     s.sync_text();
                 });
             if let Some(path) = r.image.as_ref() {
-                thumb = thumb.pixels_fit(&s.still_card(from, path, 360.), SurfaceFit::Fill);
+                thumb = thumb.fill(c(tone::MEDIA_TILE)).child(
+                    el().size(41., 36.)
+                        .pixels_fit(&s.still_card(from, path, 360.), SurfaceFit::Fill),
+                );
             } else if let Some(clip) = r.roll.main() {
                 if let Some(image) = s.video_poster(clip) {
                     thumb = thumb.pixels_fit(&image, SurfaceFit::Fill);

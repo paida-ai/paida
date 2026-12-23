@@ -163,11 +163,11 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .radius(11.)
                 .clip_rounded(11.)
                 .key(format!("node-body-{id}"))
-                .fill(c(tone::SLOT))
-                .pixels_fit(
+                .fill(c(tone::MEDIA_TILE))
+                .child(el().size(nw, nh).pixels_fit(
                     &s.still_card(id, path, n.size[0].max(360.)),
                     SurfaceFit::Fill,
-                )
+                ))
                 .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
                 .on_secondary_press_local(move |s: &mut Studio, p, tx| {
                     if s.shell.enabled {

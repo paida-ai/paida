@@ -207,6 +207,34 @@ def gestures(binary, folder, project, theme, production):
     return result
 
 
+def compare_thumbnails(out, scale):
+    """Include the non-opaque PNG, not just JPEGs and video posters."""
+    read = runpy.run_path(str(ROOT / "tools/record-studio10.py"))["read_png_rgb"]
+    checks = {}
+    for scene, areas in {
+        "catalog": [(x, 308, 160, 92) for x in (162, 397, 632, 867)],
+        "cards": [(x, y, 125, 77) for x in (90, 248) for y in (315, 460)],
+    }.items():
+        images = {}
+        for theme in ("light", "dark"):
+            w, h, channels, raw = read(out / f"{theme}-{scene}.png")
+            assert (w, h) == (1370 * scale, 932 * scale)
+            regions = []
+            for x, y, width, height in areas:
+                rows = []
+                for line in range(y * scale, (y + height) * scale):
+                    start = (line * w + x * scale) * channels
+                    rows.append(raw[start:start + width * scale * channels])
+                pixels = b"".join(rows)
+                assert len(set(pixels[::channels])) > 12, (theme, scene, x, y, "empty thumbnail")
+                regions.append(tuple(pixels[i::channels] for i in range(3)))
+            images[theme] = regions
+        for i, area in enumerate(areas):
+            assert images["light"][i] == images["dark"][i], (scene, area, "theme tinted media")
+        checks[scene] = {"logical_rects": areas, "max_rgb_delta": [0, 0, 0]}
+    return checks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -227,6 +255,7 @@ def main():
                 folder = Path(tmp).resolve()
                 project = seed(binary, folder)
                 report[f"{theme}-{mode}-input"] = gestures(binary, folder, project, theme, mode == "production")
+    report["media"] = compare_thumbnails(out, args.scale)
     if args.film:
         with tempfile.TemporaryDirectory(prefix="paida-drama-film-") as tmp:
             folder = Path(tmp).resolve()
