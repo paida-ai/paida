@@ -15,6 +15,7 @@ fn access() -> Access {
         write: true,
         read_media: true,
         allow_generation: true,
+        allow_copy: true,
         desktop: true,
     }
 }

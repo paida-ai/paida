@@ -77,6 +77,7 @@ impl Endpoint {
 #[derive(Debug)]
 pub struct Options {
     pub project: PathBuf,
+    pub copy_library: Option<PathBuf>,
     pub access: Access,
     pub http: Option<std::net::SocketAddr>,
 }
@@ -87,6 +88,7 @@ impl Options {
     ) -> Result<Self, String> {
         let mut args = args;
         let mut project = None;
+        let mut copy_library = None;
         let mut access = Access {
             desktop,
             ..Default::default()
@@ -96,14 +98,23 @@ impl Options {
             match flag.to_str(){
                 Some("--project")=>project=args.next().map(PathBuf::from),
                 Some("--write")=>access.write=true,
+                Some("--copy-to")=>{
+                    let folder=PathBuf::from(args.next().ok_or("缺少副本目录")?);
+                    if !folder.is_absolute(){return Err("副本目录必须为绝对路径".into());}
+                    copy_library=Some(folder);
+                    access.allow_copy=true;
+                }
                 Some("--read-media")=>access.read_media=true,
                 Some("--allow-generation")=>access.allow_generation=true,
                 Some("--http")=>{
                     let addr=args.next().ok_or("缺少 HTTP 地址")?;
                     http=Some(addr.to_str().ok_or("地址格式错误")?.parse::<std::net::SocketAddr>().map_err(|_|"HTTP 地址需为 IP 和端口")?);
                 }
-                _=>return Err("用法  --project <项目目录> [--write] [--read-media] [--allow-generation] [--http <IP:端口>]".into()),
+                _=>return Err("用法  --project <项目目录> [--write] [--read-media] [--allow-generation] [--copy-to <副本目录>] [--http <IP:端口>]".into()),
             }
+        }
+        if access.allow_copy && !(access.read_media && access.write) {
+            return Err("复制项目还需要 --write 和 --read-media".into());
         }
         if access.allow_generation && !access.write {
             return Err("外部生成必须同时授权项目写入".into());
@@ -123,6 +134,7 @@ impl Options {
         }
         Ok(Self {
             project,
+            copy_library,
             access,
             http,
         })
@@ -150,6 +162,7 @@ pub fn serve(endpoint: Endpoint, http: Option<std::net::SocketAddr>) -> Result<(
 /// this thread only. No render loop is needed to finish or save a task.
 pub fn run(options: Options) -> Result<(), String> {
     let mut session = Session::open(options.project).map_err(|e| format!("打开项目失败 · {e}"))?;
+    session.copy_library = options.copy_library;
     if options.access.allow_generation
         && let Some(e) = &session.services.issue
     {
@@ -163,6 +176,7 @@ pub fn run(options: Options) -> Result<(), String> {
     loop {
         let resolved = session.collect_media();
         session.jobs.ready_posters.clear();
+        session.jobs.ready_projects.clear();
         if resolved && session.dirty {
             session.flush().map_err(|_| "项目保存失败")?;
         }

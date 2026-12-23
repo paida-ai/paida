@@ -15,6 +15,8 @@ pub type Result<T> = std::result::Result<T, String>;
 pub struct Session {
     pub board: Board,
     pub root: PathBuf,
+    /// Supplied by the host. Never serialized or set by a command.
+    pub copy_library: Option<PathBuf>,
     pub selected: Vec<Id>,
     pub storage: Storage,
     pub jobs: Jobs,
@@ -30,6 +32,7 @@ pub struct Session {
 }
 
 pub(crate) enum Change {
+    Title(Option<String>),
     Move(Vec<(Id, Point)>),
     Restore(Vec<Node>, Vec<(Id, Id)>),
     Remove(Vec<Id>),
@@ -40,15 +43,28 @@ pub(crate) enum Change {
     Group(Vec<Change>),
 }
 
+impl Default for Session {
+    fn default() -> Self {
+        Self::empty(Board::default(), PathBuf::new())
+    }
+}
+
 impl Session {
     pub fn preview(board: Board, root: PathBuf) -> Self {
+        let mut session = Self::empty(board, root);
+        session.services = crate::generation::Catalogue::read();
+        session
+    }
+
+    fn empty(board: Board, root: PathBuf) -> Self {
         Self {
             board,
             root,
+            copy_library: None,
             selected: vec![],
             storage: Storage::default(),
             jobs: Jobs::new(),
-            services: crate::generation::Catalogue::read(),
+            services: Default::default(),
             uploads: Default::default(),
             revision: project::uid(),
             dirty: false,
@@ -92,6 +108,15 @@ impl Session {
         ))
     }
 
+    pub fn rename_project(&mut self, name: &str) -> Result<()> {
+        let title = project::validate_title(name)?;
+        if self.board.project_title.as_deref() != Some(title) {
+            let previous = self.board.project_title.replace(title.to_owned());
+            self.record(Change::Title(previous));
+        }
+        Ok(())
+    }
+
     pub fn changed(&mut self) {
         self.dirty = true;
         self.revision = self.revision.wrapping_add(1);
@@ -112,6 +137,9 @@ impl Session {
     }
     fn apply(&mut self, change: Change) -> Change {
         match change {
+            Change::Title(name) => {
+                Change::Title(std::mem::replace(&mut self.board.project_title, name))
+            }
             Change::Move(mut entries) => {
                 for (id, point) in &mut entries {
                     if let Some(node) = self.board.get(*id) {

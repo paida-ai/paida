@@ -31,7 +31,15 @@ impl Session {
         self.storage.error = None;
         Ok(())
     }
+    /// Bypass the typing debounce at document boundaries. The write itself
+    /// still runs off the application thread.
+    pub fn save_soon(&mut self) {
+        self.advance_write(true);
+    }
     pub fn storage_tick(&mut self) -> bool {
+        self.advance_write(false)
+    }
+    fn advance_write(&mut self, force: bool) -> bool {
         if self.storage.project.is_none() {
             return false;
         }
@@ -48,7 +56,7 @@ impl Session {
             && self
                 .storage
                 .pending
-                .is_some_and(|t| t.elapsed() > Duration::from_millis(280))
+                .is_some_and(|t| force || t.elapsed() > Duration::from_millis(280))
         {
             self.storage.pending = None;
             let project = self.storage.project.as_ref().unwrap().clone();

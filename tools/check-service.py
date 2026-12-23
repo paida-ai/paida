@@ -35,7 +35,7 @@ class Wire:
         self.lines=read_stream(proc.stdout)
         self.seq=0
 
-    def send(self,method,params,notify=False):
+    def send(self,method,params,notify=False,unlisted=False):
         self.seq+=1
         data={"jsonrpc":"2.0","method":method,"params":params}
         if not notify:data["id"]=self.seq
@@ -47,6 +47,10 @@ class Wire:
             expect(line,"unexpected end of MCP output")
             response=json.loads(line)
             if "id" not in response:continue
+            if unlisted:
+                expect(response.get("id")==self.seq and response.get("error",{}).get("code")==-32602,
+                       "unlisted command was not rejected")
+                return None
             expect(response.get("id")==self.seq and "result" in response,response.get("error"))
             return response["result"]
 
@@ -95,11 +99,16 @@ def start(command,project,flags,extra_env=None):
         expect(p.returncode==0,f"exit {p.returncode}")
 
 def exercise(command,project,live,media):
-    with start(command,project,["--write","--read-media"]) as c:
+    copies=project.parent / "copies"
+    with start(command,project,["--write","--read-media","--copy-to",str(copies.absolute())]) as c:
         tools=c.initialize()
         expect("video_generate" not in tools and ("video_player" in tools)==live,tools)
         state=c.call("canvas_state")
         base=len(state['nodes'])
+        c.denied("project_rename",title="   ")
+        c.call("project_rename",title="车站 / 蓝调",if_revision=state["revision"])
+        c.denied("project_rename",title="旧版本",if_revision=state["revision"])
+        expect(c.call("canvas_state")["project_title"]=="车站 / 蓝调","project title")
         a=c.call("node_create",kind="text",position=[-20,0],title="画面想法",prompt="第一场")
         b=c.call("node_create",kind="image",position=[260,0],inputs=[a['node_id']])
         x,y=a["node_id"],b["node_id"]
@@ -174,6 +183,11 @@ def exercise(command,project,live,media):
                 c.call("video_player",action="pause")
                 c.call("video_player",action="stop")
         c.call("project_save")
+        c.denied("project_duplicate",path=str(project))
+        c.task("project_duplicate",title="蓝调 · 副本")
+        [copied]=copies.iterdir()
+        snapshot=json.loads((copied/"episodes/ep01/canvases/main.canvas.json").read_text(encoding="utf8"))
+        expect(snapshot["project_title"]=="蓝调 · 副本","missing copy")
         expect(c.call("canvas_state")["total"]==base+5+int(media),"wrong node count")
         if media:
             expect(tools==c.successful,"missing successful calls: "+str(sorted(tools-c.successful)))
@@ -183,6 +197,9 @@ def reopen(command,project,result):
     with start(command,project,[]) as c:
         tools=c.initialize()
         expect(tools=={"node_get","canvas_state","task_get"},tools)
+        for name,args in [("project_rename",{"title":"只读"}),("project_duplicate",{})]:
+            c.send("tools/call",{"name":name,"arguments":args},unlisted=True)
+        expect(c.call("canvas_state")["project_title"]=="车站 / 蓝调","lost project title")
         q=c.call("node_get",node_id=result['scene_id'])
         expect(q['recipe']['camera']==result['lens'],"lost camera")
         expect(c.call("node_get",node_id=result['shot_id'])["image_available"],"lost shot")

@@ -29,6 +29,7 @@ enum Origin {
     Stream(crate::transfer::Upload),
 }
 enum ResultMedia {
+    Copy(PathBuf),
     Generated(Box<crate::render::Generated>),
     Video(Clip),
     Still(PathBuf, [f32; 2]),
@@ -36,6 +37,7 @@ enum ResultMedia {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Destination {
+    Copy,
     New,
     Into(Id),
     ReferenceFor(Id),
@@ -45,7 +47,7 @@ enum Destination {
 impl Destination {
     fn node(self) -> Option<Id> {
         match self {
-            Self::New => None,
+            Self::New | Self::Copy => None,
             Self::Into(n) | Self::ReferenceFor(n) | Self::Generate(n) | Self::Picture(n) => Some(n),
         }
     }
@@ -73,6 +75,7 @@ pub struct Jobs {
     milestones: (Sender<Milestone>, Receiver<Milestone>),
     waiting: BTreeMap<Id, (Destination, Arc<AtomicBool>)>,
     receipts: VecDeque<Receipt>,
+    pub ready_projects: Vec<PathBuf>,
     pub ready_posters: Vec<PathBuf>,
     workers: BTreeMap<Id, thread::JoinHandle<()>>,
     pub message: String,
@@ -109,6 +112,7 @@ impl Jobs {
             milestones: mpsc::channel(),
             waiting: BTreeMap::new(),
             receipts: VecDeque::new(),
+            ready_projects: Vec::new(),
             ready_posters: vec![],
             workers: BTreeMap::new(),
             message: String::new(),
@@ -195,6 +199,28 @@ impl Jobs {
     }
 }
 impl Session {
+    pub fn duplicate_project(&mut self, title: Option<String>) -> Result<Id, String> {
+        if self
+            .jobs
+            .waiting
+            .values()
+            .any(|(dest, _)| *dest == Destination::Copy)
+        {
+            return Err("当前项目正在复制".into());
+        }
+        let snapshot = crate::project::Snapshot::prepare(self, title)?;
+        let flag = Arc::new(AtomicBool::new(false));
+        let task = uid();
+        self.jobs.start(
+            task,
+            flag.clone(),
+            Destination::Copy,
+            self.wake.clone(),
+            move || snapshot.write(&flag).map(ResultMedia::Copy),
+        );
+        self.jobs.note("正在复制项目…");
+        Ok(task)
+    }
     pub fn busy(&self) -> bool {
         !self.jobs.waiting.is_empty()
     }
@@ -402,6 +428,17 @@ impl Session {
                 continue;
             };
             self.jobs.workers.remove(&done.id);
+            if let Ok(ResultMedia::Copy(path)) = done.response {
+                self.jobs.ready_projects.push(path);
+                if let Some(receipt) = self.jobs.receipts.iter_mut().find(|r| r.task_id == done.id)
+                {
+                    receipt.status = "completed";
+                    receipt.percent = Some(100);
+                    receipt.message = "已创建项目副本".into();
+                }
+                self.jobs.note("已创建项目副本");
+                continue;
+            }
             let cancelled = stop.load(Ordering::Acquire);
             let result = if cancelled {
                 Err(if self
@@ -451,7 +488,7 @@ impl Session {
             return self.publish_generation(*data);
         }
         let kind = match &media {
-            ResultMedia::Generated(_) => unreachable!(),
+            ResultMedia::Copy(_) | ResultMedia::Generated(_) => unreachable!(),
             ResultMedia::Still(..) => Kind::Image,
             ResultMedia::Derived(..) => Kind::Image,
             ResultMedia::Video(_) => Kind::Video,
@@ -501,7 +538,9 @@ impl Session {
         };
         let before = self.node(id)?.clone();
         let result = match media {
-            ResultMedia::Derived(..) | ResultMedia::Generated(_) => unreachable!(),
+            ResultMedia::Copy(_) | ResultMedia::Derived(..) | ResultMedia::Generated(_) => {
+                unreachable!()
+            }
             ResultMedia::Still(path, size) => {
                 let mut node = before.clone();
                 node.image = Some(path);
@@ -546,7 +585,9 @@ impl Session {
         let source = &self.board.nodes[&owner];
         let (kind, size, title) = match media {
             ResultMedia::Still(_, size) => (Kind::Image, *size, "参考图"),
-            ResultMedia::Derived(..) | ResultMedia::Generated(_) => unreachable!(),
+            ResultMedia::Copy(_) | ResultMedia::Derived(..) | ResultMedia::Generated(_) => {
+                unreachable!()
+            }
             ResultMedia::Video(v) => {
                 let ratio = v.width as f32 / v.height as f32;
                 let width = 426_f32.min(430. * ratio);

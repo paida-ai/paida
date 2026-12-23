@@ -100,6 +100,9 @@ pub struct Node {
 
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Board {
+    /// Optional in legacy projects. Saved atomically with the main canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_title: Option<String>,
     pub view: Viewport,
     next: Id,
     pub nodes: BTreeMap<Id, Node>,
@@ -149,6 +152,11 @@ impl Board {
     pub fn from_json(raw: &[u8]) -> Result<Self, serde_json::Error> {
         use serde::de::Error;
         let mut doc: Board = serde_json::from_slice(raw)?;
+        if let Some(name) = doc.project_title.as_mut() {
+            *name = crate::project::validate_title(name)
+                .map_err(serde_json::Error::custom)?
+                .to_owned();
+        }
         if !(MIN_ZOOM..=4.).contains(&doc.view.zoom) || doc.next >= u64::MAX - 1 {
             return Err(serde_json::Error::custom("invalid viewport or sequence"));
         }

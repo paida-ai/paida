@@ -7,7 +7,31 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod duplicate;
+pub(crate) use duplicate::Snapshot;
+mod overview;
+pub use overview::Summary;
 const BOARD: &str = "episodes/ep01/canvases/main.canvas.json";
+pub const TITLE_LIMIT: usize = 50;
+
+/// Titles are display metadata. No part of a title becomes a file name or path.
+pub fn validate_title(raw: &str) -> Result<&str, String> {
+    let title = raw.trim();
+    if title.is_empty() {
+        return Err("请输入项目名称".into());
+    }
+    if raw
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err("项目名称不能包含换行或控制字符".into());
+    }
+    if title.chars().count() > TITLE_LIMIT {
+        return Err(format!("最多输入 {TITLE_LIMIT} 个字"));
+    }
+    Ok(title)
+}
+
 pub const MEDIA: &str = "episodes/ep01/assets";
 // Canvas JSON always uses slash-separated relative media names. Accept
 // backslashes from older Windows saves as well.

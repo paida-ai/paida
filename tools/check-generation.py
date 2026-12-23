@@ -569,7 +569,16 @@ def check(command, root, server):
     default_config.write_text(json.dumps({"version": 1, "services": [single]}), encoding="utf-8")
     with api.start(command, project, rights, device_env) as c:
         names = c.initialize()
-        expect(len(names) == (30 if "--mcp-window" in command else 29), "unexpected permission set")
+        expected = set("""
+            canvas_batch canvas_redo canvas_select canvas_state canvas_undo canvas_view
+            generation_plan generation_services image_generate image_retouch
+            media_import media_read media_upload node_create node_duplicate node_get node_update
+            nodes_connect nodes_delete nodes_disconnect nodes_move panorama_capture panorama_create
+            panorama_view project_rename project_save task_cancel task_get video_choose video_generate
+        """.split())
+        if "--mcp-window" in command:
+            expected.add("video_player")
+        expect(names == expected, f"unexpected permission set: {sorted(names ^ expected)}")
         listing = c.call("generation_services")
         expect_private(listing)
         expect(

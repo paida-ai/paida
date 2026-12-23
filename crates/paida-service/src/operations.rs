@@ -14,6 +14,7 @@ pub struct Access {
     pub write: bool,
     pub read_media: bool,
     pub allow_generation: bool,
+    pub allow_copy: bool,
     pub desktop: bool,
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub enum Permission {
     Write,
     Media,
     Generation,
+    CopyProject,
     Display,
 }
 impl Access {
@@ -32,6 +34,7 @@ impl Access {
             Permission::Write => self.write,
             Permission::Media => self.read_media,
             Permission::Generation => self.write && self.allow_generation,
+            Permission::CopyProject => self.write && self.read_media && self.allow_copy,
             Permission::Display => self.write && self.desktop,
         }
     }
@@ -45,6 +48,12 @@ macro_rules! args{
     };
 }
 args!(Empty {});
+args!(DuplicateProject{pub title:Option<String>,});
+args!(Rename{
+    /// Project display title. 1 to 50 characters. This does not move the folder.
+    #[schemars(length(min = 1, max = 50))]
+    pub title:String,
+});
 args!(Page{
     pub offset:Option<usize>,
     /// At most 200 nodes per page.
@@ -279,6 +288,8 @@ operations! {
     View(Viewport) "canvas_view" Write "调整缩放和平移，或用 fit 适应整张画布。";
     Undo(Empty) "canvas_undo" Write "撤销上一次画布修改，不重新提交生成任务。";
     Redo(Empty) "canvas_redo" Write "恢复上一次撤销，只引用已有结果。";
+    DuplicateProject(DuplicateProject) "project_duplicate" CopyProject "将当前版本与已引用的素材复制到预先授权的项目库，不接受路径。可用 task_get 查询结果。";
+    Rename(Rename) "project_rename" Write "修改当前项目的显示名称，1 至 50 个字。可以撤销，目录和素材路径保持不变。";
     Save(Empty) "project_save" Write "保存当前项目并等待写入完成。";
     Upload(Transfer) "media_upload" Write "分块传入较大素材。begin 申明大小，按 offset 提交 part，status 查看位置，finish 或 abort 结束。";
     Import(Import) "media_import" Write "导入项目媒体，返回可轮询的任务编号。禁止传宿主机路径。";

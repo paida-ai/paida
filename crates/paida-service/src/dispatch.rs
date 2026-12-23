@@ -94,11 +94,11 @@ fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
         .collect::<Result<Vec<_>>>()?;
     let total = s.board.nodes.len();
     Ok(
-        json!({"selected":s.selected,"view":s.board.view,"total":total,
+        json!({"project_title":s.board.project_title,"selected":s.selected,"view":s.board.view,"total":total,
         "next_offset":(offset.saturating_add(nodes.len())<total).then(||offset+nodes.len()),
         "nodes":nodes,"links":s.board.link_count(),"undo":s.can_undo(),"redo":s.can_redo(),
         "tasks":s.jobs.receipts().map(task).collect::<Vec<_>>(),
-        "capabilities":{"write":access.write,"desktop":access.desktop,"read_media":access.read_media,
+        "capabilities":{"write":access.write,"duplicate":access.permits(Permission::CopyProject) && s.copy_library.is_some(),"desktop":access.desktop,"read_media":access.read_media,
         "generation":access.permits(Permission::Generation),"generation_ready":access.permits(Permission::Generation)&&s.services.profiles().iter().any(|p|p.enabled)}}),
     )
 }
@@ -241,6 +241,11 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         operation, access, ..
     } = request;
     let mut output = match operation {
+        Op::DuplicateProject(a) => queued(s.duplicate_project(a.title)?),
+        Op::Rename(a) => {
+            s.rename_project(&a.title)?;
+            json!({"project_title":s.board.project_title})
+        }
         Op::State(page) => state(s, page, access)?,
         Op::Node(a) => node(s, a.node_id)?,
         Op::Create(a) => s.transaction(|s| edit(s, GraphEdit::Create(a)))?,
