@@ -570,11 +570,12 @@ def check(command, root, server):
     with api.start(command, project, rights, device_env) as c:
         names = c.initialize()
         expected = set("""
-            canvas_batch canvas_redo canvas_select canvas_state canvas_undo canvas_view
-            generation_plan generation_services image_generate image_retouch
+            canvas_apply_template canvas_batch canvas_redo canvas_select canvas_state canvas_undo
+            canvas_view generation_plan generation_services group_update image_generate image_retouch
             media_import media_read media_upload node_create node_duplicate node_get node_update
-            nodes_connect nodes_delete nodes_disconnect nodes_move panorama_capture panorama_create
-            panorama_view project_rename project_save task_cancel task_get video_choose video_generate
+            nodes_arrange nodes_clone nodes_connect nodes_delete nodes_disconnect nodes_group
+            nodes_move nodes_reconnect nodes_ungroup panorama_capture panorama_create panorama_view
+            project_rename project_save task_cancel task_get video_choose video_generate
         """.split())
         if "--mcp-window" in command:
             expected.add("video_player")
