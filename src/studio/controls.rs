@@ -156,6 +156,18 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
         .fill(c(tone::SURF))
         .elevation(tone::BUTTON_SHADOW)
         .absolute(left + space::SM, y);
+    if s.shell.enabled {
+        tools = tools.on_hover_change(|s: &mut Studio, over, tx| {
+            if over {
+                if s.shell.tool.is_none() {
+                    s.shell.tool = Some(0);
+                }
+            } else {
+                s.shell.tool = None;
+            }
+            tx.instant();
+        });
+    }
     for (i, (key, drawing, name)) in ACTIONS.into_iter().enumerate() {
         if i == 3 || i == 5 {
             tools = tools.child(
@@ -195,10 +207,8 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
             item.on_hover_change(move |s: &mut Studio, over, tx| {
                 if over {
                     s.shell.tool = Some(i);
-                } else if s.shell.tool == Some(i) {
-                    s.shell.tool = None;
+                    tx.instant();
                 }
-                tx.instant();
             })
         } else {
             item
