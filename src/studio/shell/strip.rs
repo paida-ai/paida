@@ -15,10 +15,16 @@ impl Studio {
         if self.project_transition_pending() {
             return;
         }
-        if let Some(path) = self.shell.desk.order.get(index).cloned()
-            && (self.shell.home_visible || path != self.session.root)
-        {
-            self.visit_project(path)
+        if let Some(path) = self.shell.desk.order.get(index).cloned() {
+            let on_create = self.gen_ui.page().is_some();
+            if on_create {
+                self.gen_ui.close_page();
+            }
+            if on_create && path == self.session.root && !self.shell.home_visible {
+                self.shell.reset_hover();
+            } else if self.shell.home_visible || on_create || path != self.session.root {
+                self.visit_project(path)
+            }
         }
     }
     pub(super) fn reopen(&mut self) {
@@ -78,7 +84,7 @@ fn item(s: &Studio, slot: Slot<usize>, slots: &Rc<Vec<Slot<usize>>>) -> El {
     let path = &s.shell.desk.order[i];
     let label = s.title_for(path);
     let live = path == &s.session.root;
-    let active = live && !s.shell.home_visible;
+    let active = live && !s.shell.home_visible && s.gen_ui.page().is_none();
     let state = &s.shell.strip;
     let hover = state.over == Some(i);
     let shift = state

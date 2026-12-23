@@ -101,7 +101,7 @@ pub(super) fn popover_layer(
         CreatePopover::Model => {
             let pw = 340_f32.min(dock_w);
             let ph = 320_f32.min(dy - 24.).max(180.);
-            let mut p = pop_box("create-popover-model", dx + 114., (dy - ph - 8.).max(12.), pw, ph);
+            let mut p = pop_box("create-popover-model", dx + 126., (dy - ph - 8.).max(12.), pw, ph);
             p = p.child(
                 el().size(pw - 20., 32.)
                     .absolute(10., 10.)

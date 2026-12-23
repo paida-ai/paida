@@ -226,6 +226,7 @@ pub(super) fn dock(s: &Studio, area_x: f32, area_w: f32, h: f32) -> El {
         CreateMode::Video => "视频生成",
     };
     let mode_open = cs.popover == Some(CreatePopover::Mode);
+    let mode_w = 106.;
     card = card.child(
         toolbar_chip(
             "create-mode-btn",
@@ -235,17 +236,17 @@ pub(super) fn dock(s: &Studio, area_x: f32, area_w: f32, h: f32) -> El {
                 "image"
             },
             mode_text,
-            96.,
+            mode_w,
             mode_open,
             if mode_open { "up" } else { "drop" },
             |s| toggle_popover(s, CreatePopover::Mode),
         )
         .absolute(bx, bar_y),
     );
-    bx += 102.;
+    bx += mode_w + 4.;
 
     // Tweak 2: Model button uses `"model"` cube icon (never `"settings"` gear!)
-    let model_btn_w = (dock_w * 0.23).clamp(118., 178.);
+    let model_btn_w = (dock_w * 0.16).clamp(108., 128.);
     card = card.child(
         toolbar_chip(
             "create-model-btn",
@@ -258,7 +259,7 @@ pub(super) fn dock(s: &Studio, area_x: f32, area_w: f32, h: f32) -> El {
         )
         .absolute(bx, bar_y),
     );
-    bx += model_btn_w + 6.;
+    bx += model_btn_w + 4.;
 
     let ratio_text = format!(
         "{}{}",
@@ -269,45 +270,52 @@ pub(super) fn dock(s: &Studio, area_x: f32, area_w: f32, h: f32) -> El {
             .map(|r| format!(" · {r}"))
             .unwrap_or_default()
     );
+    let ratio_w = if cs.params.resolution.is_some() {
+        112.
+    } else {
+        88.
+    };
     card = card.child(
         toolbar_chip(
             "create-ratio-btn",
             "frame",
             &ratio_text,
-            106.,
+            ratio_w,
             cs.popover == Some(CreatePopover::Ratio),
             "drop",
             |s| toggle_popover(s, CreatePopover::Ratio),
         )
         .absolute(bx, bar_y),
     );
-    bx += 112.;
+    bx += ratio_w + 4.;
 
     if cs.mode == CreateMode::Video {
         let secs = cs.params.seconds.unwrap_or(5);
+        let dur_w = 74.;
         card = card.child(
             toolbar_chip(
                 "create-duration-btn",
                 "clock",
                 &format!("{secs}s"),
-                68.,
+                dur_w,
                 cs.popover == Some(CreatePopover::Duration),
                 "drop",
                 |s| toggle_popover(s, CreatePopover::Duration),
             )
             .absolute(bx, bar_y),
         );
-        bx += 74.;
+        bx += dur_w + 4.;
 
         // Only render audio toggle when selected model declares `AudioControl::Toggle`!
         if supports_audio_toggle {
             let on = cs.params.generate_audio.unwrap_or(false);
+            let audio_w = 66.;
             card = card.child(
                 toolbar_chip(
                     "create-audio-toggle",
                     if on { "volume" } else { "mute" },
                     if on { "有声" } else { "静音" },
-                    70.,
+                    audio_w,
                     on,
                     "",
                     |s| {
@@ -317,17 +325,21 @@ pub(super) fn dock(s: &Studio, area_x: f32, area_w: f32, h: f32) -> El {
                 )
                 .absolute(bx, bar_y),
             );
-            bx += 76.;
+            bx += audio_w + 4.;
         }
     }
 
-    if bx + 64. <= dock_w - 60. {
+    let count_w = 78.;
+    let hint_x = dock_w - 166.;
+    let show_count = bx + count_w <= dock_w - 58.;
+    let after_count = if show_count { bx + count_w } else { bx };
+    if show_count {
         card = card.child(
             toolbar_chip(
                 "create-count-btn",
                 "layers",
                 &format!("{} 张", cs.params.count),
-                66.,
+                count_w,
                 cs.popover == Some(CreatePopover::Count),
                 "drop",
                 |s| toggle_popover(s, CreatePopover::Count),
@@ -337,10 +349,10 @@ pub(super) fn dock(s: &Studio, area_x: f32, area_w: f32, h: f32) -> El {
     }
 
     // Honest local preview / preflight indicator (no credit prices)
-    if dock_w >= 640. {
+    if dock_w >= 640. && after_count + 12. <= hint_x {
         card = card.child(
             label("本机预检 · 确认后外发", font::DETAIL, MUTED)
-                .absolute(dock_w - 172., bar_y + 11.),
+                .absolute(hint_x, bar_y + 11.),
         );
     }
 
@@ -402,8 +414,8 @@ fn toolbar_chip(
         .label(text.to_owned())
         .button_role()
         .size(w, 34.)
-        .px(10.)
-        .gap(5.)
+        .px(8.)
+        .gap(4.)
         .items_center()
         .radius(radius::CONTROL)
         .fill(c(if active { ACCENT_SOFT } else { CARD }))
@@ -419,7 +431,7 @@ fn toolbar_chip(
                 if active { BLUE } else { INK },
             )
             .truncate()
-            .max_w(w - if tail.is_empty() { 34. } else { 48. }),
+            .max_w(w - if tail.is_empty() { 34. } else { 49. }),
         );
     if !tail.is_empty() {
         r = r.child(icon(tail, 11., LESS));

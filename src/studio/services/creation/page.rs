@@ -207,23 +207,30 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
                         .truncate(),
                 )
                 .child(
-                    widgets::badge_chip(status_txt, badge_fg, badge_bg).absolute(74., 41.),
+                    row()
+                        .size(cw - 224., 22.)
+                        .absolute(74., 41.)
+                        .gap(8.)
+                        .items_center()
+                        .child(widgets::badge_chip(status_txt, badge_fg, badge_bg))
+                        .child(match &entry.status {
+                            HistoryStatus::Succeeded if entry.byte_len > 0 => {
+                                let kb = (entry.byte_len as f32 / 1024.).max(0.1);
+                                label(
+                                    format!("{kb:.1} KiB · {}", entry.extension.to_ascii_uppercase()),
+                                    font::DETAIL,
+                                    LESS,
+                                )
+                                .max_w((cw - 360.).max(80.))
+                                .single_line()
+                                .truncate()
+                            }
+                            _ => label(entry.error.clone().unwrap_or_default(), font::DETAIL, LESS)
+                                .max_w((cw - 360.).max(80.))
+                                .single_line()
+                                .truncate(),
+                        }),
                 );
-            let detail_note = match entry.status {
-                HistoryStatus::Succeeded if entry.byte_len > 0 => {
-                    let kb = (entry.byte_len as f32 / 1024.).max(0.1);
-                    Some(format!("{kb:.1} KiB · {}", entry.extension.to_ascii_uppercase()))
-                }
-                _ => entry.error.clone(),
-            };
-            if let Some(note) = detail_note {
-                row_card = row_card.child(
-                    label(note, font::DETAIL, LESS)
-                        .size((cw - 360.).max(80.), 16.)
-                        .absolute(212., 44.)
-                        .truncate(),
-                );
-            }
             if entry.status == HistoryStatus::Succeeded {
                 let already = entry.handed_off_node.is_some();
                 row_card = row_card.child(
@@ -269,6 +276,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
                     .size(cw, ch)
                     .absolute(cards_x + i as f32 * (cw + card_gap), cards_y)
                     .radius(radius::TILE)
+                    .clip_rounded(radius::TILE)
                     .fill(c(HOME_CARD))
                     .border(space::HAIR, c(EDGE_SOFT))
                     .hover(c(HOVER))
@@ -287,7 +295,9 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
                     )
                     .child(
                         label(sample_prompt, font::CAPTION, LESS)
-                            .size(cw - 28., 38.)
+                            .size(cw - 28., (ch - 74.).max(20.))
+                            .max_w(cw - 28.)
+                            .wrap()
                             .absolute(14., 40.),
                     )
                     .child(
