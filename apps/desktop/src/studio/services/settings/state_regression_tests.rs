@@ -709,6 +709,7 @@ fn tela_catalog_import_renders_video_badge_and_refreshes_stale_catalog_entries()
     );
     disc_video.source = ModelSource::Catalog;
     disc_video.capabilities = vec![
+        Capability::Image,
         Capability::Video,
         Capability::ImageToVideo,
         Capability::FirstLastFrame,
@@ -734,7 +735,7 @@ fn tela_catalog_import_renders_video_badge_and_refreshes_stale_catalog_entries()
         },
     ];
 
-    // 1. Fresh import from mixed-capability Tela profile renders modality pills and commits as Video.
+    // 1. Fresh import from mixed-capability Tela profile renders BOTH Image & Video pills and commits both capabilities.
     let mut form = Form::from(tela.clone(), true, false);
     let mut modal = CatalogModalState::from_catalog(&form.profile.models, catalog_models.clone());
     modal.toggle(&disc_video.id);
@@ -755,9 +756,12 @@ fn tela_catalog_import_renders_video_badge_and_refreshes_stale_catalog_entries()
     );
     ui_rt.frame(0.02);
     let r0 = ui_rt.presented("cfg-catalog-row-0").unwrap().0;
-    let m0 = ui_rt.presented("cfg-catalog-modality-0").unwrap().0;
+    let m0_img = ui_rt.presented("cfg-catalog-modality-0").unwrap().0;
+    let m0_vid = ui_rt.presented("cfg-catalog-modality-0-1").unwrap().0;
     let m1 = ui_rt.presented("cfg-catalog-modality-1").unwrap().0;
-    assert!(m0[0] >= r0[0] - 0.5 && m0[0] + m0[2] <= r0[0] + r0[2] + 0.5);
+    assert!(m0_img[0] >= r0[0] - 0.5 && m0_img[0] + m0_img[2] <= m0_vid[0] + 0.5);
+    assert!(m0_vid[0] + m0_vid[2] <= r0[0] + r0[2] + 0.5);
+    assert!(ui_rt.presented("cfg-catalog-modality-1-1").is_none());
     assert!(m1[2] > 0.);
 
     let ed = ui_rt.state.gen_ui.editor.as_mut().unwrap();
@@ -766,8 +770,44 @@ fn tela_catalog_import_renders_video_badge_and_refreshes_stale_catalog_entries()
     assert_eq!(imported.id, disc_video.id);
     assert_eq!(imported.modality, ModelModality::Video);
     assert_eq!(imported.capabilities, disc_video.capabilities);
+    assert_eq!(imported.media_modality_labels(), vec!["图片", "视频"]);
     assert_eq!(imported.audio_control, AudioControl::AlwaysOn);
     assert_eq!(ed.profile.capabilities, disc_video.capabilities);
+
+    // Editing the unified model keeps both Image and Video toggled on, and toggling Image off switches to Video-only.
+    ed.open_model_modal_edit(0);
+    {
+        let mm = ed.model_modal.as_mut().unwrap();
+        assert!(mm.has_image_caps() && mm.has_video_caps());
+        assert_eq!(mm.visible_caps().len(), 8);
+        mm.toggle_media_modality(ModelModality::Image);
+        assert!(!mm.has_image_caps() && mm.has_video_caps());
+        mm.toggle_media_modality(ModelModality::Image);
+        assert!(mm.has_image_caps() && mm.has_video_caps());
+        mm.toggle_media_modality(ModelModality::Audio);
+        assert_eq!(mm.modality, ModelModality::Audio);
+        assert!(!mm.has_image_caps() && !mm.has_video_caps());
+    }
+    ed.cancel_model_modal();
+
+    // Model list table renders both `model-badge-0` and `model-badge-0-1` for the unified model.
+    let mut row_rt = Runtime::new(
+        {
+            let mut s = Studio::demo();
+            s.gen_ui.editor = ui_rt.state.gen_ui.editor.take();
+            s
+        },
+        |s: &Studio, _cx: &mut rune::Cx<Studio>| {
+            let f = s.gen_ui.editor.as_ref().unwrap();
+            super::editor_models::render(f, 640., false, false)
+        },
+        (840., 560.),
+        Env::new(true, 1.),
+    );
+    row_rt.frame(0.02);
+    let b0 = row_rt.presented("model-badge-0").unwrap().0;
+    let b1 = row_rt.presented("model-badge-0-1").unwrap().0;
+    assert!(b0[0] + b0[2] <= b1[0] + 0.5);
 
     // 2. Finish::Catalog upgrades stale Catalog-sourced Image entry to Video and autosaves,
     //    while keeping Manual entries untouched.

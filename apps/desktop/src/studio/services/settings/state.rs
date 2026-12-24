@@ -339,6 +339,39 @@ impl ModelModalState {
         })
     }
 
+    pub fn has_image_caps(&self) -> bool {
+        self.modality.is_picture() && self.capabilities.iter().any(|c| c.image())
+    }
+
+    pub fn has_video_caps(&self) -> bool {
+        self.modality.is_picture() && self.capabilities.iter().any(|c| c.video())
+    }
+
+    pub fn visible_caps(&self) -> Vec<Capability> {
+        match self.modality {
+            ModelModality::Text => vec![Capability::Chat],
+            ModelModality::Audio => vec![
+                Capability::Speech,
+                Capability::Music,
+                Capability::SoundEffect,
+            ],
+            ModelModality::Image | ModelModality::Video => {
+                let mut out = Vec::new();
+                if self.has_image_caps() {
+                    out.extend(allowed_caps(ModelModality::Image));
+                }
+                if self.has_video_caps() {
+                    out.extend(allowed_caps(ModelModality::Video));
+                }
+                if out.is_empty() {
+                    out.extend(allowed_caps(self.modality));
+                }
+                out
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub fn set_modality(&mut self, modality: ModelModality) {
         if self.modality == modality {
             return;
@@ -353,8 +386,58 @@ impl ModelModalState {
         self.error = None;
     }
 
+    /// Interactive toggle for media model categories: Image and Video can be
+    /// enabled together on one model; Audio remains mutually exclusive.
+    pub fn toggle_media_modality(&mut self, target: ModelModality) {
+        if self.domain != ProviderKind::Media || target == ModelModality::Text {
+            return;
+        }
+        match target {
+            ModelModality::Audio => {
+                if self.modality != ModelModality::Audio {
+                    self.modality = ModelModality::Audio;
+                    self.capabilities = vec![Capability::Speech];
+                }
+            }
+            ModelModality::Image => {
+                if self.modality == ModelModality::Audio {
+                    self.modality = ModelModality::Image;
+                    self.capabilities = vec![Capability::Image];
+                } else if self.has_image_caps() {
+                    if self.has_video_caps() {
+                        self.capabilities.retain(|c| !c.image());
+                        self.modality = ModelModality::Video;
+                    }
+                } else {
+                    self.capabilities.insert(0, Capability::Image);
+                }
+            }
+            ModelModality::Video => {
+                if self.modality == ModelModality::Audio {
+                    self.modality = ModelModality::Video;
+                    self.capabilities = vec![Capability::Video];
+                } else if self.has_video_caps() {
+                    if self.has_image_caps() {
+                        self.capabilities.retain(|c| !c.video());
+                        self.modality = ModelModality::Image;
+                    }
+                } else {
+                    self.capabilities.push(Capability::Video);
+                    self.modality = ModelModality::Video;
+                }
+            }
+            ModelModality::Text => return,
+        }
+        self.error = None;
+    }
+
     pub fn toggle_capability(&mut self, cap: Capability) {
-        if !allowed_caps(self.modality).contains(&cap) {
+        let allowed = match self.modality {
+            ModelModality::Text => cap == Capability::Chat,
+            ModelModality::Audio => cap.audio(),
+            ModelModality::Image | ModelModality::Video => cap.picture(),
+        };
+        if !allowed {
             return;
         }
         if self.capabilities.contains(&cap) {
@@ -364,11 +447,22 @@ impl ModelModalState {
         } else {
             self.capabilities.push(cap);
         }
+        if self.modality.is_picture() {
+            self.modality = if self.capabilities.iter().any(|c| c.video()) {
+                ModelModality::Video
+            } else {
+                ModelModality::Image
+            };
+        }
         self.error = None;
     }
 
     pub fn reset_defaults(&mut self) {
-        self.capabilities = default_caps_for(self.modality);
+        self.capabilities = if self.has_image_caps() && self.has_video_caps() {
+            vec![Capability::Image, Capability::Video]
+        } else {
+            default_caps_for(self.modality)
+        };
         self.supports_vision = false;
         self.supports_tools = false;
         self.context_window_edit = TextEdit::new("");
@@ -434,10 +528,19 @@ impl ModelModalState {
         if label.chars().count() > 80 || label.chars().any(char::is_control) {
             return Err("模型显示名称不能超过 80 个字符".into());
         }
-        let mut entry = ModelEntry::new(id.to_owned(), self.modality);
+        let effective_modality = if self.modality.is_picture() {
+            if self.capabilities.iter().any(|c| c.video()) {
+                ModelModality::Video
+            } else {
+                ModelModality::Image
+            }
+        } else {
+            self.modality
+        };
+        let mut entry = ModelEntry::new(id.to_owned(), effective_modality);
         entry.label = label.to_owned();
         entry.capabilities = self.capabilities.clone();
-        match self.modality {
+        match effective_modality {
             ModelModality::Text => {
                 let context_window = parse_opt_u64(&self.context_window_edit.text, "上下文窗口")?;
                 let max_output_tokens =
@@ -665,7 +768,7 @@ impl Form {
             if prev.id == entry.id {
                 entry.unlisted = prev.unlisted;
             }
-            if prev.modality == entry.modality {
+            if prev.modality.is_picture() && entry.supports_image() {
                 entry.image_profiles = prev.image_profiles;
                 entry.edit_profiles = prev.edit_profiles;
             }

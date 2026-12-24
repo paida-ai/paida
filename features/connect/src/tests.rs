@@ -122,6 +122,45 @@ fn picker_never_leaks_text_or_audio_into_image_or_video() {
             .collect::<Vec<_>>(),
         vec!["tts-1"]
     );
+
+    // Unified image+video model appears in both Image and Video pickers, never Text/Audio.
+    let mut unified_providers = providers;
+    unified_providers[0].models.push(PickerModel {
+        id: "h3-unified".into(),
+        label: "H3 Unified".into(),
+        modality: PickerModality::Video,
+        capabilities: vec![
+            PickerCapability::Image,
+            PickerCapability::Video,
+            PickerCapability::ImageToVideo,
+        ],
+        protocol: None,
+        tags: vec!["含音频".into()],
+        unlisted: false,
+    });
+    assert_eq!(
+        picker.groups_for_modality(&unified_providers, PickerModality::Image)[0]
+            .models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["img-1", "h3-unified"]
+    );
+    assert_eq!(
+        picker.groups_for_modality(&unified_providers, PickerModality::Video)[0]
+            .models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["vid-1", "h3-unified"]
+    );
+    assert!(
+        !unified_providers[0]
+            .models
+            .last()
+            .unwrap()
+            .matches_modality(PickerModality::Audio)
+    );
 }
 
 #[test]

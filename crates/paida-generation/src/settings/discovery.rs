@@ -227,18 +227,13 @@ fn infer_modality_from_caps(caps: &[Capability]) -> Option<ModelModality> {
     if caps.is_empty() {
         return None;
     }
-    if caps.iter().all(|c| c.video()) {
+    if caps.iter().any(|c| c.video()) && caps.iter().all(|c| c.picture()) {
         Some(ModelModality::Video)
     } else if caps.iter().all(|c| c.audio()) {
         Some(ModelModality::Audio)
     } else if caps.iter().all(|c| *c == Capability::Chat) {
         Some(ModelModality::Text)
-    } else if caps.iter().all(|c| {
-        matches!(
-            c,
-            Capability::Image | Capability::Edit | Capability::Inpaint | Capability::Panorama
-        )
-    }) {
+    } else if caps.iter().all(|c| c.image()) {
         Some(ModelModality::Image)
     } else {
         None
@@ -300,9 +295,7 @@ fn parse_boolean_capabilities_map(
             check_caps.push(Capability::Chat);
         }
         check_caps.extend(&audio_caps);
-        if m != ModelModality::Video {
-            check_caps.extend(&image_caps);
-        }
+        check_caps.extend(&image_caps);
         check_caps.extend(&video_caps);
         for &cap in &check_caps {
             if !modality_allows_capability(m, cap) {
@@ -316,15 +309,19 @@ fn parse_boolean_capabilities_map(
         let caps = match m {
             ModelModality::Text => check_caps,
             ModelModality::Audio => audio_caps,
-            ModelModality::Image => [image_caps, video_caps].concat(),
-            ModelModality::Video => video_caps,
+            ModelModality::Image | ModelModality::Video => [image_caps, video_caps].concat(),
         };
-        let audio_ctrl = (m == ModelModality::Video).then_some(video_audio_ctrl).flatten();
+        let audio_ctrl = caps
+            .iter()
+            .any(|c| c.video())
+            .then_some(video_audio_ctrl)
+            .flatten();
         return Ok((Some(m), (!caps.is_empty()).then_some(caps), audio_ctrl));
     }
 
     if !video_caps.is_empty() {
-        return Ok((Some(ModelModality::Video), Some(video_caps), video_audio_ctrl));
+        let caps = [image_caps, video_caps].concat();
+        return Ok((Some(ModelModality::Video), Some(caps), video_audio_ctrl));
     }
     if !image_caps.is_empty() {
         return Ok((Some(ModelModality::Image), Some(image_caps), None));
@@ -474,10 +471,7 @@ pub(crate) fn modality_allows_capability(modality: ModelModality, cap: Capabilit
     match modality {
         ModelModality::Text => cap == Capability::Chat,
         ModelModality::Audio => cap.audio(),
-        // Allow legacy omitted-modality entries (default `Image`) to retain `Video`,
-        // while strictly forbidding `Chat` and independent `audio()`.
-        ModelModality::Image => cap.picture(),
-        ModelModality::Video => cap.video(),
+        ModelModality::Image | ModelModality::Video => cap.picture(),
     }
 }
 
@@ -701,9 +695,10 @@ pub fn merge_discovered_model(
     discovered: &DiscoveredMediaModel,
 ) -> Result<Option<ModelEntry>> {
     if let Some(prev) = existing {
-        // Never coerce modality across Text/Audio/Image/Video.
+        // Never coerce modality across Text, Audio, and Picture (`Image`/`Video`).
         if let Some(dm) = discovered.modality
             && dm != prev.modality
+            && !(prev.modality.is_picture() && dm.is_picture())
         {
             return Ok(Some(prev.clone()));
         }
@@ -712,6 +707,13 @@ pub fn merge_discovered_model(
         let has_video = merged.capabilities.iter().any(|c| c.video());
         let is_picture = merged.modality.is_picture();
         let is_manual = prev.source == ModelSource::Manual;
+        if !is_manual
+            && let Some(dm) = discovered.modality
+            && is_picture
+            && dm.is_picture()
+        {
+            merged.modality = dm;
+        }
 
         if let Some(label) = &discovered.label
             && (prev.label.trim().is_empty() || !is_manual)

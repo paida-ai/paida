@@ -4,7 +4,7 @@
 use super::super::{Form, Studio, widgets};
 use super::hints;
 use super::model_dialog_media::{READONLY_TIP, modal_input, render_advanced_section, seg_btn};
-use super::state::{ModelModalState, allowed_caps};
+use super::state::ModelModalState;
 use paida_generation::{Capability, ModelModality, ProviderKind};
 use paida_ui::{
     appearance::{self, Elevation},
@@ -232,7 +232,7 @@ fn render_text_fields(modal: &ModelModalState, w: f32, managed: bool) -> El {
 }
 
 fn render_caps_grid(modal: &ModelModalState, w: f32, managed: bool) -> El {
-    let caps = allowed_caps(modal.modality);
+    let caps = modal.visible_caps();
     let cols = if modal.modality == ModelModality::Audio {
         3
     } else {
@@ -557,10 +557,22 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     if modal.domain == ProviderKind::Media {
         let mod_w = ((inner_w - 16.) / 3.).max(64.);
         let mut mod_row = row().w(inner_w).shrink_by(0.).gap(8.);
-        for (mi, modality) in [
-            ModelModality::Image,
-            ModelModality::Video,
-            ModelModality::Audio,
+        for (mi, (modality, active, tip)) in [
+            (
+                ModelModality::Image,
+                modal.has_image_caps(),
+                "启用图片能力（可与视频同时开启）",
+            ),
+            (
+                ModelModality::Video,
+                modal.has_video_caps(),
+                "启用视频能力（可与图片同时开启）",
+            ),
+            (
+                ModelModality::Audio,
+                modal.modality == ModelModality::Audio,
+                "独立音频模型（与图片、视频能力隔离）",
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -568,13 +580,13 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
             mod_row = mod_row.child(seg_btn(
                 format!("cfg-model-mod-{mi}"),
                 modality.label(),
-                modal.modality == modality,
+                active,
                 mod_w,
                 managed,
-                modality.label(),
+                tip,
                 move |s, _| {
                     if let Some(m) = s.gen_ui.editor.as_mut().and_then(|e| e.model_modal.as_mut()) {
-                        m.set_modality(modality);
+                        m.toggle_media_modality(modality);
                     }
                 },
             ));
@@ -584,7 +596,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
                 .w(inner_w)
                 .shrink_by(0.)
                 .gap(4.)
-                .child(label("模型类型", font::CAPTION, LESS).h(16.))
+                .child(label("模型类型（图片与视频可同时启用）", font::CAPTION, LESS).h(16.))
                 .child(mod_row),
         );
     }

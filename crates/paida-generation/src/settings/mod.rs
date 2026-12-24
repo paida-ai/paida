@@ -182,6 +182,12 @@ impl Capability {
             Self::ReferenceToVideo => "多图参考视频",
         }
     }
+    pub fn image(self) -> bool {
+        matches!(
+            self,
+            Self::Image | Self::Edit | Self::Inpaint | Self::Panorama
+        )
+    }
     pub fn video(self) -> bool {
         matches!(
             self,

@@ -862,6 +862,7 @@ fn tela_boolean_capabilities_map_and_probe_catalog_preserve_video_modality() {
     assert_eq!(
         discovered[0].info.capabilities,
         Some(vec![
+            Capability::Image,
             Capability::Video,
             Capability::ImageToVideo,
             Capability::FirstLastFrame,
@@ -879,7 +880,11 @@ fn tela_boolean_capabilities_map_and_probe_catalog_preserve_video_modality() {
     let merged = merge_media_directory(&[], &discovered).unwrap();
     assert_eq!(merged.len(), 2);
     assert_eq!(merged[0].modality, ModelModality::Video);
+    assert_eq!(merged[0].media_modality_labels(), vec!["图片", "视频"]);
+    assert!(merged[0].supports_image() && merged[0].supports_video());
     assert_eq!(merged[1].modality, ModelModality::Image);
+    assert_eq!(merged[1].media_modality_labels(), vec!["图片"]);
+    assert!(merged[1].supports_image() && !merged[1].supports_video());
 
     // Live HTTP probe_catalog preserves per-model discovered metadata across mixed responses.
     let body = serde_json::to_string(&payload).unwrap();
@@ -912,12 +917,14 @@ fn tela_boolean_capabilities_map_and_probe_catalog_preserve_video_modality() {
     assert_eq!(
         h3.capabilities,
         vec![
+            Capability::Image,
             Capability::Video,
             Capability::ImageToVideo,
             Capability::FirstLastFrame,
             Capability::ReferenceToVideo,
         ]
     );
+    assert_eq!(h3.media_modality_labels(), vec!["图片", "视频"]);
     assert_eq!(h3.audio_control, AudioControl::AlwaysOn);
 
     let img = probe.models[1].discovered.as_ref().unwrap();

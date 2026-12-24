@@ -48,21 +48,7 @@ impl PickerCapability {
         match modality {
             PickerModality::Text => matches!(self, Self::Chat),
             PickerModality::Audio => matches!(self, Self::Speech | Self::Music | Self::SoundEffect),
-            PickerModality::Image => matches!(
-                self,
-                Self::Image
-                    | Self::Edit
-                    | Self::Inpaint
-                    | Self::Panorama
-                    | Self::Video
-                    | Self::ImageToVideo
-                    | Self::FirstLastFrame
-                    | Self::ReferenceToVideo
-            ),
-            PickerModality::Video => matches!(
-                self,
-                Self::Video | Self::ImageToVideo | Self::FirstLastFrame | Self::ReferenceToVideo
-            ),
+            PickerModality::Image | PickerModality::Video => self.is_image() || self.is_video(),
         }
     }
 
@@ -124,7 +110,7 @@ impl PickerModel {
                     && self.capabilities.iter().any(|c| c.is_audio())
             }
             PickerModality::Image => {
-                self.modality == PickerModality::Image
+                (self.modality == PickerModality::Image || self.modality == PickerModality::Video)
                     && self.capabilities.iter().any(|c| c.is_image())
             }
             PickerModality::Video => {

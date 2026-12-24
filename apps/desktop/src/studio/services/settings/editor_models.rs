@@ -55,16 +55,18 @@ pub(super) fn format_context_window(ctx: u64) -> String {
     }
 }
 
-fn modality_pill_label(m: &ModelEntry) -> Option<&'static str> {
+fn modality_pill_labels(m: &ModelEntry) -> Vec<&'static str> {
     match m.modality {
         ModelModality::Text => m
             .text_model
             .as_ref()
             .is_some_and(|t| t.supports_vision)
-            .then_some("视觉"),
-        ModelModality::Image => Some("图片"),
-        ModelModality::Video => Some("视频"),
-        ModelModality::Audio => Some("音频"),
+            .then_some("视觉")
+            .into_iter()
+            .collect(),
+        ModelModality::Image | ModelModality::Video | ModelModality::Audio => {
+            m.media_modality_labels()
+        }
     }
 }
 
@@ -248,7 +250,7 @@ fn collect_badges(m: &ModelEntry, idx: usize, is_default: bool, budget: f32) -> 
         pad_x: f32,
         fg: Swatch,
     }
-    let mut specs = Vec::with_capacity(3);
+    let mut specs = Vec::with_capacity(4);
     if let Some(ctx) = m.text_model.as_ref().and_then(|t| t.context_window) {
         specs.push(Spec {
             key: format!("model-ctx-{idx}"),
@@ -259,9 +261,14 @@ fn collect_badges(m: &ModelEntry, idx: usize, is_default: bool, budget: f32) -> 
             fg: LESS,
         });
     }
-    if let Some(tag) = modality_pill_label(m) {
+    for (bi, tag) in modality_pill_labels(m).into_iter().enumerate() {
+        let key = if bi == 0 {
+            format!("model-badge-{idx}")
+        } else {
+            format!("model-badge-{idx}-{bi}")
+        };
         specs.push(Spec {
-            key: format!("model-badge-{idx}"),
+            key,
             label: tag.to_owned(),
             h: 18.,
             r: radius::CHIP,

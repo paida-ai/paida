@@ -3,7 +3,7 @@
 use super::super::Studio;
 use super::hints;
 use super::state::ModelModalState;
-use paida_generation::{AudioControl, ModelModality, VideoProfile};
+use paida_generation::{AudioControl, VideoProfile};
 use paida_ui::{controls::ButtonExt, glyph::icon, paint::*, tokens::*};
 use rune::{Cursor, El, TextEdit, Tx, col, el, row, text_input};
 
@@ -350,7 +350,7 @@ pub(super) fn render_advanced_section(modal: &ModelModalState, w: f32, managed: 
             },
         ));
 
-    if modal.modality == ModelModality::Video {
+    if modal.has_video_caps() {
         let half = ((w - 12.) * 0.5).max(80.);
         body = body.child(
             row()

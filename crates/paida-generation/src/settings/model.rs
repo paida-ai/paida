@@ -254,6 +254,36 @@ impl ModelEntry {
         }
     }
 
+    pub fn supports_image(&self) -> bool {
+        self.modality.is_picture() && self.capabilities.iter().any(|c| c.image())
+    }
+
+    pub fn supports_video(&self) -> bool {
+        self.modality.is_picture() && self.capabilities.iter().any(|c| c.video())
+    }
+
+    /// Media modality pill labels derived from declared capabilities
+    /// (e.g. `["图片", "视频"]` for unified image+video models).
+    pub fn media_modality_labels(&self) -> Vec<&'static str> {
+        match self.modality {
+            ModelModality::Text => Vec::new(),
+            ModelModality::Audio => vec!["音频"],
+            ModelModality::Image | ModelModality::Video => {
+                let mut out = Vec::with_capacity(2);
+                if self.capabilities.iter().any(|c| c.image()) {
+                    out.push("图片");
+                }
+                if self.capabilities.iter().any(|c| c.video()) {
+                    out.push("视频");
+                }
+                if out.is_empty() {
+                    out.push(self.modality.label());
+                }
+                out
+            }
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.id.trim().is_empty()
             || self.id.len() > 256
@@ -278,6 +308,7 @@ impl ModelEntry {
                 ));
             }
         }
+        let has_image = self.capabilities.iter().any(|c| c.image());
         let has_video = self.capabilities.iter().any(|c| c.video());
         if let Some(ref tm) = self.text_model {
             if self.modality != ModelModality::Text {
@@ -332,10 +363,10 @@ impl ModelEntry {
                     self.modality.label()
                 ));
             }
-        } else if self.modality == ModelModality::Video
+        } else if !has_image
             && (!self.image_profiles.is_empty() || !self.edit_profiles.is_empty())
         {
-            return Err(format!("视频模型 {} 不能配置图片尺寸规格表", self.id));
+            return Err(format!("模型 {} 未声明图片能力，不能配置图片尺寸规格表", self.id));
         } else if !has_video && self.audio_control == AudioControl::Toggle {
             return Err(format!("非视频模型 {} 不能启用视频音频开关", self.id));
         }
@@ -417,7 +448,7 @@ impl ModelEntry {
                         format!("{first}~{last}")
                     });
                 }
-                if self.modality == ModelModality::Video {
+                if self.supports_video() {
                     let dur_list = self.legal_video_durations();
                     if let (Some(a), Some(b)) = (dur_list.first(), dur_list.last()) {
                         tags.push(if a == b {
