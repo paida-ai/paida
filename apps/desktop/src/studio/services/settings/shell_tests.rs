@@ -1,0 +1,382 @@
+//! Geometry and interaction tests for Task 4: merged split-card shell,
+//! minimal outline-only provider nav, inline template picker, inline rename,
+//! overflow menu actions, and switch autosave across all 4 target sizes in Day & Night.
+use super::super::{Form, SettingsSection, Studio};
+use super::list_col::status_dot_tone;
+use super::state_tests::env_lock;
+use crate::studio::view;
+use paida_generation::{
+    Capability, Catalogue, Credential, Driver, ModelEntry, ModelModality, Profile, Settings,
+};
+use paida_ui::tokens::{Appearance, DANGER, DISABLED, SUCCESS, WARNING};
+use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, TextEdit};
+use std::{
+    fs,
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+struct ConfigEnvGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev: Option<std::ffi::OsString>,
+    dir: PathBuf,
+}
+
+impl ConfigEnvGuard {
+    fn new(tag: &str) -> Self {
+        let lock = env_lock();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "paida-settings-shell-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("generation.json");
+        let prev = std::env::var_os("PAIDA_GENERATION_CONFIG");
+        // Safety: serialized by `env_lock()`.
+        unsafe {
+            std::env::set_var("PAIDA_GENERATION_CONFIG", &path);
+        }
+        Self {
+            _lock: lock,
+            prev,
+            dir,
+        }
+    }
+}
+
+impl Drop for ConfigEnvGuard {
+    fn drop(&mut self) {
+        // Safety: serialized by `env_lock()`.
+        unsafe {
+            match self.prev.take() {
+                Some(v) => std::env::set_var("PAIDA_GENERATION_CONFIG", v),
+                None => std::env::remove_var("PAIDA_GENERATION_CONFIG"),
+            }
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn synthetic_catalogue() -> Catalogue {
+    let mut preset = Profile::new(Driver::Openai, "preset-one".into());
+    preset.name = "OpenAI 预设".into();
+    preset.preset_id = Some("openai-chat".into());
+    preset.base_url = "https://api.example.com/v1".into();
+    preset.capabilities = vec![Capability::Chat];
+    preset.models = vec![ModelEntry::new("gpt-synth".into(), ModelModality::Text)];
+
+    let mut custom = Profile::new(Driver::Openai, "custom-one".into());
+    custom.name = "我的自定义网关名称非常长用来检查左栏截断".into();
+    custom.base_url = "https://custom.example.com/v1".into();
+    custom.capabilities = vec![Capability::Image];
+    custom.models = vec![ModelEntry::new("img-synth".into(), ModelModality::Image)];
+
+    let mut disabled = Profile::new(Driver::Openai, "disabled-one".into());
+    disabled.name = "停用服务".into();
+    disabled.base_url = "https://disabled.example.com/v1".into();
+    disabled.capabilities = vec![Capability::Chat];
+    disabled.enabled = false;
+    disabled.models = vec![ModelEntry::new("off-synth".into(), ModelModality::Text)];
+
+    Catalogue::new(Settings {
+        version: 1,
+        services: vec![preset, custom, disabled],
+        defaults: Default::default(),
+    })
+    .unwrap()
+}
+
+fn test_view(s: &Studio, cx: &mut rune::Cx<Studio>) -> rune::El {
+    let base = view(s, cx);
+    let [_, _, w, h] = cx.visible_viewport();
+    rune::el().size(w, h).child(base).child(
+        rune::el()
+            .key("shell-test-tick")
+            .size(6., 6.)
+            .absolute(0., 0.)
+            .hit()
+            .on_press(|s: &mut Studio, tx: &mut rune::Tx| {
+                s.services_tick(tx);
+            }),
+    )
+}
+
+fn boot(dir: PathBuf, cat: Catalogue, size: (f32, f32), dark: bool) -> Runtime<Studio> {
+    let mut studio = Studio::home(dir);
+    studio.session.services = cat;
+    studio.shell.appearance = if dark {
+        Appearance::Night
+    } else {
+        Appearance::Day
+    };
+    studio.open_settings(SettingsSection::Providers);
+    let mut rt = Runtime::new(studio, test_view, size, Env::new(true, 1.));
+    for _ in 0..4 {
+        rt.frame(0.05);
+    }
+    rt
+}
+
+fn click(rt: &mut Runtime<Studio>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing key {key}"));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.02);
+}
+
+fn press_key(rt: &mut Runtime<Studio>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    rt.frame(0.02);
+}
+
+fn rect_of(rt: &Runtime<Studio>, key: &str) -> [f32; 4] {
+    rt.presented(key)
+        .unwrap_or_else(|| panic!("not presented: {key}"))
+        .0
+}
+
+fn assert_fully_visible(rt: &Runtime<Studio>, key: &str, size: (f32, f32)) {
+    let [x, y, w, h] = rect_of(rt, key);
+    assert!(
+        x >= 0. && y >= 0. && x + w <= size.0 + 0.5 && y + h <= size.1 + 0.5,
+        "{key} clipped at {size:?}: [{x}, {y}, {w}, {h}]"
+    );
+}
+
+fn assert_inside(rt: &Runtime<Studio>, child: &str, parent: &str) {
+    let c = rect_of(rt, child);
+    let p = rect_of(rt, parent);
+    assert!(
+        c[0] >= p[0] - 0.5
+            && c[1] >= p[1] - 0.5
+            && c[0] + c[2] <= p[0] + p[2] + 0.5
+            && c[1] + c[3] <= p[1] + p[3] + 0.5,
+        "{child} ({c:?}) escapes {parent} ({p:?})"
+    );
+}
+
+fn assert_no_overlap(a: [f32; 4], b: [f32; 4], label: &str) {
+    let overlap_x = a[0] < b[0] + b[2] - 0.5 && a[0] + a[2] > b[0] + 0.5;
+    let overlap_y = a[1] < b[1] + b[3] - 0.5 && a[1] + a[3] > b[1] + 0.5;
+    assert!(!(overlap_x && overlap_y), "{label}: {a:?} overlaps {b:?}");
+}
+
+fn wait_for_idle(rt: &mut Runtime<Studio>, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        click(rt, "shell-test-tick");
+        if rt.state.gen_ui.saving.is_none() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    panic!("timed out waiting for background save");
+}
+
+#[test]
+fn split_card_geometry_fits_all_four_sizes_in_day_and_night() {
+    let guard = ConfigEnvGuard::new("geom");
+    let sizes = [(840., 560.), (932., 620.), (1110., 680.), (1370., 932.)];
+    for size in sizes {
+        for dark in [false, true] {
+            let mut rt = boot(guard.dir.clone(), synthetic_catalogue(), size, dark);
+            assert!(rt.find("provider-search").is_none());
+            assert!(rt.find("cfg-save").is_none());
+
+            for key in [
+                "cfg-test",
+                "cfg-preset-open",
+                "providers-split-card",
+                "providers-nav-col",
+                "providers-split-divider",
+                "provider-editor-card",
+                "cfg-detail-header",
+                "cfg-enabled",
+                "cfg-more",
+                "service-entry-0",
+                "service-entry-1",
+                "service-entry-2",
+            ] {
+                assert_fully_visible(&rt, key, size);
+            }
+            assert_inside(&rt, "providers-nav-col", "providers-split-card");
+            assert_inside(&rt, "providers-split-divider", "providers-split-card");
+            assert_inside(&rt, "provider-editor-card", "providers-split-card");
+            assert_no_overlap(
+                rect_of(&rt, "providers-nav-col"),
+                rect_of(&rt, "provider-editor-card"),
+                "nav vs detail",
+            );
+            assert_no_overlap(
+                rect_of(&rt, "cfg-enabled"),
+                rect_of(&rt, "cfg-more"),
+                "enabled switch vs more",
+            );
+            let divider = rect_of(&rt, "providers-split-divider");
+            let card = rect_of(&rt, "providers-split-card");
+            assert!((divider[2] - 1.0).abs() < 0.1, "divider must be 1px wide");
+            assert!(
+                (divider[3] - (card[3] - 2.0)).abs() < 1.0,
+                "divider spans card interior height"
+            );
+
+            let row0 = rect_of(&rt, "service-entry-0");
+            assert!((row0[3] - 32.0).abs() < 0.5, "nav rows must be 32px tall");
+            assert_eq!(rect_of(&rt, "cfg-test")[2], 28.0);
+            assert_eq!(rect_of(&rt, "cfg-test")[3], 28.0);
+            assert_eq!(rect_of(&rt, "cfg-preset-open")[3], 28.0);
+            assert_eq!(rect_of(&rt, "cfg-more")[2], 24.0);
+            assert_eq!(rect_of(&rt, "cfg-more")[3], 24.0);
+
+            // Toggle inline template picker and verify clean swap + back button
+            click(&mut rt, "cfg-preset-open");
+            assert!(rt.find("provider-editor-card").is_none());
+            assert_fully_visible(&rt, "provider-template-picker", size);
+            assert_inside(&rt, "provider-template-picker", "providers-split-card");
+            assert_fully_visible(&rt, "template-back", size);
+            let c0 = rect_of(&rt, "cfg-add-chat-preset-openai-chat");
+            let c1 = rect_of(&rt, "cfg-add-chat-preset-anthropic-chat");
+            assert!((c0[3] - 60.0).abs() < 0.5, "template cards must be 60px tall");
+            assert!(
+                (c0[1] - c1[1]).abs() < 0.5,
+                "template picker uses 2-column grid"
+            );
+            assert_no_overlap(c0, c1, "template grid columns");
+
+            click(&mut rt, "template-back");
+            assert!(rt.find("provider-template-picker").is_none());
+            assert_fully_visible(&rt, "provider-editor-card", size);
+
+            // Toggle picker again via header button closes it cleanly
+            click(&mut rt, "cfg-preset-open");
+            assert!(rt.find("provider-template-picker").is_some());
+            click(&mut rt, "cfg-preset-open");
+            assert!(rt.find("provider-template-picker").is_none());
+        }
+    }
+}
+
+#[test]
+fn nav_draft_indicator_and_status_dot_tones() {
+    let guard = ConfigEnvGuard::new("nav");
+    let mut rt = boot(guard.dir.clone(), synthetic_catalogue(), (1110., 680.), false);
+
+    // Unsaved draft shows up in left nav with `"草稿"` indicator
+    rt.state.gen_ui.editor = Some(Form::blank());
+    rt.invalidate();
+    rt.frame(0.05);
+    assert_fully_visible(&rt, "provider-draft-tag", (1110., 680.));
+    assert_inside(&rt, "provider-draft-tag", "providers-nav-col");
+
+    // Verify status dot tone ordering
+    let mut p = Profile::new(Driver::Openai, "dot-test".into());
+    p.capabilities = vec![Capability::Chat];
+    assert_eq!(status_dot_tone(&p), SUCCESS);
+    p.credential = Some(Credential::Env("PAIDA_MISSING_TEST_VAR_XYZ".into()));
+    assert_eq!(status_dot_tone(&p), WARNING);
+    p.enabled = false;
+    assert_eq!(status_dot_tone(&p), DISABLED);
+    let mut no_cap = Profile::new(Driver::Openai, "empty-cap".into());
+    no_cap.capabilities.clear();
+    assert_eq!(status_dot_tone(&no_cap), WARNING);
+    no_cap.enabled = false;
+    assert_eq!(status_dot_tone(&no_cap), DISABLED);
+    assert_ne!(DANGER, DISABLED);
+}
+
+#[test]
+fn overflow_rename_enter_esc_blur_and_enable_switch_autosave() {
+    let guard = ConfigEnvGuard::new("actions");
+    let mut rt = boot(guard.dir.clone(), synthetic_catalogue(), (1110., 680.), true);
+
+    // 1. Overflow -> Rename -> Escape cancels without saving
+    click(&mut rt, "cfg-more");
+    assert_fully_visible(&rt, "cfg-overflow-menu", (1110., 680.));
+    assert_fully_visible(&rt, "cfg-rename", (1110., 680.));
+    assert_fully_visible(&rt, "cfg-default", (1110., 680.));
+    assert_fully_visible(&rt, "cfg-test-menu", (1110., 680.));
+    assert_fully_visible(&rt, "cfg-delete", (1110., 680.));
+    click(&mut rt, "cfg-rename");
+    assert!(rt.find("cfg-overflow-menu").is_none());
+    assert_fully_visible(&rt, "cfg-rename-input", (1110., 680.));
+    press_key(&mut rt, Key::Escape);
+    assert!(rt.find("cfg-rename-input").is_none());
+    assert_eq!(rt.state.session.services.profiles()[0].name, "OpenAI 预设");
+
+    // 2. Overflow -> Rename -> Enter commits & triggers autosave
+    click(&mut rt, "cfg-more");
+    click(&mut rt, "cfg-rename");
+    rt.state.gen_ui.editor.as_mut().unwrap().rename_edit = TextEdit::new("新网关");
+    rt.invalidate();
+    rt.frame(0.02);
+    click(&mut rt, "cfg-rename-input");
+    rt.ime(Ime::Commit("A".into()));
+    rt.frame(0.02);
+    press_key(&mut rt, Key::Enter);
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert!(rt.find("cfg-rename-input").is_none());
+    let saved_name = rt.state.session.services.profiles()[0].name.clone();
+    assert!(saved_name.starts_with("新网关"));
+
+    // 3. Inline rename blur commits & triggers autosave
+    click(&mut rt, "cfg-more");
+    click(&mut rt, "cfg-rename");
+    rt.state.gen_ui.editor.as_mut().unwrap().rename_edit = TextEdit::new("失焦名称");
+    rt.state.gen_ui.editor.as_mut().unwrap().rename_edit.focused = true;
+    rt.state.gen_ui.editor.as_mut().unwrap().poll_blur();
+    rt.state.gen_ui.editor.as_mut().unwrap().rename_edit.focused = false;
+    click(&mut rt, "shell-test-tick");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert_eq!(rt.state.session.services.profiles()[0].name, "失焦名称");
+
+    // 4. Enable switch flips state & immediately triggers autosave (off then on)
+    assert!(rt.state.session.services.profiles()[0].enabled);
+    click(&mut rt, "cfg-enabled");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert!(!rt.state.session.services.profiles()[0].enabled);
+    click(&mut rt, "cfg-enabled");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert!(rt.state.session.services.profiles()[0].enabled);
+
+    // 5. Overflow -> Default triggers autosave
+    click(&mut rt, "cfg-more");
+    click(&mut rt, "cfg-default");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert!(
+        rt.state
+            .session
+            .services
+            .resolve(Capability::Chat, None)
+            .is_ok_and(|p| p.id == "preset-one")
+    );
+}
+
+#[test]
+fn standalone_settings_view_reuses_split_card_and_inline_picker() {
+    let size = (840., 560.);
+    let mut studio = Studio::demo();
+    studio.session.services = synthetic_catalogue();
+    let mut rt = Runtime::new(studio, view, size, Env::new(true, 1.));
+    for _ in 0..3 {
+        rt.frame(0.02);
+    }
+    click(&mut rt, "service-settings");
+    assert_fully_visible(&rt, "providers-split-card", size);
+    assert_fully_visible(&rt, "providers-split-divider", size);
+    assert!(rt.find("provider-search").is_none());
+    assert!(rt.find("cfg-save").is_none());
+    click(&mut rt, "cfg-preset-open");
+    assert_fully_visible(&rt, "provider-template-picker", size);
+    click(&mut rt, "template-back");
+    assert_fully_visible(&rt, "provider-editor-card", size);
+    click(&mut rt, "cfg-close");
+}

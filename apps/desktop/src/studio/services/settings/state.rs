@@ -716,14 +716,22 @@ impl Form {
     pub fn poll_blur(&mut self) -> bool {
         let prev_field = self.last_focused_field;
         let prev_pw = self.password_was_focused;
+        let prev_rename = self.rename_was_focused;
         let cur_field = WATCHED_BLUR_FIELDS
             .iter()
             .copied()
             .find(|&f| self.fields[f as usize].focused);
         let cur_pw = self.password.is_focused();
+        let cur_rename = self.renaming && self.rename_edit.focused;
         self.last_focused_field = cur_field;
         self.password_was_focused = cur_pw;
-        prev_field.is_some_and(|pf| cur_field != Some(pf)) || (prev_pw && !cur_pw)
+        self.rename_was_focused = cur_rename;
+        let mut should_save =
+            prev_field.is_some_and(|pf| cur_field != Some(pf)) || (prev_pw && !cur_pw);
+        if prev_rename && !cur_rename && self.renaming {
+            should_save |= self.commit_rename();
+        }
+        should_save
     }
 }
 

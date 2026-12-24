@@ -1,39 +1,32 @@
-//! Inner left provider list column (transparent on `BG`, NO outer border box).
-//! Grouped into `内置预设` / `自定义供应商` with elevated neutral active pill.
-use super::super::{Studio, widgets};
+//! Minimal left provider navigation column inside `providers-split-card`.
+//! Groups profiles into `预设` / `自定义` (plus any unsaved draft) using clean
+//! outline-only active states and Paida semantic tokens.
+use super::super::{Field, Studio, widgets};
 use paida_generation::{Capability, Credential, CredentialStatus, Driver, Profile};
-use paida_ui::{appearance::Elevation, controls::ButtonExt, glyph::icon, paint::*, tokens::*};
-use rune::{Cursor, El, TextStyle, Tx, col, el, row, text_input};
-
-fn matches_query(p: &Profile, query: &str) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-    let q = query.to_ascii_lowercase();
-    p.name.to_ascii_lowercase().contains(&q)
-        || p.id.to_ascii_lowercase().contains(&q)
-        || p.model.to_ascii_lowercase().contains(&q)
-        || p.driver.label().to_ascii_lowercase().contains(&q)
-        || p.preset_id
-            .as_deref()
-            .is_some_and(|pid| pid.to_ascii_lowercase().contains(&q))
-        || p.models.iter().any(|m| {
-            m.id.to_ascii_lowercase().contains(&q) || m.label.to_ascii_lowercase().contains(&q)
-        })
-}
+use paida_ui::{controls::ButtonExt, glyph::icon, paint::*, tokens::*};
+use rune::{Color, Cursor, El, Tx, col, el, row};
 
 pub(super) fn status_dot_tone(p: &Profile) -> Swatch {
+    if !p.enabled {
+        return DISABLED;
+    }
     if let Some(status) = p.credential.as_ref().map(Credential::status) {
         return match status {
             CredentialStatus::KeychainUnavailable | CredentialStatus::CredentialUnreadable => {
                 DANGER
             }
             CredentialStatus::MissingEnv | CredentialStatus::MissingFile => WARNING,
-            CredentialStatus::Available if p.enabled => SUCCESS,
-            CredentialStatus::Available | CredentialStatus::None => WARNING,
+            CredentialStatus::Available => SUCCESS,
+            CredentialStatus::None => {
+                if p.capabilities.is_empty() {
+                    WARNING
+                } else {
+                    SUCCESS
+                }
+            }
         };
     }
-    if !p.enabled || p.capabilities.is_empty() {
+    if p.capabilities.is_empty() {
         WARNING
     } else {
         SUCCESS
@@ -62,6 +55,12 @@ pub(super) fn provider_icon(p: &Profile) -> &'static str {
     }
 }
 
+struct NavEntry<'a> {
+    profile: &'a Profile,
+    display_name: &'a str,
+    is_draft: bool,
+}
+
 pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
     let reg = &s.session.services;
     let active_id = s
@@ -70,153 +69,180 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
         .as_ref()
         .map(|e| e.profile.id.as_str())
         .unwrap_or("");
-    let query = s.gen_ui.provider_search.text.trim();
+    let picking = s.gen_ui.picking_template;
 
-    let presets: Vec<&Profile> = reg
-        .profiles()
-        .iter()
-        .filter(|p| p.preset_id.is_some() && matches_query(p, query))
-        .collect();
-    let custom: Vec<&Profile> = reg
-        .profiles()
-        .iter()
-        .filter(|p| p.preset_id.is_none() && matches_query(p, query))
-        .collect();
+    let mut presets: Vec<NavEntry<'_>> = Vec::new();
+    let mut custom: Vec<NavEntry<'_>> = Vec::new();
 
-    let search = row()
-        .size(w, 32.)
-        .absolute(0., 0.)
-        .px(10.)
-        .gap(6.)
-        .items_center()
-        .radius(radius::ELEMENT)
-        .fill(c(INPUT))
-        .border(
-            space::HAIR,
-            c(if s.gen_ui.provider_search.focused {
-                FIELD.focus
+    for p in reg.profiles() {
+        let entry = NavEntry {
+            profile: p,
+            display_name: if p.name.trim().is_empty() {
+                "未命名供应商"
             } else {
-                EDGE_SOFT
-            }),
-        )
-        .child(icon("search", 13., MUTED))
-        .child(
-            text_input(
-                &s.gen_ui.provider_search,
-                TextStyle::new(font::CAPTION, font::NORMAL),
-            )
-            .key("provider-search")
-            .label("筛选供应商")
-            .on_edit(|s: &mut Studio| &mut s.gen_ui.provider_search)
-            .single_line()
-            .color(c(INK))
-            .placeholder("筛选供应商…", c(PLACEHOLDER))
-            .caret(c(BLUE), c(SELECTION))
-            .size((w - 38.).max(40.), 14.5),
-        );
+                p.name.as_str()
+            },
+            is_draft: false,
+        };
+        if p.preset_id.is_some() {
+            presets.push(entry);
+        } else {
+            custom.push(entry);
+        }
+    }
 
-    let list_top = 42.;
-    let scroll_h = (h - list_top).max(60.);
+    if let Some(ed) = s
+        .gen_ui
+        .editor
+        .as_ref()
+        .filter(|ed| !ed.existing && !reg.profiles().iter().any(|p| p.id == ed.profile.id))
+    {
+        let raw_name = ed.value(Field::Name);
+        let display_name = if !raw_name.is_empty() {
+            raw_name
+        } else if !ed.profile.name.trim().is_empty() {
+            ed.profile.name.as_str()
+        } else {
+            "新供应商"
+        };
+        let draft = NavEntry {
+            profile: &ed.profile,
+            display_name,
+            is_draft: true,
+        };
+        if ed.profile.preset_id.is_some() {
+            presets.push(draft);
+        } else {
+            custom.push(draft);
+        }
+    }
+
+    let inner_w = (w - 16.).max(80.);
     let mut scroll = col()
         .key("provider-list-scroll")
-        .size(w, scroll_h)
-        .absolute(0., list_top)
+        .size(w, h)
+        .padding(8.)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
         .clip_rounded(0.)
-        .gap(2.);
+        .gap(12.);
 
     if presets.is_empty() && custom.is_empty() {
-        let empty_title = if reg.profiles().is_empty() {
-            "暂无供应商"
-        } else {
-            "无匹配供应商"
-        };
-        let empty_note = if reg.profiles().is_empty() {
-            "点击右上「+ 添加供应商」"
-        } else {
-            "离线编辑不受影响"
-        };
         scroll = scroll.child(
             col()
-                .size(w, 60.)
+                .size(inner_w, 60.)
                 .shrink_by(0.)
                 .px(8.)
-                .pt(12.)
+                .pt(8.)
                 .gap(4.)
-                .child(label(empty_title, font::BODY, INK))
-                .child(label(empty_note, font::CAPTION, MUTED)),
+                .child(label("暂无供应商", font::BODY, INK))
+                .child(label("点击右上「添加供应商」", font::CAPTION, MUTED)),
         );
     }
 
     let mut entry_idx = 0usize;
-    for (group_label, items) in [("内置预设", presets), ("自定义供应商", custom)] {
+    for (group_label, items) in [("预设", presets), ("自定义", custom)] {
         if items.is_empty() {
             continue;
         }
-        let header_pad = if entry_idx == 0 { 4. } else { 12. };
-        scroll = scroll.child(
-            el().size(w, header_pad + 18.)
+        let mut group = col().w(inner_w).shrink_by(0.).gap(2.).child(
+            row()
+                .size(inner_w, 28.)
                 .shrink_by(0.)
-                .child(label(group_label, font::DETAIL, MUTED).absolute(8., header_pad)),
+                .px(8.)
+                .items_center()
+                .child(caption(group_label, font::CAPTION, font::MEDIUM, MUTED)),
         );
-        for service in items {
+        for entry in items {
+            let service = entry.profile;
             let idx = entry_idx;
             entry_idx += 1;
             let id = service.id.clone();
-            let selected = active_id == id;
-            let display = if service.name.trim().is_empty() {
-                "未命名供应商"
-            } else {
-                service.name.as_str()
-            };
+            let is_draft = entry.is_draft;
+            let selected = active_id == id && !picking;
+            let display = entry.display_name;
             let key = format!("service-entry-{idx}");
-            let tip = format!("{display} · {}", service.driver.label());
+            let tip = if is_draft {
+                format!("{display}（草稿）· {}", service.driver.label())
+            } else if !service.enabled {
+                format!("{display}（已停用）· {}", service.driver.label())
+            } else {
+                format!("{display} · {}", service.driver.label())
+            };
+            let draft_reserve = if is_draft { 30. } else { 0. };
+            // 16 (px) + 16 (icon) + 8 (gap) + 8 (gap) + 8 (dot) = 56
+            let name_w = (inner_w - 56. - draft_reserve).max(32.);
             let mut item = row()
                 .key(key.clone())
                 .label(tip.clone())
                 .button_role()
                 .a11y_selected(selected)
-                .size(w, 38.)
+                .size(inner_w, 32.)
                 .shrink_by(0.)
                 .radius(radius::ELEMENT)
-                .px(10.)
+                .px(8.)
                 .gap(8.)
                 .items_center()
                 .cursor(Cursor::Pointer)
-                .hover(c(if selected { PANEL } else { HOVER_SOFT }))
-                .press(c(ROW.pressed))
                 .child(icon(
                     provider_icon(service),
-                    15.,
-                    if selected { INK } else { SECONDARY },
+                    16.,
+                    if selected { INK } else { LESS },
                 ))
                 .child(
                     caption(
                         display,
                         font::BODY,
-                        if selected { font::MEDIUM } else { font::NORMAL },
+                        font::MEDIUM,
                         if selected { INK } else { SECONDARY },
                     )
-                    .size((w - 60.).max(40.), 18.)
+                    .size(name_w, 18.)
                     .truncate(),
                 )
-                .child(el().grow(1.))
-                .child(widgets::status_dot(7., status_dot_tone(service)))
+                .child(el().grow(1.));
+            if is_draft {
+                item = item.child(
+                    label("草稿", font::DETAIL, MUTED)
+                        .key("provider-draft-tag")
+                        .shrink_by(0.),
+                );
+            }
+            item = item
+                .child(widgets::status_dot(8., status_dot_tone(service)))
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                    s.edit_service(id.clone());
-                    tx.instant();
+                    s.gen_ui.picking_template = false;
+                    s.gen_ui.preset_menu = false;
+                    if let Some(edit) = s.gen_ui.editor.as_mut() {
+                        edit.driver_menu = false;
+                        edit.overflow_menu = false;
+                    }
+                    if is_draft && s.gen_ui.editor.as_ref().is_some_and(|e| e.profile.id == id) {
+                        tx.instant();
+                    } else {
+                        s.switch_provider(id.clone(), tx);
+                    }
                 });
             if selected {
                 item = item
                     .fill(c(PANEL))
-                    .border(space::HAIR, c(EDGE_SOFT))
-                    .elevation(BUTTON_SHADOW);
+                    .border(space::HAIR, c(EDGE_STRONG))
+                    .hover_border(c(EDGE_STRONG));
+            } else {
+                item = item
+                    .fill(Color::TRANSPARENT)
+                    .border(space::HAIR, Color::TRANSPARENT)
+                    .hover_border(c(EDGE))
+                    .press_fill(c(HOVER_SOFT))
+                    .press_border(c(EDGE_STRONG));
             }
-            scroll = scroll.child(paida_ui::hint::<Studio>(item, &key, &tip));
+            if !service.enabled {
+                item = item.layer_opacity(0.6);
+            }
+            group = group.child(paida_ui::hint::<Studio>(item, &key, &tip));
         }
+        scroll = scroll.child(group);
     }
 
-    el().size(w, h).child(search).child(scroll)
+    el().key("providers-nav-col").size(w, h).child(scroll)
 }

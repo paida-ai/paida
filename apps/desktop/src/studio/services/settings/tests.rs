@@ -217,19 +217,21 @@ fn discovery_bar_and_presets_fit_all_target_sizes_day_and_night() {
             assert_inside_card(&rt, key);
         }
 
-        // Open presets sheet: JS plugin import button must be immediately visible without scrolling
+        // Open inline template picker: JS plugin import card must be reachable inside split card
         click(&mut rt, "cfg-preset-open");
-        assert_fully_visible(&rt, "preset-picker", size);
+        assert_fully_visible(&rt, "provider-template-picker", size);
+        assert_fully_visible(&rt, "template-back", size);
+        assert_fully_visible(&rt, "cfg-add-chat-preset-openai-chat", size);
+        // Wheel inside inline template picker scrolls to bottom custom/plugin cards cleanly
+        let (px, py) = rt.find("template-picker-scroll").unwrap();
+        rt.wheel(px, py, -1200.);
+        rt.frame(0.05);
         assert_fully_visible(&rt, "cfg-import-plugin-new", size);
         assert_fully_visible(&rt, "cfg-add-blank", size);
-        assert_fully_visible(&rt, "cfg-add-chat-preset-openai-chat", size);
-        // Wheel inside presets sheet must not panic or dismiss sheet
-        let (px, py) = rt.find("preset-picker-scroll").unwrap();
-        rt.wheel(px, py, -240.);
-        rt.frame(0.02);
-        assert_fully_visible(&rt, "cfg-import-plugin-new", size);
+        assert_fully_visible(&rt, "template-back", size);
         press_esc(&mut rt);
-        assert!(rt.find("preset-picker").is_none());
+        assert!(rt.find("provider-template-picker").is_none());
+        assert_fully_visible(&rt, "provider-editor-card", size);
 
         // Switch across chat-only and audio-only entries cleanly
         click(&mut rt, "service-entry-1");

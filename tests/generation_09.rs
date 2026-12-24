@@ -226,14 +226,16 @@ fn three_column_settings_dual_theme_search_and_presets() {
 
     click(&mut rt, "settings-providers");
     assert!(rt.find("providers-settings-pane").is_some());
-    assert!(rt.find("provider-search").is_some());
+    assert!(rt.find("provider-search").is_none());
+    assert!(rt.find("providers-split-card").is_some());
     assert!(rt.find("cfg-fetch-models").is_some()); // single card shows model section directly
     click(&mut rt, "cfg-more");
     click(&mut rt, "cfg-advanced-open");
     assert!(rt.find("cfg-origins").is_some());
 
-    // Open static preset picker and confirm all 11 presets exist.
+    // Open inline template picker and confirm all 11 presets exist.
     click(&mut rt, "cfg-preset-open");
+    assert!(rt.find("provider-template-picker").is_some());
     for preset in PROVIDER_PRESETS {
         assert!(
             rt.find(&format!("cfg-add-preset-{}", preset.id)).is_some(),
@@ -241,7 +243,7 @@ fn three_column_settings_dual_theme_search_and_presets() {
             preset.id
         );
     }
-    click(&mut rt, "preset-close");
+    click(&mut rt, "template-back");
     click(&mut rt, "settings-back");
     assert_eq!(rt.state.jobs.receipts().count(), 0);
     let _ = fs::remove_dir_all(lib);

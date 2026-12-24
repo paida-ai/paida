@@ -1,232 +1,232 @@
-//! Static media presets, chat presets, and prominent JS plugin import entry.
-//! Zero credentials, zero network calls, zero automatic script execution.
-use super::super::{Form, Studio, widgets};
+//! Inline provider template picker rendered inside the right pane of
+//! `providers-split-card`. Zero credentials, zero network calls, zero auto-exec.
+use super::super::Studio;
+use super::state::TemplateChoice;
 use paida_feature_settings::{CHAT_PRESETS, chat_protocol_short_label};
-use paida_generation::PROVIDER_PRESETS;
-use paida_ui::{appearance::Elevation, controls::ButtonExt, paint::*, tokens::*};
+use paida_generation::{Driver, PROVIDER_PRESETS};
+use paida_ui::{controls::ButtonExt, glyph::icon, paint::*, tokens::*};
 use rune::{Cursor, El, Tx, col, el, row};
 
-pub(super) fn overlay(_s: &Studio, w: f32, h: f32, anchor_x: f32, anchor_y: f32) -> El {
-    let pw = 376_f32.min(w - 32.);
-    let ph = 496_f32.min(h - 32.);
-    let px = anchor_x.clamp(16., (w - pw - 16.).max(16.));
-    let py = anchor_y.clamp(16., (h - ph - 16.).max(16.));
-    let inner = pw - 24.;
-    let cw = (inner - 8.) * 0.5;
-    let action_top = 54.;
-    let divider_y = action_top + 56.;
-    let scroll_top = divider_y + 10.;
-    let scroll_h = (ph - scroll_top - 10.).max(120.);
+fn media_preset_icon(driver: Driver, id: &str) -> &'static str {
+    match driver {
+        Driver::Comfyui => "cubes",
+        Driver::Tela => "model",
+        Driver::Plugin => "toolkit",
+        _ if id.contains("video") || id.contains("kling") || id.contains("veo") => "video",
+        _ => "image",
+    }
+}
 
-    // Always-visible pinned actions: JS plugin import + blank custom provider
-    let import_btn = paida_ui::hint::<Studio>(
-        widgets::soft_btn(
-            "cfg-import-plugin-new",
-            "导入 JS 插件…",
-            Some("import"),
-            cw,
-            34.,
-            |s, tx| s.import_plugin_script(false, tx),
-        ),
-        "cfg-import-plugin-new",
-        "导入受限 JS 插件（≤128 KiB），先预览名称、权限与 SHA-256 摘要，需确认后应用，不自动联网",
-    );
-    let blank_btn = paida_ui::hint::<Studio>(
-        widgets::soft_btn(
-            "cfg-add-blank",
-            "空白自定义服务",
-            Some("add"),
-            cw,
-            34.,
-            |s, _| {
-                s.gen_ui.editor = Some(Form::blank());
-                s.gen_ui.preset_menu = false;
-            },
-        ),
-        "cfg-add-blank",
-        "从空白表单手动填写 Base URL、鉴权请求头与模型列表",
-    );
-    let pinned_actions = col()
-        .key("preset-pinned-actions")
-        .size(inner, 50.)
-        .absolute(12., action_top)
-        .gap(5.)
+fn template_card(
+    key: String,
+    ic: &'static str,
+    name: &'static str,
+    subtitle: String,
+    tip: &'static str,
+    card_w: f32,
+    on_click: impl Fn(&mut Studio, &mut Tx) + 'static,
+) -> El {
+    // 24 (px) + 32 (tile) + 10 (gap) + 10 (gap) + 14 (chevron) = 90
+    let text_w = (card_w - 90.).max(40.);
+    let card = row()
+        .key(key.clone())
+        .label(format!("{name}，{subtitle}"))
+        .button_role()
+        .size(card_w, 60.)
+        .shrink_by(0.)
+        .radius(radius::ELEMENT)
+        .fill(c(CARD))
+        .border(space::HAIR, c(EDGE_SOFT))
+        .hover(c(ROW.hover))
+        .press(c(ROW.pressed))
+        .px(12.)
+        .gap(10.)
+        .items_center()
+        .cursor(Cursor::Pointer)
         .child(
-            row()
-                .w(inner)
+            el().size(32., 32.)
                 .shrink_by(0.)
-                .gap(8.)
-                .child(import_btn)
-                .child(blank_btn),
+                .radius(radius::ELEMENT)
+                .fill(c(PANEL))
+                .border(space::HAIR, c(EDGE_SOFT))
+                .center()
+                .child(icon(ic, 16., SECONDARY)),
         )
         .child(
-            label(
-                "插件先预览名称、权限与摘要，确认后生效，无隐式联网",
-                font::DETAIL,
-                MUTED,
-            )
-            .size(inner, 13.)
-            .truncate(),
-        );
+            col()
+                .w(text_w)
+                .shrink_by(0.)
+                .gap(2.)
+                .child(
+                    caption(name, font::BODY, font::MEDIUM, INK)
+                        .size(text_w, 18.)
+                        .truncate(),
+                )
+                .child(
+                    label(subtitle, font::CAPTION, MUTED)
+                        .size(text_w, 16.)
+                        .truncate(),
+                ),
+        )
+        .child(el().grow(1.))
+        .child(icon("right", 14., DIM))
+        .on_press(move |s: &mut Studio, tx: &mut Tx| {
+            on_click(s, tx);
+            tx.instant();
+        });
+    paida_ui::hint::<Studio>(card, &key, tip)
+}
 
-    let mut scroll = col()
-        .key("preset-picker-scroll")
+fn two_col_section(group: &'static str, inner_w: f32, cards: Vec<El>) -> El {
+    let card_w = ((inner_w - 8.) * 0.5).max(120.);
+    let mut section = col()
+        .w(inner_w)
+        .shrink_by(0.)
+        .gap(8.)
+        .child(caption(group, font::BODY, font::MEDIUM, LESS).h(18.));
+    let mut iter = cards.into_iter();
+    let mut row_idx = 0usize;
+    while let Some(first) = iter.next() {
+        let mut line = row()
+            .key(format!("template-row-{group}-{row_idx}"))
+            .w(inner_w)
+            .shrink_by(0.)
+            .gap(8.)
+            .child(first);
+        if let Some(second) = iter.next() {
+            line = line.child(second);
+        } else {
+            line = line.child(el().size(card_w, 60.).shrink_by(0.));
+        }
+        section = section.child(line);
+        row_idx += 1;
+    }
+    section
+}
+
+pub(super) fn inline_picker(w: f32, h: f32, pad: f32, compact: bool) -> El {
+    let inner = (w - pad * 2.).max(180.);
+    let card_w = ((inner - 8.) * 0.5).max(120.);
+
+    let back_btn = paida_ui::hint::<Studio>(
+        el().key("template-back")
+            .label("返回供应商详情")
+            .button_role()
+            .size(24., 24.)
+            .shrink_by(0.)
+            .radius(radius::SMALL)
+            .hover(c(ROW.hover))
+            .press(c(ROW.pressed))
+            .cursor(Cursor::Pointer)
+            .center()
+            .child(icon("back", 14., LESS))
+            .on_press(|s: &mut Studio, tx: &mut Tx| {
+                s.gen_ui.picking_template = false;
+                tx.instant();
+            }),
+        "template-back",
+        "返回供应商详情",
+    );
+
+    let header = row()
+        .w(inner)
+        .h(32.)
+        .shrink_by(0.)
+        .items_center()
+        .gap(8.)
+        .child(back_btn)
+        .child(caption("添加供应商", font::SECTION, font::BOLD, INK));
+
+    let chat_cards: Vec<El> = CHAT_PRESETS
+        .iter()
+        .map(|preset| {
+            let id = preset.id;
+            let key = format!("cfg-add-chat-preset-{id}");
+            let subtitle = format!("{} 协议", chat_protocol_short_label(preset.protocol));
+            template_card(
+                key,
+                "bubble",
+                preset.name,
+                subtitle,
+                preset.note,
+                card_w,
+                move |s, tx| {
+                    s.select_template(TemplateChoice::ChatPreset(id), tx);
+                },
+            )
+        })
+        .collect();
+
+    let media_cards: Vec<El> = PROVIDER_PRESETS
+        .iter()
+        .map(|preset| {
+            let id = preset.id;
+            let key = format!("cfg-add-preset-{id}");
+            let ic = media_preset_icon(preset.driver, id);
+            template_card(
+                key,
+                ic,
+                preset.name,
+                preset.driver.label().to_owned(),
+                preset.note,
+                card_w,
+                move |s, tx| {
+                    s.select_template(TemplateChoice::MediaPreset(id), tx);
+                },
+            )
+        })
+        .collect();
+
+    let custom_cards = vec![
+        template_card(
+            "cfg-add-blank".into(),
+            "add",
+            "空白自定义服务",
+            "手动填写地址、接口格式与模型".into(),
+            "从空白表单手动填写 Base URL、鉴权请求头与模型列表",
+            card_w,
+            |s, tx| {
+                s.select_template(TemplateChoice::Blank, tx);
+            },
+        ),
+        template_card(
+            "cfg-import-plugin-new".into(),
+            "import",
+            "导入 JS 插件…",
+            "受限脚本，先预览权限与 SHA-256 再确认".into(),
+            "导入受限 JS 插件（≤128 KiB），先预览名称、权限与 SHA-256 摘要，需确认后应用，不自动联网",
+            card_w,
+            |s, tx| {
+                s.gen_ui.picking_template = false;
+                s.import_plugin_script(false, tx);
+            },
+        ),
+    ];
+
+    let body_top = pad + 32. + if compact { 8. } else { 14. };
+    let scroll_h = (h - body_top).max(120.);
+    let scroll = col()
+        .key("template-picker-scroll")
         .size(inner, scroll_h)
-        .absolute(12., scroll_top)
+        .absolute(pad, body_top)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
         .clip_rounded(0.)
-        .gap(8.);
-
-    // 1. Chat presets (`paida-feature-settings::CHAT_PRESETS`)
-    scroll = scroll.child(
-        label("对话模型预设", font::DETAIL, MUTED)
-            .h(16.)
-            .shrink_by(0.),
-    );
-    let mut r = 0;
-    while r * 2 < CHAT_PRESETS.len() {
-        let mut line = row()
-            .key(format!("preset-chat-row-{r}"))
-            .w(inner)
-            .shrink_by(0.)
-            .gap(8.);
-        for ci in 0..2 {
-            if let Some(preset) = CHAT_PRESETS.get(r * 2 + ci) {
-                let id = preset.id;
-                let key = format!("cfg-add-chat-preset-{id}");
-                let proto_sub = format!("{} 协议", chat_protocol_short_label(preset.protocol));
-                let card = el()
-                    .key(key.clone())
-                    .label(format!("{}，{}", preset.name, preset.note))
-                    .button_role()
-                    .size(cw, 44.)
-                    .shrink_by(0.)
-                    .radius(radius::ELEMENT)
-                    .fill(c(PANEL))
-                    .border(space::HAIR, c(EDGE_SOFT))
-                    .hover(c(ROW.hover))
-                    .press(c(ROW.pressed))
-                    .cursor(Cursor::Pointer)
-                    .child(
-                        caption(preset.name, font::BODY, font::MEDIUM, INK)
-                            .truncate()
-                            .size(cw - 16., 18.)
-                            .absolute(9., 6.),
-                    )
-                    .child(
-                        label(proto_sub, font::DETAIL, MUTED)
-                            .truncate()
-                            .size(cw - 16., 14.)
-                            .absolute(9., 24.),
-                    )
-                    .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                        s.gen_ui.editor = Some(Form::from_chat_preset(id));
-                        s.gen_ui.preset_menu = false;
-                        tx.instant();
-                    });
-                line = line.child(paida_ui::hint::<Studio>(card, &key, preset.note));
-            }
-        }
-        scroll = scroll.child(line);
-        r += 1;
-    }
-
-    // 2. Existing 11 media generation presets (keys preserved for tests)
-    scroll = scroll.child(
-        label("图像与视频预设", font::DETAIL, MUTED)
-            .h(18.)
-            .pt(4.)
-            .shrink_by(0.),
-    );
-    let mut mr = 0;
-    while mr * 2 < PROVIDER_PRESETS.len() {
-        let mut line = row()
-            .key(format!("preset-media-row-{mr}"))
-            .w(inner)
-            .shrink_by(0.)
-            .gap(8.);
-        for ci in 0..2 {
-            if let Some(preset) = PROVIDER_PRESETS.get(mr * 2 + ci) {
-                let id = preset.id;
-                let key = format!("cfg-add-preset-{id}");
-                let card = el()
-                    .key(key.clone())
-                    .label(format!("{}，{}", preset.name, preset.note))
-                    .button_role()
-                    .size(cw, 44.)
-                    .shrink_by(0.)
-                    .radius(radius::ELEMENT)
-                    .fill(c(PANEL))
-                    .border(space::HAIR, c(EDGE_SOFT))
-                    .hover(c(ROW.hover))
-                    .press(c(ROW.pressed))
-                    .cursor(Cursor::Pointer)
-                    .child(
-                        caption(preset.name, font::BODY, font::MEDIUM, INK)
-                            .truncate()
-                            .size(cw - 16., 18.)
-                            .absolute(9., 6.),
-                    )
-                    .child(
-                        label(preset.driver.label(), font::DETAIL, MUTED)
-                            .truncate()
-                            .size(cw - 16., 14.)
-                            .absolute(9., 24.),
-                    )
-                    .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                        s.gen_ui.editor = Some(Form::from_preset(id));
-                        s.gen_ui.preset_menu = false;
-                        tx.instant();
-                    });
-                line = line.child(paida_ui::hint::<Studio>(card, &key, preset.note));
-            }
-        }
-        scroll = scroll.child(line);
-        mr += 1;
-    }
-
-    let panel = el()
-        .key("preset-picker")
-        .role("dialog")
-        .label("添加供应商")
-        .hit()
-        .size(pw, ph)
-        .absolute(px, py)
-        .radius(radius::MENU)
-        .fill(c(MENU))
-        .border(space::HAIR, c(OUTLINE))
-        .elevation(POPOVER_SHADOW)
-        .child(title("添加供应商", font::CONTROL, 16., 12.))
+        .gap(16.)
         .child(
-            widgets::icon_btn(
-                "preset-close",
-                "close",
-                "关闭预设菜单",
-                false,
-                |s, _| {
-                    s.gen_ui.preset_menu = false;
-                },
-            )
-            .absolute(pw - 40., 6.),
+            label("仅预填接口地址与建议能力，不含密钥", font::CAPTION, LESS)
+                .size(inner, 18.)
+                .shrink_by(0.)
+                .truncate(),
         )
-        .child(label("仅预填接口地址与建议能力，不含密钥", font::DETAIL, LESS).absolute(16., 33.))
-        .child(pinned_actions)
-        .child(widgets::hairline(inner, HAIRLINE).absolute(12., divider_y))
-        .child(scroll);
+        .child(two_col_section("对话模型预设", inner, chat_cards))
+        .child(two_col_section("图像与视频预设", inner, media_cards))
+        .child(two_col_section("自定义与插件", inner, custom_cards))
+        .child(el().size(inner, 88.).shrink_by(0.));
 
-    el().size(w, h)
-        .absolute(0., 0.)
-        .child(
-            el().size(w, h)
-                .absolute(0., 0.)
-                .hit()
-                .fill(c(SCRIM).alpha(0.08))
-                .on_press(|s: &mut Studio, tx: &mut Tx| {
-                    s.gen_ui.preset_menu = false;
-                    tx.instant();
-                }),
-        )
-        .child(panel)
+    el().key("provider-template-picker")
+        .size(w, h)
+        .child(header.absolute(pad, pad))
+        .child(scroll)
 }

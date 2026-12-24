@@ -48,7 +48,7 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
         "cfg-close",
         "cfg-address",
         "cfg-driver-select",
-        "cfg-save",
+        "cfg-enabled",
         "cfg-test",
         "cfg-secret",
         "cap-5",
@@ -206,10 +206,12 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
     visible(&rt, "settings-mcp-toggle", size);
     click(&mut rt, "settings-sec-about");
 
-    // Model Settings full-window 2-column layout.
+    // Model Settings full-window merged split-card layout.
     click(&mut rt, "settings-providers");
     visible(&rt, "providers-settings-pane", size);
-    visible(&rt, "provider-search", size);
+    assert!(rt.find("provider-search").is_none());
+    visible(&rt, "providers-split-card", size);
+    visible(&rt, "providers-split-divider", size);
     visible(&rt, "provider-editor-card", size);
     visible(&rt, "cfg-address", size);
     visible(&rt, "cfg-driver-select", size);
@@ -222,15 +224,24 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
     click(&mut rt, "cfg-secret-toggle");
     click(&mut rt, "cfg-secret-toggle");
 
-    // Preset picker lists all 11 presets AND blank custom provider.
+    // Inline template picker lists all 11 presets AND blank custom provider.
     click(&mut rt, "cfg-preset-open");
+    visible(&rt, "provider-template-picker", size);
+    visible(&rt, "template-back", size);
+    let (tx, ty) = rt.find("template-picker-scroll").unwrap();
     for preset in paida_generation::PROVIDER_PRESETS {
-        visible(&rt, &format!("cfg-add-preset-{}", preset.id), size);
+        assert!(
+            rt.find(&format!("cfg-add-preset-{}", preset.id)).is_some(),
+            "missing preset {}",
+            preset.id
+        );
     }
+    rt.wheel(tx, ty, -800.);
+    rt.frame(0.05);
     visible(&rt, "cfg-add-blank", size);
-    // Escape closes preset menu first, keeping settings-view open.
+    // Escape closes inline template picker first, keeping settings-view open.
     press_esc(&mut rt);
-    assert!(rt.find("preset-picker").is_none());
+    assert!(rt.find("provider-template-picker").is_none());
     assert!(rt.find("settings-view").is_some());
 
     // Add a model, open inline drawer, toggle default, remove it.
