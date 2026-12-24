@@ -2,7 +2,6 @@
 //! custom HTTP request mapping, and restricted JS plugin preview/sandbox).
 //! OpenAI-compatible and Tela providers return `None` to keep the main form minimal.
 use super::super::{Field, Form, Studio, widgets};
-pub(super) use super::editor_advanced::render_advanced_collapse;
 use super::hints;
 use paida_feature_settings::SettingsEvent;
 use paida_generation::{Driver, Encoding};

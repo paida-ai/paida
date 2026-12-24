@@ -6,8 +6,8 @@ use paida_feature_settings::{
     parse_opt_u32, parse_opt_u64, parse_opt_usize,
 };
 use paida_generation::{
-    AudioControl, Capability, CatalogModel, Credential, CredentialStatus, Driver, Encoding,
-    ModelEntry, ModelModality, ModelSource, Profile, TextModel, VideoProfile, chat::ChatProtocol,
+    AudioControl, Capability, CatalogModel, Credential, CredentialStatus, Driver, ModelEntry,
+    ModelModality, ModelSource, Profile, TextModel, VideoProfile, chat::ChatProtocol,
 };
 use rune::{SecretString, TextEdit};
 use std::collections::BTreeSet;
@@ -422,16 +422,10 @@ pub(in crate::studio::services) fn form_fingerprint(form: &Form) -> u64 {
     if let Ok(models) = serde_json::to_string(&form.profile.models) {
         h.str(&models);
     }
-    if form.profile.driver == Driver::Custom {
-        let enc = form
-            .profile
-            .http
-            .as_ref()
-            .map_or("json", |m| match m.encoding {
-                Encoding::Json => "json",
-                Encoding::Multipart => "multipart",
-            });
-        h.str(enc);
+    if form.profile.driver == Driver::Custom
+        && let Ok(http) = serde_json::to_string(&form.profile.http)
+    {
+        h.str(&http);
     }
     if let Ok(flow) = serde_json::to_string(&form.profile.workflow) {
         h.str(&flow);

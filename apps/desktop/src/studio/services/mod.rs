@@ -303,25 +303,31 @@ impl Studio {
                     self.import_plugin_script(reimport, tx);
                 }
                 SettingsEffect::ApplyPluginPreview => {
-                    let should_save = if let Some(edit) = self.gen_ui.editor.as_mut() {
-                        edit.apply_staged_plugin_update() && !edit.value(Field::Address).is_empty()
-                    } else {
-                        false
-                    };
-                    if should_save {
-                        self.maybe_autosave(tx);
+                    let applied = self.gen_ui.editor.as_mut().and_then(|edit| {
+                        edit.apply_staged_plugin_update()
+                            .then(|| (edit.status.clone(), !edit.value(Field::Address).is_empty()))
+                    });
+                    if let Some((msg, should_save)) = applied {
+                        if should_save {
+                            self.maybe_autosave_with_message(tx, Some(msg));
+                        } else {
+                            self.gen_ui.toasts.push_now(ToastKind::Success, msg, None);
+                        }
                     }
                 }
                 SettingsEffect::ClearPluginPreview => {
                     if let Some(edit) = self.gen_ui.editor.as_mut() {
+                        let msg = "已取消插件更新预览，原配置未改动";
                         edit.staged_plugin_profile = None;
-                        edit.status = "已取消插件更新预览，原配置未改动".into();
+                        edit.status = msg.into();
+                        self.gen_ui.toasts.push_now(ToastKind::Success, msg, None);
                     }
                 }
                 SettingsEffect::RejectReadOnly(msg) => {
                     if let Some(edit) = self.gen_ui.editor.as_mut() {
                         edit.status = msg.into();
                     }
+                    self.gen_ui.toasts.push_now(ToastKind::Error, msg, None);
                 }
             }
         }
@@ -329,9 +335,11 @@ impl Studio {
 
     pub(super) fn import_plugin_script(&mut self, reimport: bool, tx: &mut Tx) {
         if self.session.services.managed || self.session.services.issue.is_some() {
+            let msg = "服务由部署配置管理，无法导入或更新插件";
             if let Some(edit) = self.gen_ui.editor.as_mut() {
-                edit.status = "服务由部署配置管理，无法导入或更新插件".into();
+                edit.status = msg.into();
             }
+            self.gen_ui.toasts.push_now(ToastKind::Error, msg, None);
             return;
         }
         let target_id = if reimport {
@@ -364,9 +372,11 @@ impl Studio {
                 let path = match reply {
                     Ok(Some(files)) if !files.is_empty() => files[0].clone(),
                     Err(_) => {
+                        let msg = "无法读取所选文件";
                         if let Some(edit) = s.gen_ui.editor.as_mut() {
-                            edit.status = "无法读取所选文件".into();
+                            edit.status = msg.into();
                         }
+                        s.gen_ui.toasts.push_now(ToastKind::Error, msg, None);
                         tx.instant();
                         return;
                     }
@@ -388,17 +398,19 @@ impl Studio {
                         {
                             edit.stage_plugin_update(imported, preview);
                         } else {
+                            let msg = "已解析插件预览（未联网、未执行任意系统代码）。填写 Base URL 与鉴权后将自动保存。";
                             let mut form = Form::from_imported_plugin(imported, preview);
-                            form.status =
-                                "已解析插件预览（未联网、未执行任意系统代码）。填写 Base URL 与鉴权后保存。"
-                                    .into();
+                            form.status = msg.into();
                             s.gen_ui.editor = Some(form);
+                            s.gen_ui.toasts.push_now(ToastKind::Success, msg, None);
                         }
                     }
                     Err(err) => {
+                        let msg = format!("插件校验失败：{err}");
                         if let Some(edit) = s.gen_ui.editor.as_mut() {
-                            edit.status = format!("插件校验失败：{err}");
+                            edit.status = msg.clone();
                         }
+                        s.gen_ui.toasts.push_now(ToastKind::Error, msg, None);
                     }
                 }
                 tx.instant();
@@ -420,14 +432,24 @@ impl Studio {
                 if let Some(editor) = s.gen_ui.editor.as_mut()
                     && editor.profile.id == id
                 {
-                    editor.status = match reply {
-                        Ok(Some(files)) if !files.is_empty() => editor
-                            .import(&files[0])
-                            .err()
-                            .unwrap_or_else(|| "已导入，请检查输入与输出映射".into()),
-                        Err(_) => "无法读取文件".into(),
+                    let (ok, msg) = match reply {
+                        Ok(Some(files)) if !files.is_empty() => match editor.import(&files[0]) {
+                            Ok(()) => (true, "已导入，请检查输入与输出映射".to_owned()),
+                            Err(err) => (false, err),
+                        },
+                        Err(_) => (false, "无法读取文件".to_owned()),
                         _ => return,
                     };
+                    editor.status = msg.clone();
+                    s.gen_ui.toasts.push_now(
+                        if ok {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Error
+                        },
+                        msg,
+                        None,
+                    );
                     tx.instant();
                 }
             },

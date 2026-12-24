@@ -370,6 +370,16 @@ fn advanced_collapse_toggles_fields_caps_and_header_chips_with_autosave() {
         "X-API-Key"
     );
 
+    // Capability chips are disabled when models list is non-empty (no save-and-revert loop).
+    scroll_card_to(&mut rt, "cap-5");
+    let before_caps = rt.state.gen_ui.editor.as_ref().unwrap().profile.capabilities.clone();
+    click(&mut rt, "cap-5");
+    assert!(rt.state.gen_ui.saving.is_none());
+    assert_eq!(
+        rt.state.gen_ui.editor.as_ref().unwrap().profile.capabilities,
+        before_caps
+    );
+
     // Capability checkbox toggles and autosaves (same-modality capability on model-less profile).
     let mut cap_p = Profile::new(Driver::Openai, "cap-only-1".into());
     cap_p.name = "默认能力服务".into();
@@ -423,6 +433,14 @@ fn inline_field_errors_render_for_address_and_api_key() {
     assert!(rt.find("cfg-endpoint-banner").is_none());
     assert_fully_visible(&rt, "cfg-secret-error", (1110., 680.));
     assert!(rt.find("cfg-secret-legacy-note").is_none());
+
+    // Registry issue banner is surfaced at top even while 高级设置 is collapsed.
+    let mut issue_cat = preset_cat(None);
+    issue_cat.issue = Some("配置文件格式有误，已进入只读模式".into());
+    let rt_issue = boot(guard.dir.clone(), issue_cat, (1110., 680.), false, false);
+    assert!(!rt_issue.state.gen_ui.editor.as_ref().unwrap().show_advanced);
+    assert_fully_visible(&rt_issue, "cfg-issue-banner", (1110., 680.));
+    assert!(rt_issue.find("cfg-managed-banner").is_none());
 }
 
 #[test]

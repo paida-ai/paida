@@ -106,7 +106,9 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
         .clip_rounded(0.)
         .gap(scroll_gap);
 
-    if managed {
+    if let Some(issue) = reg.issue.as_deref() {
+        content = content.child(hints::issue_banner(issue, inner));
+    } else if managed {
         content = content.child(hints::read_only_banner(inner));
     }
 
@@ -156,7 +158,7 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
                 .shrink_by(0.)
                 .child(models),
         )
-        .child(editor_protocol::render_advanced_collapse(
+        .child(editor_advanced::render_advanced_collapse(
             f,
             inner,
             managed,

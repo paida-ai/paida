@@ -93,6 +93,26 @@ pub(super) fn read_only_banner(w: f32) -> El {
         )
 }
 
+pub(super) fn issue_banner(message: &str, w: f32) -> El {
+    row()
+        .key("cfg-issue-banner")
+        .w(w)
+        .h(30.)
+        .shrink_by(0.)
+        .radius(radius::SMALL)
+        .fill(c(WARNING_BG))
+        .border(space::HAIR, c(EDGE_SOFT))
+        .px(10.)
+        .gap(7.)
+        .items_center()
+        .child(icon("warning", 13., WARNING))
+        .child(
+            label(message, font::CAPTION, WARNING)
+                .size((w - 40.).max(40.), 16.)
+                .truncate(),
+        )
+}
+
 pub(super) fn read_only_badge(key: &'static str) -> El {
     let badge = row()
         .key(key)

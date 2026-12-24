@@ -285,6 +285,13 @@ pub(super) fn render_advanced_collapse(
 }
 
 fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
+    let locked_by_models = !f.profile.models.is_empty();
+    let disabled = managed || locked_by_models;
+    let disabled_tip = if managed {
+        READONLY_TIP
+    } else {
+        "能力已由模型列表自动声明"
+    };
     let cols = if inner >= 360. { 4 } else { 2 };
     let cw = ((inner - (cols - 1) as f32 * 6.) / cols as f32).max(52.);
     let mut grid = col()
@@ -295,7 +302,7 @@ fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
         .child(label(
             "默认开放能力（仅模型列表为空时生效；否则由模型列表声明）",
             font::CAPTION,
-            if managed { MUTED } else { LESS },
+            if disabled { MUTED } else { LESS },
         ));
     let mut r = 0;
     while r * cols < Capability::ALL.len() {
@@ -314,15 +321,15 @@ fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
                     .shrink_by(0.)
                     .radius(3.)
                     .fill(c(if on {
-                        if managed { MUTED } else { INK }
+                        if disabled { MUTED } else { INK }
                     } else {
                         PANEL
                     }))
                     .border(
                         space::HAIR,
                         c(if on {
-                            if managed { EDGE_SOFT } else { INK }
-                        } else if managed {
+                            if disabled { EDGE_SOFT } else { INK }
+                        } else if disabled {
                             EDGE_SOFT
                         } else {
                             EDGE
@@ -330,7 +337,7 @@ fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
                     )
                     .center()
                     .child(if on {
-                        icon("check", 9., if managed { PANEL } else { ON_PRIMARY })
+                        icon("check", 9., if disabled { PANEL } else { ON_PRIMARY })
                     } else {
                         el().size(9., 9.).shrink_by(0.)
                     });
@@ -343,13 +350,13 @@ fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
                     .items_center()
                     .radius(radius::SMALL)
                     .fill(c(if on {
-                        if managed { CARD } else { RAIL_ACTIVE }
+                        if disabled { CARD } else { RAIL_ACTIVE }
                     } else {
                         PANEL
                     }))
                     .border(
                         space::HAIR,
-                        c(if on && !managed {
+                        c(if on && !disabled {
                             EDGE_STRONG
                         } else {
                             EDGE_SOFT
@@ -361,7 +368,7 @@ fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
                             capa.label(),
                             font::DETAIL,
                             if on { font::MEDIUM } else { font::NORMAL },
-                            if managed {
+                            if disabled {
                                 if on { MUTED } else { DISABLED }
                             } else if on {
                                 INK
@@ -371,9 +378,16 @@ fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
                         )
                         .truncate(),
                     );
-                if managed {
-                    let ro = chip.label(format!("{}（只读）", capa.label())).disabled(true).a11y_selected(on);
-                    line = line.child(paida_ui::hint::<Studio>(ro, &key, READONLY_TIP));
+                if disabled {
+                    let ro = chip
+                        .label(format!(
+                            "{}（{}）",
+                            capa.label(),
+                            if managed { "只读" } else { "由模型列表声明" }
+                        ))
+                        .disabled(true)
+                        .a11y_selected(on);
+                    line = line.child(paida_ui::hint::<Studio>(ro, &key, disabled_tip));
                 } else {
                     line = line.child(
                         chip.label(capa.label())
