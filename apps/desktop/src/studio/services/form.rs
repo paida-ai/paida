@@ -41,6 +41,86 @@ pub(super) enum Field {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::studio::services) enum ApiFormat {
+    OpenaiChat,
+    OpenaiResponses,
+    AnthropicMessages,
+    Custom,
+    Comfyui,
+    Tela,
+    Plugin,
+}
+
+impl ApiFormat {
+    pub const ALL: [Self; 7] = [
+        Self::OpenaiChat,
+        Self::OpenaiResponses,
+        Self::AnthropicMessages,
+        Self::Custom,
+        Self::Comfyui,
+        Self::Tela,
+        Self::Plugin,
+    ];
+
+    pub fn from_profile(p: &Profile) -> Self {
+        match p.driver {
+            Driver::Openai => match p.effective_chat_protocol() {
+                ChatProtocol::ChatCompletions => Self::OpenaiChat,
+                ChatProtocol::Responses => Self::OpenaiResponses,
+                ChatProtocol::AnthropicMessages => Self::AnthropicMessages,
+            },
+            Driver::Custom => Self::Custom,
+            Driver::Comfyui => Self::Comfyui,
+            Driver::Tela => Self::Tela,
+            Driver::Plugin => Self::Plugin,
+        }
+    }
+
+    pub const fn driver(self) -> Driver {
+        match self {
+            Self::OpenaiChat | Self::OpenaiResponses | Self::AnthropicMessages => Driver::Openai,
+            Self::Custom => Driver::Custom,
+            Self::Comfyui => Driver::Comfyui,
+            Self::Tela => Driver::Tela,
+            Self::Plugin => Driver::Plugin,
+        }
+    }
+
+    pub const fn chat_protocol(self) -> Option<ChatProtocol> {
+        match self {
+            Self::OpenaiChat => Some(ChatProtocol::ChatCompletions),
+            Self::OpenaiResponses => Some(ChatProtocol::Responses),
+            Self::AnthropicMessages => Some(ChatProtocol::AnthropicMessages),
+            Self::Custom | Self::Comfyui | Self::Tela | Self::Plugin => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OpenaiChat => "OpenAI Chat Completions (/chat/completions)",
+            Self::OpenaiResponses => "OpenAI Responses (/responses)",
+            Self::AnthropicMessages => "Anthropic Messages (/v1/messages)",
+            Self::Custom => "自定义 HTTP",
+            Self::Comfyui => "ComfyUI 工作流",
+            Self::Tela => "Tela 服务",
+            Self::Plugin => "受限 JS 插件",
+        }
+    }
+
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::OpenaiChat => "兼容 OpenAI /chat/completions 及同网关图像、视频与语音接口",
+            Self::OpenaiResponses => "兼容 OpenAI /responses 及同网关图像、视频与语音接口",
+            Self::AnthropicMessages => "Anthropic /v1/messages 接口，默认使用 x-api-key 请求头",
+            Self::Custom => "自定义提交路径、轮询与 JSON 映射",
+            Self::Comfyui => "导入 API 格式工作流 JSON 并绑定节点",
+            Self::Tela => "连接外部 Tela 媒体服务",
+            Self::Plugin => "QuickJS 沙箱纯数据脚本，无系统权限",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Auth {
     None,
     Password,
@@ -115,6 +195,7 @@ impl Form {
             profile.capabilities = vec![Capability::Chat];
             protocol = spec.protocol;
         }
+        profile.set_chat_protocol(protocol);
         let mut form = Self::from(profile, false, false);
         form.settings_state.discovery_protocol = Some(protocol);
         form.auth = Auth::Password;
@@ -138,23 +219,30 @@ impl Form {
             .credential
             .as_ref()
             .map_or(CredentialStatus::None, Credential::status);
-        let default_proto = profile
-            .models
-            .iter()
-            .find_map(|m| m.text_model.as_ref().map(|t| t.protocol))
-            .or_else(|| {
-                profile
-                    .preset_id
-                    .as_deref()
-                    .and_then(|pid| CHAT_PRESETS.iter().find(|p| p.id == pid))
-                    .map(|p| p.protocol)
-            })
-            .or_else(|| {
-                profile
-                    .auth_header
-                    .eq_ignore_ascii_case("x-api-key")
-                    .then_some(ChatProtocol::AnthropicMessages)
-            });
+        let default_proto = profile.chat_protocol.or_else(|| {
+            profile
+                .models
+                .iter()
+                .find_map(|m| m.text_model.as_ref().map(|t| t.protocol))
+                .or_else(|| {
+                    profile
+                        .preset_id
+                        .as_deref()
+                        .and_then(|pid| CHAT_PRESETS.iter().find(|p| p.id == pid))
+                        .map(|p| p.protocol)
+                })
+                .or_else(|| {
+                    profile
+                        .auth_header
+                        .eq_ignore_ascii_case("x-api-key")
+                        .then_some(ChatProtocol::AnthropicMessages)
+                })
+        });
+        let mut profile = profile;
+        if profile.driver == Driver::Openai {
+            let proto = default_proto.unwrap_or_else(|| profile.effective_chat_protocol());
+            profile.set_chat_protocol(proto);
+        }
         let settings_state = SettingsFeatureState {
             discovery_protocol: default_proto,
             auth_header_choice: AuthHeaderChoice::from_header(&profile.auth_header),
@@ -232,7 +320,14 @@ impl Form {
         self.fields[k as usize].text.trim()
     }
 
+    pub fn api_format(&self) -> ApiFormat {
+        ApiFormat::from_profile(&self.profile)
+    }
+
     pub fn active_protocol(&self) -> Option<ChatProtocol> {
+        if self.profile.driver == Driver::Openai {
+            return Some(self.profile.effective_chat_protocol());
+        }
         self.settings_state.discovery_protocol.or_else(|| {
             self.profile
                 .models
@@ -248,17 +343,36 @@ impl Form {
         self.fields[Field::AuthHeader as usize] = text(raw);
     }
 
-    pub fn switch(&mut self, driver: Driver) {
-        if self.profile.driver == driver {
+    pub fn switch_format(&mut self, fmt: ApiFormat) {
+        if self.api_format() == fmt {
             return;
         }
+        let driver = fmt.driver();
         self.profile.driver = driver;
-        if driver == Driver::Custom && self.profile.http.is_none() {
-            self.profile.http = Some(HttpMapping::simple("/generate"));
-            self.load_mapping();
-        }
-        if driver == Driver::Comfyui {
-            self.load_mapping();
+        if let Some(proto) = fmt.chat_protocol() {
+            self.profile.set_chat_protocol(proto);
+            self.settings_state.discovery_protocol = Some(proto);
+            let cur = self.value(Field::AuthHeader);
+            if proto == ChatProtocol::AnthropicMessages {
+                if cur.is_empty() || cur.eq_ignore_ascii_case("authorization") {
+                    self.set_auth_header("x-api-key");
+                }
+            } else if cur.eq_ignore_ascii_case("x-api-key") {
+                self.set_auth_header("Authorization");
+            }
+        } else {
+            self.profile.chat_protocol = None;
+            self.settings_state.discovery_protocol = None;
+            if self.value(Field::AuthHeader).eq_ignore_ascii_case("x-api-key") {
+                self.set_auth_header("Authorization");
+            }
+            if driver == Driver::Custom && self.profile.http.is_none() {
+                self.profile.http = Some(HttpMapping::simple("/generate"));
+                self.load_mapping();
+            }
+            if driver == Driver::Comfyui {
+                self.load_mapping();
+            }
         }
         self.field_errors.clear();
     }
@@ -314,6 +428,10 @@ impl Form {
                     .filter(|v| matches!(v, Credential::Keychain(_))),
             }
         };
+        if p.driver == Driver::Openai {
+            let proto = p.effective_chat_protocol();
+            p.set_chat_protocol(proto);
+        }
         if !p.models.is_empty() {
             p.sync_capabilities_from_models();
         }

@@ -297,9 +297,9 @@ fn driver_switch_renders_driver_card_directly_below_api_key() {
     let mut rt = boot(guard.dir.clone(), preset_cat(None), (1110., 680.), false, false);
     assert!(rt.find("cfg-driver-section").is_none());
 
-    // Custom HTTP
+    // Custom HTTP (driver-3)
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-1");
+    click(&mut rt, "driver-3");
     assert_fully_visible(&rt, "cfg-driver-section", (1110., 680.));
     let key_bottom = rect_of(&rt, "cfg-key-block")[1] + rect_of(&rt, "cfg-key-block")[3];
     let card_top = rect_of(&rt, "cfg-driver-section")[1];
@@ -309,28 +309,28 @@ fn driver_switch_renders_driver_card_directly_below_api_key() {
         assert_fully_visible(&rt, k, (1110., 680.));
     }
 
-    // ComfyUI
+    // ComfyUI (driver-4)
     scroll_card_to(&mut rt, "cfg-driver-select");
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-2");
+    click(&mut rt, "driver-4");
     assert!(rt.find("cfg-driver-section").is_some());
     for k in ["load-mapping", "cfg-prompt", "cfg-seed", "cfg-image", "cfg-mask", "cfg-output"] {
         scroll_card_to(&mut rt, k);
         assert_fully_visible(&rt, k, (1110., 680.));
     }
 
-    // Plugin
+    // Plugin (driver-6)
     scroll_card_to(&mut rt, "cfg-driver-select");
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-4");
+    click(&mut rt, "driver-6");
     assert!(rt.find("cfg-driver-section").is_some());
     scroll_card_to(&mut rt, "cfg-plugin-import");
     assert_fully_visible(&rt, "cfg-plugin-import", (1110., 680.));
 
-    // Back to Tela removes cfg-driver-section
+    // Back to Tela (driver-5) removes cfg-driver-section
     scroll_card_to(&mut rt, "cfg-driver-select");
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-3");
+    click(&mut rt, "driver-5");
     assert!(rt.find("cfg-driver-section").is_none());
 }
 
@@ -459,9 +459,35 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
     assert_eq!(rt.state.session.services.profiles()[0].driver, Driver::Openai);
     assert!(rt.state.session.services.profiles()[0].enabled);
 
-    // 1. Openai -> Tela preserves credential/models/enabled and autosaves.
+    // 0. OpenAI Chat -> OpenAI Responses -> Anthropic Messages syncs protocol, header, and autosaves.
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-3");
+    click(&mut rt, "driver-1");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert_eq!(
+        rt.state.session.services.profiles()[0].chat_protocol,
+        Some(paida_generation::chat::ChatProtocol::Responses)
+    );
+    click(&mut rt, "cfg-driver-select");
+    click(&mut rt, "driver-2");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    let saved_ant = &rt.state.session.services.profiles()[0];
+    assert_eq!(
+        saved_ant.chat_protocol,
+        Some(paida_generation::chat::ChatProtocol::AnthropicMessages)
+    );
+    assert!(saved_ant.auth_header.eq_ignore_ascii_case("x-api-key"));
+    click(&mut rt, "cfg-driver-select");
+    click(&mut rt, "driver-0");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert!(
+        rt.state.session.services.profiles()[0]
+            .auth_header
+            .eq_ignore_ascii_case("authorization")
+    );
+
+    // 1. Openai -> Tela (driver-5) preserves credential/models/enabled and autosaves.
+    click(&mut rt, "cfg-driver-select");
+    click(&mut rt, "driver-5");
     wait_for_idle(&mut rt, Duration::from_secs(3));
     let saved_tela = &rt.state.session.services.profiles()[0];
     assert_eq!(saved_tela.driver, Driver::Tela);
@@ -473,9 +499,9 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
         Some(Credential::Env(v)) if v == "PAIDA_LEGACY_SWITCH_VAR"
     ));
 
-    // 2. Tela -> Custom initializes valid HttpMapping, preserves state, and autosaves.
+    // 2. Tela -> Custom (driver-3) initializes valid HttpMapping, preserves state, and autosaves.
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-1");
+    click(&mut rt, "driver-3");
     wait_for_idle(&mut rt, Duration::from_secs(3));
     let saved_custom = &rt.state.session.services.profiles()[0];
     assert_eq!(saved_custom.driver, Driver::Custom);
@@ -508,10 +534,10 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
         "expected persisted multipart encoding in generation.json, got: {disk_json}"
     );
 
-    // 4. Switching to Comfyui without workflow skips premature autosave and emits no Error toast.
+    // 4. Switching to Comfyui (driver-4) without workflow skips premature autosave and emits no Error toast.
     scroll_card_to(&mut rt, "cfg-driver-select");
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-2");
+    click(&mut rt, "driver-4");
     assert!(rt.state.gen_ui.saving.is_none());
     assert_eq!(
         rt.state.gen_ui.editor.as_ref().unwrap().profile.driver,

@@ -173,8 +173,13 @@ fn default_caps_for(modality: ModelModality) -> Vec<Capability> {
 
 impl ModelModalState {
     pub fn for_new(profile: &Profile, default_proto: Option<ChatProtocol>) -> Self {
-        let (modality, protocol) =
+        let (modality, inferred_proto) =
             discovery::infer_default_modality_and_protocol(profile, default_proto);
+        let protocol = if profile.driver == Driver::Openai {
+            profile.effective_chat_protocol()
+        } else {
+            inferred_proto
+        };
         Self {
             editing_index: None,
             id_edit: TextEdit::new(""),
@@ -216,7 +221,11 @@ impl ModelModalState {
             } else {
                 m.capabilities.clone()
             },
-            protocol: tm.map_or(ChatProtocol::ChatCompletions, |t| t.protocol),
+            protocol: if profile.driver == Driver::Openai {
+                profile.effective_chat_protocol()
+            } else {
+                tm.map_or(ChatProtocol::ChatCompletions, |t| t.protocol)
+            },
             supports_vision: tm.is_some_and(|t| t.supports_vision),
             supports_tools: tm.is_some_and(|t| t.supports_tools),
             context_window_edit: TextEdit::new(
@@ -279,7 +288,6 @@ impl ModelModalState {
 
     pub fn reset_defaults(&mut self) {
         self.capabilities = default_caps_for(self.modality);
-        self.protocol = ChatProtocol::ChatCompletions;
         self.supports_vision = false;
         self.supports_tools = false;
         self.context_window_edit = TextEdit::new("");
@@ -451,6 +459,12 @@ pub(in crate::studio::services) fn form_fingerprint(form: &Form) -> u64 {
     let mut h = Fnv64::new();
     h.str(&form.profile.id);
     h.u64(form.profile.driver as u64);
+    h.str(match form.profile.chat_protocol {
+        None => "",
+        Some(ChatProtocol::ChatCompletions) => "chat_completions",
+        Some(ChatProtocol::Responses) => "responses",
+        Some(ChatProtocol::AnthropicMessages) => "anthropic_messages",
+    });
     h.bool(form.profile.enabled);
     h.str(form.profile.preset_id.as_deref().unwrap_or(""));
     h.u64(form.profile.timeout_seconds);
@@ -567,10 +581,18 @@ impl Form {
         let Some(modal) = self.catalog_modal.take() else {
             return 0;
         };
-        let (default_mod, default_proto) = discovery::infer_default_modality_and_protocol(
-            &self.profile,
-            self.settings_state.discovery_protocol,
-        );
+        let (default_mod, default_proto) = if self.profile.driver == Driver::Openai {
+            let (m, _) = discovery::infer_default_modality_and_protocol(
+                &self.profile,
+                self.settings_state.discovery_protocol,
+            );
+            (m, self.profile.effective_chat_protocol())
+        } else {
+            discovery::infer_default_modality_and_protocol(
+                &self.profile,
+                self.settings_state.discovery_protocol,
+            )
+        };
         let mut added = 0usize;
         for row in modal.entries {
             if row.already_added || !modal.selected.contains(&row.id) {
@@ -635,6 +657,11 @@ impl Form {
                 m.error = Some(err.clone());
             }
             return Err(err);
+        }
+        if self.profile.driver == Driver::Openai
+            && let Some(tm) = entry.text_model.as_mut()
+        {
+            tm.protocol = self.profile.effective_chat_protocol();
         }
         let prev_id = if let Some(idx) = editing_idx
             && let Some(prev) = self.profile.models.get(idx).cloned()

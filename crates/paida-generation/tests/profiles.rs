@@ -380,3 +380,61 @@ fn catalogue_save_make_default_only_inserts_supported_capabilities() {
     cat.save(empty, None, Some(true)).unwrap();
     assert_eq!(cat.default_ids().get(&Chat).map(String::as_str), Some("svc-mixed"));
 }
+
+#[test]
+fn profile_chat_protocol_syncs_models_effective_models_and_serde() {
+    use paida_generation::{ModelEntry, ModelModality, chat::ChatProtocol};
+
+    let mut profile = Profile::new(Driver::Openai, "svc-proto".into());
+    profile.name = "协议服务".into();
+    profile.base_url = "https://api.example.com/v1".into();
+    let json_none = serde_json::to_value(&profile).unwrap();
+    assert!(json_none.get("chat_protocol").is_none());
+    assert_eq!(profile.effective_chat_protocol(), ChatProtocol::ChatCompletions);
+
+    let m1 = ModelEntry::new("m-one".into(), ModelModality::Text);
+    let mut m2 = ModelEntry::new("m-two".into(), ModelModality::Text);
+    m2.enabled = false;
+    let img = ModelEntry::new("m-img".into(), ModelModality::Image);
+    profile.models = vec![m1, m2, img];
+    profile.sync_capabilities_from_models();
+
+    profile.set_chat_protocol(ChatProtocol::Responses);
+    assert_eq!(profile.chat_protocol, Some(ChatProtocol::Responses));
+    assert_eq!(profile.effective_chat_protocol(), ChatProtocol::Responses);
+    assert_eq!(
+        profile.models[0].text_model.as_ref().unwrap().protocol,
+        ChatProtocol::Responses
+    );
+    assert_eq!(
+        profile.models[1].text_model.as_ref().unwrap().protocol,
+        ChatProtocol::Responses
+    );
+    assert!(profile.models[2].text_model.is_none());
+    assert_eq!(
+        profile.effective_models()[0]
+            .text_model
+            .as_ref()
+            .unwrap()
+            .protocol,
+        ChatProtocol::Responses
+    );
+
+    profile.set_chat_protocol(ChatProtocol::AnthropicMessages);
+    let encoded = serde_json::to_string(&profile).unwrap();
+    assert!(encoded.contains("\"chat_protocol\":\"anthropic_messages\""));
+    let decoded: Profile = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.chat_protocol, Some(ChatProtocol::AnthropicMessages));
+    assert_eq!(
+        decoded.effective_chat_protocol(),
+        ChatProtocol::AnthropicMessages
+    );
+    assert_eq!(
+        decoded.effective_models()[0]
+            .text_model
+            .as_ref()
+            .unwrap()
+            .protocol,
+        ChatProtocol::AnthropicMessages
+    );
+}

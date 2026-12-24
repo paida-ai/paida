@@ -519,9 +519,9 @@ fn model_dialog_add_edit_duplicate_cancel_and_no_autosave_until_save() {
     assert_eq!(added.label, "新配音");
     assert_eq!(added.voices, vec!["bright", "warm"]);
 
-    // 3. Edit mode: change protocol, vision/tools, ctx/max_out, make_default, reset_defaults.
+    // 3. Edit mode: no per-model protocol buttons; change vision/tools, ctx/max_out, reset_defaults.
     click(&mut rt, "model-edit-0");
-    click(&mut rt, "cfg-model-proto-2");
+    assert!(rt.find("cfg-model-proto-0").is_none());
     click(&mut rt, "cfg-model-tools");
     click(&mut rt, "cfg-model-vision");
     click(&mut rt, "cfg-model-ctx");
@@ -542,7 +542,6 @@ fn model_dialog_add_edit_duplicate_cancel_and_no_autosave_until_save() {
         assert!(!m.supports_vision && !m.supports_tools);
         assert!(m.context_window_edit.text.is_empty());
     }
-    click(&mut rt, "cfg-model-proto-1");
     click(&mut rt, "cfg-model-tools");
     click(&mut rt, "cfg-model-save");
     wait_for_idle(&mut rt, Duration::from_secs(3));
@@ -550,7 +549,7 @@ fn model_dialog_add_edit_duplicate_cancel_and_no_autosave_until_save() {
         .text_model
         .as_ref()
         .unwrap();
-    assert_eq!(tm.protocol, ChatProtocol::Responses);
+    assert_eq!(tm.protocol, ChatProtocol::ChatCompletions);
     assert!(tm.supports_tools);
 }
 

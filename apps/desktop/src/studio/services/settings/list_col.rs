@@ -1,7 +1,7 @@
 //! Minimal left provider navigation column inside `providers-split-card`.
 //! Groups profiles into `预设` / `自定义` (plus any unsaved draft) using clean
 //! outline-only active states and Paida semantic tokens.
-use super::super::{Field, Studio, widgets};
+use super::super::{ApiFormat, Field, Studio, widgets};
 use paida_generation::{Capability, Credential, CredentialStatus, Driver, Profile};
 use paida_ui::{controls::ButtonExt, glyph::icon, paint::*, tokens::*};
 use rune::{Color, Cursor, El, Tx, col, el, row};
@@ -163,12 +163,13 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
             let selected = active_id == id && !picking;
             let display = entry.display_name;
             let key = format!("service-entry-{idx}");
+            let fmt_label = ApiFormat::from_profile(service).label();
             let tip = if is_draft {
-                format!("{display}（草稿）· {}", service.driver.label())
+                format!("{display}（草稿）· {fmt_label}")
             } else if !service.enabled {
-                format!("{display}（已停用）· {}", service.driver.label())
+                format!("{display}（已停用）· {fmt_label}")
             } else {
-                format!("{display} · {}", service.driver.label())
+                format!("{display} · {fmt_label}")
             };
             let draft_reserve = if is_draft { 96. } else { 64. };
             // Non-draft: px(16) + icon(16) + 3 gaps(24) + dot(8) = 64.

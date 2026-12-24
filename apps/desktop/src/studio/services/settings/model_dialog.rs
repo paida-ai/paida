@@ -5,8 +5,7 @@ use super::super::{Form, Studio, widgets};
 use super::hints;
 use super::model_dialog_media::{READONLY_TIP, modal_input, render_advanced_section, seg_btn};
 use super::state::{ModelModalState, allowed_caps};
-use paida_feature_settings::{chat_protocol_hint, chat_protocol_short_label};
-use paida_generation::{Capability, ModelModality, chat::ChatProtocol};
+use paida_generation::{Capability, ModelModality};
 use paida_ui::{
     appearance::{self, Elevation},
     controls::ButtonExt,
@@ -137,47 +136,12 @@ fn ghost_close_btn() -> El {
 }
 
 fn render_text_fields(modal: &ModelModalState, w: f32, managed: bool) -> El {
-    let pw = ((w - 16.) / 3.).max(64.);
-    let mut proto_row = row().w(w).shrink_by(0.).gap(8.);
-    for (pi, proto) in [
-        ChatProtocol::ChatCompletions,
-        ChatProtocol::Responses,
-        ChatProtocol::AnthropicMessages,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        proto_row = proto_row.child(seg_btn(
-            format!("cfg-model-proto-{pi}"),
-            chat_protocol_short_label(proto),
-            modal.protocol == proto,
-            pw,
-            managed,
-            chat_protocol_hint(proto),
-            move |s, _| {
-                if let Some(m) = s.gen_ui.editor.as_mut().and_then(|e| e.model_modal.as_mut()) {
-                    m.protocol = proto;
-                    m.error = None;
-                }
-            },
-        ));
-    }
-
     let half = ((w - 8.) * 0.5).max(80.);
     let limit_half = ((w - 12.) * 0.5).max(80.);
     col()
         .w(w)
         .shrink_by(0.)
         .gap(12.)
-        .child(
-            col()
-                .w(w)
-                .shrink_by(0.)
-                .gap(4.)
-                .child(label("对话协议", font::CAPTION, LESS).h(16.))
-                .child(proto_row)
-                .child(label(chat_protocol_hint(modal.protocol), font::DETAIL, MUTED).truncate()),
-        )
         .child(
             row()
                 .w(w)

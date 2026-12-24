@@ -1,6 +1,6 @@
 //! Vertical provider editor fields:
 //! Base URL -> API 格式 dropdown -> single API Key password box with reveal/clear.
-use super::super::{Auth, Field, Form, Studio, discovery, widgets};
+use super::super::{ApiFormat, Auth, Field, Form, Studio, widgets};
 use super::hints;
 use paida_generation::{Driver, chat::ChatProtocol};
 use paida_ui::{appearance::Elevation, controls::ButtonExt, glyph::icon, paint::*, tokens::*};
@@ -16,12 +16,12 @@ fn change(s: &mut Studio) -> &mut Form {
     s.gen_ui.editor.as_mut().expect("service editor open")
 }
 
-pub(super) fn driver_display(d: Driver) -> &'static str {
-    discovery::to_driver_choice(d).label()
+pub(super) fn driver_display(f: &Form) -> &'static str {
+    f.api_format().label()
 }
 
-fn driver_hint(d: Driver) -> &'static str {
-    discovery::to_driver_choice(d).hint()
+fn driver_hint(f: &Form) -> &'static str {
+    f.api_format().hint()
 }
 
 /// Computes the vertical offset of the bottom edge of `cfg-driver-select` inside `editor_basic`.
@@ -112,15 +112,15 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32, compact: bool, managed: boo
         stack = stack.child(hints::readonly_field_box(
             "cfg-driver-select".into(),
             "API 格式",
-            driver_display(f.profile.driver),
+            driver_display(f),
             "",
             w,
             input_h,
             READONLY_TIP,
         ));
     } else {
-        let d_label = driver_display(f.profile.driver);
-        let d_tip = driver_hint(f.profile.driver);
+        let d_label = driver_display(f);
+        let d_tip = driver_hint(f);
         let dropdown = row()
             .key("cfg-driver-select")
             .label(format!("API 格式：{d_label}"))
@@ -339,8 +339,8 @@ pub(super) fn driver_menu_overlay(
     anchor_y: f32,
     menu_w: f32,
 ) -> El {
-    let mw = menu_w.clamp(220., (win_w - 32.).max(220.));
-    let mh = 5. * 28. + 4. * 2. + 8.;
+    let mw = menu_w.clamp(280., (win_w - 32.).max(280.));
+    let mh = ApiFormat::ALL.len() as f32 * 28. + (ApiFormat::ALL.len() - 1) as f32 * 2. + 8.;
     let mx = anchor_x.clamp(12., (win_w - mw - 12.).max(12.));
     let my = anchor_y.clamp(12., (win_h - mh - 12.).max(12.));
     let mut panel = col()
@@ -356,19 +356,11 @@ pub(super) fn driver_menu_overlay(
         .fill(c(MENU))
         .border(space::HAIR, c(OUTLINE))
         .elevation(POPOVER_SHADOW);
-    for (i, driver) in [
-        Driver::Openai,
-        Driver::Custom,
-        Driver::Comfyui,
-        Driver::Tela,
-        Driver::Plugin,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let active = f.profile.driver == driver;
-        let name = driver_display(driver);
-        let hint_txt = driver_hint(driver);
+    let current = f.api_format();
+    for (i, fmt) in ApiFormat::ALL.into_iter().enumerate() {
+        let active = current == fmt;
+        let name = fmt.label();
+        let hint_txt = fmt.hint();
         panel = panel.child(
             row()
                 .key(format!("driver-{i}"))
@@ -392,6 +384,7 @@ pub(super) fn driver_menu_overlay(
                         if active { font::MEDIUM } else { font::NORMAL },
                         if active { INK } else { SECONDARY },
                     )
+                    .size((mw - 44.).max(80.), 18.)
                     .truncate(),
                 )
                 .child(el().grow(1.))
@@ -403,10 +396,11 @@ pub(super) fn driver_menu_overlay(
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
                     let should_save = {
                         let edit = change(s);
-                        edit.switch(driver);
+                        edit.switch_format(fmt);
                         edit.driver_menu = false;
-                        !(driver == Driver::Comfyui && edit.profile.workflow.is_none())
-                            && !(driver == Driver::Plugin && edit.profile.plugin.is_none())
+                        let d = fmt.driver();
+                        !(d == Driver::Comfyui && edit.profile.workflow.is_none())
+                            && !(d == Driver::Plugin && edit.profile.plugin.is_none())
                     };
                     if should_save {
                         s.maybe_autosave(tx);

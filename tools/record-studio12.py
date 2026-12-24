@@ -175,12 +175,12 @@ def build_scenes(
             required=[
                 "cfg-model-dialog",
                 "cfg-model-id",
-                "cfg-model-proto-0",
                 "cfg-model-vision",
                 "cfg-model-tools",
                 "cfg-model-save",
                 "cfg-model-cancel",
             ],
+            forbidden=["cfg-model-proto-0"],
             bounds_checks=[
                 ("cfg-model-save", "cfg-model-dialog"),
                 ("cfg-model-cancel", "cfg-model-dialog"),

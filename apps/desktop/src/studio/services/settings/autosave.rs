@@ -3,7 +3,7 @@
 use super::super::{Auth, Field, Finish, Form, Studio, discovery};
 use super::state::{CatalogModalState, TemplateChoice, map_validation_error};
 use super::toast::{ToastKind, ToastRetry};
-use paida_generation::{Credential, CredentialStatus, Driver, ModelModality, chat::ChatProtocol};
+use paida_generation::{Credential, CredentialStatus, Driver, ModelModality};
 use rune::{SecretString, Tx};
 use std::{
     sync::{atomic::AtomicBool, mpsc},
@@ -359,10 +359,7 @@ impl Studio {
         std::thread::spawn(move || {
             let run = |key: Option<&str>| {
                 if model.modality == ModelModality::Text && profile.driver != Driver::Plugin {
-                    let proto = model
-                        .text_model
-                        .as_ref()
-                        .map_or(ChatProtocol::ChatCompletions, |t| t.protocol);
+                    let proto = profile.effective_chat_protocol();
                     let max_out = model.text_model.as_ref().and_then(|t| t.max_output_tokens);
                     let stop = AtomicBool::new(false);
                     paida_generation::chat::probe_model(

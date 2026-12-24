@@ -315,26 +315,23 @@ fn model_modals_open_centered_scroll_and_discard_on_cancel_at_840x560() {
 
     scroll_into_card_view(&mut rt, "model-edit-0");
     click(&mut rt, "model-edit-0");
+    assert!(rt.find("cfg-model-proto-0").is_none());
     for k in [
         "cfg-model-dialog",
         "cfg-model-make-default",
         "cfg-model-close-x",
         "cfg-model-cancel",
         "cfg-model-save",
-        "cfg-model-proto-0",
-        "cfg-model-proto-1",
-        "cfg-model-proto-2",
         "cfg-model-vision",
         "cfg-model-tools",
     ] {
         assert_fully_visible(&rt, k, size);
     }
 
-    // Edit protocol/tools, scroll modal body, close via Escape -> edits discarded
+    // Edit tools, scroll modal body, close via Escape -> edits discarded
     let original_label = rt.state.gen_ui.editor.as_ref().unwrap().profile.models[0]
         .label
         .clone();
-    click(&mut rt, "cfg-model-proto-1");
     click(&mut rt, "cfg-model-tools");
     let (sx, sy) = rt.find("cfg-model-dialog-scroll").unwrap();
     rt.wheel(sx, sy, -180.);
@@ -355,25 +352,20 @@ fn model_modals_open_centered_scroll_and_discard_on_cancel_at_840x560() {
         "http://127.0.0.1:59999/v1"
     );
 
-    // Reopen, toggle Responses + tools, click Cancel -> discards cleanly
+    // Reopen, toggle tools, click Cancel -> discards cleanly
     click(&mut rt, "model-edit-0");
-    click(&mut rt, "cfg-model-proto-1");
     click(&mut rt, "cfg-model-tools");
     click(&mut rt, "cfg-model-cancel");
     let ed = rt.state.gen_ui.editor.as_ref().unwrap();
-    assert_eq!(
-        ed.profile.models[0].text_model.as_ref().unwrap().protocol,
-        ChatProtocol::ChatCompletions
-    );
+    assert!(!ed.profile.models[0].text_model.as_ref().unwrap().supports_tools);
 
-    // Reopen, toggle Responses + tools, click Save -> commits into profile
+    // Reopen, toggle tools, click Save -> commits into profile
     click(&mut rt, "model-edit-0");
-    click(&mut rt, "cfg-model-proto-1");
     click(&mut rt, "cfg-model-tools");
     click(&mut rt, "cfg-model-save");
     let ed = rt.state.gen_ui.editor.as_ref().unwrap();
     let tm = ed.profile.models[0].text_model.as_ref().unwrap();
-    assert_eq!(tm.protocol, ChatProtocol::Responses);
+    assert_eq!(tm.protocol, ChatProtocol::ChatCompletions);
     assert!(tm.supports_tools);
     assert_eq!(
         ed.value(super::super::Field::Address),
@@ -644,13 +636,13 @@ fn custom_chat_endpoint_roundtrip_preserves_models_and_credential_pointer() {
     form.fields[super::super::Field::Address as usize] = TextEdit::new("http://127.0.0.1:50001/v1");
     form.auth = super::super::Auth::Environment;
     form.fields[super::super::Field::Key as usize] = TextEdit::new("PAIDA_SYNTH_ENV_PTR");
+    form.switch_format(super::super::ApiFormat::OpenaiResponses);
     form.open_model_modal_new();
     {
         let m = form.model_modal.as_mut().unwrap();
         m.id_edit = TextEdit::new("my-director-v1");
         m.label_edit = TextEdit::new("自定义导演");
         m.set_modality(ModelModality::Text);
-        m.protocol = ChatProtocol::Responses;
         m.supports_vision = true;
         m.supports_tools = true;
     }

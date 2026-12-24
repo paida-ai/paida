@@ -20,7 +20,7 @@ mod submit_view;
 mod widgets;
 
 pub(in crate::studio) use creation::HistoryStatus;
-use form::{Auth, Field, Form};
+use form::{ApiFormat, Auth, Field, Form};
 use settings::autosave::{PendingAfterSave, SavingMeta};
 use settings::toast::{ToastKind, ToastQueue, ToastRetry};
 pub(super) use settings::{providers_pane, settings_modal_overlay, settings_view};

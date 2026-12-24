@@ -177,12 +177,14 @@ pub fn probe_catalog(
                 .map_err(|m| GenError::rejected("invalid_path", m))?;
             if matches!(profile.driver, Driver::Openai | Driver::Tela)
                 && (profile.auth_header.eq_ignore_ascii_case("x-api-key")
-                    || profile.models.iter().any(|m| {
-                        m.enabled
-                            && m.text_model.as_ref().is_some_and(|t| {
-                                t.protocol == crate::chat::ChatProtocol::AnthropicMessages
-                            })
-                    }))
+                    || profile.chat_protocol == Some(crate::chat::ChatProtocol::AnthropicMessages)
+                    || (profile.chat_protocol.is_none()
+                        && profile.models.iter().any(|m| {
+                            m.enabled
+                                && m.text_model.as_ref().is_some_and(|t| {
+                                    t.protocol == crate::chat::ChatProtocol::AnthropicMessages
+                                })
+                        })))
             {
                 req = req.header("anthropic-version", "2023-06-01");
             }

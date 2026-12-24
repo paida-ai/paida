@@ -258,6 +258,8 @@ pub struct Profile {
     pub download_origins: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_protocol: Option<crate::chat::ChatProtocol>,
 }
 
 impl Profile {
@@ -289,12 +291,55 @@ impl Profile {
             poll_ms: poll(),
             download_origins: vec![],
             plugin: None,
+            chat_protocol: None,
+        }
+    }
+
+    pub fn effective_chat_protocol(&self) -> crate::chat::ChatProtocol {
+        if let Some(proto) = self.chat_protocol {
+            return proto;
+        }
+        if let Some(proto) = self
+            .models
+            .iter()
+            .find_map(|m| m.text_model.as_ref().map(|t| t.protocol))
+        {
+            return proto;
+        }
+        if self.auth_header.eq_ignore_ascii_case("x-api-key") {
+            return crate::chat::ChatProtocol::AnthropicMessages;
+        }
+        crate::chat::ChatProtocol::ChatCompletions
+    }
+
+    pub fn set_chat_protocol(&mut self, proto: crate::chat::ChatProtocol) {
+        self.chat_protocol = Some(proto);
+        for model in &mut self.models {
+            if let Some(tm) = model.text_model.as_mut() {
+                tm.protocol = proto;
+            }
         }
     }
 
     pub fn effective_models(&self) -> Vec<ModelEntry> {
         if !self.models.is_empty() {
-            return self.models.iter().filter(|m| m.enabled).cloned().collect();
+            let override_proto = (self.driver == Driver::Openai)
+                .then_some(self.chat_protocol)
+                .flatten();
+            return self
+                .models
+                .iter()
+                .filter(|m| m.enabled)
+                .cloned()
+                .map(|mut m| {
+                    if let Some(proto) = override_proto
+                        && let Some(tm) = m.text_model.as_mut()
+                    {
+                        tm.protocol = proto;
+                    }
+                    m
+                })
+                .collect();
         }
         if self.model.trim().is_empty() && self.driver == Driver::Openai {
             return Vec::new();
@@ -374,7 +419,10 @@ impl Profile {
                 max_input_images: None,
                 max_input_videos: None,
                 unlisted: false,
-                text_model: Some(TextModel::default()),
+                text_model: Some(TextModel {
+                    protocol: self.effective_chat_protocol(),
+                    ..TextModel::default()
+                }),
                 voices: vec![],
                 video_profiles: vec![],
             });

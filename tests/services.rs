@@ -63,10 +63,10 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
     assert!(rt.find("cfg-advanced-open").is_none());
     click(&mut rt, "cfg-default");
 
-    // Driver 1: Custom HTTP
+    // Driver 3: Custom HTTP
     click(&mut rt, "cfg-driver-select");
-    visible(&rt, "driver-1", size);
-    click(&mut rt, "driver-1");
+    visible(&rt, "driver-3", size);
+    click(&mut rt, "driver-3");
     assert!(rt.find("cfg-driver-section").is_some());
     visible(&rt, "cfg-post", size);
     visible(&rt, "load-mapping", size);
@@ -77,9 +77,9 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
     rt.wheel(560., 360., 360.);
     rt.frame(0.02);
 
-    // Driver 2: ComfyUI
+    // Driver 4: ComfyUI
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-2");
+    click(&mut rt, "driver-4");
     assert!(rt.find("cfg-driver-section").is_some());
     visible(&rt, "load-mapping", size);
     visible(&rt, "cfg-prompt", size);
@@ -90,9 +90,9 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
     rt.wheel(560., 360., 180.);
     rt.frame(0.02);
 
-    // Driver 3: Tela (advanced origins & capabilities live in bottom collapsible)
+    // Driver 5: Tela (advanced origins & capabilities live in bottom collapsible)
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-3");
+    click(&mut rt, "driver-5");
     assert!(rt.find("cfg-driver-section").is_none());
     for _ in 0..4 {
         rt.wheel(560., 360., -180.);
