@@ -171,6 +171,11 @@ fn compact_and_standard_switches_size_track_and_knob_within_bounds() {
         assert!(app.state.provider_on);
         let (_, _, _, h_knob_on, _) = switch_geometry(&app, "h-sw");
         assert_eq!(h_knob_on, [76., 12., 14., 14.]);
+
+        app.click("s-sw");
+        assert!(!app.state.standard_on);
+        let (_, _, _, s_knob_off, _) = switch_geometry(&app, "s-sw");
+        assert_eq!(s_knob_off, [126., 13., 18., 18.]);
     }
 }
 

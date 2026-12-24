@@ -102,10 +102,10 @@ pub fn switch<S: Window>(
     run: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let [w, h] = size;
-    let tw = w.min(38.).max(16.);
-    let th = h.min(22.).max(12.);
+    let tw = w.clamp(0., 38.);
+    let th = h.clamp(0., 22.);
     let pad = 2.;
-    let knob = (th - pad * 2.).max(8.);
+    let knob = (th - pad * 2.).max(0.);
     let row = if enabled {
         action(key, name, w, h, run)
     } else {
