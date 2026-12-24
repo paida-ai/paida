@@ -285,21 +285,33 @@ fn collect_badges(m: &ModelEntry, idx: usize, is_default: bool, budget: f32) -> 
     (out, used)
 }
 
-fn render_row(f: &Form, m: &ModelEntry, idx: usize, w: f32, row_w: f32, managed: bool) -> El {
+fn render_row(
+    f: &Form,
+    m: &ModelEntry,
+    idx: usize,
+    w: f32,
+    row_w: f32,
+    managed: bool,
+    has_issue: bool,
+) -> El {
     let is_default = !f.profile.model.trim().is_empty() && f.profile.model.trim() == m.id;
     let label_trimmed = m.label.trim();
     let has_distinct_label = !label_trimmed.is_empty() && label_trimmed != m.id;
-    let row_inner_w = (row_w - ROW_PAD_X * 2.).max(80.);
-    let left_budget = (row_inner_w - ACTIONS_W - ROW_GAP).max(48.);
+    let row_inner_w = (row_w - ROW_PAD_X * 2.).max(0.);
+    let left_budget = (row_inner_w - ACTIONS_W - ROW_GAP).max(0.);
     let min_name_w = if left_budget >= 180. {
         68.
     } else {
         (left_budget * 0.42).min(68.)
     };
-    let badge_budget = (left_budget - min_name_w - 6.).max(0.);
+    let badge_budget = if left_budget > 48. {
+        (left_budget - min_name_w - 6.).max(0.)
+    } else {
+        0.
+    };
     let (badges, used_badges_w) = collect_badges(m, idx, is_default, badge_budget);
     let badge_gap = if badges.is_empty() { 0. } else { 6. };
-    let name_area_w = (left_budget - used_badges_w - badge_gap).max(40.);
+    let name_area_w = (left_budget - used_badges_w - badge_gap).max(0.);
 
     let label_key = format!("model-label-{idx}");
     let label_tip = if has_distinct_label {
@@ -367,8 +379,10 @@ fn render_row(f: &Form, m: &ModelEntry, idx: usize, w: f32, row_w: f32, managed:
         left = left.layer_opacity(0.55);
     }
 
-    let test_enabled = f.profile.enabled;
-    let test_tip = if !test_enabled {
+    let test_enabled = f.profile.enabled && !has_issue;
+    let test_tip = if has_issue {
+        "服务配置文件无效，请修复后再测试连接"
+    } else if !f.profile.enabled {
         "请先启用供应商再测试连接"
     } else if m.modality == ModelModality::Text && f.profile.driver != Driver::Plugin {
         "测试连接（发送最小探活对话）"
@@ -464,7 +478,7 @@ fn render_row(f: &Form, m: &ModelEntry, idx: usize, w: f32, row_w: f32, managed:
     }
 }
 
-pub(super) fn render(f: &Form, w: f32, managed: bool) -> El {
+pub(super) fn render(f: &Form, w: f32, managed: bool, has_issue: bool) -> El {
     let mut header = row()
         .key("cfg-models-header")
         .w(w)
@@ -516,7 +530,7 @@ pub(super) fn render(f: &Form, w: f32, managed: bool) -> El {
             if idx > 0 {
                 table = table.child(widgets::hairline(row_w, HAIRLINE));
             }
-            table = table.child(render_row(f, m, idx, w, row_w, managed));
+            table = table.child(render_row(f, m, idx, w, row_w, managed, has_issue));
         }
         table
     };

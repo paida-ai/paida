@@ -253,6 +253,18 @@ impl Studio {
         if self.gen_ui.saving.is_some() {
             return;
         }
+        if self.session.services.issue.is_some() {
+            self.gen_ui.toasts.clear_pending();
+            self.gen_ui.toasts.push(
+                ToastKind::Error,
+                "服务配置文件无效，请修复后再测试连接",
+                None,
+                Instant::now(),
+            );
+            tx.wake_after(Duration::from_millis(200));
+            tx.instant();
+            return;
+        }
         let Some(editor) = self.gen_ui.editor.as_ref() else {
             return;
         };

@@ -466,6 +466,9 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
         false,
     );
     assert!(rt.find("cfg-models-readonly").is_some());
+    click(&mut rt, "cfg-fetch-models");
+    assert!(rt.state.gen_ui.saving.is_none());
+    assert!(rt.state.gen_ui.toasts.items().is_empty());
     click(&mut rt, "cfg-add-model-open");
     assert!(rt.find("cfg-add-model-bar").is_none());
     click(&mut rt, "model-remove-0");
@@ -476,4 +479,47 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
     // Inspect still works in managed mode
     click(&mut rt, "model-edit-0");
     assert!(rt.find("model-drawer-0").is_some());
+
+    // Invalid config (`services.issue.is_some()`) disables model-test and rejects test_model()
+    let mut issue_cat = mixed_cat("http://127.0.0.1:9/v1", true);
+    issue_cat.issue = Some("配置文件格式有误".into());
+    let mut studio = Studio::home(guard.dir.clone());
+    studio.session.services = issue_cat;
+    studio.open_settings(SettingsSection::Providers);
+    let mut rt_issue = Runtime::new(
+        studio,
+        |s: &Studio, cx: &mut rune::Cx<Studio>| {
+            let base = view(s, cx);
+            let [_, _, w, h] = cx.visible_viewport();
+            rune::el().size(w, h).child(base).child(
+                rune::el()
+                    .key("issue-test-probe")
+                    .size(6., 6.)
+                    .absolute(0., 0.)
+                    .hit()
+                    .on_press(|s: &mut Studio, tx: &mut rune::Tx| {
+                        s.test_model(0, tx);
+                    }),
+            )
+        },
+        (1110., 680.),
+        Env::new(true, 1.),
+    );
+    for _ in 0..4 {
+        rt_issue.frame(0.05);
+    }
+    click(&mut rt_issue, "model-test-0");
+    assert!(rt_issue.state.gen_ui.saving.is_none());
+    assert!(rt_issue.state.gen_ui.toasts.items().is_empty());
+    // Direct call to test_model also refuses and emits an Error toast.
+    click(&mut rt_issue, "issue-test-probe");
+    assert!(rt_issue.state.gen_ui.saving.is_none());
+    assert!(
+        rt_issue.state.gen_ui.toasts.items().iter().any(|t| {
+            matches!(t.kind, ToastKind::Error)
+                && t.message == "服务配置文件无效，请修复后再测试连接"
+        }),
+        "expected invalid-config error toast, got {:?}",
+        rt_issue.state.gen_ui.toasts.items()
+    );
 }

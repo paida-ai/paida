@@ -150,7 +150,7 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
         }
     }
 
-    let models = editor_models::render(f, inner, managed);
+    let models = editor_models::render(f, inner, managed, reg.issue.is_some());
     content = content
         .child(
             el().key("cfg-slot-models")
