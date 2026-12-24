@@ -528,16 +528,19 @@ fn catalog_modal_filters_disables_existing_and_imports_with_inferred_modality() 
                 id: "gpt-test".into(),
                 display_name: Some("已存在".into()),
                 owned_by: None,
+                discovered: None,
             },
             CatalogModel {
                 id: "claude-sonnet-4".into(),
                 display_name: Some("Claude Sonnet 4".into()),
                 owned_by: None,
+                discovered: None,
             },
             CatalogModel {
                 id: "o3-mini".into(),
                 display_name: None,
                 owned_by: None,
+                discovered: None,
             },
         ],
     );
@@ -575,6 +578,7 @@ fn catalog_modal_filters_disables_existing_and_imports_with_inferred_modality() 
             id: "vid-pro-1".into(),
             display_name: None,
             owned_by: None,
+            discovered: None,
         }],
     );
     vm.toggle("vid-pro-1");
@@ -600,6 +604,7 @@ fn catalog_modal_filters_disables_existing_and_imports_with_inferred_modality() 
                     id: "new-chat-2".into(),
                     display_name: Some("新对话 2".into()),
                     owned_by: None,
+                    discovered: None,
                 }],
             );
             cm.toggle("new-chat-2");

@@ -1,12 +1,13 @@
 //! Regression tests for Task 3 concurrency, credential sync, plugin sandbox
 //! routing, template queueing, default-model preservation, and standalone Escape.
-use super::super::{Auth, Field, Finish, Form, Studio};
+use super::super::{Auth, Field, Finish, Form, SettingsSection, Studio};
 use super::autosave::{PendingAfterSave, SavingMeta};
 use super::state::{CatalogModalState, ModelModalState, TemplateChoice};
 use super::toast::ToastKind;
 use paida_generation::{
-    Capability, CatalogModel, CatalogProbe, Catalogue, Credential, Driver, ModelEntry,
-    ModelModality, Profile, Settings, TextModel, chat::ChatProtocol, install_plugin,
+    AudioControl, Capability, CatalogModel, CatalogProbe, Catalogue, Credential, Driver,
+    ModelEntry, ModelModality, ModelSource, Profile, ProviderKind, Settings, TextModel,
+    chat::ChatProtocol, install_plugin,
 };
 use rune::{Env, Key, KeyEvent, Mods, Runtime, SecretString, TextEdit};
 use std::{
@@ -196,6 +197,7 @@ fn stale_non_save_reply_never_mutates_switched_editor_or_sets_retry() {
                         id: "stale-model".into(),
                         display_name: None,
                         owned_by: None,
+                        discovered: None,
                     }],
                     hint: None,
                 })),
@@ -683,4 +685,151 @@ fn add_model_preserves_default_and_standalone_escape_unwinds_transients() {
     rt.pointer_down(4., 4.);
     rt.pointer_up(4., 4.);
     rt.frame(0.02);
+}
+
+#[test]
+fn tela_catalog_import_renders_video_badge_and_refreshes_stale_catalog_entries() {
+    let guard = ConfigEnvGuard::new("tela-catalog-video");
+
+    let mut tela = Profile::new(Driver::Tela, "tela-live".into());
+    tela.name = "Tela".into();
+    tela.kind = Some(ProviderKind::Media);
+    tela.base_url = "http://127.0.0.1:8765".into();
+    tela.capabilities = vec![
+        Capability::Image,
+        Capability::Edit,
+        Capability::Inpaint,
+        Capability::Video,
+        Capability::ImageToVideo,
+    ];
+
+    let mut disc_video = ModelEntry::new(
+        "Minimax-h3_Singularity_ref2va_v3_pruned_int8.safetensors".into(),
+        ModelModality::Video,
+    );
+    disc_video.source = ModelSource::Catalog;
+    disc_video.capabilities = vec![
+        Capability::Video,
+        Capability::ImageToVideo,
+        Capability::FirstLastFrame,
+        Capability::ReferenceToVideo,
+    ];
+    disc_video.audio_control = AudioControl::AlwaysOn;
+
+    let mut disc_image = ModelEntry::new("ideogram_4.6.safetensors".into(), ModelModality::Image);
+    disc_image.source = ModelSource::Catalog;
+
+    let catalog_models = vec![
+        CatalogModel {
+            id: disc_video.id.clone(),
+            display_name: None,
+            owned_by: Some("tela".into()),
+            discovered: Some(disc_video.clone()),
+        },
+        CatalogModel {
+            id: disc_image.id.clone(),
+            display_name: None,
+            owned_by: Some("tela".into()),
+            discovered: Some(disc_image.clone()),
+        },
+    ];
+
+    // 1. Fresh import from mixed-capability Tela profile renders modality pills and commits as Video.
+    let mut form = Form::from(tela.clone(), true, false);
+    let mut modal = CatalogModalState::from_catalog(&form.profile.models, catalog_models.clone());
+    modal.toggle(&disc_video.id);
+    form.catalog_modal = Some(modal);
+
+    let mut ui_rt = Runtime::new(
+        {
+            let mut s = Studio::demo();
+            s.gen_ui.editor = Some(form);
+            s
+        },
+        |s: &Studio, _cx: &mut rune::Cx<Studio>| {
+            let f = s.gen_ui.editor.as_ref().unwrap();
+            super::catalog_dialog::render(f, 840., 560.)
+        },
+        (840., 560.),
+        Env::new(true, 1.),
+    );
+    ui_rt.frame(0.02);
+    let r0 = ui_rt.presented("cfg-catalog-row-0").unwrap().0;
+    let m0 = ui_rt.presented("cfg-catalog-modality-0").unwrap().0;
+    let m1 = ui_rt.presented("cfg-catalog-modality-1").unwrap().0;
+    assert!(m0[0] >= r0[0] - 0.5 && m0[0] + m0[2] <= r0[0] + r0[2] + 0.5);
+    assert!(m1[2] > 0.);
+
+    let ed = ui_rt.state.gen_ui.editor.as_mut().unwrap();
+    assert_eq!(ed.commit_catalog_modal(), 1);
+    let imported = &ed.profile.models[0];
+    assert_eq!(imported.id, disc_video.id);
+    assert_eq!(imported.modality, ModelModality::Video);
+    assert_eq!(imported.capabilities, disc_video.capabilities);
+    assert_eq!(imported.audio_control, AudioControl::AlwaysOn);
+    assert_eq!(ed.profile.capabilities, disc_video.capabilities);
+
+    // 2. Finish::Catalog upgrades stale Catalog-sourced Image entry to Video and autosaves,
+    //    while keeping Manual entries untouched.
+    let mut stale_cat = ModelEntry::new(disc_video.id.clone(), ModelModality::Image);
+    stale_cat.source = ModelSource::Catalog;
+    stale_cat.capabilities = vec![Capability::Image];
+
+    let mut manual_keep = ModelEntry::new("ideogram_4.6.safetensors".into(), ModelModality::Image);
+    manual_keep.source = ModelSource::Manual;
+    manual_keep.label = "我的手动图片".into();
+    manual_keep.capabilities = vec![Capability::Image, Capability::Edit];
+
+    let mut seeded_tela = tela;
+    seeded_tela.models = vec![stale_cat, manual_keep.clone()];
+    seeded_tela.sync_capabilities_from_models();
+    let cat = Catalogue::new(Settings {
+        version: 1,
+        services: vec![seeded_tela],
+        defaults: Default::default(),
+    })
+    .unwrap();
+
+    let mut rt = dispatch_tx(
+        guard.dir.clone(),
+        cat,
+        |s| {
+            s.open_settings(SettingsSection::MediaModels);
+            s.edit_service("tela-live".into());
+        },
+        move |s, tx| {
+            s.gen_ui.saving_meta = Some(SavingMeta::non_save("tela-live".into()));
+            s.handle_settings_finish(
+                Finish::Catalog(Ok(CatalogProbe {
+                    status: 200,
+                    message: "已连接，返回 2 个模型".into(),
+                    models: catalog_models.clone(),
+                    hint: None,
+                })),
+                tx,
+            );
+        },
+    );
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    let saved = rt
+        .state
+        .session
+        .services
+        .profiles()
+        .iter()
+        .find(|p| p.id == "tela-live")
+        .unwrap();
+    let refreshed = saved.models.iter().find(|m| m.id == disc_video.id).unwrap();
+    assert_eq!(refreshed.modality, ModelModality::Video);
+    assert_eq!(refreshed.capabilities, disc_video.capabilities);
+    assert_eq!(refreshed.audio_control, AudioControl::AlwaysOn);
+
+    let kept_manual = saved
+        .models
+        .iter()
+        .find(|m| m.id == "ideogram_4.6.safetensors")
+        .unwrap();
+    assert_eq!(kept_manual.source, ModelSource::Manual);
+    assert_eq!(kept_manual.label, "我的手动图片");
+    assert_eq!(kept_manual.capabilities, vec![Capability::Image, Capability::Edit]);
 }

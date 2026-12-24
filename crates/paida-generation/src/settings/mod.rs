@@ -7,6 +7,7 @@ mod video;
 
 pub use catalogue::{Catalogue, Settings, config_path};
 pub(crate) use catalogue::nonce;
+pub(crate) use discovery::parse_catalog_media_entry;
 pub use discovery::{
     DiscoveredDurationResolution, DiscoveredMediaModel, DiscoveredModelInfo, DiscoveredVoice,
     ModelDiscoverySummary, expand_duration_resolution_map, merge_discovered_model,

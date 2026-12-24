@@ -796,3 +796,134 @@ fn conservative_media_directory_parsing_merging_and_ui_discovery() {
     assert_eq!(vc2.legal_video_durations(), vec![5, 10]);
     assert_eq!(vc2.legal_video_resolutions(Some(5)), vec!["720p"]);
 }
+
+#[test]
+fn tela_boolean_capabilities_map_and_probe_catalog_preserve_video_modality() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let payload = json!({
+        "object": "list",
+        "data": [
+            {
+                "bytes": 20967647456_u64,
+                "capabilities": {
+                    "audio": true,
+                    "controlnet": true,
+                    "dials": true,
+                    "image": true,
+                    "spectral": true,
+                    "video": true
+                },
+                "created": 1798108820,
+                "default_fps": 24.0,
+                "family": "h3",
+                "format": "INT8",
+                "id": "Minimax-h3_Singularity_ref2va_v3_pruned_int8.safetensors",
+                "object": "model",
+                "owned_by": "tela",
+                "source": "explicit",
+                "upscaler": false
+            },
+            {
+                "capabilities": {
+                    "audio": false,
+                    "controlnet": false,
+                    "dials": true,
+                    "image": true,
+                    "spectral": false,
+                    "video": false
+                },
+                "id": "ideogram_4.6.safetensors",
+                "object": "model",
+                "owned_by": "tela"
+            },
+            {
+                "capabilities": {
+                    "vision": true,
+                    "function_calling": true
+                },
+                "id": "chat-only-stub",
+                "object": "model",
+                "owned_by": "vendor"
+            },
+            {
+                "id": "plain-stub",
+                "object": "model",
+                "owned_by": "vendor"
+            }
+        ]
+    });
+
+    // Strict directory parsing recognizes Tela boolean capability objects without guessing.
+    let discovered = parse_media_directory(&payload, None).unwrap();
+    assert_eq!(discovered.len(), 4);
+    assert_eq!(discovered[0].modality, Some(ModelModality::Video));
+    assert_eq!(
+        discovered[0].info.capabilities,
+        Some(vec![
+            Capability::Video,
+            Capability::ImageToVideo,
+            Capability::FirstLastFrame,
+            Capability::ReferenceToVideo,
+        ])
+    );
+    assert_eq!(discovered[0].info.audio_control, Some(AudioControl::AlwaysOn));
+    assert_eq!(discovered[1].modality, Some(ModelModality::Image));
+    assert_eq!(discovered[1].info.capabilities, Some(vec![Capability::Image]));
+    assert_eq!(discovered[2].modality, None);
+    assert_eq!(discovered[2].info.capabilities, None);
+    assert_eq!(discovered[3].modality, None);
+    assert_eq!(discovered[3].info.capabilities, None);
+
+    let merged = merge_media_directory(&[], &discovered).unwrap();
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0].modality, ModelModality::Video);
+    assert_eq!(merged[1].modality, ModelModality::Image);
+
+    // Live HTTP probe_catalog preserves per-model discovered metadata across mixed responses.
+    let body = serde_json::to_string(&payload).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf);
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+
+    let mut tela = Profile::new(Driver::Tela, "tela-probe-test".into());
+    tela.name = "Tela".into();
+    tela.base_url = format!("http://{addr}");
+    tela.capabilities = vec![Capability::Image, Capability::Video, Capability::ImageToVideo];
+
+    let probe = probe_catalog(&tela, None).unwrap();
+    server.join().unwrap();
+    assert_eq!(probe.models.len(), 4);
+
+    let h3 = probe.models[0].discovered.as_ref().unwrap();
+    assert_eq!(h3.modality, ModelModality::Video);
+    assert_eq!(h3.source, ModelSource::Catalog);
+    assert_eq!(
+        h3.capabilities,
+        vec![
+            Capability::Video,
+            Capability::ImageToVideo,
+            Capability::FirstLastFrame,
+            Capability::ReferenceToVideo,
+        ]
+    );
+    assert_eq!(h3.audio_control, AudioControl::AlwaysOn);
+
+    let img = probe.models[1].discovered.as_ref().unwrap();
+    assert_eq!(img.modality, ModelModality::Image);
+    assert_eq!(img.capabilities, vec![Capability::Image]);
+
+    assert!(probe.models[2].discovered.is_none());
+    assert!(probe.models[3].discovered.is_none());
+}

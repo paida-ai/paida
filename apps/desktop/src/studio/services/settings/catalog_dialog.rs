@@ -1,6 +1,7 @@
 //! Centered modal dialog for selecting models from a fetched catalog or plugin directory.
 //! Styled strictly with Paida Day/Night `ui/tokens` and self-drawn `paida_ui::glyph` icons.
 use super::super::{Form, Studio, widgets};
+use paida_generation::{ModelModality, ProviderKind};
 use paida_ui::{
     appearance::{self, Elevation},
     controls::ButtonExt,
@@ -19,6 +20,7 @@ const ROW_H: f32 = 40.;
 const FOOTER_H: f32 = 56.;
 const CHECK_COL_W: f32 = 32.;
 const CHECK_SIZE: f32 = 16.;
+const MODALITY_PILL_W: f32 = 36.;
 const ADDED_PILL_W: f32 = 48.;
 const CANCEL_W: f32 = 56.;
 
@@ -60,6 +62,17 @@ fn ghost_close_btn() -> El {
             tx.instant();
         });
     paida_ui::hint::<Studio>(btn, "cfg-catalog-close", "关闭")
+}
+
+fn modality_pill(ri: usize, modality: ModelModality) -> El {
+    el().key(format!("cfg-catalog-modality-{ri}"))
+        .size(MODALITY_PILL_W, 20.)
+        .shrink_by(0.)
+        .radius(radius::CHIP)
+        .fill(c(CARD))
+        .border(space::HAIR, c(EDGE_SOFT))
+        .center()
+        .child(caption(modality.label(), font::DETAIL, font::NORMAL, LESS))
 }
 
 fn added_pill(ri: usize) -> El {
@@ -156,16 +169,26 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
     let scroll_h = (content_h - HEADER_H - SEARCH_BLOCK_H - TABLE_HEAD_H - space::HAIR * 2. - FOOTER_H)
         .max(60.);
 
-    let filtered: Vec<(String, String, bool, bool)> = modal
+    let show_media_modality = f.domain == ProviderKind::Media;
+    let filtered: Vec<(String, String, bool, bool, Option<ModelModality>)> = modal
         .filtered()
         .into_iter()
         .map(|row| {
             let checked = row.already_added || modal.selected.contains(&row.id);
+            let modality = show_media_modality
+                .then(|| {
+                    row.discovered_entry
+                        .as_ref()
+                        .map(|e| e.modality)
+                        .filter(|m| *m != ModelModality::Text)
+                })
+                .flatten();
             (
                 row.id.clone(),
                 row.display_name.clone(),
                 row.already_added,
                 checked,
+                modality,
             )
         })
         .collect();
@@ -258,13 +281,17 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
                 .child(label("没有匹配的模型", font::BODY, MUTED)),
         );
     } else {
-        for (ri, (id, display_name, already_added, checked)) in filtered.into_iter().enumerate() {
+        for (ri, (id, display_name, already_added, checked, modality)) in
+            filtered.into_iter().enumerate()
+        {
             if ri > 0 {
                 list = list.child(widgets::hairline(content_w, HAIRLINE));
             }
-            let name_txt_w = if already_added {
-                // Account for both 8px gaps around `el().grow(1.)` plus `ADDED_PILL_W` and safety margin.
-                (name_col_w - ADDED_PILL_W - 24.).max(32.)
+            let pills_w = modality.map_or(0., |_| MODALITY_PILL_W + 8.)
+                + if already_added { ADDED_PILL_W + 8. } else { 0. };
+            let name_txt_w = if pills_w > 0. {
+                // Account for `el().grow(1.)` gap plus trailing pills and safety margin.
+                (name_col_w - pills_w - 16.).max(32.)
             } else {
                 name_col_w
             };
@@ -283,8 +310,14 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
                     .shrink_by(0.)
                     .truncate(),
                 );
+            if modality.is_some() || already_added {
+                right_col = right_col.child(el().grow(1.));
+            }
+            if let Some(m) = modality {
+                right_col = right_col.child(modality_pill(ri, m));
+            }
             if already_added {
-                right_col = right_col.child(el().grow(1.)).child(added_pill(ri));
+                right_col = right_col.child(added_pill(ri));
             }
 
             let row_key = format!("cfg-catalog-row-{ri}");

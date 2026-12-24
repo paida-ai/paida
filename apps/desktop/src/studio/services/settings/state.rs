@@ -27,7 +27,7 @@ pub(in crate::studio::services) struct CatalogRow {
     pub id: String,
     pub display_name: String,
     pub already_added: bool,
-    pub plugin_entry: Option<ModelEntry>,
+    pub discovered_entry: Option<ModelEntry>,
     pub text_meta: Option<TextModel>,
 }
 
@@ -47,12 +47,18 @@ impl CatalogModalState {
                     .display_name
                     .map(|s| s.trim().to_owned())
                     .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        m.discovered
+                            .as_ref()
+                            .map(|d| d.label.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                    })
                     .unwrap_or_else(|| m.id.clone());
                 CatalogRow {
                     id: m.id,
                     display_name,
                     already_added,
-                    plugin_entry: None,
+                    discovered_entry: m.discovered,
                     text_meta: None,
                 }
             })
@@ -91,7 +97,7 @@ impl CatalogModalState {
                     id: m.id,
                     display_name,
                     already_added,
-                    plugin_entry: None,
+                    discovered_entry: None,
                     text_meta: Some(TextModel {
                         protocol,
                         supports_vision: m.supports_vision.unwrap_or(false),
@@ -121,7 +127,7 @@ impl CatalogModalState {
                     id,
                     display_name,
                     already_added,
-                    plugin_entry: Some(m),
+                    discovered_entry: Some(m),
                     text_meta: None,
                 }
             })
@@ -539,14 +545,23 @@ impl Form {
             if self.profile.models.iter().any(|m| m.id == row.id) {
                 continue;
             }
-            let entry = if let Some(mut plugin_entry) = row.plugin_entry {
-                if self.domain == ProviderKind::Media
-                    && plugin_entry.modality == ModelModality::Text
-                {
+            let entry = if self.domain == ProviderKind::Media
+                && let Some(mut disc) = row.discovered_entry
+            {
+                if disc.modality == ModelModality::Text {
                     continue;
                 }
-                plugin_entry.enabled = true;
-                plugin_entry
+                disc.enabled = true;
+                disc.source = ModelSource::Catalog;
+                if disc.label.trim().is_empty() {
+                    let lbl = row.display_name.trim();
+                    disc.label = if lbl.is_empty() {
+                        row.id.chars().take(80).collect()
+                    } else {
+                        lbl.chars().take(80).collect()
+                    };
+                }
+                disc
             } else {
                 let mut e = ModelEntry::new(row.id.clone(), default_mod);
                 e.source = ModelSource::Catalog;
@@ -571,6 +586,43 @@ impl Form {
             self.profile.sync_capabilities_from_models();
         }
         added
+    }
+
+    pub fn refresh_catalog_entries(&mut self, catalog: &[CatalogModel]) -> bool {
+        if self.domain != ProviderKind::Media {
+            return false;
+        }
+        let mut changed = false;
+        for existing in &mut self.profile.models {
+            if existing.source != ModelSource::Catalog {
+                continue;
+            }
+            let Some(disc) = catalog
+                .iter()
+                .find(|c| c.id == existing.id)
+                .and_then(|c| c.discovered.as_ref())
+            else {
+                continue;
+            };
+            if disc.modality == ModelModality::Text {
+                continue;
+            }
+            let mut next = disc.clone();
+            next.enabled = existing.enabled;
+            next.source = ModelSource::Catalog;
+            next.unlisted = existing.unlisted;
+            if next.label.trim().is_empty() && !existing.label.trim().is_empty() {
+                next.label = existing.label.clone();
+            }
+            if *existing != next {
+                *existing = next;
+                changed = true;
+            }
+        }
+        if changed {
+            self.profile.sync_capabilities_from_models();
+        }
+        changed
     }
 
     pub fn commit_model_modal(&mut self) -> Result<String, String> {

@@ -223,6 +223,124 @@ fn parse_duration_resolution_map(val: Option<&Value>) -> Vec<DiscoveredDurationR
     out
 }
 
+fn infer_modality_from_caps(caps: &[Capability]) -> Option<ModelModality> {
+    if caps.is_empty() {
+        return None;
+    }
+    if caps.iter().all(|c| c.video()) {
+        Some(ModelModality::Video)
+    } else if caps.iter().all(|c| c.audio()) {
+        Some(ModelModality::Audio)
+    } else if caps.iter().all(|c| *c == Capability::Chat) {
+        Some(ModelModality::Text)
+    } else if caps.iter().all(|c| {
+        matches!(
+            c,
+            Capability::Image | Capability::Edit | Capability::Inpaint | Capability::Panorama
+        )
+    }) {
+        Some(ModelModality::Image)
+    } else {
+        None
+    }
+}
+
+fn parse_boolean_capabilities_map(
+    cap_map: &serde_json::Map<String, Value>,
+    declared_modality: Option<ModelModality>,
+    is_tela: bool,
+    model_id: &str,
+) -> Result<(
+    Option<ModelModality>,
+    Option<Vec<Capability>>,
+    Option<AudioControl>,
+)> {
+    let flag = |k: &str| cap_map.get(k).and_then(Value::as_bool) == Some(true);
+    let collect = |pairs: &[(&str, Capability)]| -> Vec<Capability> {
+        pairs
+            .iter()
+            .filter_map(|&(k, cap)| flag(k).then_some(cap))
+            .collect()
+    };
+    let mut video_caps = collect(&[
+        ("video", Capability::Video),
+        ("image_to_video", Capability::ImageToVideo),
+        ("first_last_frame", Capability::FirstLastFrame),
+        ("reference_to_video", Capability::ReferenceToVideo),
+    ]);
+    let image_caps = collect(&[
+        ("image", Capability::Image),
+        ("edit", Capability::Edit),
+        ("inpaint", Capability::Inpaint),
+        ("panorama", Capability::Panorama),
+    ]);
+    let audio_caps = collect(&[
+        ("speech", Capability::Speech),
+        ("music", Capability::Music),
+        ("sound_effect", Capability::SoundEffect),
+    ]);
+    let has_chat = flag("chat");
+    let audio_bool = cap_map.get("audio").and_then(Value::as_bool);
+    if is_tela && video_caps == [Capability::Video] && flag("image") {
+        video_caps.extend([
+            Capability::ImageToVideo,
+            Capability::FirstLastFrame,
+            Capability::ReferenceToVideo,
+        ]);
+    }
+    let video_audio_ctrl = match audio_bool {
+        Some(true) => Some(AudioControl::AlwaysOn),
+        Some(false) => Some(AudioControl::Unsupported),
+        None => None,
+    };
+
+    if let Some(m) = declared_modality {
+        let mut check_caps = Vec::new();
+        if has_chat {
+            check_caps.push(Capability::Chat);
+        }
+        check_caps.extend(&audio_caps);
+        if m != ModelModality::Video {
+            check_caps.extend(&image_caps);
+        }
+        check_caps.extend(&video_caps);
+        for &cap in &check_caps {
+            if !modality_allows_capability(m, cap) {
+                return Err(format!(
+                    "模型 {model_id}（{}）不可声明{}能力",
+                    m.label(),
+                    cap.label()
+                ));
+            }
+        }
+        let caps = match m {
+            ModelModality::Text => check_caps,
+            ModelModality::Audio => audio_caps,
+            ModelModality::Image => [image_caps, video_caps].concat(),
+            ModelModality::Video => video_caps,
+        };
+        let audio_ctrl = (m == ModelModality::Video).then_some(video_audio_ctrl).flatten();
+        return Ok((Some(m), (!caps.is_empty()).then_some(caps), audio_ctrl));
+    }
+
+    if !video_caps.is_empty() {
+        return Ok((Some(ModelModality::Video), Some(video_caps), video_audio_ctrl));
+    }
+    if !image_caps.is_empty() {
+        return Ok((Some(ModelModality::Image), Some(image_caps), None));
+    }
+    if !audio_caps.is_empty() {
+        return Ok((Some(ModelModality::Audio), Some(audio_caps), None));
+    }
+    if audio_bool == Some(true) {
+        return Ok((Some(ModelModality::Audio), None, None));
+    }
+    if has_chat {
+        return Ok((Some(ModelModality::Text), Some(vec![Capability::Chat]), None));
+    }
+    Ok((None, None, None))
+}
+
 fn parse_explicit_capabilities(
     val: Option<&Value>,
     modality: Option<ModelModality>,
@@ -233,7 +351,7 @@ fn parse_explicit_capabilities(
     };
     let arr = val
         .as_array()
-        .ok_or_else(|| format!("模型 {model_id} 的 capabilities 字段需为数组"))?;
+        .ok_or_else(|| format!("模型 {model_id} 的 capabilities 字段需为数组或能力对象"))?;
     let mut out = Vec::new();
     for item in arr.iter().take(Capability::ALL.len()) {
         let cap: Capability = serde_json::from_value(item.clone())
@@ -363,6 +481,123 @@ pub(crate) fn modality_allows_capability(modality: ModelModality, cap: Capabilit
     }
 }
 
+fn parse_single_media_object(
+    obj: &serde_json::Map<String, Value>,
+    default_modality: Option<ModelModality>,
+    is_tela: bool,
+    allow_modality_alias: bool,
+) -> Result<DiscoveredMediaModel> {
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or("模型目录条目缺少 id")?;
+    if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
+        return Err("模型目录包含无效的模型编号".into());
+    }
+    let declared_modality = match obj.get("type").and_then(Value::as_str) {
+        Some(s) => Some(parse_modality_str(s)?),
+        None if allow_modality_alias => obj
+            .get("modality")
+            .and_then(Value::as_str)
+            .and_then(|s| parse_modality_str(s).ok()),
+        None => None,
+    };
+    if let (Some(req), Some(decl)) = (default_modality, declared_modality)
+        && req != decl
+    {
+        return Err(format!("模型 {id} 的类型与请求类型不一致"));
+    }
+    let label = obj
+        .get("label")
+        .or_else(|| obj.get("display_name"))
+        .or_else(|| obj.get("displayName"))
+        .and_then(Value::as_str)
+        .and_then(clean_label);
+    let owned_by = obj
+        .get("owned_by")
+        .and_then(Value::as_str)
+        .and_then(clean_label);
+    let info_obj = obj.get("modelInfo").and_then(Value::as_object);
+    let pick = |key: &str| info_obj.and_then(|m| m.get(key)).or_else(|| obj.get(key));
+
+    let tela = is_tela || owned_by.as_deref() == Some("tela");
+    let (inferred_mod, explicit_caps, map_audio) = match pick("capabilities") {
+        Some(Value::Object(cap_map)) => {
+            parse_boolean_capabilities_map(cap_map, declared_modality, tela, id)?
+        }
+        other => {
+            let caps = parse_explicit_capabilities(other, declared_modality.or(default_modality), id)?;
+            let inferred = if declared_modality.is_none() {
+                caps.as_deref().and_then(infer_modality_from_caps)
+            } else {
+                None
+            };
+            (inferred, caps, None)
+        }
+    };
+    if let (Some(req), Some(decl)) = (default_modality, inferred_mod)
+        && req != decl
+    {
+        return Err(format!("模型 {id} 的类型与请求类型不一致"));
+    }
+    let modality = declared_modality.or(inferred_mod).or(default_modality);
+
+    let image_ratios = parse_string_list(pick("imageRatios"), 32);
+    let image_sizes = parse_string_list(pick("imageSizes"), 64);
+    let duration_resolution_map = parse_duration_resolution_map(pick("durationResolutionMap"));
+    let voices = parse_voices(pick("voices"));
+    let audio_control = parse_audio_control(pick("audio")).or(map_audio);
+    let (mode_caps, mode_max_img, mode_max_vid) = parse_mode_capabilities(pick("mode"), modality);
+    let capabilities = explicit_caps.or(mode_caps);
+    let max_input_images = pick("max_input_images")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n <= 16)
+        .or(mode_max_img);
+    let max_input_videos = pick("max_input_videos")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n <= 8)
+        .or(mode_max_vid);
+    let text_model = if modality == Some(ModelModality::Text) {
+        parse_text_model(obj, info_obj)
+    } else {
+        None
+    };
+    Ok(DiscoveredMediaModel {
+        id: id.to_owned(),
+        label,
+        modality,
+        owned_by,
+        info: DiscoveredModelInfo {
+            capabilities,
+            audio_control,
+            image_ratios,
+            image_sizes,
+            duration_resolution_map,
+            voices,
+            max_input_images,
+            max_input_videos,
+            text_model,
+        },
+    })
+}
+
+/// Fault-tolerant single-item parser for `/v1/models` items during `probe_catalog`.
+/// Returns `Some(ModelEntry)` only when the server explicitly declared valid
+/// modality and capabilities; never guesses from model names and never blocks
+/// unrelated items when one entry contains unknown vendor fields.
+pub(crate) fn parse_catalog_media_entry(
+    item: &Value,
+    driver: crate::Driver,
+) -> Option<ModelEntry> {
+    let obj = item.as_object()?;
+    let discovered =
+        parse_single_media_object(obj, None, driver == crate::Driver::Tela, true).ok()?;
+    merge_discovered_model(None, &discovered).ok().flatten()
+}
+
 /// Parse a `{ "data": [...] }` media directory JSON payload conservatively.
 /// Fails if `default_modality` conflicts with an entry's declared `type`,
 /// and never guesses capabilities or modality from the model ID/name.
@@ -383,81 +618,11 @@ pub fn parse_media_directory(
         let Some(obj) = item.as_object() else {
             return Err("模型目录包含非对象条目".into());
         };
-        let id = obj
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .ok_or("模型目录条目缺少 id")?;
-        if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
-            return Err("模型目录包含无效的模型编号".into());
+        let entry = parse_single_media_object(obj, default_modality, false, false)?;
+        if !seen.insert(entry.id.clone()) {
+            return Err(format!("模型目录存在重复的模型编号：{}", entry.id));
         }
-        if !seen.insert(id.to_owned()) {
-            return Err(format!("模型目录存在重复的模型编号：{id}"));
-        }
-        let declared_modality = match obj.get("type").and_then(Value::as_str) {
-            Some(s) => Some(parse_modality_str(s)?),
-            None => None,
-        };
-        if let (Some(req), Some(decl)) = (default_modality, declared_modality)
-            && req != decl
-        {
-            return Err(format!("模型 {id} 的类型与请求类型不一致"));
-        }
-        let modality = declared_modality.or(default_modality);
-        let label = obj
-            .get("label")
-            .or_else(|| obj.get("display_name"))
-            .or_else(|| obj.get("displayName"))
-            .and_then(Value::as_str)
-            .and_then(clean_label);
-        let owned_by = obj
-            .get("owned_by")
-            .and_then(Value::as_str)
-            .and_then(clean_label);
-        let info_obj = obj.get("modelInfo").and_then(Value::as_object);
-        let pick = |key: &str| info_obj.and_then(|m| m.get(key)).or_else(|| obj.get(key));
-
-        let image_ratios = parse_string_list(pick("imageRatios"), 32);
-        let image_sizes = parse_string_list(pick("imageSizes"), 64);
-        let duration_resolution_map = parse_duration_resolution_map(pick("durationResolutionMap"));
-        let voices = parse_voices(pick("voices"));
-        let audio_control = parse_audio_control(pick("audio"));
-        let explicit_caps = parse_explicit_capabilities(pick("capabilities"), modality, id)?;
-        let (mode_caps, mode_max_img, mode_max_vid) =
-            parse_mode_capabilities(pick("mode"), modality);
-        let capabilities = explicit_caps.or(mode_caps);
-        let max_input_images = pick("max_input_images")
-            .and_then(Value::as_u64)
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|&n| n <= 16)
-            .or(mode_max_img);
-        let max_input_videos = pick("max_input_videos")
-            .and_then(Value::as_u64)
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|&n| n <= 8)
-            .or(mode_max_vid);
-        let text_model = if modality == Some(ModelModality::Text) {
-            parse_text_model(obj, info_obj)
-        } else {
-            None
-        };
-        out.push(DiscoveredMediaModel {
-            id: id.to_owned(),
-            label,
-            modality,
-            owned_by,
-            info: DiscoveredModelInfo {
-                capabilities,
-                audio_control,
-                image_ratios,
-                image_sizes,
-                duration_resolution_map,
-                voices,
-                max_input_images,
-                max_input_videos,
-                text_model,
-            },
-        });
+        out.push(entry);
     }
     Ok(out)
 }

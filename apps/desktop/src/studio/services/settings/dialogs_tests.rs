@@ -223,21 +223,25 @@ fn sample_catalog_models() -> Vec<CatalogModel> {
             id: "existing-chat".into(),
             display_name: Some("现有对话".into()),
             owned_by: None,
+            discovered: None,
         },
         CatalogModel {
             id: "alpha-flash".into(),
             display_name: Some("Alpha 快速版".into()),
             owned_by: None,
+            discovered: None,
         },
         CatalogModel {
             id: "beta-pro".into(),
             display_name: Some("Beta 专业版".into()),
             owned_by: None,
+            discovered: None,
         },
         CatalogModel {
             id: "gamma-lite".into(),
             display_name: Some("Gamma 轻量版".into()),
             owned_by: None,
+            discovered: None,
         },
     ]
 }
@@ -356,6 +360,7 @@ fn catalog_dialog_filters_checks_commits_cancels_and_fits_viewports() {
             id: format!("model-{i:02}"),
             display_name: Some(format!("模型 {i:02}")),
             owned_by: None,
+            discovered: None,
         })
         .collect();
     {

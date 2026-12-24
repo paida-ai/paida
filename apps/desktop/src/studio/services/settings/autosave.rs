@@ -415,7 +415,7 @@ impl Studio {
             return;
         }
         let meta = self.gen_ui.saving_meta.take();
-        let needs_resave = std::mem::take(&mut self.gen_ui.needs_resave);
+        let mut needs_resave = std::mem::take(&mut self.gen_ui.needs_resave);
         // Preserve queued template selection, and preserve SwitchTo/SwitchSection when flushing a pending resave.
         let queued = match self.gen_ui.pending_after_save.take() {
             Some(PendingAfterSave::SelectTemplate(choice)) => {
@@ -486,6 +486,11 @@ impl Studio {
                             form.catalog_message = cat.message.clone();
                             form.status_hint = cat.hint;
                             form.reconcile_unlisted();
+                            if !self.session.services.managed
+                                && form.refresh_catalog_entries(&cat.models)
+                            {
+                                needs_resave = true;
+                            }
                             if !blocked {
                                 form.clear_blur_tracking();
                                 form.catalog_modal = Some(CatalogModalState::from_catalog(
@@ -547,6 +552,7 @@ impl Studio {
                                     display_name: (!m.label.trim().is_empty())
                                         .then(|| m.label.clone()),
                                     owned_by: m.owned_by.clone(),
+                                    discovered: None,
                                 })
                                 .collect();
                             form.catalog_message = msg.clone();

@@ -10,11 +10,12 @@ use std::{
 };
 use tokio::{sync::Notify, time::timeout};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CatalogModel {
     pub id: String,
     pub display_name: Option<String>,
     pub owned_by: Option<String>,
+    pub discovered: Option<crate::ModelEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,10 +120,13 @@ pub fn probe_catalog(
                 .into_iter()
                 .map(|m| {
                     let trimmed = m.label.trim();
+                    let display_name = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                    let id = m.id.clone();
                     CatalogModel {
-                        display_name: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
-                        id: m.id,
+                        display_name,
+                        id,
                         owned_by: None,
+                        discovered: Some(m),
                     }
                 })
                 .collect();
@@ -197,13 +201,18 @@ pub fn probe_catalog(
                     if let Some(id) = item["id"].as_str().filter(|s| !s.is_empty()) {
                         let display_name = item["display_name"]
                             .as_str()
+                            .or_else(|| item["label"].as_str())
+                            .or_else(|| item["displayName"].as_str())
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_owned);
+                        let discovered =
+                            crate::settings::parse_catalog_media_entry(item, profile.driver);
                         models.push(CatalogModel {
                             id: id.to_owned(),
                             display_name,
                             owned_by: item["owned_by"].as_str().map(str::to_owned),
+                            discovered,
                         });
                     }
                 }
