@@ -651,15 +651,9 @@ impl Form {
             Some((b_idx, entry)) if b_idx > idx => Some((b_idx - 1, entry)),
             other => other,
         };
-        if self.profile.model == removed_id {
-            let next = self
-                .profile
-                .models
-                .first()
-                .map(|m| m.id.clone())
-                .unwrap_or_default();
-            self.profile.model = next.clone();
-            self.fields[Field::Model as usize] = text(next);
+        if self.profile.model.trim() == removed_id {
+            self.profile.model.clear();
+            self.fields[Field::Model as usize] = text("");
         }
         self.profile.sync_capabilities_from_models();
         self.selected_model = self.selected_model.saturating_sub(1);

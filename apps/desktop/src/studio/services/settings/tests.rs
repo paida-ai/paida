@@ -201,20 +201,35 @@ fn discovery_bar_and_presets_fit_all_target_sizes_day_and_night() {
     ] {
         let (mut rt, lib) = boot_settings(size, false, dark);
 
-        // Discovery protocol chips and button must never clip inside card
+        // Minimal header & single-box model list replace the removed protocol discovery bar
         for key in [
             "cfg-address",
             "cfg-driver-select",
             "cfg-secret",
             "cfg-fetch-models",
             "cfg-add-model-open",
+        ] {
+            assert_fully_visible(&rt, key, size);
+            assert_inside_card(&rt, key);
+        }
+        // Multi-row table may scroll vertically at 840x560, but must never overflow horizontally.
+        let card = rt.presented("provider-editor-card").unwrap().0;
+        let tbl = rt.presented("cfg-models-table").unwrap().0;
+        assert!(
+            tbl[0] >= card[0] - 0.5 && tbl[0] + tbl[2] <= card[0] + card[2] + 0.5,
+            "cfg-models-table overflows card horizontally: tbl={tbl:?} card={card:?}"
+        );
+        scroll_into_card_view(&mut rt, "cfg-model-row-0");
+        assert_fully_visible(&rt, "cfg-model-row-0", size);
+        assert_inside_card(&rt, "cfg-model-row-0");
+        for removed in [
             "cfg-disc-proto-0",
             "cfg-disc-proto-1",
             "cfg-disc-proto-2",
             "cfg-discover-chat",
+            "model-default-0",
         ] {
-            assert_fully_visible(&rt, key, size);
-            assert_inside_card(&rt, key);
+            assert!(rt.find(removed).is_none(), "unexpected removed key {removed}");
         }
 
         // Open inline template picker: JS plugin import card must be reachable inside split card
@@ -235,9 +250,9 @@ fn discovery_bar_and_presets_fit_all_target_sizes_day_and_night() {
 
         // Switch across chat-only and audio-only entries cleanly
         click(&mut rt, "service-entry-1");
-        assert_fully_visible(&rt, "cfg-discover-chat", size);
+        assert_fully_visible(&rt, "cfg-models-table", size);
         click(&mut rt, "service-entry-2");
-        assert_fully_visible(&rt, "model-row-0", size);
+        assert_fully_visible(&rt, "cfg-model-row-0", size);
 
         let _ = std::fs::remove_dir_all(lib);
     }
@@ -391,7 +406,7 @@ fn managed_mode_renders_read_only_and_allows_inspect_without_mutation() {
         before_url
     );
 
-    // Scroll card so model-row-0 is inside the viewport at 840x560, then inspect
+    // Scroll card so cfg-model-row-0 is inside the viewport at 840x560, then inspect
     scroll_into_card_view(&mut rt, "model-edit-0");
     click(&mut rt, "model-edit-0");
     assert_fully_visible(&rt, "model-drawer-0", size);

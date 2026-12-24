@@ -441,47 +441,6 @@ impl Studio {
                     err.message
                 }
             },
-            Finish::ChatModels(proto, res) => match res {
-                Ok(models) => {
-                    let count = models.len();
-                    let msg = format!("已发现 {count} 个对话模型（不会自动启用画面或音频能力）");
-                    if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
-                        let (rows, candidates) = discovery::project_chat_discovery(
-                            &form.profile.models,
-                            models,
-                            proto,
-                        );
-                        form.set_discovery_results(
-                            discovery::discovery_source_for_chat(proto),
-                            rows,
-                            candidates,
-                            msg.clone(),
-                            None,
-                        );
-                    }
-                    self.gen_ui
-                        .toasts
-                        .push(ToastKind::Success, msg.clone(), None, now);
-                    msg
-                }
-                Err(err) => {
-                    if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
-                        form.connect_state.directory.set_error(
-                            discovery::discovery_source_for_chat(proto),
-                            err.clone(),
-                            None,
-                        );
-                        form.catalog_message = err.clone();
-                    }
-                    self.gen_ui.toasts.push(
-                        ToastKind::Error,
-                        err.clone(),
-                        None,
-                        now,
-                    );
-                    err
-                }
-            },
             Finish::PluginModels(res) => match res {
                 Ok(models) => {
                     let count = models.len();

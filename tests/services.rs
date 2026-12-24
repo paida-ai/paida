@@ -261,7 +261,7 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
     rt.ime(rune::Ime::Commit("demo-video-v1".into()));
     rt.frame(0.02);
     click(&mut rt, "cfg-add-model-btn");
-    visible(&rt, "model-row-0", size);
+    visible(&rt, "cfg-model-row-0", size);
     click(&mut rt, "model-edit-0");
     visible(&rt, "model-drawer-0", size);
     visible(&rt, "model-mod-1", size);
@@ -273,7 +273,7 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
     assert!(rt.find("model-drawer-0").is_none());
     assert!(rt.find("settings-view").is_some());
     click(&mut rt, "model-remove-0");
-    assert!(rt.find("model-row-0").is_none());
+    assert!(rt.find("cfg-model-row-0").is_none());
 
     // Escape from clean state exits full-window Settings back to workspace.
     press_esc(&mut rt);

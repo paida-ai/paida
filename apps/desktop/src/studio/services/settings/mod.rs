@@ -150,7 +150,7 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
         }
     }
 
-    let models = editor_models::render(f, inner, managed, drawer_open);
+    let models = editor_models::render(f, inner, managed);
     content = content
         .child(
             el().key("cfg-slot-models")
@@ -476,6 +476,8 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
 
 #[cfg(test)]
 mod fields_tests;
+#[cfg(test)]
+mod models_tests;
 #[cfg(test)]
 mod shell_tests;
 #[cfg(test)]

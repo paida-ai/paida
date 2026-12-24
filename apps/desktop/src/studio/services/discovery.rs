@@ -5,23 +5,20 @@
 //! discovery probes and are never written to summaries, logs, or feature state.
 use super::form::{Auth, Field, Form};
 use paida_feature_connect::{
-    ConnectEffect, ConnectEvent, ConnectHost, ConnectState, DirectoryEntry, DiscoverySource,
-    PickerCapability, PickerModality, PickerModel, PickerProvider, QuoteState, VideoCascade,
-    VideoProfileView,
+    ConnectEffect, ConnectEvent, ConnectHost, ConnectState, DirectoryEntry, PickerCapability,
+    PickerModality, PickerModel, PickerProvider, QuoteState, VideoCascade, VideoProfileView,
 };
 use paida_feature_settings::{
     DriverChoice, PluginPreview, SettingsEffect, SettingsEvent, SettingsFeatureState, SettingsHost,
 };
 use paida_generation::{
     AudioControl, Capability, Catalogue, Driver, MAX_PLUGIN_SOURCE_BYTES, ModelEntry,
-    ModelModality, ModelSource, Profile, TextModel, chat::ChatProtocol, install_plugin,
-    plugin_models, provider_quote,
+    ModelModality, ModelSource, Profile, chat::ChatProtocol, install_plugin, plugin_models,
+    provider_quote,
 };
 use paida_kernel::{HostEvent, HostFeedback};
-use paida_kit::{ProviderEndpoint, chat::DiscoveredModel};
 use serde_json::json;
 use std::{fs, path::Path, sync::atomic::AtomicBool};
-use zeroize::Zeroizing;
 
 pub(super) fn to_driver_choice(driver: Driver) -> DriverChoice {
     match driver {
@@ -113,58 +110,6 @@ pub(super) fn project_video_cascade(model: &ModelEntry) -> VideoCascade {
     }
 }
 
-/// Projects `paida_kit::chat::DiscoveredModel` entries without inventing media capabilities.
-pub(super) fn project_chat_discovery(
-    existing: &[ModelEntry],
-    discovered: Vec<DiscoveredModel>,
-    protocol: ChatProtocol,
-) -> (Vec<DirectoryEntry>, Vec<ModelEntry>) {
-    let mut rows = Vec::with_capacity(discovered.len());
-    let mut candidates = Vec::with_capacity(discovered.len());
-    for model in discovered {
-        let prev = existing.iter().find(|m| m.id == model.id);
-        let already_configured = prev.is_some();
-        let manual_override = prev.is_some_and(|m| m.source == ModelSource::Manual);
-        let entry = ModelEntry {
-            id: model.id.clone(),
-            label: model.label.clone(),
-            enabled: true,
-            modality: ModelModality::Text,
-            source: ModelSource::Catalog,
-            capabilities: vec![Capability::Chat],
-            audio_control: AudioControl::Unknown,
-            aspect_ratios: vec![],
-            resolutions: vec![],
-            image_profiles: vec![],
-            edit_profiles: vec![],
-            durations: vec![],
-            max_input_images: None,
-            max_input_videos: None,
-            unlisted: false,
-            text_model: Some(TextModel {
-                protocol,
-                supports_vision: model.supports_vision.unwrap_or(false),
-                supports_tools: model.supports_tools.unwrap_or(false),
-                context_window: model.context_window,
-                max_output_tokens: model
-                    .max_output_tokens
-                    .and_then(|n| u32::try_from(n).ok())
-                    .filter(|&n| n > 0),
-            }),
-            voices: vec![],
-            video_profiles: vec![],
-        };
-        rows.push(DirectoryEntry::from_chat_model(
-            model,
-            protocol,
-            already_configured,
-            manual_override,
-        ));
-        candidates.push(entry);
-    }
-    (rows, candidates)
-}
-
 /// Projects typed `ModelEntry` rows returned by `plugin_models` into discovery preview rows.
 pub(super) fn project_plugin_discovery(
     existing: &[ModelEntry],
@@ -195,51 +140,6 @@ pub(super) fn project_plugin_discovery(
             }
         })
         .collect()
-}
-
-/// In-memory `ProviderEndpoint` supplying temporary operator credentials to
-/// `paida_kit::chat::models` without persisting keys to disk or Keychain.
-struct TemporaryChatEndpoint<'a> {
-    profile: &'a Profile,
-    temp_key: Option<Zeroizing<String>>,
-}
-
-impl ProviderEndpoint for TemporaryChatEndpoint<'_> {
-    fn enabled(&self) -> bool {
-        self.profile.enabled
-    }
-
-    fn base_url(&self) -> &str {
-        &self.profile.base_url
-    }
-
-    fn auth_header(&self) -> &str {
-        &self.profile.auth_header
-    }
-
-    fn timeout_seconds(&self) -> u64 {
-        self.profile.timeout_seconds
-    }
-
-    fn read_secret(&self) -> Result<Option<Zeroizing<String>>, String> {
-        if let Some(ref key) = self.temp_key {
-            return Ok(Some(Zeroizing::new(key.as_str().to_owned())));
-        }
-        <Profile as ProviderEndpoint>::read_secret(self.profile)
-    }
-}
-
-pub(super) fn discover_chat_models(
-    profile: &Profile,
-    protocol: ChatProtocol,
-    temporary_key: Option<&str>,
-) -> Result<Vec<DiscoveredModel>, String> {
-    let stop = AtomicBool::new(false);
-    let endpoint = TemporaryChatEndpoint {
-        profile,
-        temp_key: temporary_key.map(|k| Zeroizing::new(k.to_owned())),
-    };
-    paida_kit::chat::models(&endpoint, protocol, &stop)
 }
 
 pub(super) fn refresh_plugin_models(
@@ -409,10 +309,6 @@ pub(super) fn apply_connect_event(
     };
     paida_feature_connect::dispatch(&mut adapter, event);
     (adapter.effects, adapter.redraw)
-}
-
-pub(super) fn discovery_source_for_chat(protocol: ChatProtocol) -> DiscoverySource {
-    DiscoverySource::ChatModels(protocol)
 }
 
 /// Infer default modality and chat protocol when importing catalog models or

@@ -3,11 +3,7 @@
 use super::controls::{glyph, icon};
 use super::*;
 use paida_feature_settings::{PluginPreview, SettingsEffect, SettingsEvent};
-use paida_generation::{
-    Capability, CatalogProbe, Catalogue, Driver, GenError, ModelEntry, Profile,
-    chat::ChatProtocol,
-};
-use paida_kit::chat::DiscoveredModel;
+use paida_generation::{Capability, CatalogProbe, Catalogue, Driver, GenError, ModelEntry, Profile};
 use rune::{TextEdit, row, text_input};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -52,7 +48,6 @@ enum Finish {
     Probe(Result<String, String>),
     ModelProbe(usize, String, Result<(), String>),
     Catalog(std::result::Result<CatalogProbe, GenError>),
-    ChatModels(ChatProtocol, Result<Vec<DiscoveredModel>, String>),
     PluginModels(Result<Vec<ModelEntry>, String>),
     Change(Catalogue, Result<(), String>, Option<String>),
 }
@@ -293,8 +288,8 @@ impl Studio {
                 SettingsEffect::RemoveProvider => self.apply_connection(SettingsAction::Remove, tx),
                 SettingsEffect::TestConnection => self.apply_connection(SettingsAction::Test, tx),
                 SettingsEffect::FetchCatalog => self.apply_connection(SettingsAction::Catalog, tx),
-                SettingsEffect::DiscoverChatModels(proto) => {
-                    self.apply_connection(SettingsAction::DiscoverChat(proto), tx);
+                SettingsEffect::DiscoverChatModels(_) => {
+                    // Per-protocol chat discovery was replaced by unified catalog pull (ADR 0008).
                 }
                 SettingsEffect::RefreshPluginModels => {
                     self.apply_connection(SettingsAction::RefreshPlugin, tx);
@@ -494,12 +489,7 @@ impl Studio {
             });
         } else {
             editor.deleting = false;
-            let profile = if matches!(
-                job,
-                SettingsAction::Catalog
-                    | SettingsAction::DiscoverChat(_)
-                    | SettingsAction::RefreshPlugin
-            ) {
+            let profile = if matches!(job, SettingsAction::Catalog | SettingsAction::RefreshPlugin) {
                 let draft = editor.draft_profile();
                 if let Err(e) = draft.url() {
                     editor.status = e.clone();
@@ -543,10 +533,7 @@ impl Studio {
             let saved_cleared_key = editor.api_key_cleared && password.is_none();
             if matches!(
                 job,
-                SettingsAction::Test
-                    | SettingsAction::Catalog
-                    | SettingsAction::DiscoverChat(_)
-                    | SettingsAction::RefreshPlugin
+                SettingsAction::Test | SettingsAction::Catalog | SettingsAction::RefreshPlugin
             ) && editor.existing
                 && profile.credential.is_some()
                 && password.is_none()
@@ -590,10 +577,6 @@ impl Studio {
                             Finish::Catalog(paida_generation::probe_catalog(&profile, key))
                         }
                     }
-                    SettingsAction::DiscoverChat(proto) => Finish::ChatModels(
-                        proto,
-                        discovery::discover_chat_models(&profile, proto, key),
-                    ),
                     SettingsAction::RefreshPlugin => {
                         Finish::PluginModels(discovery::refresh_plugin_models(&profile, key))
                     }
@@ -618,7 +601,6 @@ impl Studio {
         let status = match job {
             SettingsAction::Test => "正在检查连接，不发起生成",
             SettingsAction::Catalog => "正在拉取模型目录，不发起生成",
-            SettingsAction::DiscoverChat(_) => "正在发现对话模型目录（仅元数据）",
             SettingsAction::RefreshPlugin => "正在刷新插件模型列表",
             _ => "正在更新设备设置",
         };
@@ -678,7 +660,6 @@ pub(super) enum SettingsAction {
     Test,
     TestModel(usize),
     Catalog,
-    DiscoverChat(ChatProtocol),
     RefreshPlugin,
     Remove,
 }
