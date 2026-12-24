@@ -197,6 +197,37 @@ fn kind_audio_serde_compat_role_matrix_and_roll_isolation() {
 }
 
 #[test]
+fn native_audio_paths_round_trip_through_the_portable_project_format() {
+    for base in [MEDIA, "samples"] {
+        let native = Path::new(base).join("旁白").join("audio-101.wav");
+        assert!(is_safe_audio_path(&native));
+        let asset = AudioAsset::new(101, native.clone(), 420, vec![16, 32, 96]);
+        assert!(asset.valid());
+        let mut persisted = serde_json::to_value(&asset).unwrap();
+        let portable = format!("{base}/旁白/audio-101.wav");
+        assert_eq!(persisted["file"], portable);
+        persisted["file"] = json!(portable.replace('/', "\\"));
+        let reopened: AudioAsset = serde_json::from_value(persisted).unwrap();
+        assert_eq!(reopened.file, native);
+        assert!(reopened.valid());
+        assert_eq!(serde_json::to_value(reopened).unwrap()["file"], portable);
+    }
+    for invalid in [
+        r"episodes/ep01/assets\..\outside.wav",
+        r"episodes/ep01/assets\a.wav:stream.wav",
+        r"episodes/ep01/assets\.hidden\voice.wav",
+        r"\\host\samples\voice.wav",
+        r"C:\samples\voice.wav",
+    ] {
+        assert!(!is_safe_audio_path(Path::new(invalid)));
+    }
+    #[cfg(unix)]
+    assert!(!is_safe_audio_path(Path::new(
+        r"samples/ambiguous\file.wav"
+    )));
+}
+
+#[test]
 fn malicious_audio_type_and_path_games_are_rejected_on_load() {
     let mut b = Board::default();
     let a = b.add(Kind::Audio, [0., 0.], "音频");

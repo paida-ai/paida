@@ -222,7 +222,13 @@ pub fn is_safe_audio_path(path: &Path) -> bool {
     let Some(raw) = path.to_str() else {
         return false;
     };
-    if raw.chars().any(|c| c.is_control() || c == ':' || c == '\\') {
+    // Path::join adds native separators on Windows, even when the parent
+    // already uses '/'. Check the components below for parent/root/prefix.
+    // A backslash in a Unix filename would change meaning upon serialization.
+    if raw
+        .chars()
+        .any(|c| c.is_control() || c == ':' || (!cfg!(windows) && c == '\\'))
+    {
         return false;
     }
     if !path.components().all(|c| match c {
