@@ -173,8 +173,10 @@ impl Studio {
     pub(super) fn gen_ui_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         if self.gen_ui.visible() {
             if e.key == Key::Escape {
-                if self.gen_ui.preset_menu {
-                    self.gen_ui.preset_menu = false;
+                if self.gen_ui.settings() {
+                    if !self.close_settings_transient() {
+                        self.close_service_dialog();
+                    }
                 } else {
                     self.close_service_dialog();
                 }
@@ -452,6 +454,7 @@ impl Studio {
                 editor.deleting = true;
                 return;
             }
+            self.gen_ui.saving_meta = Some(SavingMeta::non_save(id.clone()));
             std::thread::spawn(move || {
                 let result = next.remove(&id);
                 let _ = send.send(Finish::Change(next, result, None));
@@ -501,6 +504,11 @@ impl Studio {
             };
             let default_for = editor.changed_default.then_some(editor.default_for);
             let password = editor.resolve_save_password();
+            let password_snapshot = editor.resolve_save_password();
+            if job == SettingsAction::Save && password.is_some() {
+                editor.api_key_cleared = false;
+            }
+            let saved_cleared_key = editor.api_key_cleared && password.is_none();
             if matches!(
                 job,
                 SettingsAction::Test
@@ -530,10 +538,15 @@ impl Studio {
                 let fp = editor.current_fingerprint();
                 self.gen_ui.saving_meta = Some(SavingMeta {
                     profile_id: id.clone(),
+                    is_save: true,
                     fingerprint: fp,
-                    had_password: password.is_some(),
+                    saved_new_password: password.is_some(),
+                    saved_password_snapshot: password_snapshot,
+                    saved_cleared_key,
                     success_message: None,
                 });
+            } else {
+                self.gen_ui.saving_meta = Some(SavingMeta::non_save(id.clone()));
             }
             std::thread::spawn(move || {
                 let execute = |key: Option<&str>| match job {
@@ -604,13 +617,7 @@ impl Studio {
                 Ok(v) => v,
             };
             self.gen_ui.saving = None;
-            let mut message = self.handle_settings_finish(reply, tx);
-            if message.is_empty() {
-                message = "请检查配置".into();
-            }
-            if let Some(form) = self.gen_ui.editor.as_mut() {
-                form.status = message;
-            }
+            self.handle_settings_finish(reply, tx);
             changed = true;
         } else if let Some(editor) = self.gen_ui.editor.as_mut()
             && editor.poll_blur()

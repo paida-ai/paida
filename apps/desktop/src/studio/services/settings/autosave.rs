@@ -1,6 +1,6 @@
 //! Autosave orchestration, template selection, model-level connectivity probes,
 //! and background `Finish` result handling for Model Settings.
-use super::super::{Field, Finish, Form, Studio, discovery};
+use super::super::{Auth, Field, Finish, Form, Studio, discovery};
 use super::state::{CatalogModalState, TemplateChoice, map_validation_error};
 use super::toast::{ToastKind, ToastRetry};
 use paida_generation::{Credential, CredentialStatus, Driver, ModelModality, chat::ChatProtocol};
@@ -14,17 +14,44 @@ use std::{
 pub(in crate::studio::services) enum PendingAfterSave {
     SwitchTo(String),
     TestModel(usize),
+    SelectTemplate(TemplateChoice),
 }
 
 pub(in crate::studio::services) struct SavingMeta {
     pub profile_id: String,
+    pub is_save: bool,
     pub fingerprint: u64,
-    pub had_password: bool,
+    pub saved_new_password: bool,
+    pub saved_password_snapshot: Option<SecretString>,
+    pub saved_cleared_key: bool,
     pub success_message: Option<String>,
+}
+
+impl SavingMeta {
+    pub fn non_save(profile_id: String) -> Self {
+        Self {
+            profile_id,
+            is_save: false,
+            fingerprint: 0,
+            saved_new_password: false,
+            saved_password_snapshot: None,
+            saved_cleared_key: false,
+            success_message: None,
+        }
+    }
 }
 
 impl Studio {
     pub(in crate::studio::services) fn select_template(&mut self, kind: TemplateChoice, tx: &mut Tx) {
+        self.gen_ui.picking_template = false;
+        self.gen_ui.preset_menu = false;
+        if self.gen_ui.saving.is_some()
+            && self.gen_ui.saving_meta.as_ref().is_some_and(|m| m.is_save)
+        {
+            self.gen_ui.pending_after_save = Some(PendingAfterSave::SelectTemplate(kind));
+            tx.instant();
+            return;
+        }
         let (mut form, is_complete_preset) = match kind {
             TemplateChoice::ChatPreset(id) => (
                 Form::from_chat_preset(id),
@@ -35,8 +62,6 @@ impl Studio {
             }
             TemplateChoice::Blank => (Form::blank(), false),
         };
-        self.gen_ui.picking_template = false;
-        self.gen_ui.preset_menu = false;
         let can_persist = is_complete_preset
             && paida_generation::validate_profile(&form.draft_profile()).is_ok();
         if can_persist {
@@ -88,6 +113,9 @@ impl Studio {
         let draft_url = editor.value(Field::Address).trim_end_matches('/').to_owned();
         let draft_cred = editor.draft_profile().credential;
         let has_new_password = !editor.password.is_empty();
+        if has_new_password {
+            editor.api_key_cleared = false;
+        }
         if editor.existing
             && !has_new_password
             && !editor.api_key_cleared
@@ -132,7 +160,9 @@ impl Studio {
         let fp = editor.current_fingerprint();
         let default_for = editor.changed_default.then_some(editor.default_for);
         let password = editor.resolve_save_password();
-        let had_password = password.is_some();
+        let password_snapshot = editor.resolve_save_password();
+        let saved_new_password = password.is_some();
+        let saved_cleared_key = editor.api_key_cleared && !saved_new_password;
         let mut next = self.session.services.clone();
         let wake = self.waker.clone();
         let (send, rx) = mpsc::channel();
@@ -151,8 +181,11 @@ impl Studio {
         self.gen_ui.saving = Some(rx);
         self.gen_ui.saving_meta = Some(SavingMeta {
             profile_id: id,
+            is_save: true,
             fingerprint: fp,
-            had_password,
+            saved_new_password,
+            saved_password_snapshot: password_snapshot,
+            saved_cleared_key,
             success_message,
         });
         self.gen_ui.toasts.clear_pending();
@@ -166,6 +199,12 @@ impl Studio {
     }
 
     pub(in crate::studio::services) fn switch_provider(&mut self, target_id: String, tx: &mut Tx) {
+        let save_in_flight = self.gen_ui.saving.is_some()
+            && self.gen_ui.saving_meta.as_ref().is_some_and(|m| m.is_save);
+        if save_in_flight {
+            self.gen_ui.pending_after_save = Some(PendingAfterSave::SwitchTo(target_id));
+            return;
+        }
         let should_flush = self.gen_ui.editor.as_ref().is_some_and(|ed| {
             ed.profile.id != target_id
                 && ed.is_dirty()
@@ -176,11 +215,7 @@ impl Studio {
                     || !ed.value(Field::Address).is_empty()
                     || !ed.value(Field::Name).is_empty())
         });
-        if should_flush {
-            if self.gen_ui.saving.is_some() {
-                self.gen_ui.pending_after_save = Some(PendingAfterSave::SwitchTo(target_id));
-                return;
-            }
+        if should_flush && self.gen_ui.saving.is_none() {
             self.gen_ui.pending_after_save = Some(PendingAfterSave::SwitchTo(target_id.clone()));
             if !self.maybe_autosave(tx) {
                 self.gen_ui.pending_after_save = None;
@@ -223,17 +258,14 @@ impl Studio {
             return;
         };
         let display = model.display_name().to_owned();
-        let password = (!editor.password.is_empty()).then(|| {
-            editor
-                .password
-                .expose_secret(|v| SecretString::new(v.to_owned()))
-        });
+        let profile_id = profile.id.clone();
+        let password = editor.resolve_save_password();
         let wake = self.waker.clone();
         let (send, rx) = mpsc::channel();
         let model_display = display.clone();
         std::thread::spawn(move || {
             let run = |key: Option<&str>| {
-                if model.modality == ModelModality::Text {
+                if model.modality == ModelModality::Text && profile.driver != Driver::Plugin {
                     let proto = model
                         .text_model
                         .as_ref()
@@ -268,6 +300,7 @@ impl Studio {
             }
         });
         self.gen_ui.saving = Some(rx);
+        self.gen_ui.saving_meta = Some(SavingMeta::non_save(profile_id));
         self.gen_ui.toasts.clear_pending();
         self.gen_ui.toasts.push(
             ToastKind::Pending,
@@ -279,211 +312,231 @@ impl Studio {
         tx.instant();
     }
 
-    pub(in crate::studio::services) fn handle_settings_finish(&mut self, reply: Finish, tx: &mut Tx) -> String {
+    pub(in crate::studio::services) fn handle_settings_finish(
+        &mut self,
+        reply: Finish,
+        tx: &mut Tx,
+    ) {
+        if let Finish::Change(updated, result, selected) = reply {
+            let meta = self.gen_ui.saving_meta.take();
+            self.finish_change(meta, updated, result, selected, tx);
+            return;
+        }
+        let meta = self.gen_ui.saving_meta.take();
+        // Never leave a stale pending_after_save behind after a non-save reply.
+        self.gen_ui.pending_after_save = None;
+        let matches_editor = meta.as_ref().is_some_and(|m| {
+            self.gen_ui
+                .editor
+                .as_ref()
+                .is_some_and(|ed| ed.profile.id == m.profile_id)
+        });
         let now = Instant::now();
-        match reply {
-            Finish::Probe(res) => {
-                self.gen_ui.toasts.clear_pending();
-                match res {
-                    Ok(msg) => {
+        self.gen_ui.toasts.clear_pending();
+        let message = match reply {
+            Finish::Probe(res) => match res {
+                Ok(msg) => {
+                    self.gen_ui
+                        .toasts
+                        .push(ToastKind::ConnectivitySuccess, msg.clone(), None, now);
+                    msg
+                }
+                Err(err) => {
+                    self.gen_ui.toasts.push(
+                        ToastKind::Error,
+                        err.clone(),
+                        matches_editor.then_some(ToastRetry::TestProvider),
+                        now,
+                    );
+                    err
+                }
+            },
+            Finish::ModelProbe(idx, display, res) => match res {
+                Ok(()) => {
+                    let msg = format!("模型 {display} 连接测试通过");
+                    self.gen_ui
+                        .toasts
+                        .push(ToastKind::ConnectivitySuccess, msg.clone(), None, now);
+                    msg
+                }
+                Err(err) => {
+                    self.gen_ui.toasts.push(
+                        ToastKind::Error,
+                        err.clone(),
+                        matches_editor.then_some(ToastRetry::TestModel(idx)),
+                        now,
+                    );
+                    err
+                }
+            },
+            Finish::Catalog(res) => match res {
+                Ok(cat) => {
+                    if !cat.models.is_empty() {
+                        if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
+                            form.catalog_models = cat.models.clone();
+                            form.catalog_message = cat.message.clone();
+                            form.status_hint = cat.hint;
+                            form.reconcile_unlisted();
+                            form.catalog_modal = Some(CatalogModalState::from_catalog(
+                                &form.profile.models,
+                                cat.models,
+                            ));
+                        }
+                    } else {
+                        if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
+                            form.catalog_models = Vec::new();
+                            form.catalog_message = cat.message.clone();
+                            form.status_hint = cat.hint;
+                        }
                         self.gen_ui
                             .toasts
-                            .push(ToastKind::ConnectivitySuccess, msg.clone(), None, now);
-                        msg
+                            .push(ToastKind::Success, cat.message.clone(), None, now);
                     }
-                    Err(err) => {
-                        self.gen_ui.toasts.push(
-                            ToastKind::Error,
+                    cat.message
+                }
+                Err(err) => {
+                    if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
+                        form.catalog_message = err.message.clone();
+                        form.status_hint = err
+                            .status
+                            .map(|st| paida_generation::probe_hint(st).to_owned());
+                    }
+                    self.gen_ui.toasts.push(
+                        ToastKind::Error,
+                        err.message.clone(),
+                        matches_editor.then_some(ToastRetry::Catalog),
+                        now,
+                    );
+                    err.message
+                }
+            },
+            Finish::ChatModels(proto, res) => match res {
+                Ok(models) => {
+                    let count = models.len();
+                    let msg = format!("已发现 {count} 个对话模型（不会自动启用画面或音频能力）");
+                    if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
+                        let (rows, candidates) = discovery::project_chat_discovery(
+                            &form.profile.models,
+                            models,
+                            proto,
+                        );
+                        form.set_discovery_results(
+                            discovery::discovery_source_for_chat(proto),
+                            rows,
+                            candidates,
+                            msg.clone(),
+                            None,
+                        );
+                    }
+                    self.gen_ui
+                        .toasts
+                        .push(ToastKind::Success, msg.clone(), None, now);
+                    msg
+                }
+                Err(err) => {
+                    if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
+                        form.connect_state.directory.set_error(
+                            discovery::discovery_source_for_chat(proto),
                             err.clone(),
-                            Some(ToastRetry::TestProvider),
-                            now,
+                            None,
                         );
-                        err
+                        form.catalog_message = err.clone();
                     }
+                    self.gen_ui.toasts.push(
+                        ToastKind::Error,
+                        err.clone(),
+                        matches_editor.then_some(ToastRetry::Catalog),
+                        now,
+                    );
+                    err
                 }
-            }
-            Finish::ModelProbe(idx, display, res) => {
-                self.gen_ui.toasts.clear_pending();
-                match res {
-                    Ok(()) => {
-                        let msg = format!("模型 {display} 连接测试通过");
-                        self.gen_ui
-                            .toasts
-                            .push(ToastKind::ConnectivitySuccess, msg.clone(), None, now);
-                        msg
-                    }
-                    Err(err) => {
-                        self.gen_ui.toasts.push(
-                            ToastKind::Error,
-                            err.clone(),
-                            Some(ToastRetry::TestModel(idx)),
-                            now,
+            },
+            Finish::PluginModels(res) => match res {
+                Ok(models) => {
+                    let count = models.len();
+                    let msg = if count == 0 {
+                        "插件目录未返回模型".into()
+                    } else {
+                        format!("插件目录返回 {count} 个模型，勾选后显式合并")
+                    };
+                    if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
+                        let rows =
+                            discovery::project_plugin_discovery(&form.profile.models, &models);
+                        form.set_discovery_results(
+                            paida_feature_connect::DiscoverySource::PluginModels,
+                            rows,
+                            models.clone(),
+                            msg.clone(),
+                            None,
                         );
-                        err
-                    }
-                }
-            }
-            Finish::Catalog(res) => {
-                self.gen_ui.toasts.clear_pending();
-                match res {
-                    Ok(cat) => {
-                        if !cat.models.is_empty() {
-                            if let Some(form) = self.gen_ui.editor.as_mut() {
-                                form.catalog_models = cat.models.clone();
-                                form.catalog_message = cat.message.clone();
-                                form.status_hint = cat.hint;
-                                form.reconcile_unlisted();
-                                form.catalog_modal = Some(CatalogModalState::from_catalog(
-                                    &form.profile.models,
-                                    cat.models,
-                                ));
-                            }
-                        } else {
-                            if let Some(form) = self.gen_ui.editor.as_mut() {
-                                form.catalog_models = Vec::new();
-                                form.catalog_message = cat.message.clone();
-                                form.status_hint = cat.hint;
-                            }
-                            self.gen_ui
-                                .toasts
-                                .push(ToastKind::Success, cat.message.clone(), None, now);
-                        }
-                        cat.message
-                    }
-                    Err(err) => {
-                        if let Some(form) = self.gen_ui.editor.as_mut() {
-                            form.catalog_message = err.message.clone();
-                            form.status_hint = err
-                                .status
-                                .map(|st| paida_generation::probe_hint(st).to_owned());
-                        }
-                        self.gen_ui.toasts.push(
-                            ToastKind::Error,
-                            err.message.clone(),
-                            Some(ToastRetry::Catalog),
-                            now,
-                        );
-                        err.message
-                    }
-                }
-            }
-            Finish::ChatModels(proto, res) => {
-                self.gen_ui.toasts.clear_pending();
-                match res {
-                    Ok(models) => {
-                        let count = models.len();
-                        let msg =
-                            format!("已发现 {count} 个对话模型（不会自动启用画面或音频能力）");
-                        if let Some(form) = self.gen_ui.editor.as_mut() {
-                            let (rows, candidates) = discovery::project_chat_discovery(
+                        if !models.is_empty() {
+                            form.catalog_modal = Some(CatalogModalState::from_plugin_models(
                                 &form.profile.models,
                                 models,
-                                proto,
-                            );
-                            form.set_discovery_results(
-                                discovery::discovery_source_for_chat(proto),
-                                rows,
-                                candidates,
-                                msg.clone(),
-                                None,
-                            );
+                            ));
                         }
+                    }
+                    if models_was_empty_toast(&msg) || !matches_editor {
                         self.gen_ui
                             .toasts
                             .push(ToastKind::Success, msg.clone(), None, now);
-                        msg
                     }
-                    Err(err) => {
-                        if let Some(form) = self.gen_ui.editor.as_mut() {
-                            form.connect_state.directory.set_error(
-                                discovery::discovery_source_for_chat(proto),
-                                err.clone(),
-                                None,
-                            );
-                            form.catalog_message = err.clone();
-                        }
-                        self.gen_ui.toasts.push(
-                            ToastKind::Error,
-                            err.clone(),
-                            Some(ToastRetry::Catalog),
-                            now,
-                        );
-                        err
-                    }
+                    msg
                 }
-            }
-            Finish::PluginModels(res) => {
-                self.gen_ui.toasts.clear_pending();
-                match res {
-                    Ok(models) => {
-                        let count = models.len();
-                        let msg = if count == 0 {
-                            "插件目录未返回模型".into()
-                        } else {
-                            format!("插件目录返回 {count} 个模型，勾选后显式合并")
-                        };
-                        if let Some(form) = self.gen_ui.editor.as_mut() {
-                            let rows =
-                                discovery::project_plugin_discovery(&form.profile.models, &models);
-                            form.set_discovery_results(
-                                paida_feature_connect::DiscoverySource::PluginModels,
-                                rows,
-                                models.clone(),
-                                msg.clone(),
-                                None,
-                            );
-                            if !models.is_empty() {
-                                form.catalog_modal = Some(CatalogModalState::from_plugin_models(
-                                    &form.profile.models,
-                                    models,
-                                ));
-                            } else {
-                                self.gen_ui
-                                    .toasts
-                                    .push(ToastKind::Success, msg.clone(), None, now);
-                            }
-                        }
-                        msg
-                    }
-                    Err(err) => {
-                        if let Some(form) = self.gen_ui.editor.as_mut() {
-                            form.connect_state.directory.set_error(
-                                paida_feature_connect::DiscoverySource::PluginModels,
-                                err.clone(),
-                                None,
-                            );
-                            form.catalog_message = err.clone();
-                        }
-                        self.gen_ui.toasts.push(
-                            ToastKind::Error,
+                Err(err) => {
+                    if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
+                        form.connect_state.directory.set_error(
+                            paida_feature_connect::DiscoverySource::PluginModels,
                             err.clone(),
-                            Some(ToastRetry::Catalog),
-                            now,
+                            None,
                         );
-                        err
+                        form.catalog_message = err.clone();
                     }
+                    self.gen_ui.toasts.push(
+                        ToastKind::Error,
+                        err.clone(),
+                        matches_editor.then_some(ToastRetry::Catalog),
+                        now,
+                    );
+                    err
                 }
-            }
-            Finish::Change(updated, result, selected) => {
-                self.finish_change(updated, result, selected, tx)
-            }
+            },
+            Finish::Change(..) => unreachable!(),
+        };
+        if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
+            form.status = if message.is_empty() {
+                "请检查配置".into()
+            } else {
+                message
+            };
         }
     }
 
     pub(in crate::studio::services) fn finish_change(
         &mut self,
+        meta: Option<SavingMeta>,
         updated: paida_generation::Catalogue,
         result: Result<(), String>,
         selected: Option<String>,
         tx: &mut Tx,
-    ) -> String {
-        let meta = self.gen_ui.saving_meta.take();
+    ) {
         self.session.services = updated;
         self.gen_ui.toasts.clear_pending();
         let now = Instant::now();
         let is_remove = selected.is_none();
         if result.is_ok() {
             self.refresh_capabilities();
+            let ok_msg = meta
+                .as_ref()
+                .and_then(|m| m.success_message.clone())
+                .unwrap_or_else(|| {
+                    if is_remove {
+                        "已移除供应商".into()
+                    } else {
+                        "配置已保存".into()
+                    }
+                });
+            let mut still_dirty_same_editor = false;
             if let Some(id) = selected {
                 let persisted = self
                     .session
@@ -497,18 +550,27 @@ impl Studio {
                         .iter()
                         .all(|c| self.session.services.resolve(*c, None).is_ok_and(|x| x.id == id))
                 });
-                let updated_in_place = if let Some(p) = persisted
+                if let Some(p) = persisted
                     && let Some(edit) = self.gen_ui.editor.as_mut()
                     && edit.profile.id == id
                 {
+                    let pw_matches = meta.as_ref().is_some_and(|m| {
+                        if m.saved_new_password {
+                            m.saved_password_snapshot
+                                .as_ref()
+                                .is_some_and(|snap| edit.password.ct_eq_secret(snap))
+                        } else {
+                            edit.password.is_empty()
+                        }
+                    });
                     let untouched = meta.as_ref().is_some_and(|m| {
                         m.profile_id == id
                             && edit.current_fingerprint() == m.fingerprint
-                            && (!edit.password.is_empty()) == m.had_password
+                            && pw_matches
                             && !edit.renaming
                     });
                     if untouched {
-                        let clear_pw = meta.as_ref().is_some_and(|m| m.had_password);
+                        let clear_pw = meta.as_ref().is_some_and(|m| m.saved_new_password);
                         edit.default_for = selected_default;
                         edit.mark_saved(p, clear_pw);
                     } else {
@@ -519,16 +581,28 @@ impl Studio {
                             .credential
                             .as_ref()
                             .map_or(CredentialStatus::None, Credential::status);
-                        edit.changed_default = false;
+                        if meta.as_ref().is_some_and(|m| m.saved_new_password) {
+                            if pw_matches {
+                                edit.password.clear_and_hide();
+                            }
+                            edit.api_key_cleared = false;
+                            edit.auth = Auth::Password;
+                        } else if meta.as_ref().is_some_and(|m| m.saved_cleared_key)
+                            && edit.password.is_empty()
+                        {
+                            edit.api_key_cleared = false;
+                            edit.auth = Auth::None;
+                        }
+                        if edit.default_for == selected_default {
+                            edit.changed_default = false;
+                        }
                         if let Some(m) = meta.as_ref() {
                             edit.saved_fingerprint = m.fingerprint;
                         }
+                        still_dirty_same_editor = edit.is_dirty();
                     }
-                    true
-                } else {
-                    false
-                };
-                if !updated_in_place {
+                    edit.status = ok_msg.clone();
+                } else if self.gen_ui.editor.is_none() {
                     self.edit_service(id);
                 }
             } else {
@@ -543,33 +617,44 @@ impl Studio {
             if had_review {
                 self.refresh_review_plan();
             }
-            let ok_msg = meta.and_then(|m| m.success_message).unwrap_or_else(|| {
-                if is_remove {
-                    "已移除供应商".into()
-                } else {
-                    "配置已保存".into()
-                }
-            });
             self.gen_ui
                 .toasts
-                .push(ToastKind::Success, ok_msg.clone(), None, now);
-            if let Some(next_op) = self.gen_ui.pending_after_save.take() {
+                .push(ToastKind::Success, ok_msg, None, now);
+            if still_dirty_same_editor && self.gen_ui.pending_after_save.is_some() {
+                if !self.maybe_autosave(tx)
+                    && let Some(next_op) = self.gen_ui.pending_after_save.take()
+                {
+                    match next_op {
+                        PendingAfterSave::SwitchTo(target_id) => self.edit_service(target_id),
+                        PendingAfterSave::SelectTemplate(choice) => self.select_template(choice, tx),
+                        PendingAfterSave::TestModel(_) => {}
+                    }
+                }
+            } else if let Some(next_op) = self.gen_ui.pending_after_save.take() {
                 match next_op {
                     PendingAfterSave::SwitchTo(target_id) => self.edit_service(target_id),
                     PendingAfterSave::TestModel(idx) => self.test_model(idx, tx),
+                    PendingAfterSave::SelectTemplate(choice) => self.select_template(choice, tx),
                 }
             }
-            ok_msg
         } else {
             self.gen_ui.pending_after_save = None;
             let err_msg = result.err().unwrap_or_else(|| "保存失败".into());
+            if let Some(edit) = self.gen_ui.editor.as_mut()
+                && meta.as_ref().is_some_and(|m| m.profile_id == edit.profile.id)
+            {
+                edit.status = err_msg.clone();
+            }
             self.gen_ui.toasts.push(
                 ToastKind::Error,
-                err_msg.clone(),
+                err_msg,
                 (!is_remove).then_some(ToastRetry::Save),
                 now,
             );
-            err_msg
         }
     }
+}
+
+fn models_was_empty_toast(msg: &str) -> bool {
+    msg == "插件目录未返回模型"
 }

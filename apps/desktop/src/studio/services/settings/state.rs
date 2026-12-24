@@ -597,10 +597,8 @@ impl Form {
         if make_default {
             self.profile.model = entry.id.clone();
             self.fields[Field::Model as usize] = TextEdit::new(entry.id.clone());
-        } else if prev_id
-            .as_deref()
-            .is_some_and(|old| self.profile.model.trim() == old)
-            || self.profile.model.trim() == entry.id
+        } else if let Some(old) = prev_id.as_deref()
+            && self.profile.model.trim() == old
         {
             self.profile.model.clear();
             self.fields[Field::Model as usize] = TextEdit::new("");

@@ -718,6 +718,8 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
 }
 
 #[cfg(test)]
+mod state_regression_tests;
+#[cfg(test)]
 mod state_tests;
 #[cfg(test)]
 mod tests;
