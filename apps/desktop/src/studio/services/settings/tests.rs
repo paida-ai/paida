@@ -259,7 +259,7 @@ fn discovery_bar_and_presets_fit_all_target_sizes_day_and_night() {
 }
 
 #[test]
-fn model_drawers_open_above_fold_scroll_and_retain_drafts_on_840x560() {
+fn model_modals_open_centered_scroll_and_discard_on_cancel_at_840x560() {
     let size = (840., 560.);
     let (mut rt, lib) = boot_settings(size, false, true);
 

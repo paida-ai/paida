@@ -1,7 +1,7 @@
 //! Geometry and interaction tests for Task 7 modal dialogs:
 //! 「选择要添加的模型」 (`cfg-catalog-dialog`) and 「添加 / 编辑模型」 (`cfg-model-dialog`)
 //! across Day/Night appearances and 840x560 / 1370x932 viewports.
-use super::super::{Field, SettingsSection, Studio};
+use super::super::{Field, Form, SettingsSection, Studio};
 use super::state::CatalogModalState;
 use super::state_tests::env_lock;
 use super::toast::ToastKind;
@@ -245,22 +245,36 @@ fn catalog_dialog_filters_checks_commits_cancels_and_fits_viewports() {
         rt.frame(0.02);
 
         for k in [
+            "cfg-catalog-scrim",
             "cfg-catalog-dialog",
             "cfg-catalog-close",
             "cfg-catalog-search",
             "cfg-catalog-scroll",
             "cfg-catalog-row-0",
+            "cfg-catalog-added-0",
             "cfg-catalog-count",
             "cfg-catalog-cancel",
             "cfg-catalog-confirm",
         ] {
             assert_fully_visible(&rt, k, size);
-            assert_inside(&rt, k, "cfg-catalog-dialog");
+            if k != "cfg-catalog-scrim" {
+                assert_inside(&rt, k, "cfg-catalog-dialog");
+            }
         }
+        // Full-window scrim covers the entire Settings window including left sidebar.
+        let scrim = rect_of(&rt, "cfg-catalog-scrim");
+        assert!(scrim[0].abs() < 0.5 && scrim[1].abs() < 0.5);
+        assert!((scrim[2] - size.0).abs() < 0.5 && (scrim[3] - size.1).abs() < 0.5);
+        assert_inside(&rt, "cfg-catalog-added-0", "cfg-catalog-row-0");
         assert_no_overlap(
             rect_of(&rt, "cfg-catalog-cancel"),
             rect_of(&rt, "cfg-catalog-confirm"),
             "catalog footer buttons",
+        );
+        assert_no_overlap(
+            rect_of(&rt, "cfg-catalog-count"),
+            rect_of(&rt, "cfg-catalog-cancel"),
+            "catalog count vs cancel",
         );
         // Toasts stay hidden while dialog is open.
         assert!(rt.find("cfg-toasts").is_none());
@@ -282,16 +296,17 @@ fn catalog_dialog_filters_checks_commits_cancels_and_fits_viewports() {
         click(&mut rt, "cfg-catalog-confirm");
         assert!(rt.find("cfg-catalog-dialog").is_some());
 
-        // Cancel via Escape leaves models untouched.
+        // Cancel via Escape closes dialog without closing Settings.
         press_esc(&mut rt);
         assert!(rt.find("cfg-catalog-dialog").is_none());
+        assert!(rt.find("settings-view").is_some());
         assert_eq!(
             rt.state.gen_ui.editor.as_ref().unwrap().profile.models.len(),
             3
         );
     }
 
-    // Scrim click outside dialog cancels catalog modal cleanly.
+    // Scrim click over left settings sidebar dismisses modal without switching away.
     let mut rt_scrim = boot(guard.dir.clone(), base_cat(false), (1110., 680.), false);
     {
         let ed = rt_scrim.state.gen_ui.editor.as_mut().unwrap();
@@ -302,12 +317,51 @@ fn catalog_dialog_filters_checks_commits_cancels_and_fits_viewports() {
     }
     rt_scrim.invalidate();
     rt_scrim.frame(0.02);
-    let dlg = rect_of(&rt_scrim, "cfg-catalog-dialog");
-    rt_scrim.pointer_move(dlg[0] - 12., dlg[1] + 20.);
-    rt_scrim.pointer_down(dlg[0] - 12., dlg[1] + 20.);
-    rt_scrim.pointer_up(dlg[0] - 12., dlg[1] + 20.);
+    let side = rect_of(&rt_scrim, "settings-sidebar");
+    let sx = side[0] + 40.;
+    let sy = side[1] + 200.;
+    rt_scrim.pointer_move(sx, sy);
+    rt_scrim.pointer_down(sx, sy);
+    rt_scrim.pointer_up(sx, sy);
     rt_scrim.frame(0.02);
     assert!(rt_scrim.find("cfg-catalog-dialog").is_none());
+    assert!(rt_scrim.find("settings-view").is_some());
+    assert_eq!(
+        rt_scrim.state.shell.settings_section,
+        SettingsSection::Providers
+    );
+
+    // 12+ selected models keep footer confirm button & count strictly inside dialog bounds.
+    let mut rt_many = boot(guard.dir.clone(), base_cat(false), (840., 560.), true);
+    let many_models: Vec<CatalogModel> = (0..14)
+        .map(|i| CatalogModel {
+            id: format!("model-{i:02}"),
+            display_name: Some(format!("模型 {i:02}")),
+            owned_by: None,
+        })
+        .collect();
+    {
+        let ed = rt_many.state.gen_ui.editor.as_mut().unwrap();
+        let mut cm = CatalogModalState::from_catalog(&ed.profile.models, many_models);
+        for i in 0..12 {
+            cm.toggle(&format!("model-{i:02}"));
+        }
+        ed.catalog_modal = Some(cm);
+    }
+    rt_many.invalidate();
+    rt_many.frame(0.02);
+    assert_inside(&rt_many, "cfg-catalog-confirm", "cfg-catalog-dialog");
+    assert_inside(&rt_many, "cfg-catalog-count", "cfg-catalog-dialog");
+    assert_no_overlap(
+        rect_of(&rt_many, "cfg-catalog-cancel"),
+        rect_of(&rt_many, "cfg-catalog-confirm"),
+        "many selected footer buttons",
+    );
+    assert_no_overlap(
+        rect_of(&rt_many, "cfg-catalog-count"),
+        rect_of(&rt_many, "cfg-catalog-cancel"),
+        "many selected count vs cancel",
+    );
 
     // Full search + select 2 + commit + autosave + toast check.
     let mut rt = boot(guard.dir.clone(), base_cat(false), (1110., 680.), true);
@@ -541,9 +595,16 @@ fn model_dialog_media_advanced_collapse_and_managed_readonly_fit_viewports() {
         rt.wheel(sx, sy, -320.);
         rt.frame(0.04);
         assert_fully_visible(&rt, "cfg-vp-row-0", size);
+        assert_fully_visible(&rt, "cfg-vp-del-0", size);
+        assert_inside(&rt, "cfg-vp-del-0", "cfg-vp-row-0");
+        assert_inside(&rt, "cfg-vp-del-0", "cfg-model-dialog-scroll");
         assert_fully_visible(&rt, "cfg-vp-add", size);
+        let mscrim = rect_of(&rt, "cfg-model-scrim");
+        assert!(mscrim[0].abs() < 0.5 && mscrim[1].abs() < 0.5);
+        assert!((mscrim[2] - size.0).abs() < 0.5 && (mscrim[3] - size.1).abs() < 0.5);
         press_esc(&mut rt);
         assert!(rt.find("cfg-model-dialog").is_none());
+        assert!(rt.find("settings-view").is_some());
 
         // Managed read-only mode hides Save/Reset/Default toggle.
         let mut rt_ro = boot(guard.dir.clone(), base_cat(true), size, dark);
@@ -557,4 +618,71 @@ fn model_dialog_media_advanced_collapse_and_managed_readonly_fit_viewports() {
         click(&mut rt_ro, "cfg-model-cancel");
         assert!(rt_ro.find("cfg-model-dialog").is_none());
     }
+}
+
+#[test]
+fn blank_draft_commit_and_queued_resave_preserve_toast_messages() {
+    let guard = ConfigEnvGuard::new("draft-toast");
+
+    // 1. Blank draft provider: adding a model shows draft-saved guidance toast instead of silence.
+    let mut rt_blank = boot(guard.dir.clone(), base_cat(false), (1110., 680.), false);
+    rt_blank.state.gen_ui.editor = Some(Form::blank());
+    rt_blank.invalidate();
+    rt_blank.frame(0.02);
+    click(&mut rt_blank, "cfg-add-model-open");
+    click(&mut rt_blank, "cfg-model-id");
+    rt_blank.ime(Ime::Commit("draft-chat-1".into()));
+    rt_blank.frame(0.02);
+    click(&mut rt_blank, "cfg-model-save");
+    assert!(rt_blank.find("cfg-model-dialog").is_none());
+    assert!(
+        rt_blank.state.gen_ui.toasts.items().iter().any(|t| {
+            t.kind == ToastKind::Success
+                && t.message.contains("已添加模型 draft-chat-1")
+                && t.message.contains("自动保存")
+        }),
+        "expected blank-draft toast, got {:?}",
+        rt_blank.state.gen_ui.toasts.items()
+    );
+
+    // 2. Queued resave behind an in-flight save preserves the custom success toast message.
+    let mut rt = boot(guard.dir.clone(), base_cat(false), (1110., 680.), false);
+    let (hold_tx, hold_rx) = std::sync::mpsc::channel();
+    rt.state.gen_ui.saving = Some(hold_rx);
+    rt.state.gen_ui.saving_meta = Some(super::autosave::SavingMeta::non_save("dlg-svc".into()));
+    {
+        let ed = rt.state.gen_ui.editor.as_mut().unwrap();
+        ed.catalog_modal = Some(CatalogModalState::from_catalog(
+            &ed.profile.models,
+            sample_catalog_models(),
+        ));
+        let cm = ed.catalog_modal.as_mut().unwrap();
+        cm.toggle("alpha-flash");
+        cm.toggle("beta-pro");
+    }
+    rt.invalidate();
+    rt.frame(0.02);
+    click(&mut rt, "cfg-catalog-confirm");
+    assert!(rt.state.gen_ui.needs_resave);
+    assert_eq!(
+        rt.state.gen_ui.needs_resave_message.as_deref(),
+        Some("已添加 2 个模型")
+    );
+    let updated = rt.state.session.services.clone();
+    let _ = hold_tx.send(super::super::Finish::Change(
+        updated,
+        Ok(()),
+        Some("dlg-svc".into()),
+    ));
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert!(
+        rt.state
+            .gen_ui
+            .toasts
+            .items()
+            .iter()
+            .any(|t| t.kind == ToastKind::Success && t.message == "已添加 2 个模型"),
+        "expected preserved resave toast, got {:?}",
+        rt.state.gen_ui.toasts.items()
+    );
 }

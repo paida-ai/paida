@@ -19,6 +19,8 @@ const ROW_H: f32 = 40.;
 const FOOTER_H: f32 = 56.;
 const CHECK_COL_W: f32 = 32.;
 const CHECK_SIZE: f32 = 16.;
+const ADDED_PILL_W: f32 = 48.;
+const CANCEL_W: f32 = 56.;
 
 fn checkbox_box(checked: bool, disabled: bool) -> El {
     let base = el()
@@ -60,9 +62,9 @@ fn ghost_close_btn() -> El {
     paida_ui::hint::<Studio>(btn, "cfg-catalog-close", "关闭")
 }
 
-fn added_pill() -> El {
-    el().h(20.)
-        .px(6.)
+fn added_pill(ri: usize) -> El {
+    el().key(format!("cfg-catalog-added-{ri}"))
+        .size(ADDED_PILL_W, 20.)
         .shrink_by(0.)
         .radius(radius::CHIP)
         .fill(c(CARD))
@@ -75,8 +77,7 @@ fn footer_cancel_btn() -> El {
     el().key("cfg-catalog-cancel")
         .label("取消")
         .button_role()
-        .h(32.)
-        .px(14.)
+        .size(CANCEL_W, 32.)
         .shrink_by(0.)
         .radius(radius::ELEMENT)
         .fill(c(CARD))
@@ -94,14 +95,17 @@ fn footer_cancel_btn() -> El {
         })
 }
 
-fn footer_confirm_btn(selected_n: usize) -> El {
+fn confirm_btn_w(selected_n: usize) -> f32 {
+    (146. + selected_n.to_string().len() as f32 * 8.).max(156.)
+}
+
+fn footer_confirm_btn(selected_n: usize, btn_w: f32) -> El {
     let label_txt = format!("添加勾选的模型 ({selected_n})");
     if selected_n == 0 {
         el().key("cfg-catalog-confirm")
             .label(label_txt.clone())
             .disabled(true)
-            .h(32.)
-            .px(14.)
+            .size(btn_w, 32.)
             .shrink_by(0.)
             .radius(radius::ELEMENT)
             .fill(c(ACTION.disabled))
@@ -111,8 +115,7 @@ fn footer_confirm_btn(selected_n: usize) -> El {
         el().key("cfg-catalog-confirm")
             .label(label_txt.clone())
             .button_role()
-            .h(32.)
-            .px(14.)
+            .size(btn_w, 32.)
             .shrink_by(0.)
             .radius(radius::ELEMENT)
             .fill(c(ACTION.normal))
@@ -128,7 +131,7 @@ fn footer_confirm_btn(selected_n: usize) -> El {
                     .as_mut()
                     .map_or(0, Form::commit_catalog_modal);
                 if added > 0 {
-                    s.maybe_autosave_with_message(tx, Some(format!("已添加 {added} 个模型")));
+                    s.commit_models_feedback(format!("已添加 {added} 个模型"), tx);
                 }
                 tx.instant();
             })
@@ -260,7 +263,8 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
                 list = list.child(widgets::hairline(content_w, HAIRLINE));
             }
             let name_txt_w = if already_added {
-                (name_col_w - 58.).max(32.)
+                // Account for both 8px gaps around `el().grow(1.)` plus `ADDED_PILL_W` and safety margin.
+                (name_col_w - ADDED_PILL_W - 24.).max(32.)
             } else {
                 name_col_w
             };
@@ -276,7 +280,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
                         .truncate(),
                 );
             if already_added {
-                right_col = right_col.child(el().grow(1.)).child(added_pill());
+                right_col = right_col.child(el().grow(1.)).child(added_pill(ri));
             }
 
             let row_key = format!("cfg-catalog-row-{ri}");
@@ -337,8 +341,9 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
         }
     }
 
+    let confirm_w = confirm_btn_w(selected_n);
     let count_txt = format!("{filtered_len} 个结果，已勾选 {selected_n} 个");
-    let count_budget = (content_w - PAD_X * 2. - 216.).max(80.);
+    let count_budget = (content_w - PAD_X * 2. - CANCEL_W - confirm_w - 24.).max(0.);
     let footer = row()
         .w(content_w)
         .h(FOOTER_H)
@@ -354,12 +359,17 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
         )
         .child(el().grow(1.))
         .child(footer_cancel_btn())
-        .child(footer_confirm_btn(selected_n));
+        .child(footer_confirm_btn(selected_n, confirm_w));
 
     let dialog = el()
         .key("cfg-catalog-dialog")
         .role("dialog")
         .label("选择要添加的模型")
+        .modal(true, |s: &mut Studio| {
+            if let Some(edit) = s.gen_ui.editor.as_mut() {
+                edit.cancel_catalog_modal();
+            }
+        })
         .hit()
         .on_press(|_: &mut Studio, _: &mut Tx| {})
         .size(dw, dh)
@@ -386,6 +396,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
         .size(w, h)
         .absolute(0., 0.)
         .hit()
+        .on_wheel(|_: &mut Studio, _, _| true)
         .fill(c(SCRIM).alpha(appearance::dim(0.58, 0.28)))
         .on_press(|s: &mut Studio, tx: &mut Tx| {
             if let Some(edit) = s.gen_ui.editor.as_mut() {

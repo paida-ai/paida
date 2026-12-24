@@ -538,11 +538,16 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
         SettingsSection::About => about_pane(rw, h),
     };
 
-    el().key("settings-view")
+    let mut page = el()
+        .key("settings-view")
         .key_layer(Studio::preferences_key)
         .size(w, h)
         .fill(c(BG))
         .child(sidebar)
         .child(border(rail, 0., 1., h))
-        .child(main.absolute(rail, 0.))
+        .child(main.absolute(rail, 0.));
+    if let Some(modal) = services::settings_modal_overlay(s, w, h) {
+        page = page.child(modal);
+    }
+    page
 }

@@ -50,6 +50,7 @@ impl Studio {
             return;
         }
         self.gen_ui.needs_resave = false;
+        self.gen_ui.needs_resave_message = None;
         let (mut form, is_complete_preset) = match kind {
             TemplateChoice::ChatPreset(id) => (
                 Form::from_chat_preset(id),
@@ -69,6 +70,27 @@ impl Studio {
         } else {
             self.gen_ui.editor = Some(form);
             tx.instant();
+        }
+    }
+
+    pub(in crate::studio::services) fn commit_models_feedback(
+        &mut self,
+        msg: String,
+        tx: &mut Tx,
+    ) {
+        let is_blank_draft = self.gen_ui.editor.as_ref().is_some_and(|e| {
+            !e.existing
+                && e.value(Field::Address).is_empty()
+                && e.value(Field::Name).is_empty()
+        });
+        if is_blank_draft {
+            self.gen_ui.toasts.push_now(
+                ToastKind::Success,
+                format!("{msg}（填写名称和地址后将自动保存）"),
+                None,
+            );
+        } else {
+            self.maybe_autosave_with_message(tx, Some(msg));
         }
     }
 
@@ -106,6 +128,9 @@ impl Studio {
         }
         if self.gen_ui.saving.is_some() {
             self.gen_ui.needs_resave = true;
+            if success_message.is_some() {
+                self.gen_ui.needs_resave_message = success_message;
+            }
             return false;
         }
         let id = editor.profile.id.clone();
@@ -526,7 +551,8 @@ impl Studio {
                 if needs_resave && self.gen_ui.saving.is_none() {
                     self.gen_ui.pending_after_save =
                         Some(PendingAfterSave::SwitchTo(target_id.clone()));
-                    if !self.maybe_autosave(tx) || self.gen_ui.saving.is_none() {
+                    let msg = self.gen_ui.needs_resave_message.take();
+                    if !self.maybe_autosave_with_message(tx, msg) || self.gen_ui.saving.is_none() {
                         self.gen_ui.pending_after_save = None;
                         self.edit_service(target_id);
                     }
@@ -535,7 +561,8 @@ impl Studio {
                 }
             }
             _ if needs_resave && self.gen_ui.saving.is_none() => {
-                self.maybe_autosave(tx);
+                let msg = self.gen_ui.needs_resave_message.take();
+                self.maybe_autosave_with_message(tx, msg);
             }
             _ => {}
         }
@@ -658,7 +685,8 @@ impl Studio {
                 .toasts
                 .push(ToastKind::Success, ok_msg, None, now);
             if still_dirty_same_editor && self.gen_ui.pending_after_save.is_some() {
-                if !self.maybe_autosave(tx)
+                let msg = self.gen_ui.needs_resave_message.take();
+                if !self.maybe_autosave_with_message(tx, msg)
                     && let Some(next_op) = self.gen_ui.pending_after_save.take()
                 {
                     match next_op {
@@ -675,11 +703,13 @@ impl Studio {
                 }
             }
             if std::mem::take(&mut self.gen_ui.needs_resave) && self.gen_ui.saving.is_none() {
-                self.maybe_autosave(tx);
+                let msg = self.gen_ui.needs_resave_message.take();
+                self.maybe_autosave_with_message(tx, msg);
             }
         } else {
             self.gen_ui.pending_after_save = None;
             self.gen_ui.needs_resave = false;
+            self.gen_ui.needs_resave_message = None;
             let err_msg = result.err().unwrap_or_else(|| "保存失败".into());
             if let Some(edit) = self.gen_ui.editor.as_mut()
                 && meta.as_ref().is_some_and(|m| m.profile_id == edit.profile.id)

@@ -508,7 +508,13 @@ pub(super) fn render(f: &Form, w: f32, managed: bool, has_issue: bool) -> El {
             PANEL,
             managed,
             "从外部服务拉取可用模型目录",
-            |s, tx| s.apply_connection(SettingsAction::Catalog, tx),
+            |s, tx| {
+                let edit = change(s);
+                edit.driver_menu = false;
+                edit.overflow_menu = false;
+                edit.deleting = false;
+                s.apply_connection(SettingsAction::Catalog, tx);
+            },
         ))
         .child(header_btn(
             "cfg-add-model-open",

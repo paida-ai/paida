@@ -23,7 +23,7 @@ pub(in crate::studio) use creation::HistoryStatus;
 use form::{Auth, Field, Form};
 use settings::autosave::{PendingAfterSave, SavingMeta};
 use settings::toast::{ToastKind, ToastQueue, ToastRetry};
-pub(super) use settings::{providers_pane, settings_view};
+pub(super) use settings::{providers_pane, settings_modal_overlay, settings_view};
 use submit::Review;
 pub(super) use submit_view::{confirmation_view, generate_control};
 use std::time::Instant;
@@ -62,6 +62,7 @@ pub(super) struct Services {
     saving_meta: Option<SavingMeta>,
     pending_after_save: Option<PendingAfterSave>,
     pub(in crate::studio::services) needs_resave: bool,
+    pub(in crate::studio::services) needs_resave_message: Option<String>,
     pub top: usize,
     pub(super) last_result: Option<crate::canvas::Id>,
     pub picking_template: bool,
@@ -82,6 +83,7 @@ impl Default for Services {
             saving_meta: None,
             pending_after_save: None,
             needs_resave: false,
+            needs_resave_message: None,
             top: 0,
             last_result: None,
             picking_template: false,
@@ -244,6 +246,7 @@ impl Studio {
         self.gen_ui.picking_template = false;
         self.gen_ui.pending_after_save = None;
         self.gen_ui.needs_resave = false;
+        self.gen_ui.needs_resave_message = None;
         if self.gen_ui.standalone && self.gen_ui.editor.take().is_some() {
             self.gen_ui.standalone = false;
         } else {

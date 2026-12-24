@@ -270,6 +270,25 @@ fn split_card(
     )
 }
 
+/// Full-window modal overlay for Catalog Selection or Add/Edit Model dialogs.
+/// Mounted at the top level of `settings-view` and standalone `settings_view`
+/// so the scrim covers the entire window (including the left settings sidebar).
+pub(in crate::studio) fn settings_modal_overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
+    if s.gen_ui.picking_template {
+        return None;
+    }
+    let reg = &s.session.services;
+    let managed = reg.managed || reg.issue.is_some();
+    let f = s.gen_ui.editor.as_ref()?;
+    if f.catalog_modal.is_some() {
+        Some(catalog_dialog::render(f, w, h))
+    } else if f.model_modal.is_some() {
+        Some(model_dialog::render(f, w, h, managed))
+    } else {
+        None
+    }
+}
+
 fn render_overlays(
     s: &Studio,
     w: f32,
@@ -283,13 +302,8 @@ fn render_overlays(
     let mut layer = el().size(w, h).absolute(0., 0.);
     let mut any = false;
     if let Some(f) = s.gen_ui.editor.as_ref() {
-        if f.catalog_modal.is_some() {
-            layer = layer.child(catalog_dialog::render(f, w, h));
-            return Some(layer);
-        }
-        if f.model_modal.is_some() {
-            layer = layer.child(model_dialog::render(f, w, h, managed));
-            return Some(layer);
+        if f.catalog_modal.is_some() || f.model_modal.is_some() {
+            return None;
         }
         if f.driver_menu {
             layer = layer.child(editor_basic::driver_menu_overlay(
@@ -459,6 +473,9 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
     page = mount_toasts(page, s, &layout);
     if let Some(overlays) = render_overlays(s, w, h, managed, &layout) {
         page = page.child(overlays);
+    }
+    if let Some(modal) = settings_modal_overlay(s, w, h) {
+        page = page.child(modal);
     }
     page
 }

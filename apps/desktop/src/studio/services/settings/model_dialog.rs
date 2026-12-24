@@ -19,7 +19,6 @@ use rune::{Color, Cursor, El, Tx, col, el, row};
 const PAD_X: f32 = 20.;
 const HEADER_H: f32 = 50.;
 const FOOTER_H: f32 = 56.;
-const ERROR_RESERVE_H: f32 = 44.;
 
 fn checkbox_glyph(size: f32, checked: bool, disabled: bool) -> El {
     let base = el()
@@ -481,7 +480,7 @@ fn render_footer(modal: &ModelModalState, content_w: f32, managed: bool) -> El {
                         } else {
                             format!("已更新模型 {id}")
                         };
-                        s.maybe_autosave_with_message(tx, Some(msg));
+                        s.commit_models_feedback(msg, tx);
                     }
                     tx.instant();
                 }),
@@ -508,11 +507,10 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     let content_w = (dw - space::HAIR * 2.).max(200.);
     let content_h = (dh - space::HAIR * 2.).max(200.);
     let inner_w = (content_w - PAD_X * 2.).max(160.);
-    let err_h = if modal.error.is_some() {
-        ERROR_RESERVE_H
-    } else {
-        0.
-    };
+    let err_h = modal
+        .error
+        .as_deref()
+        .map_or(0., |e| if e.chars().count() > 36 { 58. } else { 44. });
     let scroll_h = (content_h - HEADER_H - space::HAIR * 2. - err_h - FOOTER_H).max(80.);
 
     let mut header = row()
@@ -626,32 +624,27 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
 
     if let Some(err) = modal.error.as_deref() {
         let err_txt_w = (inner_w - 42.).max(60.);
+        let err_box = row()
+            .key("cfg-model-error")
+            .w(inner_w)
+            .min_h(32.)
+            .px(10.)
+            .py(7.)
+            .gap(6.)
+            .items_center()
+            .radius(radius::ELEMENT)
+            .fill(c(DANGER_BG))
+            .border(space::HAIR, c(DANGER))
+            .child(icon("warning", 14., DANGER).shrink_by(0.))
+            .child(label(err, font::CAPTION, DANGER).w(err_txt_w).wrap());
         shell = shell.child(
             el().w(content_w)
-                .h(ERROR_RESERVE_H)
+                .h(err_h)
                 .shrink_by(0.)
                 .px(PAD_X)
                 .pb(8.)
                 .items_center()
-                .child(
-                    row()
-                        .key("cfg-model-error")
-                        .w(inner_w)
-                        .min_h(32.)
-                        .px(10.)
-                        .py(7.)
-                        .gap(6.)
-                        .items_center()
-                        .radius(radius::ELEMENT)
-                        .fill(c(DANGER_BG))
-                        .border(space::HAIR, c(DANGER))
-                        .child(icon("warning", 14., DANGER).shrink_by(0.))
-                        .child(
-                            label(err, font::CAPTION, DANGER)
-                                .size(err_txt_w, 16.)
-                                .truncate(),
-                        ),
-                ),
+                .child(paida_ui::hint::<Studio>(err_box, "cfg-model-error", err)),
         );
     }
 
@@ -663,6 +656,11 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
         .key("cfg-model-dialog")
         .role("dialog")
         .label(title)
+        .modal(true, |s: &mut Studio| {
+            if let Some(edit) = s.gen_ui.editor.as_mut() {
+                edit.cancel_model_modal();
+            }
+        })
         .hit()
         .on_press(|_: &mut Studio, _: &mut Tx| {})
         .size(dw, dh)
@@ -679,6 +677,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
         .size(w, h)
         .absolute(0., 0.)
         .hit()
+        .on_wheel(|_: &mut Studio, _, _| true)
         .fill(c(SCRIM).alpha(appearance::dim(0.58, 0.28)))
         .on_press(|s: &mut Studio, tx: &mut Tx| {
             if let Some(edit) = s.gen_ui.editor.as_mut() {

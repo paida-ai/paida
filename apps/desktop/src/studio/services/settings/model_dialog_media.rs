@@ -148,7 +148,8 @@ fn video_profile_row(vi: usize, vp: &VideoProfile, w: f32, managed: bool) -> El 
                 font::NORMAL,
                 if managed { MUTED } else { INK },
             )
-            .size((w - if managed { 24. } else { 52. }).max(40.), 16.)
+            // Account for 20px horizontal padding, both 8px gaps around grow(1.), and 22px remove button.
+            .size((w - if managed { 28. } else { 60. }).max(40.), 16.)
             .truncate(),
         )
         .child(el().grow(1.));
