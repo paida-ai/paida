@@ -4,7 +4,7 @@ use super::super::{ApiFormat, Auth, Field, Form, Studio, widgets};
 use super::hints;
 use paida_generation::{Driver, ProviderKind, chat::ChatProtocol};
 use paida_ui::{appearance::Elevation, controls::ButtonExt, glyph::icon, paint::*, tokens::*};
-use rune::{Cursor, El, TextStyle, Tx, col, el, row, secret_input};
+use rune::{Align, Cursor, El, Side, TextStyle, Tx, col, el, row, secret_input};
 
 const READONLY_TIP: &str = "部署配置为只读，请在配置文件中修改后重启拍嗒";
 const LABEL_GAP: f32 = 4.;
@@ -22,30 +22,6 @@ pub(super) fn driver_display(f: &Form) -> &'static str {
 
 fn driver_hint(f: &Form) -> &'static str {
     f.api_format().hint()
-}
-
-/// Computes the vertical offset of the bottom edge of `cfg-driver-select` inside `editor_basic`.
-pub(super) fn driver_dropdown_y_offset(f: &Form, w: f32, input_h: f32, compact: bool, managed: bool) -> f32 {
-    let field_gap = if compact { 8. } else { 12. };
-    let addr_err = !managed && f.field_errors.contains_key(&Field::Address);
-    let mut url_h = if managed {
-        16. + 5. + input_h
-    } else {
-        16. + LABEL_GAP + input_h
-    };
-    if addr_err {
-        url_h += LABEL_GAP + 16.;
-    } else if hints::endpoint_banner(
-        f.profile.driver,
-        f.value(Field::Address),
-        f.active_protocol(),
-        w,
-    )
-    .is_some()
-    {
-        url_h += LABEL_GAP + 24.;
-    }
-    url_h + field_gap + 16. + if managed { 5. } else { LABEL_GAP } + input_h + 4.
 }
 
 pub(super) fn render(f: &Form, w: f32, input_h: f32, compact: bool, managed: bool) -> El {
@@ -337,20 +313,16 @@ fn render_api_key(f: &Form, w: f32, managed: bool) -> El {
     block
 }
 
-/// Floating driver selector menu rendered above the settings split card.
-pub(super) fn driver_menu_overlay(
+/// Floating driver selector menu anchored directly to `cfg-driver-select`.
+pub(super) fn driver_menu_layers(
     f: &Form,
     win_w: f32,
     win_h: f32,
-    anchor_x: f32,
-    anchor_y: f32,
-    menu_w: f32,
-) -> El {
+    trigger_w: f32,
+) -> [El; 2] {
     let options = ApiFormat::options_for(f.domain);
-    let mw = menu_w.clamp(280., (win_w - 32.).max(280.));
+    let mw = trigger_w.clamp(240., (win_w - 24.).max(240.));
     let mh = options.len() as f32 * 28. + (options.len().saturating_sub(1)) as f32 * 2. + 8.;
-    let mx = anchor_x.clamp(12., (win_w - mw - 12.).max(12.));
-    let my = anchor_y.clamp(12., (win_h - mh - 12.).max(12.));
     let menu_label = match f.domain {
         ProviderKind::Text => "选择 API 格式",
         ProviderKind::Media => "选择接入方式",
@@ -361,7 +333,8 @@ pub(super) fn driver_menu_overlay(
         .label(menu_label)
         .hit()
         .size(mw, mh)
-        .absolute(mx, my)
+        .anchored("cfg-driver-select", Side::Bottom, Align::Start, 4.)
+        .anchored_margin(12.)
         .padding(4.)
         .gap(2.)
         .radius(radius::ELEMENT)
@@ -421,19 +394,18 @@ pub(super) fn driver_menu_overlay(
                 }),
         );
     }
-    el().size(win_w, win_h)
-        .absolute(0., 0.)
-        .child(
-            el().size(win_w, win_h)
-                .absolute(0., 0.)
-                .hit()
-                .fill(c(SCRIM).alpha(0.01))
-                .on_press(|s: &mut Studio, tx: &mut Tx| {
-                    if let Some(edit) = s.gen_ui.editor.as_mut() {
-                        edit.driver_menu = false;
-                    }
-                    tx.instant();
-                }),
-        )
-        .child(panel)
+    let backdrop = el()
+        .key("driver-menu-scrim")
+        .size(win_w, win_h)
+        .anchored_backdrop("cfg-driver-select")
+        .hit()
+        .on_wheel(|_: &mut Studio, _, _| true)
+        .fill(c(SCRIM).alpha(0.01))
+        .on_press(|s: &mut Studio, tx: &mut Tx| {
+            if let Some(edit) = s.gen_ui.editor.as_mut() {
+                edit.driver_menu = false;
+            }
+            tx.instant();
+        });
+    [backdrop, panel]
 }

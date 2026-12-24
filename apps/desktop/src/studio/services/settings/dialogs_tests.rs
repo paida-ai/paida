@@ -804,3 +804,76 @@ fn async_catalog_reply_respects_active_model_modal_and_template_picker() {
         rt.state.gen_ui.toasts.items()
     );
 }
+
+#[test]
+fn chat_catalog_preserves_vision_tools_and_token_limits_on_commit() {
+    let guard = ConfigEnvGuard::new("chat-catalog-meta");
+    let mut rt = boot(guard.dir.clone(), base_cat(false), (1110., 680.), false);
+    let discovered = vec![
+        paida_generation::chat::DiscoveredModel {
+            id: "vision-tool-flash".into(),
+            label: "Vision Tool Flash".into(),
+            context_window: Some(128_000),
+            max_output_tokens: Some(8_192),
+            supports_tools: Some(true),
+            supports_vision: Some(true),
+            owned_by: Some("combo".into()),
+        },
+        paida_generation::chat::DiscoveredModel {
+            id: "text-only-mini".into(),
+            label: "text-only-mini".into(),
+            context_window: Some(32_000),
+            max_output_tokens: Some(64_000), // exceeds context_window -> safely cleared
+            supports_tools: Some(false),
+            supports_vision: None,
+            owned_by: None,
+        },
+    ];
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.state.gen_ui.saving = Some(rx);
+    rt.state.gen_ui.saving_meta = Some(super::autosave::SavingMeta::non_save("dlg-svc".into()));
+    let _ = tx.send(super::super::Finish::ChatCatalog(Ok(discovered)));
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+
+    {
+        let cm = rt
+            .state
+            .gen_ui
+            .editor
+            .as_mut()
+            .unwrap()
+            .catalog_modal
+            .as_mut()
+            .expect("chat catalog modal should open");
+        assert_eq!(cm.entries.len(), 2);
+        cm.toggle("vision-tool-flash");
+        cm.toggle("text-only-mini");
+    }
+    rt.invalidate();
+    rt.frame(0.02);
+    click(&mut rt, "cfg-catalog-confirm");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+
+    let saved = &rt.state.session.services.profiles()[0];
+    let vtf = saved
+        .models
+        .iter()
+        .find(|m| m.id == "vision-tool-flash")
+        .expect("vision-tool-flash saved");
+    let tm = vtf.text_model.as_ref().expect("text_model present");
+    assert!(tm.supports_vision);
+    assert!(tm.supports_tools);
+    assert_eq!(tm.context_window, Some(128_000));
+    assert_eq!(tm.max_output_tokens, Some(8_192));
+
+    let tom = saved
+        .models
+        .iter()
+        .find(|m| m.id == "text-only-mini")
+        .expect("text-only-mini saved");
+    let tm2 = tom.text_model.as_ref().expect("text_model present");
+    assert!(!tm2.supports_vision);
+    assert!(!tm2.supports_tools);
+    assert_eq!(tm2.context_window, Some(32_000));
+    assert_eq!(tm2.max_output_tokens, None);
+}

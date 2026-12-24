@@ -25,7 +25,9 @@ pub(in crate::studio) use creation::HistoryStatus;
 use form::{ApiFormat, Auth, Field, Form};
 use settings::autosave::{PendingAfterSave, SavingMeta};
 use settings::toast::{ToastKind, ToastQueue, ToastRetry};
-pub(super) use settings::{providers_pane, settings_modal_overlay, settings_view};
+pub(super) use settings::{
+    providers_pane, settings_modal_overlay, settings_popover_overlays, settings_view,
+};
 use submit::Review;
 pub(super) use submit_view::{confirmation_view, generate_control};
 use std::time::Instant;
@@ -65,6 +67,7 @@ enum Finish {
     Probe(Result<String, String>),
     ModelProbe(String, String, Result<(), String>),
     Catalog(std::result::Result<CatalogProbe, GenError>),
+    ChatCatalog(Result<Vec<paida_generation::chat::DiscoveredModel>, String>),
     PluginModels(Result<Vec<ModelEntry>, String>),
     Change(Catalogue, Result<(), String>, Option<String>),
 }
@@ -674,6 +677,14 @@ impl Studio {
                     SettingsAction::Catalog => {
                         if profile.driver == Driver::Plugin {
                             Finish::PluginModels(discovery::refresh_plugin_models(&profile, key))
+                        } else if profile.effective_kind() == ProviderKind::Text {
+                            let stop = std::sync::atomic::AtomicBool::new(false);
+                            Finish::ChatCatalog(paida_generation::chat::discover_models(
+                                &profile,
+                                profile.effective_chat_protocol(),
+                                key,
+                                &stop,
+                            ))
                         } else {
                             Finish::Catalog(paida_generation::probe_catalog(&profile, key))
                         }

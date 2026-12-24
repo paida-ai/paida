@@ -9,6 +9,7 @@ pub mod landing;
 pub mod menu;
 pub mod motion;
 pub mod paint;
+pub mod provider_logo;
 pub mod scenes;
 pub mod splitter;
 pub mod tabs;

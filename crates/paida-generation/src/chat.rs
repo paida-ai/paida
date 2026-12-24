@@ -92,6 +92,24 @@ impl ProviderEndpoint for ProbeEndpoint<'_> {
     }
 }
 
+/// Operator-only chat model discovery over GET `/models` with an optional
+/// unsaved temporary key (never persisted or exposed as MCP).
+pub fn discover_models(
+    profile: &Profile,
+    protocol: ChatProtocol,
+    temporary_key: Option<&str>,
+    stop: &AtomicBool,
+) -> Result<Vec<DiscoveredModel>, String> {
+    if !profile.enabled {
+        return Err("此服务已停用，未拉取模型目录".into());
+    }
+    let endpoint = ProbeEndpoint {
+        profile,
+        temp_key: temporary_key.map(|k| Zeroizing::new(k.to_owned())),
+    };
+    paida_kit::chat::models(&endpoint, protocol, stop)
+}
+
 /// Run a minimal real chat request against one declared text model.
 ///
 /// Output tokens are clamped to `1..=64` (never exceeding `max_output_tokens`),

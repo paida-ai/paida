@@ -55,31 +55,6 @@ pub(super) fn proto_input(
     }
 }
 
-/// Estimated card height when `Driver::Plugin` with a staged preview sits above `editor_basic`.
-pub(super) fn driver_required_height_estimate(f: &Form, managed: bool) -> f32 {
-    if f.profile.driver != Driver::Plugin {
-        return 0.;
-    }
-    let mut h = 28. + 18.; // padding + header
-    if let Some(ref preview) = f.settings_state.staged_plugin {
-        let perms = preview.sandbox_permissions().len() as f32;
-        h += 10. + 16. + 16. + 5. + 20. + 5. + (14. + perms * 16.) + 5. + 14.;
-        if preview.is_reimport {
-            h += 19.;
-        }
-        if !managed && f.staged_plugin_profile.is_some() {
-            h += 33.;
-        }
-    }
-    h += 10. + 30.; // actions row
-    if f.profile.plugin.is_some() {
-        h += 10. + 20. + 10. + 14.;
-    } else if f.settings_state.staged_plugin.is_none() {
-        h += 10. + 14.;
-    }
-    h
-}
-
 pub(super) fn render_driver_required(f: &Form, w: f32, managed: bool) -> Option<El> {
     let heading = match f.profile.driver {
         Driver::Openai | Driver::Tela => return None,

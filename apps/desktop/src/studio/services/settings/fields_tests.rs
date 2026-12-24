@@ -596,3 +596,108 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
         Driver::Custom
     );
 }
+
+#[test]
+fn driver_menu_tracks_scrolled_plugin_card_and_dismisses_from_sidebar() {
+    let guard = ConfigEnvGuard::new("driver-anchor-scroll");
+    let mut p = Profile::new(Driver::Plugin, "plugin-scroll-1".into());
+    p.kind = Some(paida_generation::ProviderKind::Media);
+    p.name = "测试受限插件".into();
+    p.base_url = "https://plugin.example.com/v1".into();
+    p.capabilities = vec![Capability::Image, Capability::Video];
+    p.models = (0..5)
+        .map(|i| {
+            let mut m = ModelEntry::new(
+                format!("plugin-model-{i}"),
+                if i % 2 == 0 {
+                    ModelModality::Image
+                } else {
+                    ModelModality::Video
+                },
+            );
+            m.label = format!("插件模型 {i}");
+            m
+        })
+        .collect();
+    let plugin_src =
+        "function manifest(){return {api_version:1,name:'demo',models:[]};}".to_owned();
+    let sha256 = paida_generation::provider_js::compute_sha256(&plugin_src);
+    p.plugin = Some(paida_generation::PluginSource {
+        source: plugin_src,
+        sha256,
+    });
+    let cat = Catalogue::new(Settings {
+        version: 1,
+        services: vec![p],
+        defaults: Default::default(),
+    })
+    .unwrap();
+
+    let size = (1110., 680.);
+    let mut rt = boot_section(
+        guard.dir.clone(),
+        cat,
+        SettingsSection::MediaModels,
+        size,
+        false,
+        true,
+    );
+
+    // 1. Unscrolled: driver-menu anchors 4px below cfg-driver-select and matches X & width.
+    let trig0 = rect_of(&rt, "cfg-driver-select");
+    click(&mut rt, "cfg-driver-select");
+    assert_fully_visible(&rt, "driver-menu", size);
+    let menu0 = rect_of(&rt, "driver-menu");
+    assert!(
+        (menu0[0] - trig0[0]).abs() <= 1.5,
+        "unscrolled X mismatch: trig={trig0:?} menu={menu0:?}"
+    );
+    assert!(
+        (menu0[1] - (trig0[1] + trig0[3] + 4.)).abs() <= 1.5,
+        "unscrolled Y mismatch: trig={trig0:?} menu={menu0:?}"
+    );
+    assert!(
+        (menu0[2] - trig0[2]).abs() <= 1.5,
+        "unscrolled width mismatch: trig={trig0:?} menu={menu0:?}"
+    );
+
+    // 2. Clicking the left settings sidebar dismisses driver-menu cleanly.
+    rt.pointer_move(24., 240.);
+    rt.pointer_down(24., 240.);
+    rt.pointer_up(24., 240.);
+    rt.frame(0.02);
+    assert!(
+        rt.find("driver-menu").is_none(),
+        "sidebar click should dismiss driver-menu"
+    );
+
+    // 3. Scroll cfg-card-scroll down by ~64px (matching Screenshot 1 where 接入方式 sits near top),
+    //    then reopen driver-menu and verify it tracks the scrolled trigger instead of dropping onto API Key.
+    let scroll = rect_of(&rt, "cfg-card-scroll");
+    rt.wheel(scroll[0] + scroll[2] * 0.5, scroll[1] + scroll[3] * 0.5, -64.);
+    rt.frame(0.04);
+    let trig1 = rect_of(&rt, "cfg-driver-select");
+    assert!(
+        trig0[1] - trig1[1] > 30.,
+        "expected cfg-driver-select to scroll up >30px: before={trig0:?}, after={trig1:?}"
+    );
+
+    click(&mut rt, "cfg-driver-select");
+    assert_fully_visible(&rt, "driver-menu", size);
+    let menu1 = rect_of(&rt, "driver-menu");
+    assert!(
+        (menu1[0] - trig1[0]).abs() <= 1.5,
+        "scrolled X mismatch: trig={trig1:?} menu={menu1:?}"
+    );
+    assert!(
+        (menu1[1] - (trig1[1] + trig1[3] + 4.)).abs() <= 1.5,
+        "scrolled Y mismatch (must not drop onto API Key): trig={trig1:?} menu={menu1:?}"
+    );
+    let key_wrap = rect_of(&rt, "cfg-secret-wrap");
+    assert!(
+        menu1[1] < key_wrap[1],
+        "driver-menu top ({}) must stay above API Key input ({})",
+        menu1[1],
+        key_wrap[1]
+    );
+}

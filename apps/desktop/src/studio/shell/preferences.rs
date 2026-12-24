@@ -579,6 +579,9 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
         .child(sidebar)
         .child(border(rail, 0., 1., h))
         .child(main.absolute(rail, 0.));
+    for ov in services::settings_popover_overlays(s, w, h) {
+        page = page.child(ov);
+    }
     if let Some(modal) = services::settings_modal_overlay(s, w, h) {
         page = page.child(modal);
     }

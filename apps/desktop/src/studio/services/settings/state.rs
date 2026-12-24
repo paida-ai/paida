@@ -28,6 +28,7 @@ pub(in crate::studio::services) struct CatalogRow {
     pub display_name: String,
     pub already_added: bool,
     pub plugin_entry: Option<ModelEntry>,
+    pub text_meta: Option<TextModel>,
 }
 
 pub(in crate::studio::services) struct CatalogModalState {
@@ -52,6 +53,52 @@ impl CatalogModalState {
                     display_name,
                     already_added,
                     plugin_entry: None,
+                    text_meta: None,
+                }
+            })
+            .collect();
+        Self {
+            query: TextEdit::new(""),
+            entries,
+            selected: BTreeSet::new(),
+        }
+    }
+
+    pub fn from_chat_models(
+        existing: &[ModelEntry],
+        protocol: ChatProtocol,
+        models: Vec<paida_generation::chat::DiscoveredModel>,
+    ) -> Self {
+        let entries = models
+            .into_iter()
+            .map(|m| {
+                let already_added = existing.iter().any(|e| e.id == m.id);
+                let display_name = if m.label.trim().is_empty() {
+                    m.id.clone()
+                } else {
+                    m.label.trim().to_owned()
+                };
+                let max_output_tokens = m
+                    .max_output_tokens
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|&v| v > 0);
+                let context_window = m.context_window.filter(|&v| v > 0);
+                let clamped_out = match (context_window, max_output_tokens) {
+                    (Some(ctx), Some(out)) if u64::from(out) > ctx => None,
+                    (_, out) => out,
+                };
+                CatalogRow {
+                    id: m.id,
+                    display_name,
+                    already_added,
+                    plugin_entry: None,
+                    text_meta: Some(TextModel {
+                        protocol,
+                        supports_vision: m.supports_vision.unwrap_or(false),
+                        supports_tools: m.supports_tools.unwrap_or(false),
+                        context_window,
+                        max_output_tokens: clamped_out,
+                    }),
                 }
             })
             .collect();
@@ -75,6 +122,7 @@ impl CatalogModalState {
                     display_name,
                     already_added,
                     plugin_entry: Some(m),
+                    text_meta: None,
                 }
             })
             .collect();
@@ -510,10 +558,9 @@ impl Form {
                     lbl.chars().take(80).collect()
                 };
                 if default_mod == ModelModality::Text {
-                    e.text_model = Some(TextModel {
-                        protocol: default_proto,
-                        ..Default::default()
-                    });
+                    let mut tm = row.text_meta.unwrap_or_default();
+                    tm.protocol = default_proto;
+                    e.text_model = Some(tm);
                 }
                 e
             };

@@ -84,7 +84,7 @@ fn add_provider_btn() -> El {
         })
 }
 
-fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El, f32, f32, f32) {
+fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> El {
     let f = s.gen_ui.editor.as_ref().unwrap();
     let reg = &s.session.services;
     let pad = if compact { 16. } else { 24. };
@@ -114,10 +114,8 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
     let prioritize_plugin_preview =
         f.profile.driver == Driver::Plugin && f.settings_state.staged_plugin.is_some();
     let driver_required = editor_protocol::render_driver_required(f, inner, managed);
-    let mut top_protocol_h = 0.;
 
     if prioritize_plugin_preview && let Some(proto_card) = driver_required {
-        top_protocol_h = editor_protocol::driver_required_height_estimate(f, managed) + scroll_gap;
         content = content.child(
             el().key("cfg-slot-protocol")
                 .w(inner)
@@ -165,8 +163,7 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
         ))
         .child(el().size(inner, 88.).shrink_by(0.));
 
-    let card = el()
-        .key("provider-editor-card")
+    el().key("provider-editor-card")
         .size(w, h)
         .fill(c(PANEL))
         .child(header::editor_header(f, inner, managed).absolute(pad, pad))
@@ -174,13 +171,7 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
             content.inert()
         } else {
             content
-        });
-
-    let driver_y_in_card = body_top
-        + if managed { 30. + scroll_gap } else { 0. }
-        + top_protocol_h
-        + editor_basic::driver_dropdown_y_offset(f, inner, input_h, compact, managed);
-    (card, pad, driver_y_in_card, pad + 36.)
+        })
 }
 
 struct SplitAnchors {
@@ -188,11 +179,6 @@ struct SplitAnchors {
     detail_y: f32,
     detail_w: f32,
     detail_h: f32,
-    driver_ax: f32,
-    driver_ay: f32,
-    driver_w: f32,
-    more_right: f32,
-    more_ay: f32,
 }
 
 fn split_card(
@@ -227,37 +213,14 @@ fn split_card(
                 .absolute(1. + nav_w, 1.),
         );
 
-    let (driver_ax, driver_ay, driver_w, more_right, more_ay) = if s.gen_ui.picking_template {
+    if s.gen_ui.picking_template {
         card = card.child(
             presets::inline_picker(kind, detail_w, inner_h, pad, compact).absolute(2. + nav_w, 1.),
         );
-        (
-            detail_x + pad,
-            detail_y + 160.,
-            detail_w - pad * 2.,
-            detail_x + detail_w - pad,
-            detail_y + pad + 36.,
-        )
     } else if s.gen_ui.editor.is_some() {
-        let (detail, dpad, driver_y, more_y) =
-            editor_card(s, detail_w, inner_h, managed, compact);
+        let detail = editor_card(s, detail_w, inner_h, managed, compact);
         card = card.child(detail.absolute(2. + nav_w, 1.));
-        (
-            detail_x + dpad,
-            detail_y + driver_y,
-            detail_w - dpad * 2.,
-            detail_x + detail_w - dpad,
-            detail_y + more_y,
-        )
-    } else {
-        (
-            detail_x + pad,
-            detail_y + 160.,
-            detail_w - pad * 2.,
-            detail_x + detail_w - pad,
-            detail_y + pad + 36.,
-        )
-    };
+    }
 
     (
         card,
@@ -266,13 +229,55 @@ fn split_card(
             detail_y,
             detail_w,
             detail_h: inner_h,
-            driver_ax,
-            driver_ay,
-            driver_w,
-            more_right,
-            more_ay,
         },
     )
+}
+
+fn detail_inner_width(w: f32, h: f32, standalone: bool) -> f32 {
+    let (cw, compact) = if standalone {
+        ((w - 36.).max(520.), h < 640.)
+    } else {
+        let rail = if w < 960. { 196. } else { 236. };
+        let rw = (w - rail).max(320.);
+        let side_pad = if rw < 720. { 20. } else { 36. };
+        let cw = (rw - side_pad * 2.)
+            .clamp(480., 896.)
+            .min((rw - 24.).max(320.));
+        (cw, h < 620.)
+    };
+    let nav_w = if cw < 620. { 176. } else { 224. };
+    let detail_w = (cw - nav_w - 3.).max(260.);
+    let pad = if compact { 16. } else { 24. };
+    (detail_w - pad * 2.).max(180.)
+}
+
+/// Full-window anchored popover overlays (`driver-menu` and `cfg-overflow-menu`)
+/// mounted as direct children of the root settings view so Rune tracks live scrolled
+/// trigger bounds and outside clicks across the entire window (including the left sidebar).
+pub(in crate::studio) fn settings_popover_overlays(s: &Studio, w: f32, h: f32) -> Vec<El> {
+    if !s.gen_ui.settings() && !s.shell.settings_section.is_providers() {
+        return Vec::new();
+    }
+    if s.gen_ui.picking_template {
+        return Vec::new();
+    }
+    let Some(f) = s.gen_ui.editor.as_ref() else {
+        return Vec::new();
+    };
+    if f.catalog_modal.is_some() || f.model_modal.is_some() {
+        return Vec::new();
+    }
+    let reg = &s.session.services;
+    let managed = reg.managed || reg.issue.is_some();
+    let trigger_w = detail_inner_width(w, h, s.gen_ui.settings());
+    let mut layers = Vec::new();
+    if f.driver_menu {
+        layers.extend(editor_basic::driver_menu_layers(f, w, h, trigger_w));
+    }
+    if f.overflow_menu {
+        layers.extend(header::overflow_menu_layers(f, managed, w, h));
+    }
+    layers
 }
 
 /// Full-window modal overlay for Catalog Selection or Add/Edit Model dialogs.
@@ -295,48 +300,6 @@ pub(in crate::studio) fn settings_modal_overlay(s: &Studio, w: f32, h: f32) -> O
     } else {
         None
     }
-}
-
-fn render_overlays(
-    s: &Studio,
-    w: f32,
-    h: f32,
-    managed: bool,
-    layout: &SplitAnchors,
-) -> Option<El> {
-    if s.gen_ui.picking_template {
-        return None;
-    }
-    let mut layer = el().size(w, h).absolute(0., 0.);
-    let mut any = false;
-    if let Some(f) = s.gen_ui.editor.as_ref() {
-        if f.catalog_modal.is_some() || f.model_modal.is_some() {
-            return None;
-        }
-        if f.driver_menu {
-            layer = layer.child(editor_basic::driver_menu_overlay(
-                f,
-                w,
-                h,
-                layout.driver_ax,
-                layout.driver_ay,
-                layout.driver_w,
-            ));
-            any = true;
-        }
-        if f.overflow_menu {
-            layer = layer.child(header::overflow_menu_overlay(
-                f,
-                managed,
-                w,
-                h,
-                layout.more_right,
-                layout.more_ay,
-            ));
-            any = true;
-        }
-    }
-    any.then_some(layer)
 }
 
 fn mount_toasts(page: El, s: &Studio, layout: &SplitAnchors) -> El {
@@ -418,18 +381,14 @@ pub(in crate::studio) fn providers_pane(s: &Studio, kind: ProviderKind, w: f32, 
         .child(actions);
 
     let (card, layout) = split_card(s, kind, cx, body_y, cw, body_h, managed, compact);
-    let mut pane = el()
+    let pane = el()
         .key("providers-settings-pane")
         .size(w, h)
         .child(heading_row.absolute(cx, top_y))
         .child(subtitle_row.absolute(cx, subtitle_y))
         .child(card.absolute(cx, body_y));
 
-    pane = mount_toasts(pane, s, &layout);
-    if let Some(overlays) = render_overlays(s, w, h, managed, &layout) {
-        pane = pane.child(overlays);
-    }
-    pane
+    mount_toasts(pane, s, &layout)
 }
 
 /// Standalone full-window provider editor used by `Studio::demo()` and review return.
@@ -489,8 +448,8 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
         .child(card.absolute(pad_x, body_y));
 
     page = mount_toasts(page, s, &layout);
-    if let Some(overlays) = render_overlays(s, w, h, managed, &layout) {
-        page = page.child(overlays);
+    for ov in settings_popover_overlays(s, w, h) {
+        page = page.child(ov);
     }
     if let Some(modal) = settings_modal_overlay(s, w, h) {
         page = page.child(modal);

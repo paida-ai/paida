@@ -5,7 +5,7 @@ use super::{hints, list_col, toast::ToastKind};
 use paida_ui::{
     appearance::Elevation, controls, controls::ButtonExt, glyph::icon, paint::*, tokens::*,
 };
-use rune::{Cursor, El, TextStyle, Tx, col, el, row, text_input};
+use rune::{Align, Cursor, El, Side, TextStyle, Tx, col, el, row, text_input};
 
 fn menu_item(
     mw: f32,
@@ -55,14 +55,12 @@ fn menu_item(
         })
 }
 
-pub(super) fn overflow_menu_overlay(
+pub(super) fn overflow_menu_layers(
     f: &Form,
     managed: bool,
     win_w: f32,
     win_h: f32,
-    anchor_right: f32,
-    anchor_y: f32,
-) -> El {
+) -> [El; 2] {
     let mw = 196.;
     let show_delete = f.existing && !managed;
     let rows = if managed {
@@ -75,8 +73,6 @@ pub(super) fn overflow_menu_overlay(
         + (rows.saturating_sub(1) + usize::from(show_delete)) as f32 * 2.
         + divider_h
         + 12.;
-    let mx = (anchor_right - mw).clamp(12., (win_w - mw - 12.).max(12.));
-    let my = anchor_y.clamp(12., (win_h - mh - 12.).max(12.));
 
     let mut panel = col()
         .key("cfg-overflow-menu")
@@ -84,7 +80,8 @@ pub(super) fn overflow_menu_overlay(
         .label("供应商更多操作")
         .hit()
         .size(mw, mh)
-        .absolute(mx, my)
+        .anchored("cfg-more", Side::Bottom, Align::End, 4.)
+        .anchored_margin(12.)
         .padding(6.)
         .gap(2.)
         .radius(radius::MENU)
@@ -179,22 +176,21 @@ pub(super) fn overflow_menu_overlay(
             ));
     }
 
-    el().size(win_w, win_h)
-        .absolute(0., 0.)
-        .child(
-            el().size(win_w, win_h)
-                .absolute(0., 0.)
-                .hit()
-                .fill(c(SCRIM).alpha(0.01))
-                .on_press(|s: &mut Studio, tx: &mut Tx| {
-                    if let Some(edit) = s.gen_ui.editor.as_mut() {
-                        edit.overflow_menu = false;
-                        edit.deleting = false;
-                    }
-                    tx.instant();
-                }),
-        )
-        .child(panel)
+    let backdrop = el()
+        .key("cfg-overflow-scrim")
+        .size(win_w, win_h)
+        .anchored_backdrop("cfg-more")
+        .hit()
+        .on_wheel(|_: &mut Studio, _, _| true)
+        .fill(c(SCRIM).alpha(0.01))
+        .on_press(|s: &mut Studio, tx: &mut Tx| {
+            if let Some(edit) = s.gen_ui.editor.as_mut() {
+                edit.overflow_menu = false;
+                edit.deleting = false;
+            }
+            tx.instant();
+        });
+    [backdrop, panel]
 }
 
 pub(super) fn editor_header(f: &Form, inner: f32, managed: bool) -> El {
@@ -257,6 +253,16 @@ pub(super) fn editor_header(f: &Form, inner: f32, managed: bool) -> El {
             .truncate()
     };
 
+    let lead_logo = {
+        let visual = list_col::provider_visual(&f.profile, 20., if managed { MUTED } else { INK })
+            .shrink_by(0.);
+        if managed && list_col::provider_brand(&f.profile).is_some() {
+            visual.layer_opacity(0.65)
+        } else {
+            visual
+        }
+    };
+
     let mut header = row()
         .key("cfg-detail-header")
         .w(inner)
@@ -264,11 +270,7 @@ pub(super) fn editor_header(f: &Form, inner: f32, managed: bool) -> El {
         .shrink_by(0.)
         .items_center()
         .gap(8.)
-        .child(icon(
-            list_col::provider_icon(&f.profile),
-            20.,
-            if managed { MUTED } else { INK },
-        ))
+        .child(lead_logo)
         .child(title_el);
 
     if managed {

@@ -4,7 +4,13 @@ use super::super::Studio;
 use super::state::TemplateChoice;
 use paida_feature_settings::{CHAT_PRESETS, chat_protocol_short_label};
 use paida_generation::{Driver, PROVIDER_PRESETS, ProviderKind};
-use paida_ui::{controls::ButtonExt, glyph::icon, paint::*, tokens::*};
+use paida_ui::{
+    controls::ButtonExt,
+    glyph::icon,
+    paint::*,
+    provider_logo::{ProviderBrand, logo as brand_logo},
+    tokens::*,
+};
 use rune::{Cursor, El, Tx, col, el, row};
 
 fn media_preset_icon(driver: Driver, id: &str) -> &'static str {
@@ -19,7 +25,7 @@ fn media_preset_icon(driver: Driver, id: &str) -> &'static str {
 
 fn template_card(
     key: String,
-    ic: &'static str,
+    lead: El,
     name: &'static str,
     subtitle: String,
     tip: &'static str,
@@ -50,7 +56,7 @@ fn template_card(
                 .fill(c(PANEL))
                 .border(space::HAIR, c(EDGE_SOFT))
                 .center()
-                .child(icon(ic, 16., SECONDARY)),
+                .child(lead),
         )
         .child(
             col()
@@ -175,9 +181,12 @@ pub(super) fn inline_picker(
                     let id = preset.id;
                     let key = format!("cfg-add-chat-preset-{id}");
                     let subtitle = format!("{} 协议", chat_protocol_short_label(preset.protocol));
+                    let lead = ProviderBrand::from_preset_id(id)
+                        .map(|brand| brand_logo(brand, 18.))
+                        .unwrap_or_else(|| icon("bubble", 16., SECONDARY));
                     template_card(
                         key,
-                        "bubble",
+                        lead,
                         preset.name,
                         subtitle,
                         preset.note,
@@ -190,7 +199,7 @@ pub(super) fn inline_picker(
                 .collect();
             let custom_cards = vec![template_card(
                 "cfg-add-blank".into(),
-                "add",
+                icon("add", 16., SECONDARY),
                 "空白自定义供应商",
                 "手动填写 Base URL、API 格式与 API Key".into(),
                 "从空白表单手动填写对话服务地址、协议与模型",
@@ -210,9 +219,12 @@ pub(super) fn inline_picker(
                     let id = preset.id;
                     let key = format!("cfg-add-preset-{id}");
                     let ic = media_preset_icon(preset.driver, id);
+                    let lead = ProviderBrand::from_preset_id(id)
+                        .map(|brand| brand_logo(brand, 18.))
+                        .unwrap_or_else(|| icon(ic, 16., SECONDARY));
                     template_card(
                         key,
-                        ic,
+                        lead,
                         preset.name,
                         preset.driver.label().to_owned(),
                         preset.note,
@@ -226,7 +238,7 @@ pub(super) fn inline_picker(
             let custom_cards = vec![
                 template_card(
                     "cfg-add-blank".into(),
-                    "add",
+                    icon("add", 16., SECONDARY),
                     "空白自定义服务",
                     "手动填写地址、接入方式与媒体模型".into(),
                     "从空白表单手动填写 Base URL、接入方式与模型列表",
@@ -237,7 +249,7 @@ pub(super) fn inline_picker(
                 ),
                 template_card(
                     "cfg-import-plugin-new".into(),
-                    "import",
+                    icon("import", 16., SECONDARY),
                     "导入 JS 插件…",
                     "受限脚本，先预览权限与 SHA-256 再确认".into(),
                     "导入受限 JS 插件（≤128 KiB），先预览名称、权限与 SHA-256 摘要，需确认后应用，不自动联网",

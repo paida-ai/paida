@@ -3,7 +3,13 @@
 //! outline-only active states and Paida semantic tokens.
 use super::super::{ApiFormat, Field, Studio, widgets};
 use paida_generation::{Capability, Credential, CredentialStatus, Driver, Profile, ProviderKind};
-use paida_ui::{controls::ButtonExt, glyph::icon, paint::*, tokens::*};
+use paida_ui::{
+    controls::ButtonExt,
+    glyph::icon,
+    paint::*,
+    provider_logo::{ProviderBrand, logo as brand_logo},
+    tokens::*,
+};
 use rune::{Color, Cursor, El, Tx, col, el, row};
 
 pub(super) fn status_dot_tone(p: &Profile) -> Swatch {
@@ -30,6 +36,22 @@ pub(super) fn status_dot_tone(p: &Profile) -> Swatch {
         WARNING
     } else {
         SUCCESS
+    }
+}
+
+pub(super) fn provider_brand(p: &Profile) -> Option<ProviderBrand> {
+    ProviderBrand::resolve(p.preset_id.as_deref(), &p.base_url, &p.name).or(match p.driver {
+        Driver::Comfyui => Some(ProviderBrand::ComfyUi),
+        Driver::Tela => Some(ProviderBrand::Tela),
+        _ => None,
+    })
+}
+
+pub(super) fn provider_visual(p: &Profile, size: f32, fallback_tone: Swatch) -> El {
+    if let Some(brand) = provider_brand(p) {
+        brand_logo(brand, size)
+    } else {
+        icon(provider_icon(p), size, fallback_tone)
     }
 }
 
@@ -134,6 +156,7 @@ pub(super) fn render(s: &Studio, kind: ProviderKind, w: f32, h: f32) -> El {
     if presets.is_empty() && custom.is_empty() {
         scroll = scroll.child(
             col()
+                .key("provider-list-empty")
                 .size(inner_w, 60.)
                 .shrink_by(0.)
                 .px(8.)
@@ -149,14 +172,19 @@ pub(super) fn render(s: &Studio, kind: ProviderKind, w: f32, h: f32) -> El {
         if items.is_empty() {
             continue;
         }
-        let mut group = col().w(inner_w).shrink_by(0.).gap(2.).child(
-            row()
-                .size(inner_w, 28.)
-                .shrink_by(0.)
-                .px(8.)
-                .items_center()
-                .child(caption(group_label, font::CAPTION, font::MEDIUM, MUTED)),
-        );
+        let mut group = col()
+            .key(format!("provider-group-{group_label}"))
+            .w(inner_w)
+            .shrink_by(0.)
+            .gap(2.)
+            .child(
+                row()
+                    .size(inner_w, 28.)
+                    .shrink_by(0.)
+                    .px(8.)
+                    .items_center()
+                    .child(caption(group_label, font::CAPTION, font::MEDIUM, MUTED)),
+            );
         for entry in items {
             let service = entry.profile;
             let idx = entry_idx;
@@ -190,11 +218,9 @@ pub(super) fn render(s: &Studio, kind: ProviderKind, w: f32, h: f32) -> El {
                 .gap(8.)
                 .items_center()
                 .cursor(Cursor::Pointer)
-                .child(icon(
-                    provider_icon(service),
-                    16.,
-                    if selected { INK } else { LESS },
-                ))
+                .child(
+                    provider_visual(service, 16., if selected { INK } else { LESS }).shrink_by(0.),
+                )
                 .child(
                     caption(
                         display,

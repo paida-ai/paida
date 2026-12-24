@@ -185,5 +185,32 @@ pub mod art {
     pub const FOLDER_EDGE: Swatch = Swatch::fixed(0x91b8de);
     pub const CONNECTOR: Swatch = Swatch::pair(0xe3ecff, 0x697583);
 }
+
+// Built-in provider vector marks. Adaptive day/night pairs keep monochrome and
+// colored marks legible on both PANEL and CARD surfaces.
+pub mod providers {
+    use super::Swatch;
+    pub const OPENAI: Swatch = Swatch::pair(0xf5f5f7, 0x111111);
+    pub const ANTHROPIC: Swatch = Swatch::pair(0xf0ece3, 0x191817);
+    pub const DEEPSEEK: Swatch = Swatch::pair(0x6985ff, 0x4d6bfe);
+    pub const BIGMODEL_DEEP: Swatch = Swatch::pair(0x4b74ef, 0x2556d3);
+    pub const BIGMODEL_LIGHT: Swatch = Swatch::pair(0x96a6fa, 0x7c8cf2);
+    pub const ARK_BLUE: Swatch = Swatch::pair(0x3b82f6, 0x1664ff);
+    pub const ARK_CYAN: Swatch = Swatch::pair(0x38e2ff, 0x00b8e6);
+    pub const OPENROUTER: Swatch = Swatch::pair(0xc8ff2e, 0x5b46e5);
+    pub const GEMINI_BLUE: Swatch = Swatch::pair(0x69b4ff, 0x1a73e8);
+    pub const GEMINI_VIOLET: Swatch = Swatch::pair(0xb28dff, 0x7b42f6);
+    pub const OLLAMA: Swatch = Swatch::pair(0xf4f4f6, 0x161618);
+    pub const NEWAPI_TEAL: Swatch = Swatch::pair(0x34d399, 0x0d9488);
+    pub const NEWAPI_MINT: Swatch = Swatch::pair(0x99f6e4, 0x2dd4bf);
+    pub const FAL: Swatch = Swatch::pair(0xc084fc, 0x7c3aed);
+    pub const WAVESPEED_BLUE: Swatch = Swatch::pair(0x38bdf8, 0x0284c7);
+    pub const WAVESPEED_CYAN: Swatch = Swatch::pair(0x67e8f9, 0x06b6d4);
+    pub const RUNWAY: Swatch = Swatch::pair(0xf4f4f6, 0x121214);
+    pub const COMFY_BLUE: Swatch = Swatch::pair(0x60a5fa, 0x2563eb);
+    pub const COMFY_AMBER: Swatch = Swatch::pair(0xfbbf24, 0xd97706);
+    pub const TELA_TEAL: Swatch = Swatch::pair(0x2dd4bf, 0x0f766e);
+    pub const TELA_SKY: Swatch = Swatch::pair(0x7dd3fc, 0x0284c7);
+}
 #[cfg(test)]
 mod tests;

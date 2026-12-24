@@ -530,6 +530,74 @@ impl Studio {
                     err.message
                 }
             },
+            Finish::ChatCatalog(res) => match res {
+                Ok(models) => {
+                    if !models.is_empty() {
+                        let count = models.len();
+                        let msg = format!("已连接，返回 {count} 个模型");
+                        let blocked = matches_editor
+                            && self.gen_ui.editor.as_ref().is_some_and(|form| {
+                                self.gen_ui.picking_template || form.model_modal.is_some()
+                            });
+                        if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
+                            form.catalog_models = models
+                                .iter()
+                                .map(|m| paida_generation::CatalogModel {
+                                    id: m.id.clone(),
+                                    display_name: (!m.label.trim().is_empty())
+                                        .then(|| m.label.clone()),
+                                    owned_by: m.owned_by.clone(),
+                                })
+                                .collect();
+                            form.catalog_message = msg.clone();
+                            form.status_hint = None;
+                            form.reconcile_unlisted();
+                            if !blocked {
+                                let proto = form.profile.effective_chat_protocol();
+                                form.clear_blur_tracking();
+                                form.catalog_modal = Some(CatalogModalState::from_chat_models(
+                                    &form.profile.models,
+                                    proto,
+                                    models,
+                                ));
+                            }
+                        }
+                        if blocked {
+                            self.gen_ui.toasts.push(
+                                ToastKind::Success,
+                                format!("目录已拉取（{count} 个模型）"),
+                                None,
+                                now,
+                            );
+                        }
+                        msg
+                    } else {
+                        let msg = "已连接，未返回对话模型".to_owned();
+                        if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
+                            form.catalog_models = Vec::new();
+                            form.catalog_message = msg.clone();
+                            form.status_hint = None;
+                        }
+                        self.gen_ui
+                            .toasts
+                            .push(ToastKind::Success, msg.clone(), None, now);
+                        msg
+                    }
+                }
+                Err(err) => {
+                    if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
+                        form.catalog_message = err.clone();
+                        form.status_hint = None;
+                    }
+                    self.gen_ui.toasts.push(
+                        ToastKind::Error,
+                        err.clone(),
+                        matches_editor.then_some(ToastRetry::Catalog),
+                        now,
+                    );
+                    err
+                }
+            },
             Finish::PluginModels(res) => match res {
                 Ok(models) => {
                     let count = models.len();

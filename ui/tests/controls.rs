@@ -1,4 +1,4 @@
-use paida_ui::{Hints, Window, appearance, controls, glyph, tokens};
+use paida_ui::{Hints, Window, appearance, controls, glyph, provider_logo, tokens};
 use rune::{Cx, El, Env, Runtime, el};
 
 struct Fixture {
@@ -198,6 +198,86 @@ fn self_drawn_icons_exist_and_avoid_fallback_path() {
                 .find(|e| e.key.as_deref() == Some(key))
                 .unwrap_or_else(|| panic!("missing icon element {key}"));
             assert_eq!(icon.rect, [x, 8., 16., 16.]);
+        }
+    }
+}
+
+#[test]
+fn provider_logos_cover_all_builtin_presets_and_render_in_day_and_night() {
+    use provider_logo::{ProviderBrand, logo};
+
+    let preset_ids = [
+        ("openai-chat", ProviderBrand::OpenAi),
+        ("anthropic-chat", ProviderBrand::Anthropic),
+        ("deepseek-chat", ProviderBrand::DeepSeek),
+        ("bigmodel-chat", ProviderBrand::BigModel),
+        ("ark-chat", ProviderBrand::Ark),
+        ("openrouter-chat", ProviderBrand::OpenRouter),
+        ("gemini-chat", ProviderBrand::Gemini),
+        ("ollama-chat", ProviderBrand::Ollama),
+        ("openai", ProviderBrand::OpenAi),
+        ("deepseek", ProviderBrand::DeepSeek),
+        ("gemini", ProviderBrand::Gemini),
+        ("openrouter", ProviderBrand::OpenRouter),
+        ("ark", ProviderBrand::Ark),
+        ("new-api", ProviderBrand::NewApi),
+        ("fal", ProviderBrand::Fal),
+        ("wavespeed", ProviderBrand::WaveSpeed),
+        ("runway", ProviderBrand::Runway),
+        ("comfyui", ProviderBrand::ComfyUi),
+        ("tela", ProviderBrand::Tela),
+    ];
+    for (id, expected) in preset_ids {
+        assert_eq!(
+            ProviderBrand::from_preset_id(id),
+            Some(expected),
+            "preset {id} must resolve to {expected:?}"
+        );
+    }
+    assert_eq!(ProviderBrand::from_preset_id("custom-chat"), None);
+    assert_eq!(
+        ProviderBrand::resolve(None, "https://api.deepseek.com/v1", "自定义"),
+        Some(ProviderBrand::DeepSeek)
+    );
+    assert_eq!(
+        ProviderBrand::resolve(None, "https://api.anthropic.com", "自定义"),
+        Some(ProviderBrand::Anthropic)
+    );
+    assert_eq!(
+        ProviderBrand::resolve(None, "https://custom.example.com/v1", "自建网关"),
+        None
+    );
+
+    fn logos_view(_: &Fixture, cx: &mut Cx<Fixture>) -> El {
+        appearance::render(cx.system_dark(), || {
+            let mut root = el().size(480., 120.);
+            for (i, brand) in ProviderBrand::ALL.iter().enumerate() {
+                let x = 8. + i as f32 * 28.;
+                root = root
+                    .child(logo(*brand, 16.).key(format!("brand16-{i}")).absolute(x, 12.))
+                    .child(logo(*brand, 20.).key(format!("brand20-{i}")).absolute(x, 48.));
+            }
+            root
+        })
+    }
+
+    for dark in [true, false] {
+        let mut app =
+            Runtime::new(Fixture::default(), logos_view, (480., 120.), Env::new(dark, 1.));
+        app.frame(0.);
+        let elements = app.elements();
+        for i in 0..ProviderBrand::ALL.len() {
+            let x = 8. + i as f32 * 28.;
+            let e16 = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(&format!("brand16-{i}")))
+                .unwrap_or_else(|| panic!("missing brand16-{i}"));
+            assert_eq!(e16.rect, [x, 12., 16., 16.]);
+            let e20 = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(&format!("brand20-{i}")))
+                .unwrap_or_else(|| panic!("missing brand20-{i}"));
+            assert_eq!(e20.rect, [x, 48., 20., 20.]);
         }
     }
 }
