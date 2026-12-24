@@ -207,7 +207,7 @@ fn navigation(s: &Studio, width: f32, h: f32, small: bool) -> El {
                     "生成服务",
                     116.,
                     metrics::ROW,
-                    |s: &mut Studio, _| s.open_settings(SettingsSection::Providers),
+                    |s: &mut Studio, _| s.open_settings(SettingsSection::MediaModels),
                 )
                 .radius(radius::ELEMENT)
                 .hover_fill(c(PAPER))

@@ -109,8 +109,12 @@ fn dispatch_tx(
     action: impl FnOnce(&mut Studio, &mut rune::Tx) + 'static,
 ) -> Runtime<Studio> {
     let mut studio = Studio::home(dir);
+    let section = match catalogue.profiles().first().map(Profile::effective_kind) {
+        Some(paida_generation::ProviderKind::Media) => super::super::SettingsSection::MediaModels,
+        _ => super::super::SettingsSection::TextModels,
+    };
     studio.session.services = catalogue;
-    studio.open_settings(super::super::SettingsSection::Providers);
+    studio.open_settings(section);
     setup(&mut studio);
     NEXT_REG_ACTION.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(action));
@@ -488,7 +492,7 @@ fn plugin_text_model_probe_uses_catalog_not_direct_chat_endpoint() {
                 mh.fetch_add(1, Ordering::SeqCst);
                 (
                     200,
-                    r#"{"models":[{"id":"plug-text-1","label":"插件文本","modality":"text","capabilities":["chat"]}]}"#,
+                    r#"{"models":[{"id":"plug-img-1","label":"插件生图","modality":"image","capabilities":["image"]}]}"#,
                 )
             } else {
                 (404, "{}")
@@ -504,10 +508,10 @@ fn plugin_text_model_probe_uses_catalog_not_direct_chat_endpoint() {
     let plugin_src = r#"
 globalThis.paida = {
   apiVersion: 1,
-  id: "text-plugin-probe",
-  name: "Text Plugin Probe",
+  id: "media-plugin-probe",
+  name: "Media Plugin Probe",
   models: [
-    { id: "plug-text-1", label: "插件文本", modality: "text", capabilities: ["chat"] }
+    { id: "plug-img-1", label: "插件生图", modality: "image", capabilities: ["image"] }
   ],
   modelsRequest() { return { method: "GET", path: "models" }; },
   parseModels(input) { return input.data.models || []; },
@@ -518,7 +522,7 @@ globalThis.paida = {
   parse() { return { state: "pending" }; }
 };
 "#;
-    let mut prof = install_plugin(plugin_src.into(), "plug-text-svc".into()).unwrap();
+    let mut prof = install_plugin(plugin_src.into(), "plug-media-svc".into()).unwrap();
     prof.base_url = format!("http://{addr}");
     let cat = Catalogue::new(Settings {
         version: 1,
@@ -528,7 +532,7 @@ globalThis.paida = {
     .unwrap();
 
     let mut rt = dispatch_tx(guard.dir.clone(), cat, |_| {}, |s, tx| {
-        s.test_model("plug-text-1", tx);
+        s.test_model("plug-img-1", tx);
     });
     wait_for_idle(&mut rt, Duration::from_secs(5));
     assert_eq!(chat_hits.load(Ordering::SeqCst), 0);
@@ -635,7 +639,11 @@ fn add_model_preserves_default_and_standalone_escape_unwinds_transients() {
     // 1. Adding a new model with make_default=false never clears an existing default.
     let mut form = Form::from(chat_profile("def-1", "默认", "https://api.example.com/v1"), true, false);
     assert_eq!(form.profile.model, "gpt-test");
-    let mut mm = ModelModalState::for_new(&form.profile, Some(ChatProtocol::ChatCompletions));
+    let mut mm = ModelModalState::for_new(
+        form.domain,
+        &form.profile,
+        Some(ChatProtocol::ChatCompletions),
+    );
     mm.id_edit = TextEdit::new("gpt-extra");
     mm.make_default = false;
     form.model_modal = Some(mm);

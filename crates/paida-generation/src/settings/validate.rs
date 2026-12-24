@@ -1,4 +1,4 @@
-use super::{Capability, Driver, Profile};
+use super::{Capability, Driver, ModelModality, Profile, ProviderKind};
 use crate::Result;
 use std::collections::HashSet;
 use url::Url;
@@ -123,6 +123,42 @@ pub fn validate_profile(p: &Profile) -> Result<()> {
     }
     if let Some(ref plugin) = p.plugin {
         plugin.validate()?;
+    }
+    match p.kind {
+        Some(ProviderKind::Text) => {
+            if p.driver != Driver::Openai {
+                return Err("文本模型服务仅支持对话协议接口".into());
+            }
+            if p.capabilities != [Capability::Chat] {
+                return Err("文本模型服务仅支持文本对话能力".into());
+            }
+            if p.models.iter().any(|m| m.modality != ModelModality::Text) {
+                return Err("文本模型服务不能包含图像、视频或音频模型".into());
+            }
+            if p.size.is_some()
+                || p.seconds.is_some()
+                || p.max_references.is_some()
+                || !p.download_origins.is_empty()
+                || !p.options.is_empty()
+                || p.http.is_some()
+                || p.workflow.is_some()
+                || p.plugin.is_some()
+            {
+                return Err("文本模型服务不支持媒体尺寸、时长、下载白名单或工作流字段".into());
+            }
+        }
+        Some(ProviderKind::Media) => {
+            if p.chat_protocol.is_some() {
+                return Err("媒体模型服务不能配置文本对话协议".into());
+            }
+            if p.capabilities.contains(&Capability::Chat) {
+                return Err("媒体模型服务不能声明文本对话能力".into());
+            }
+            if p.models.iter().any(|m| m.modality == ModelModality::Text) {
+                return Err("媒体模型服务不能包含文本对话模型".into());
+            }
+        }
+        None => {}
     }
     match p.driver {
         Driver::Openai

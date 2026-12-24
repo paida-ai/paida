@@ -438,3 +438,80 @@ fn profile_chat_protocol_syncs_models_effective_models_and_serde() {
         ChatProtocol::AnthropicMessages
     );
 }
+
+#[test]
+fn provider_kind_classification_serde_and_strict_validation() {
+    use paida_generation::{
+        Dimensions, ModelEntry, ModelModality, ProviderKind, chat::ChatProtocol, validate_profile,
+    };
+
+    // Unset `kind` omits JSON key and derives domain deterministically.
+    let mut legacy_text = Profile::new(Driver::Openai, "legacy-text".into());
+    legacy_text.name = "旧对话服务".into();
+    legacy_text.base_url = "https://api.example.com/v1".into();
+    legacy_text.capabilities = vec![Chat];
+    assert_eq!(legacy_text.effective_kind(), ProviderKind::Text);
+    assert!(serde_json::to_value(&legacy_text).unwrap().get("kind").is_none());
+
+    let mut legacy_media = Profile::new(Driver::Openai, "legacy-media".into());
+    legacy_media.name = "旧媒体服务".into();
+    legacy_media.base_url = "https://api.example.com/v1".into();
+    legacy_media.capabilities = vec![Image];
+    assert_eq!(legacy_media.effective_kind(), ProviderKind::Media);
+
+    let comfy = Profile::new(Driver::Comfyui, "legacy-comfy".into());
+    assert_eq!(comfy.effective_kind(), ProviderKind::Media);
+
+    // Explicit Text kind round-trips and rejects media fields/models.
+    let mut text = Profile::new(Driver::Openai, "strict-text".into());
+    text.name = "纯文本服务".into();
+    text.kind = Some(ProviderKind::Text);
+    text.base_url = "https://api.example.com/v1".into();
+    text.capabilities = vec![Chat];
+    text.set_chat_protocol(ChatProtocol::Responses);
+    text.models = vec![ModelEntry::new("gpt-5".into(), ModelModality::Text)];
+    validate_profile(&text).unwrap();
+    let encoded = serde_json::to_string(&text).unwrap();
+    assert!(encoded.contains("\"kind\":\"text\""));
+    let decoded: Profile = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.kind, Some(ProviderKind::Text));
+    assert_eq!(decoded.effective_kind(), ProviderKind::Text);
+
+    let mut bad_text_size = text.clone();
+    bad_text_size.size = Some(Dimensions {
+        width: 1024,
+        height: 1024,
+    });
+    assert!(validate_profile(&bad_text_size).is_err());
+
+    let mut bad_text_model = text.clone();
+    bad_text_model
+        .models
+        .push(ModelEntry::new("flux-1".into(), ModelModality::Image));
+    assert!(validate_profile(&bad_text_model).is_err());
+
+    // Explicit Media kind rejects chat protocol, Chat capability, and Text models.
+    let mut media = Profile::new(Driver::Openai, "strict-media".into());
+    media.name = "纯媒体服务".into();
+    media.kind = Some(ProviderKind::Media);
+    media.base_url = "https://api.example.com/v1".into();
+    media.capabilities = vec![Image];
+    media.models = vec![ModelEntry::new("img-1".into(), ModelModality::Image)];
+    validate_profile(&media).unwrap();
+    assert_eq!(Capability::MEDIA.len(), 11);
+    assert!(!Capability::MEDIA.contains(&Chat));
+
+    let mut bad_media_proto = media.clone();
+    bad_media_proto.chat_protocol = Some(ChatProtocol::ChatCompletions);
+    assert!(validate_profile(&bad_media_proto).is_err());
+
+    let mut bad_media_chat = media.clone();
+    bad_media_chat.capabilities.push(Chat);
+    assert!(validate_profile(&bad_media_chat).is_err());
+
+    let mut bad_media_model = media.clone();
+    bad_media_model
+        .models
+        .push(ModelEntry::new("llm-1".into(), ModelModality::Text));
+    assert!(validate_profile(&bad_media_model).is_err());
+}

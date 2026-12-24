@@ -2,14 +2,13 @@
 //! Paida Day/Night `ui/tokens`, and self-drawn `paida_ui::glyph` icons.
 use super::super::{Form, SettingsAction, Studio, widgets};
 use super::hints;
-use paida_generation::{Driver, ModelEntry, ModelModality};
+use paida_generation::{Driver, ModelEntry, ModelModality, ProviderKind};
 use paida_ui::{controls, controls::ButtonExt, glyph::icon, paint::*, tokens::*};
 use rune::{
     Cursor, El, LineCap, LineJoin, Shape, StrokeStyle, TextStyle, Tx, canvas, col, el, row, text,
 };
 
 const READONLY_TIP: &str = "部署配置为只读，请在配置文件中修改后重启拍嗒";
-const EMPTY_TIP: &str = "当前没有配置模型，添加模型后可在对话或生成中使用。";
 const EMPTY_H: f32 = 48.;
 const HEADER_BTN_W: f32 = 84.;
 const HEADER_BTN_H: f32 = 28.;
@@ -113,7 +112,14 @@ fn dashed_empty_border(w: f32, h: f32, r: f32) -> El {
     canvas(shape).size(w, h)
 }
 
-fn empty_state(w: f32) -> El {
+fn empty_state(f: &Form, w: f32) -> El {
+    let tip = match f.domain {
+        ProviderKind::Text => "当前没有配置对话模型，添加或拉取模型后可在导演助手中使用。",
+        ProviderKind::Media if f.shows_media_fallback() => {
+            "可按需添加模型条目；未添加模型时使用高级设置中的默认规格与能力。"
+        }
+        ProviderKind::Media => "当前没有配置媒体模型，添加或拉取模型后可在画布与生成页中使用。",
+    };
     el().key("cfg-models-empty")
         .size(w, EMPTY_H)
         .shrink_by(0.)
@@ -127,7 +133,7 @@ fn empty_state(w: f32) -> El {
                 .items_center()
                 .child(icon("info", 16., MUTED).shrink_by(0.))
                 .child(
-                    label(EMPTY_TIP, font::BODY, LESS)
+                    label(tip, font::BODY, LESS)
                         .size((w - 52.).max(60.), 18.)
                         .truncate(),
                 )
@@ -534,7 +540,7 @@ pub(super) fn render(f: &Form, w: f32, managed: bool, has_issue: bool) -> El {
         ));
 
     let body = if f.profile.models.is_empty() {
-        empty_state(w)
+        empty_state(f, w)
     } else {
         let row_w = (w - space::HAIR * 2.).max(80.);
         let mut table = col()

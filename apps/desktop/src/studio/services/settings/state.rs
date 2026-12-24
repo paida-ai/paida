@@ -1,13 +1,16 @@
 //! Modal states, autosave orchestration, template selection, validation error
 //! mapping, fingerprinting, and model-level connectivity probes for Model Settings.
 use super::super::{Auth, Field, Form, discovery};
+pub(in crate::studio::services) use super::fingerprint::{
+    WATCHED_BLUR_FIELDS, form_fingerprint, map_validation_error,
+};
 use paida_feature_settings::{
     VideoProfileDraft, format_csv_strings, format_csv_u32, parse_csv_durations, parse_csv_strings,
     parse_csv_voices, parse_opt_u32, parse_opt_u64, parse_opt_usize,
 };
 use paida_generation::{
-    AudioControl, Capability, CatalogModel, Credential, CredentialStatus, Driver, ModelEntry,
-    ModelModality, ModelSource, Profile, TextModel, VideoProfile, chat::ChatProtocol,
+    AudioControl, Capability, CatalogModel, Credential, CredentialStatus, ModelEntry,
+    ModelModality, ModelSource, Profile, ProviderKind, TextModel, VideoProfile, chat::ChatProtocol,
 };
 use rune::{SecretString, TextEdit};
 use std::collections::BTreeSet;
@@ -16,7 +19,7 @@ use std::collections::BTreeSet;
 pub(in crate::studio::services) enum TemplateChoice {
     ChatPreset(&'static str),
     MediaPreset(&'static str),
-    Blank,
+    Blank(ProviderKind),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +65,7 @@ impl CatalogModalState {
     pub fn from_plugin_models(existing: &[ModelEntry], models: Vec<ModelEntry>) -> Self {
         let entries = models
             .into_iter()
+            .filter(|m| m.modality != ModelModality::Text)
             .map(|m| {
                 let already_added = existing.iter().any(|e| e.id == m.id);
                 let display_name = m.display_name().to_owned();
@@ -113,6 +117,7 @@ impl CatalogModalState {
 }
 
 pub(in crate::studio::services) struct ModelModalState {
+    pub domain: ProviderKind,
     pub editing_index: Option<usize>,
     pub id_edit: TextEdit,
     pub label_edit: TextEdit,
@@ -172,15 +177,25 @@ fn default_caps_for(modality: ModelModality) -> Vec<Capability> {
 }
 
 impl ModelModalState {
-    pub fn for_new(profile: &Profile, default_proto: Option<ChatProtocol>) -> Self {
-        let (modality, inferred_proto) =
-            discovery::infer_default_modality_and_protocol(profile, default_proto);
-        let protocol = if profile.driver == Driver::Openai {
-            profile.effective_chat_protocol()
-        } else {
-            inferred_proto
+    pub fn for_new(
+        domain: ProviderKind,
+        profile: &Profile,
+        default_proto: Option<ChatProtocol>,
+    ) -> Self {
+        let (modality, protocol) = match domain {
+            ProviderKind::Text => (ModelModality::Text, profile.effective_chat_protocol()),
+            ProviderKind::Media => {
+                let (m, _) = discovery::infer_default_modality_and_protocol(profile, default_proto);
+                let media_mod = if m == ModelModality::Text {
+                    ModelModality::Image
+                } else {
+                    m
+                };
+                (media_mod, ChatProtocol::ChatCompletions)
+            }
         };
         Self {
+            domain,
             editing_index: None,
             id_edit: TextEdit::new(""),
             label_edit: TextEdit::new(""),
@@ -208,20 +223,27 @@ impl ModelModalState {
         }
     }
 
-    pub fn for_edit(profile: &Profile, idx: usize) -> Option<Self> {
+    pub fn for_edit(domain: ProviderKind, profile: &Profile, idx: usize) -> Option<Self> {
         let m = profile.models.get(idx)?;
         let tm = m.text_model.as_ref();
+        let modality = match domain {
+            ProviderKind::Text => ModelModality::Text,
+            ProviderKind::Media if m.modality == ModelModality::Text => ModelModality::Image,
+            ProviderKind::Media => m.modality,
+        };
+        let caps = if m.capabilities.is_empty() || m.modality != modality {
+            default_caps_for(modality)
+        } else {
+            m.capabilities.clone()
+        };
         Some(Self {
+            domain,
             editing_index: Some(idx),
             id_edit: TextEdit::new(m.id.clone()),
             label_edit: TextEdit::new(m.label.clone()),
-            modality: m.modality,
-            capabilities: if m.capabilities.is_empty() {
-                default_caps_for(m.modality)
-            } else {
-                m.capabilities.clone()
-            },
-            protocol: if profile.driver == Driver::Openai {
+            modality,
+            capabilities: caps,
+            protocol: if domain == ProviderKind::Text {
                 profile.effective_chat_protocol()
             } else {
                 tm.map_or(ChatProtocol::ChatCompletions, |t| t.protocol)
@@ -266,6 +288,11 @@ impl ModelModalState {
     pub fn set_modality(&mut self, modality: ModelModality) {
         if self.modality == modality {
             return;
+        }
+        match self.domain {
+            ProviderKind::Text if modality != ModelModality::Text => return,
+            ProviderKind::Media if modality == ModelModality::Text => return,
+            _ => {}
         }
         self.modality = modality;
         self.capabilities = default_caps_for(modality);
@@ -406,147 +433,6 @@ impl ModelModalState {
     }
 }
 
-/// Deterministic 64-bit FNV-1a fingerprint covering all persisted form fields.
-struct Fnv64(u64);
-
-impl Fnv64 {
-    fn new() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
-    }
-    fn bytes(&mut self, data: &[u8]) {
-        for &b in data {
-            self.0 ^= u64::from(b);
-            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        self.0 ^= 0xff;
-        self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    fn str(&mut self, s: &str) {
-        self.bytes(s.as_bytes());
-    }
-    fn bool(&mut self, v: bool) {
-        self.bytes(&[u8::from(v)]);
-    }
-    fn u64(&mut self, v: u64) {
-        self.bytes(&v.to_le_bytes());
-    }
-}
-
-pub(in crate::studio::services) const WATCHED_BLUR_FIELDS: &[Field] = &[
-    Field::Address,
-    Field::Name,
-    Field::Model,
-    Field::AuthHeader,
-    Field::Url,
-    Field::Body,
-    Field::Result,
-    Field::Base64,
-    Field::Poll,
-    Field::Output,
-    Field::Prompt,
-    Field::Image,
-    Field::Mask,
-    Field::Seed,
-    Field::Width,
-    Field::Height,
-    Field::Seconds,
-    Field::Origins,
-    Field::Extra,
-    Field::Limit,
-];
-
-pub(in crate::studio::services) fn form_fingerprint(form: &Form) -> u64 {
-    let mut h = Fnv64::new();
-    h.str(&form.profile.id);
-    h.u64(form.profile.driver as u64);
-    h.str(match form.profile.chat_protocol {
-        None => "",
-        Some(ChatProtocol::ChatCompletions) => "chat_completions",
-        Some(ChatProtocol::Responses) => "responses",
-        Some(ChatProtocol::AnthropicMessages) => "anthropic_messages",
-    });
-    h.bool(form.profile.enabled);
-    h.str(form.profile.preset_id.as_deref().unwrap_or(""));
-    h.u64(form.profile.timeout_seconds);
-    h.u64(form.profile.poll_ms);
-    h.u64(form.auth as u64);
-    h.bool(form.default_for);
-    h.bool(form.changed_default);
-    h.bool(form.api_key_cleared);
-    for &field in WATCHED_BLUR_FIELDS {
-        h.str(form.fields[field as usize].text.trim());
-    }
-    h.str(form.fields[Field::Key as usize].text.trim());
-    if let Ok(caps) = serde_json::to_string(&form.profile.capabilities) {
-        h.str(&caps);
-    }
-    if let Ok(models) = serde_json::to_string(&form.profile.models) {
-        h.str(&models);
-    }
-    if form.profile.driver == Driver::Custom
-        && let Ok(http) = serde_json::to_string(&form.profile.http)
-    {
-        h.str(&http);
-    }
-    if let Ok(flow) = serde_json::to_string(&form.profile.workflow) {
-        h.str(&flow);
-    }
-    h.str(
-        form.profile
-            .plugin
-            .as_ref()
-            .map_or("", |p| p.sha256.as_str()),
-    );
-    if let Ok(cred) = serde_json::to_string(&form.profile.credential) {
-        h.str(&cred);
-    }
-    h.0
-}
-
-pub(in crate::studio::services) fn map_validation_error(err: &str) -> Option<Field> {
-    if err.contains("服务地址")
-        || err.contains("Base URL")
-        || err.contains("HTTPS")
-        || err.contains("URL")
-        || err.contains("http")
-        || err.contains("主机")
-        || err.contains("查询参数")
-    {
-        return Some(Field::Address);
-    }
-    if err.contains("服务名称") {
-        return Some(Field::Name);
-    }
-    if err.contains("凭据请求头") {
-        return Some(Field::AuthHeader);
-    }
-    if err.contains("宽和高") || err.contains("宽度") {
-        return Some(Field::Width);
-    }
-    if err.contains("高度") {
-        return Some(Field::Height);
-    }
-    if err.contains("时长") {
-        return Some(Field::Seconds);
-    }
-    if err.contains("参考图上限") {
-        return Some(Field::Limit);
-    }
-    if err.contains("扩展参数") {
-        return Some(Field::Extra);
-    }
-    if err.contains("下载来源") {
-        return Some(Field::Origins);
-    }
-    if err.contains("请求体") {
-        return Some(Field::Body);
-    }
-    if err.contains("提交路径") || err.contains("映射") {
-        return Some(Field::Url);
-    }
-    None
-}
-
 impl Form {
     pub fn clear_blur_tracking(&mut self) {
         self.last_focused_field = None;
@@ -557,13 +443,14 @@ impl Form {
     pub fn open_model_modal_new(&mut self) {
         self.clear_blur_tracking();
         self.model_modal = Some(ModelModalState::for_new(
+            self.domain,
             &self.profile,
             self.settings_state.discovery_protocol,
         ));
     }
 
     pub fn open_model_modal_edit(&mut self, idx: usize) {
-        if let Some(modal) = ModelModalState::for_edit(&self.profile, idx) {
+        if let Some(modal) = ModelModalState::for_edit(self.domain, &self.profile, idx) {
             self.clear_blur_tracking();
             self.model_modal = Some(modal);
         }
@@ -581,17 +468,20 @@ impl Form {
         let Some(modal) = self.catalog_modal.take() else {
             return 0;
         };
-        let (default_mod, default_proto) = if self.profile.driver == Driver::Openai {
-            let (m, _) = discovery::infer_default_modality_and_protocol(
-                &self.profile,
-                self.settings_state.discovery_protocol,
-            );
-            (m, self.profile.effective_chat_protocol())
-        } else {
-            discovery::infer_default_modality_and_protocol(
-                &self.profile,
-                self.settings_state.discovery_protocol,
-            )
+        let (default_mod, default_proto) = match self.domain {
+            ProviderKind::Text => (ModelModality::Text, self.profile.effective_chat_protocol()),
+            ProviderKind::Media => {
+                let (m, _) = discovery::infer_default_modality_and_protocol(
+                    &self.profile,
+                    self.settings_state.discovery_protocol,
+                );
+                let media_mod = if m == ModelModality::Text {
+                    ModelModality::Image
+                } else {
+                    m
+                };
+                (media_mod, ChatProtocol::ChatCompletions)
+            }
         };
         let mut added = 0usize;
         for row in modal.entries {
@@ -602,6 +492,11 @@ impl Form {
                 continue;
             }
             let entry = if let Some(mut plugin_entry) = row.plugin_entry {
+                if self.domain == ProviderKind::Media
+                    && plugin_entry.modality == ModelModality::Text
+                {
+                    continue;
+                }
                 plugin_entry.enabled = true;
                 plugin_entry
             } else {
@@ -658,7 +553,7 @@ impl Form {
             }
             return Err(err);
         }
-        if self.profile.driver == Driver::Openai
+        if self.domain == ProviderKind::Text
             && let Some(tm) = entry.text_model.as_mut()
         {
             tm.protocol = self.profile.effective_chat_protocol();
@@ -782,7 +677,9 @@ impl Form {
             || self.current_fingerprint() != self.saved_fingerprint
     }
 
-    pub fn mark_saved(&mut self, profile: Profile, clear_password: bool) {
+    pub fn mark_saved(&mut self, mut profile: Profile, clear_password: bool) {
+        self.domain = profile.effective_kind();
+        profile.kind = Some(self.domain);
         self.profile = profile;
         self.cred_status = self
             .profile

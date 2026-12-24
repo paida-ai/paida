@@ -100,7 +100,17 @@ fn boot(
     } else {
         Appearance::Day
     };
-    studio.open_settings(SettingsSection::Providers);
+    let section = match studio
+        .session
+        .services
+        .profiles()
+        .first()
+        .map(Profile::effective_kind)
+    {
+        Some(paida_generation::ProviderKind::Media) => SettingsSection::MediaModels,
+        _ => SettingsSection::TextModels,
+    };
+    studio.open_settings(section);
     let mut rt = Runtime::new(studio, test_view, size, Env::new(true, 1.));
     for _ in 0..4 {
         rt.frame(0.05);
@@ -173,8 +183,9 @@ fn wait_for_idle(rt: &mut Runtime<Studio>, timeout: Duration) {
     panic!("timed out waiting for background task");
 }
 
-fn mixed_cat(base_url: &str, enabled: bool) -> Catalogue {
+fn text_cat(base_url: &str, enabled: bool) -> Catalogue {
     let mut p = Profile::new(Driver::Openai, "m-svc".into());
+    p.kind = Some(paida_generation::ProviderKind::Text);
     p.name = "模型列表测试".into();
     p.base_url = base_url.to_owned();
     p.enabled = enabled;
@@ -199,12 +210,27 @@ fn mixed_cat(base_url: &str, enabled: bool) -> Catalogue {
         max_output_tokens: None,
     });
 
+    p.models = vec![vision, plain];
+    p.sync_capabilities_from_models();
+    Catalogue::new(Settings {
+        version: 1,
+        services: vec![p],
+        defaults: Default::default(),
+    })
+    .unwrap()
+}
+
+fn media_cat(base_url: &str, enabled: bool) -> Catalogue {
+    let mut p = Profile::new(Driver::Openai, "media-svc".into());
+    p.kind = Some(paida_generation::ProviderKind::Media);
+    p.name = "媒体模型列表测试".into();
+    p.base_url = base_url.to_owned();
+    p.enabled = enabled;
     let img = ModelEntry::new("img-gen".into(), ModelModality::Image);
     let vid = ModelEntry::new("vid-gen".into(), ModelModality::Video);
     let mut aud = ModelEntry::new("aud-tts".into(), ModelModality::Audio);
     aud.capabilities = vec![Capability::Speech];
-
-    p.models = vec![vision, plain, img, vid, aud];
+    p.models = vec![img, vid, aud];
     p.sync_capabilities_from_models();
     Catalogue::new(Settings {
         version: 1,
@@ -278,7 +304,7 @@ fn single_box_rows_badges_and_trailing_actions_fit_day_and_night() {
     ] {
         let mut rt = boot(
             guard.dir.clone(),
-            mixed_cat("http://127.0.0.1:9/v1", true),
+            text_cat("http://127.0.0.1:9/v1", true),
             size,
             false,
             dark,
@@ -295,12 +321,8 @@ fn single_box_rows_badges_and_trailing_actions_fit_day_and_night() {
         assert!(rt.find("model-badge-1").is_none());
         assert!(rt.find("model-ctx-1").is_none());
         assert!(rt.find("model-default-badge-1").is_none());
-        // Media models show single modality pill
-        assert!(rt.find("model-badge-2").is_some());
-        assert!(rt.find("model-badge-3").is_some());
-        assert!(rt.find("model-badge-4").is_some());
 
-        for idx in 0..5 {
+        for idx in 0..2 {
             let rk = format!("cfg-model-row-{idx}");
             scroll_card_to(&mut rt, &rk);
             assert_inside(&rt, &rk, "cfg-models-table");
@@ -339,6 +361,20 @@ fn single_box_rows_badges_and_trailing_actions_fit_day_and_night() {
                 "sub id vs ctx",
             );
         }
+
+        let mut rt_m = boot(
+            guard.dir.clone(),
+            media_cat("http://127.0.0.1:9/v1", true),
+            size,
+            false,
+            dark,
+        );
+        for idx in 0..3 {
+            let rk = format!("cfg-model-row-{idx}");
+            scroll_card_to(&mut rt_m, &rk);
+            assert!(rt_m.find(&format!("model-badge-{idx}")).is_some());
+            assert_inside(&rt_m, &rk, "cfg-models-table");
+        }
     }
 }
 
@@ -347,7 +383,7 @@ fn toggle_and_remove_persist_via_autosave_and_clear_default() {
     let guard = ConfigEnvGuard::new("persist");
     let mut rt = boot(
         guard.dir.clone(),
-        mixed_cat("http://127.0.0.1:9/v1", true),
+        text_cat("http://127.0.0.1:9/v1", true),
         (1110., 680.),
         false,
         false,
@@ -371,7 +407,7 @@ fn toggle_and_remove_persist_via_autosave_and_clear_default() {
     click(&mut rt, "model-remove-1");
     wait_for_idle(&mut rt, Duration::from_secs(3));
     let saved = &rt.state.session.services.profiles()[0];
-    assert_eq!(saved.models.len(), 4);
+    assert_eq!(saved.models.len(), 1);
     assert!(saved.models.iter().all(|m| m.id != "plain-chat"));
     assert_eq!(saved.model, "vision-chat");
 
@@ -380,7 +416,7 @@ fn toggle_and_remove_persist_via_autosave_and_clear_default() {
     click(&mut rt, "model-remove-0");
     wait_for_idle(&mut rt, Duration::from_secs(3));
     let saved = &rt.state.session.services.profiles()[0];
-    assert_eq!(saved.models.len(), 3);
+    assert_eq!(saved.models.len(), 0);
     assert!(saved.model.is_empty(), "removing default model must clear profile.model");
 }
 
@@ -391,7 +427,7 @@ fn test_button_disabled_when_provider_off_and_probes_when_enabled() {
     // 1. Provider disabled: clicking model-test-0 must not launch probe or toast
     let mut rt_off = boot(
         guard.dir.clone(),
-        mixed_cat("http://127.0.0.1:9/v1", false),
+        text_cat("http://127.0.0.1:9/v1", false),
         (1110., 680.),
         false,
         true,
@@ -434,7 +470,7 @@ fn test_button_disabled_when_provider_off_and_probes_when_enabled() {
 
     let mut rt_on = boot(
         guard.dir.clone(),
-        mixed_cat(&format!("http://{addr}/v1"), true),
+        text_cat(&format!("http://{addr}/v1"), true),
         (1110., 680.),
         false,
         false,
@@ -460,7 +496,7 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
     let guard = ConfigEnvGuard::new("managed");
     let mut rt = boot(
         guard.dir.clone(),
-        mixed_cat("http://127.0.0.1:9/v1", true),
+        text_cat("http://127.0.0.1:9/v1", true),
         (1110., 680.),
         true,
         false,
@@ -472,7 +508,7 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
     click(&mut rt, "cfg-add-model-open");
     assert!(rt.find("cfg-model-dialog").is_none());
     click(&mut rt, "model-remove-0");
-    assert_eq!(rt.state.gen_ui.editor.as_ref().unwrap().profile.models.len(), 5);
+    assert_eq!(rt.state.gen_ui.editor.as_ref().unwrap().profile.models.len(), 2);
     click(&mut rt, "model-toggle-0");
     assert!(rt.state.gen_ui.editor.as_ref().unwrap().profile.models[0].enabled);
     assert!(rt.state.gen_ui.saving.is_none());
@@ -481,11 +517,11 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
     assert!(rt.find("cfg-model-dialog").is_some());
 
     // Invalid config (`services.issue.is_some()`) disables model-test and rejects test_model()
-    let mut issue_cat = mixed_cat("http://127.0.0.1:9/v1", true);
+    let mut issue_cat = text_cat("http://127.0.0.1:9/v1", true);
     issue_cat.issue = Some("配置文件格式有误".into());
     let mut studio = Studio::home(guard.dir.clone());
     studio.session.services = issue_cat;
-    studio.open_settings(SettingsSection::Providers);
+    studio.open_settings(SettingsSection::TextModels);
     let mut rt_issue = Runtime::new(
         studio,
         |s: &Studio, cx: &mut rune::Cx<Studio>| {
@@ -524,7 +560,7 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
     );
 
     // Long label + all 3 badges stay strictly contained at 840x560 (accounts for both row gaps).
-    let mut long_cat = mixed_cat("http://127.0.0.1:9/v1", true);
+    let mut long_cat = text_cat("http://127.0.0.1:9/v1", true);
     let mut p = long_cat.profiles()[0].clone();
     p.models[0].label = "超长模型显示名称-LongVisionModelName-用于验证窄屏不越界".into();
     long_cat = Catalogue::new(Settings {
@@ -554,8 +590,8 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
 
     // Calling test_model for a removed model ID emits `"模型已移除"` without starting a probe.
     let mut studio_rm = Studio::home(guard.dir.clone());
-    studio_rm.session.services = mixed_cat("http://127.0.0.1:9/v1", true);
-    studio_rm.open_settings(SettingsSection::Providers);
+    studio_rm.session.services = text_cat("http://127.0.0.1:9/v1", true);
+    studio_rm.open_settings(SettingsSection::TextModels);
     let mut rt_rm = Runtime::new(
         studio_rm,
         |s: &Studio, cx: &mut rune::Cx<Studio>| {

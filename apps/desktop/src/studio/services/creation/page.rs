@@ -142,7 +142,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
                 38.,
                 metrics::ROW,
                 controls::Style::Plain,
-                |s: &mut Studio, _| s.open_settings(SettingsSection::Providers),
+                |s: &mut Studio, _| s.open_settings(SettingsSection::MediaModels),
             )
             .fill(c(PANEL))
             .border(space::HAIR, c(EDGE))

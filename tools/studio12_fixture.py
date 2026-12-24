@@ -294,27 +294,21 @@ def build_config(
             ("director-c", "对白润色", "anthropic_messages", False),
         ]
     ]
-    voice = {
-        "id": "studio-voice",
-        "label": "对白配音",
-        "modality": "audio",
-        "source": "manual",
-        "capabilities": ["speech"],
-        "voices": ["清泉", "霜晨", "云帆"],
-    }
     services: list[dict[str, Any]] = [
         {
             "id": "director",
             "name": "拍嗒 · 导演助手",
             "driver": "openai",
+            "kind": "text",
             "base_url": base_url,
-            "capabilities": ["chat", "speech"],
+            "capabilities": ["chat"],
             "model": "director-a",
+            "chat_protocol": "chat_completions",
             "enabled": True,
             "auth_header": "Authorization",
             "timeout_seconds": 30,
             "poll_ms": 200,
-            "models": chats + [voice],
+            "models": chats,
         }
     ]
     if include_plugin:
@@ -329,6 +323,7 @@ def build_config(
                 "id": "shoot",
                 "name": "影像测试服务",
                 "driver": "plugin",
+                "kind": "media",
                 "base_url": base_url,
                 "capabilities": plugin_caps,
                 "model": "generic-image-v1",

@@ -5,6 +5,7 @@
 //! Switching sections never sends a network request.
 use super::super::services::{self, SettingsSection};
 use super::*;
+use paida_generation::ProviderKind;
 use rune::{TextStyle, col, row, text_input};
 
 fn miniature(dark: bool, w: f32, h: f32) -> El {
@@ -396,10 +397,8 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
                 "返回工作区",
                 item_w,
                 34.,
-                |s: &mut Studio, _| {
-                    s.close_settings_transient();
-                    s.shell.preferences = false;
-                    s.shell.reset_hover();
+                |s: &mut Studio, tx| {
+                    s.leave_settings(tx);
                 },
             )
             .radius(radius::ELEMENT)
@@ -451,7 +450,7 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
                 ),
         );
 
-    let sections: &[(&str, &[(SettingsSection, &str, &str, &str)])] = &[
+    let sections: &[(&str, &[(SettingsSection, &str, &str, &str, &str)])] = &[
         (
             "基础设置",
             &[
@@ -460,20 +459,52 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
                     "preferences",
                     "创作偏好",
                     "sliders",
+                    "preferences 偏好 启动 动效 隐私",
                 ),
-                (SettingsSection::Appearance, "appearance", "外观", "palette"),
+                (
+                    SettingsSection::Appearance,
+                    "appearance",
+                    "外观",
+                    "palette",
+                    "appearance 外观 主题 白天 暗夜",
+                ),
             ],
         ),
         (
             "模型与连接",
             &[
-                (SettingsSection::Providers, "providers", "模型设置", "model"),
-                (SettingsSection::Mcp, "mcp", "MCP 本机连接", "link"),
+                (
+                    SettingsSection::TextModels,
+                    "text-models",
+                    "文本模型",
+                    "bubble",
+                    "text llm chat 模型 对话 语言 导演",
+                ),
+                (
+                    SettingsSection::MediaModels,
+                    "media-models",
+                    "媒体模型",
+                    "model",
+                    "media image video audio comfyui tela plugin 模型 媒体 图片 视频 音频 生成 插件",
+                ),
+                (
+                    SettingsSection::Mcp,
+                    "mcp",
+                    "MCP 本机连接",
+                    "link",
+                    "mcp 连接 工具",
+                ),
             ],
         ),
         (
             "其他",
-            &[(SettingsSection::About, "about", "关于拍嗒", "question")],
+            &[(
+                SettingsSection::About,
+                "about",
+                "关于拍嗒",
+                "question",
+                "about 关于 版本",
+            )],
         ),
     ];
 
@@ -481,10 +512,11 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
     for (group_name, items) in sections {
         let matched: Vec<_> = items
             .iter()
-            .filter(|(_, key, name, _)| {
+            .filter(|(_, key, name, _, aliases)| {
                 search_q.is_empty()
                     || name.to_ascii_lowercase().contains(&search_q)
                     || key.contains(&search_q)
+                    || aliases.contains(&search_q)
             })
             .collect();
         if matched.is_empty() {
@@ -492,17 +524,17 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
         }
         sidebar = sidebar.child(txt(*group_name, font::DETAIL, MUTED, 22., ny));
         ny += 20.;
-        for (sec, key_suffix, name, ic) in matched {
+        for (sec, key_suffix, name, ic, _) in matched {
             let sec = *sec;
             let active = s.shell.settings_section == sec;
-            let btn_key = if sec == SettingsSection::Providers {
-                "settings-providers".to_owned()
-            } else {
-                format!("settings-sec-{key_suffix}")
+            let btn_key = match sec {
+                SettingsSection::TextModels => "settings-text-models".to_owned(),
+                SettingsSection::MediaModels => "settings-media-models".to_owned(),
+                _ => format!("settings-sec-{key_suffix}"),
             };
             sidebar = sidebar.child(
-                controls::action(btn_key, *name, item_w, 36., move |s: &mut Studio, _| {
-                    s.open_settings(sec);
+                controls::action(btn_key, *name, item_w, 36., move |s: &mut Studio, tx| {
+                    s.switch_settings_section(sec, tx);
                 })
                 .a11y_selected(active)
                 .radius(radius::ELEMENT)
@@ -533,7 +565,8 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
     let main = match s.shell.settings_section {
         SettingsSection::Appearance => appearance_pane(s, rw, h),
         SettingsSection::Preferences => preferences_pane(s, rw, h),
-        SettingsSection::Providers => services::providers_pane(s, rw, h),
+        SettingsSection::TextModels => services::providers_pane(s, ProviderKind::Text, rw, h),
+        SettingsSection::MediaModels => services::providers_pane(s, ProviderKind::Media, rw, h),
         SettingsSection::Mcp => mcp_pane(s, rw, h),
         SettingsSection::About => about_pane(rw, h),
     };

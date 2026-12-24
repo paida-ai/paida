@@ -1,6 +1,6 @@
 //! Autosave orchestration, template selection, model-level connectivity probes,
 //! and background `Finish` result handling for Model Settings.
-use super::super::{Auth, Field, Finish, Form, Studio, discovery};
+use super::super::{Auth, Field, Finish, Form, SettingsSection, Studio, discovery};
 use super::state::{CatalogModalState, TemplateChoice, map_validation_error};
 use super::toast::{ToastKind, ToastRetry};
 use paida_generation::{Credential, CredentialStatus, Driver, ModelModality};
@@ -13,6 +13,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::studio::services) enum PendingAfterSave {
     SwitchTo(String),
+    SwitchSection(SettingsSection),
     TestModel(String),
     SelectTemplate(TemplateChoice),
 }
@@ -88,8 +89,9 @@ impl Studio {
             TemplateChoice::MediaPreset(id) => {
                 (Form::from_preset(id), id != "new-api" && id != "custom-chat")
             }
-            TemplateChoice::Blank => (Form::blank(), false),
+            TemplateChoice::Blank(domain) => (Form::blank_for(domain), false),
         };
+        self.gen_ui.active_kind = form.domain;
         let can_persist = is_complete_preset
             && paida_generation::validate_profile(&form.draft_profile()).is_ok();
         if can_persist {
@@ -414,13 +416,16 @@ impl Studio {
         }
         let meta = self.gen_ui.saving_meta.take();
         let needs_resave = std::mem::take(&mut self.gen_ui.needs_resave);
-        // Preserve queued template selection, and preserve SwitchTo when flushing a pending resave.
+        // Preserve queued template selection, and preserve SwitchTo/SwitchSection when flushing a pending resave.
         let queued = match self.gen_ui.pending_after_save.take() {
             Some(PendingAfterSave::SelectTemplate(choice)) => {
                 Some(PendingAfterSave::SelectTemplate(choice))
             }
             Some(PendingAfterSave::SwitchTo(target_id)) if needs_resave => {
                 Some(PendingAfterSave::SwitchTo(target_id))
+            }
+            Some(PendingAfterSave::SwitchSection(sec)) => {
+                Some(PendingAfterSave::SwitchSection(sec))
             }
             _ => None,
         };
@@ -615,6 +620,18 @@ impl Studio {
                     self.edit_service(target_id);
                 }
             }
+            Some(PendingAfterSave::SwitchSection(sec)) => {
+                if needs_resave && self.gen_ui.saving.is_none() {
+                    self.gen_ui.pending_after_save = Some(PendingAfterSave::SwitchSection(sec));
+                    let msg = self.gen_ui.needs_resave_message.take();
+                    if !self.maybe_autosave_with_message(tx, msg) || self.gen_ui.saving.is_none() {
+                        self.gen_ui.pending_after_save = None;
+                        self.open_settings(sec);
+                    }
+                } else {
+                    self.open_settings(sec);
+                }
+            }
             _ if needs_resave && self.gen_ui.saving.is_none() => {
                 let msg = self.gen_ui.needs_resave_message.take();
                 self.maybe_autosave_with_message(tx, msg);
@@ -725,7 +742,7 @@ impl Studio {
                     self.edit_service(id);
                 }
             } else {
-                self.seed_provider_editor();
+                self.seed_provider_editor_for(self.gen_ui.active_kind);
             }
             let had_review = if let Some(review) = &mut self.gen_ui.review {
                 review.on_services_changed(&self.session.services);
@@ -746,6 +763,7 @@ impl Studio {
                 {
                     match next_op {
                         PendingAfterSave::SwitchTo(target_id) => self.edit_service(target_id),
+                        PendingAfterSave::SwitchSection(sec) => self.open_settings(sec),
                         PendingAfterSave::SelectTemplate(choice) => self.select_template(choice, tx),
                         PendingAfterSave::TestModel(_) => {}
                     }
@@ -753,6 +771,7 @@ impl Studio {
             } else if let Some(next_op) = self.gen_ui.pending_after_save.take() {
                 match next_op {
                     PendingAfterSave::SwitchTo(target_id) => self.edit_service(target_id),
+                    PendingAfterSave::SwitchSection(sec) => self.open_settings(sec),
                     PendingAfterSave::TestModel(model_id) => self.test_model(&model_id, tx),
                     PendingAfterSave::SelectTemplate(choice) => self.select_template(choice, tx),
                 }

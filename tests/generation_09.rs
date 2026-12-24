@@ -224,7 +224,7 @@ fn three_column_settings_dual_theme_search_and_presets() {
     assert!(rt.find("settings-mcp-toggle").is_some());
     click(&mut rt, "settings-sec-about");
 
-    click(&mut rt, "settings-providers");
+    click(&mut rt, "settings-media-models");
     assert!(rt.find("providers-settings-pane").is_some());
     assert!(rt.find("provider-search").is_none());
     assert!(rt.find("providers-split-card").is_some());

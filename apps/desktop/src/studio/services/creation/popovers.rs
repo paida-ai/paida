@@ -303,7 +303,7 @@ pub(super) fn popover_layer(
                             32.,
                             |s, _| {
                                 s.gen_ui.creation.popover = None;
-                                s.open_settings(super::super::SettingsSection::Providers);
+                                s.open_settings(super::super::SettingsSection::MediaModels);
                             },
                         )
                         .absolute(12., 94.),

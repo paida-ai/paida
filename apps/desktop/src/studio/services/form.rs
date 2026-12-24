@@ -1,4 +1,5 @@
 //! Form state and conservative model/plugin draft helpers for provider Settings.
+use super::settings::fingerprint::derive_blank_name;
 use super::settings::state::{CatalogModalState, ModelModalState};
 use paida_feature_connect::{ConnectState, DirectoryEntry, DiscoverySource};
 use paida_feature_settings::{
@@ -7,7 +8,8 @@ use paida_feature_settings::{
 };
 use paida_generation::{
     Capability, CatalogModel, Credential, CredentialStatus, Dimensions, Driver, HttpMapping,
-    ModelEntry, ModelSource, Profile, Workflow, apply_preset, chat::ChatProtocol,
+    ModelEntry, ModelModality, ModelSource, Profile, ProviderKind, Workflow, apply_preset,
+    chat::ChatProtocol,
 };
 use rune::{SecretInput, TextEdit};
 use serde_json::Value;
@@ -45,6 +47,7 @@ pub(in crate::studio::services) enum ApiFormat {
     OpenaiChat,
     OpenaiResponses,
     AnthropicMessages,
+    OpenaiMedia,
     Custom,
     Comfyui,
     Tela,
@@ -52,33 +55,54 @@ pub(in crate::studio::services) enum ApiFormat {
 }
 
 impl ApiFormat {
-    pub const ALL: [Self; 7] = [
+    pub const TEXT_ALL: [Self; 3] = [
         Self::OpenaiChat,
         Self::OpenaiResponses,
         Self::AnthropicMessages,
+    ];
+
+    pub const MEDIA_ALL: [Self; 5] = [
+        Self::OpenaiMedia,
         Self::Custom,
         Self::Comfyui,
         Self::Tela,
         Self::Plugin,
     ];
 
+    pub const fn options_for(kind: ProviderKind) -> &'static [Self] {
+        match kind {
+            ProviderKind::Text => &Self::TEXT_ALL,
+            ProviderKind::Media => &Self::MEDIA_ALL,
+        }
+    }
+
     pub fn from_profile(p: &Profile) -> Self {
-        match p.driver {
-            Driver::Openai => match p.effective_chat_protocol() {
+        Self::from_profile_in(p, p.effective_kind())
+    }
+
+    pub fn from_profile_in(p: &Profile, kind: ProviderKind) -> Self {
+        match kind {
+            ProviderKind::Text => match p.effective_chat_protocol() {
                 ChatProtocol::ChatCompletions => Self::OpenaiChat,
                 ChatProtocol::Responses => Self::OpenaiResponses,
                 ChatProtocol::AnthropicMessages => Self::AnthropicMessages,
             },
-            Driver::Custom => Self::Custom,
-            Driver::Comfyui => Self::Comfyui,
-            Driver::Tela => Self::Tela,
-            Driver::Plugin => Self::Plugin,
+            ProviderKind::Media => match p.driver {
+                Driver::Openai => Self::OpenaiMedia,
+                Driver::Custom => Self::Custom,
+                Driver::Comfyui => Self::Comfyui,
+                Driver::Tela => Self::Tela,
+                Driver::Plugin => Self::Plugin,
+            },
         }
     }
 
     pub const fn driver(self) -> Driver {
         match self {
-            Self::OpenaiChat | Self::OpenaiResponses | Self::AnthropicMessages => Driver::Openai,
+            Self::OpenaiChat
+            | Self::OpenaiResponses
+            | Self::AnthropicMessages
+            | Self::OpenaiMedia => Driver::Openai,
             Self::Custom => Driver::Custom,
             Self::Comfyui => Driver::Comfyui,
             Self::Tela => Driver::Tela,
@@ -91,7 +115,7 @@ impl ApiFormat {
             Self::OpenaiChat => Some(ChatProtocol::ChatCompletions),
             Self::OpenaiResponses => Some(ChatProtocol::Responses),
             Self::AnthropicMessages => Some(ChatProtocol::AnthropicMessages),
-            Self::Custom | Self::Comfyui | Self::Tela | Self::Plugin => None,
+            Self::OpenaiMedia | Self::Custom | Self::Comfyui | Self::Tela | Self::Plugin => None,
         }
     }
 
@@ -100,6 +124,7 @@ impl ApiFormat {
             Self::OpenaiChat => "OpenAI Chat Completions (/chat/completions)",
             Self::OpenaiResponses => "OpenAI Responses (/responses)",
             Self::AnthropicMessages => "Anthropic Messages (/v1/messages)",
+            Self::OpenaiMedia => "OpenAI 媒体兼容",
             Self::Custom => "自定义 HTTP",
             Self::Comfyui => "ComfyUI 工作流",
             Self::Tela => "Tela 服务",
@@ -109,9 +134,10 @@ impl ApiFormat {
 
     pub const fn hint(self) -> &'static str {
         match self {
-            Self::OpenaiChat => "兼容 OpenAI /chat/completions 及同网关图像、视频与语音接口",
-            Self::OpenaiResponses => "兼容 OpenAI /responses 及同网关图像、视频与语音接口",
+            Self::OpenaiChat => "兼容 OpenAI /chat/completions 对话接口",
+            Self::OpenaiResponses => "兼容 OpenAI /responses 对话接口",
             Self::AnthropicMessages => "Anthropic /v1/messages 接口，默认使用 x-api-key 请求头",
+            Self::OpenaiMedia => "兼容 OpenAI /v1/images、/v1/videos 与 /v1/audio 接口",
             Self::Custom => "自定义提交路径、轮询与 JSON 映射",
             Self::Comfyui => "导入 API 格式工作流 JSON 并绑定节点",
             Self::Tela => "连接外部 Tela 媒体服务",
@@ -129,6 +155,7 @@ pub(super) enum Auth {
 }
 
 pub(super) struct Form {
+    pub domain: ProviderKind,
     pub profile: Profile,
     pub fields: Vec<TextEdit>,
     pub password: SecretInput,
@@ -165,27 +192,38 @@ fn text(value: impl Into<String>) -> TextEdit {
 }
 
 impl Form {
-    pub fn blank() -> Self {
-        Self::from(
-            Profile::new(
-                Driver::Openai,
-                format!("svc-{}", paida_core::project::uid()),
-            ),
-            false,
-            false,
-        )
+    pub fn blank_for(domain: ProviderKind) -> Self {
+        let mut profile = Profile::new(
+            Driver::Openai,
+            format!("svc-{}", paida_core::project::uid()),
+        );
+        profile.kind = Some(domain);
+        match domain {
+            ProviderKind::Text => {
+                profile.capabilities = vec![Capability::Chat];
+                profile.set_chat_protocol(ChatProtocol::ChatCompletions);
+            }
+            ProviderKind::Media => {
+                profile.capabilities = vec![Capability::Image];
+                profile.chat_protocol = None;
+            }
+        }
+        Self::from_with_kind(profile, domain, false, false)
     }
 
     pub fn from_preset(preset_id: &str) -> Self {
         let id = format!("svc-{}", paida_core::project::uid());
-        let profile =
+        let mut profile =
             apply_preset(preset_id, id.clone()).unwrap_or_else(|| Profile::new(Driver::Openai, id));
-        Self::from(profile, false, false)
+        profile.kind = Some(ProviderKind::Media);
+        profile.chat_protocol = None;
+        Self::from_with_kind(profile, ProviderKind::Media, false, false)
     }
 
     pub fn from_chat_preset(preset_id: &str) -> Self {
         let id = format!("svc-{}", paida_core::project::uid());
         let mut profile = Profile::new(Driver::Openai, id);
+        profile.kind = Some(ProviderKind::Text);
         let mut protocol = ChatProtocol::ChatCompletions;
         if let Some(spec) = CHAT_PRESETS.iter().find(|p| p.id == preset_id) {
             profile.name = spec.name.to_owned();
@@ -196,59 +234,109 @@ impl Form {
             protocol = spec.protocol;
         }
         profile.set_chat_protocol(protocol);
-        let mut form = Self::from(profile, false, false);
+        let mut form = Self::from_with_kind(profile, ProviderKind::Text, false, false);
         form.settings_state.discovery_protocol = Some(protocol);
         form.auth = Auth::Password;
         form
     }
 
-    pub fn from_imported_plugin(imported: Profile, preview: PluginPreview) -> Self {
+    pub fn from_imported_plugin(mut imported: Profile, preview: PluginPreview) -> Self {
+        imported.kind = Some(ProviderKind::Media);
+        imported.chat_protocol = None;
         let mut shell = Profile::new(Driver::Plugin, imported.id.clone());
+        shell.kind = Some(ProviderKind::Media);
         shell.auth_header = imported.auth_header.clone();
-        shell.capabilities = imported.capabilities.clone();
-        let mut form = Self::from(shell, false, false);
+        shell.capabilities = imported
+            .capabilities
+            .iter()
+            .copied()
+            .filter(|c| *c != Capability::Chat)
+            .collect();
+        if shell.capabilities.is_empty() {
+            shell.capabilities = vec![Capability::Image];
+        }
+        let mut form = Self::from_with_kind(shell, ProviderKind::Media, false, false);
         form.auth = Auth::Password;
         form.staged_plugin_profile = Some(imported);
         form.settings_state.staged_plugin = Some(preview);
         form
     }
 
+    #[cfg(test)]
     pub fn from(profile: Profile, existing: bool, default_for: bool) -> Self {
+        let domain = profile.effective_kind();
+        Self::from_with_kind(profile, domain, existing, default_for)
+    }
+
+    pub fn from_with_kind(
+        mut profile: Profile,
+        domain: ProviderKind,
+        existing: bool,
+        default_for: bool,
+    ) -> Self {
         use Field::*;
         let cred_status = profile
             .credential
             .as_ref()
             .map_or(CredentialStatus::None, Credential::status);
-        let default_proto = profile.chat_protocol.or_else(|| {
-            profile
-                .models
-                .iter()
-                .find_map(|m| m.text_model.as_ref().map(|t| t.protocol))
-                .or_else(|| {
-                    profile
-                        .preset_id
-                        .as_deref()
-                        .and_then(|pid| CHAT_PRESETS.iter().find(|p| p.id == pid))
-                        .map(|p| p.protocol)
-                })
-                .or_else(|| {
-                    profile
-                        .auth_header
-                        .eq_ignore_ascii_case("x-api-key")
-                        .then_some(ChatProtocol::AnthropicMessages)
-                })
-        });
-        let mut profile = profile;
-        if profile.driver == Driver::Openai {
-            let proto = default_proto.unwrap_or_else(|| profile.effective_chat_protocol());
-            profile.set_chat_protocol(proto);
-        }
+        profile.kind = Some(domain);
+        let default_proto = match domain {
+            ProviderKind::Text => {
+                profile.driver = Driver::Openai;
+                profile.capabilities = vec![Capability::Chat];
+                profile.models.retain(|m| m.modality == ModelModality::Text);
+                profile.size = None;
+                profile.seconds = None;
+                profile.max_references = None;
+                profile.download_origins.clear();
+                profile.options.clear();
+                profile.http = None;
+                profile.workflow = None;
+                profile.plugin = None;
+                let proto = profile
+                    .chat_protocol
+                    .or_else(|| {
+                        profile
+                            .models
+                            .iter()
+                            .find_map(|m| m.text_model.as_ref().map(|t| t.protocol))
+                    })
+                    .or_else(|| {
+                        profile
+                            .preset_id
+                            .as_deref()
+                            .and_then(|pid| CHAT_PRESETS.iter().find(|p| p.id == pid))
+                            .map(|p| p.protocol)
+                    })
+                    .or_else(|| {
+                        profile
+                            .auth_header
+                            .eq_ignore_ascii_case("x-api-key")
+                            .then_some(ChatProtocol::AnthropicMessages)
+                    })
+                    .unwrap_or(ChatProtocol::ChatCompletions);
+                profile.set_chat_protocol(proto);
+                Some(proto)
+            }
+            ProviderKind::Media => {
+                profile.chat_protocol = None;
+                profile.models.retain(|m| m.modality != ModelModality::Text);
+                profile.capabilities.retain(|c| *c != Capability::Chat);
+                if !profile.models.is_empty() {
+                    profile.sync_capabilities_from_models();
+                } else if profile.capabilities.is_empty() {
+                    profile.capabilities = vec![Capability::Image];
+                }
+                None
+            }
+        };
         let settings_state = SettingsFeatureState {
             discovery_protocol: default_proto,
             auth_header_choice: AuthHeaderChoice::from_header(&profile.auth_header),
             ..Default::default()
         };
         let mut f = Self {
+            domain,
             fields: (0..Size as usize).map(|_| text("")).collect(),
             password: SecretInput::empty().single_line(),
             auth: Auth::None,
@@ -321,19 +409,23 @@ impl Form {
     }
 
     pub fn api_format(&self) -> ApiFormat {
-        ApiFormat::from_profile(&self.profile)
+        ApiFormat::from_profile_in(&self.profile, self.domain)
     }
 
     pub fn active_protocol(&self) -> Option<ChatProtocol> {
-        if self.profile.driver == Driver::Openai {
-            return Some(self.profile.effective_chat_protocol());
+        match self.domain {
+            ProviderKind::Text => Some(self.profile.effective_chat_protocol()),
+            ProviderKind::Media => None,
         }
-        self.settings_state.discovery_protocol.or_else(|| {
-            self.profile
-                .models
-                .iter()
-                .find_map(|m| m.text_model.as_ref().map(|t| t.protocol))
-        })
+    }
+
+    pub fn shows_media_fallback(&self) -> bool {
+        self.domain == ProviderKind::Media
+            && self.profile.models.is_empty()
+            && matches!(
+                self.profile.driver,
+                Driver::Custom | Driver::Comfyui | Driver::Tela
+            )
     }
 
     pub fn set_auth_header(&mut self, header: impl Into<String>) {
@@ -344,7 +436,7 @@ impl Form {
     }
 
     pub fn switch_format(&mut self, fmt: ApiFormat) {
-        if self.api_format() == fmt {
+        if self.api_format() == fmt || !ApiFormat::options_for(self.domain).contains(&fmt) {
             return;
         }
         let driver = fmt.driver();
@@ -411,9 +503,17 @@ impl Form {
 
     pub fn draft_profile(&self) -> Profile {
         let mut p = self.profile.clone();
-        p.name = self.value(Field::Name).to_owned();
-        p.model = self.value(Field::Model).to_owned();
+        p.kind = Some(self.domain);
+        let raw_name = self.value(Field::Name);
         p.base_url = self.value(Field::Address).trim_end_matches('/').to_owned();
+        p.name = if !raw_name.is_empty() {
+            raw_name.to_owned()
+        } else if !self.existing && !p.base_url.is_empty() {
+            derive_blank_name(&p.base_url, self.domain)
+        } else {
+            String::new()
+        };
+        p.model = self.value(Field::Model).to_owned();
         p.auth_header =
             normalize_auth_header(self.value(Field::AuthHeader), self.active_protocol());
         p.credential = if self.api_key_cleared {
@@ -428,19 +528,40 @@ impl Form {
                     .filter(|v| matches!(v, Credential::Keychain(_))),
             }
         };
-        if p.driver == Driver::Openai {
-            let proto = p.effective_chat_protocol();
-            p.set_chat_protocol(proto);
-        }
-        if !p.models.is_empty() {
-            p.sync_capabilities_from_models();
+        match self.domain {
+            ProviderKind::Text => {
+                p.driver = Driver::Openai;
+                p.capabilities = vec![Capability::Chat];
+                p.models.retain(|m| m.modality == ModelModality::Text);
+                let proto = p.effective_chat_protocol();
+                p.set_chat_protocol(proto);
+                p.size = None;
+                p.seconds = None;
+                p.max_references = None;
+                p.download_origins.clear();
+                p.options.clear();
+                p.http = None;
+                p.workflow = None;
+                p.plugin = None;
+            }
+            ProviderKind::Media => {
+                p.chat_protocol = None;
+                p.models.retain(|m| m.modality != ModelModality::Text);
+                p.capabilities.retain(|c| *c != Capability::Chat);
+                if !p.models.is_empty() {
+                    p.sync_capabilities_from_models();
+                } else if p.capabilities.is_empty() {
+                    p.capabilities = vec![Capability::Image];
+                }
+            }
         }
         p
     }
 
     pub fn build(&mut self) -> std::result::Result<Profile, String> {
         use Field::*;
-        if self.profile.driver == Driver::Plugin
+        if self.domain == ProviderKind::Media
+            && self.profile.driver == Driver::Plugin
             && self.staged_plugin_profile.is_some()
             && self.profile.plugin.is_none()
         {
@@ -451,25 +572,35 @@ impl Form {
             validate_auth_header(raw_hdr)?;
         }
         let mut p = self.draft_profile();
-        if (self.value(Width).is_empty()) != (self.value(Height).is_empty()) {
-            return Err("请同时指定宽和高".into());
+        if !self.existing && self.value(Name).is_empty() && !p.name.is_empty() {
+            self.profile.name = p.name.clone();
+            self.fields[Name as usize] = text(p.name.clone());
         }
-        p.size = if self.value(Width).is_empty() {
-            None
-        } else {
-            Some(Dimensions {
-                width: self.value(Width).parse().map_err(|_| "请检查宽度")?,
-                height: self.value(Height).parse().map_err(|_| "请检查高度")?,
-            })
-        };
-        p.seconds = self
-            .opt(Seconds)
-            .map(|s| s.parse().map_err(|_| "请检查时长"))
-            .transpose()?;
-        p.max_references = self
-            .opt(Limit)
-            .map(|s| s.parse().map_err(|_| "请检查参考图上限"))
-            .transpose()?;
+        if self.domain == ProviderKind::Text {
+            paida_generation::validate_profile(&p)?;
+            return Ok(p);
+        }
+        if self.shows_media_fallback() {
+            if (self.value(Width).is_empty()) != (self.value(Height).is_empty()) {
+                return Err("请同时指定宽和高".into());
+            }
+            p.size = if self.value(Width).is_empty() {
+                None
+            } else {
+                Some(Dimensions {
+                    width: self.value(Width).parse().map_err(|_| "请检查宽度")?,
+                    height: self.value(Height).parse().map_err(|_| "请检查高度")?,
+                })
+            };
+            p.seconds = self
+                .opt(Seconds)
+                .map(|s| s.parse().map_err(|_| "请检查时长"))
+                .transpose()?;
+            p.max_references = self
+                .opt(Limit)
+                .map(|s| s.parse().map_err(|_| "请检查参考图上限"))
+                .transpose()?;
+        }
         p.download_origins = self
             .value(Origins)
             .split(',')
@@ -477,7 +608,9 @@ impl Form {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect();
-        p.options = if self.value(Extra).is_empty() {
+        p.options = if !matches!(p.driver, Driver::Openai | Driver::Tela)
+            || self.value(Extra).is_empty()
+        {
             Default::default()
         } else {
             serde_json::from_str(self.value(Extra)).map_err(|_| "扩展参数需为 JSON 对象")?

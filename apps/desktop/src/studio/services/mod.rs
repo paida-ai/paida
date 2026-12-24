@@ -3,7 +3,9 @@
 use super::controls::{glyph, icon};
 use super::*;
 use paida_feature_settings::{PluginPreview, SettingsEffect, SettingsEvent};
-use paida_generation::{Capability, CatalogProbe, Catalogue, Driver, GenError, ModelEntry, Profile};
+use paida_generation::{
+    Capability, CatalogProbe, Catalogue, Driver, GenError, ModelEntry, Profile, ProviderKind,
+};
 use rune::{TextEdit, row, text_input};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -39,9 +41,24 @@ pub(in crate::studio) enum SettingsSection {
     #[default]
     Appearance,
     Preferences,
-    Providers,
+    TextModels,
+    MediaModels,
     Mcp,
     About,
+}
+
+impl SettingsSection {
+    pub const fn provider_kind(self) -> Option<ProviderKind> {
+        match self {
+            Self::TextModels => Some(ProviderKind::Text),
+            Self::MediaModels => Some(ProviderKind::Media),
+            _ => None,
+        }
+    }
+
+    pub const fn is_providers(self) -> bool {
+        self.provider_kind().is_some()
+    }
 }
 
 enum Finish {
@@ -56,6 +73,7 @@ pub(super) struct Services {
     page: Option<CreateMode>,
     open_tabs: Vec<CreateMode>,
     standalone: bool,
+    pub(in crate::studio::services) active_kind: ProviderKind,
     editor: Option<Form>,
     pub review: Option<Review>,
     saving: Option<Receiver<Finish>>,
@@ -77,6 +95,7 @@ impl Default for Services {
             page: None,
             open_tabs: Vec::new(),
             standalone: false,
+            active_kind: ProviderKind::Media,
             editor: None,
             review: None,
             saving: None,
@@ -138,14 +157,94 @@ impl Studio {
             self.sync_text();
             self.bridge.menu = false;
             self.gen_ui.standalone = false;
+            self.gen_ui.picking_template = false;
+            if let Some(edit) = self.gen_ui.editor.as_mut() {
+                edit.driver_menu = false;
+                edit.overflow_menu = false;
+                edit.deleting = false;
+                edit.catalog_modal = None;
+                edit.model_modal = None;
+            }
             self.shell.settings_section = section;
-            if section == SettingsSection::Providers && self.gen_ui.editor.is_none() {
-                self.seed_provider_editor();
+            if let Some(kind) = section.provider_kind() {
+                self.gen_ui.active_kind = kind;
+                let mismatch = self
+                    .gen_ui
+                    .editor
+                    .as_ref()
+                    .is_none_or(|ed| ed.domain != kind);
+                if mismatch {
+                    self.seed_provider_editor_for(kind);
+                }
             }
             self.shell.preferences = true;
-        } else if section == SettingsSection::Providers {
-            self.configure();
+        } else if let Some(kind) = section.provider_kind() {
+            self.configure_kind(kind);
         }
+    }
+
+    pub(super) fn switch_settings_section(&mut self, section: SettingsSection, tx: &mut Tx) {
+        if self.shell.settings_section == section && self.shell.preferences {
+            tx.instant();
+            return;
+        }
+        if let Some(ed) = self.gen_ui.editor.as_mut()
+            && ed.renaming
+        {
+            let prev_err = ed.field_errors.get(&Field::Name).cloned();
+            let committed = ed.commit_rename();
+            if !committed
+                && let Some(err) = ed.field_errors.get(&Field::Name).cloned()
+                && Some(&err) != prev_err.as_ref()
+            {
+                self.gen_ui.toasts.push_now(ToastKind::Error, err, None);
+            }
+            if ed.renaming {
+                tx.instant();
+                return;
+            }
+        }
+        let managed = self.session.services.managed || self.session.services.issue.is_some();
+        let should_flush = !managed
+            && self.shell.settings_section.is_providers()
+            && self.gen_ui.editor.as_ref().is_some_and(|ed| {
+                ed.is_dirty()
+                    && !(ed.profile.driver == Driver::Plugin
+                        && (ed.settings_state.staged_plugin.is_some()
+                            || ed.staged_plugin_profile.is_some()))
+                    && (ed.existing
+                        || !ed.value(Field::Address).is_empty()
+                        || !ed.value(Field::Name).is_empty())
+            });
+        if should_flush {
+            if self.gen_ui.saving.is_some() {
+                self.gen_ui.needs_resave = true;
+                if section.is_providers() {
+                    self.gen_ui.pending_after_save = Some(PendingAfterSave::SwitchSection(section));
+                    tx.instant();
+                    return;
+                }
+            } else {
+                let _ = self.maybe_autosave(tx);
+            }
+        }
+        self.open_settings(section);
+        tx.instant();
+    }
+
+    pub(in crate::studio) fn leave_settings(&mut self, tx: &mut Tx) {
+        if let Some(ed) = self.gen_ui.editor.as_mut()
+            && ed.renaming
+        {
+            let _ = ed.commit_rename();
+        }
+        if self.shell.settings_section.is_providers() {
+            let _ = self.maybe_autosave(tx);
+        }
+        self.close_settings_transient();
+        self.shell.preferences = false;
+        self.shell.reset_hover();
+        tx.instant();
     }
 
     pub(super) fn gen_ui_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
@@ -204,26 +303,41 @@ impl Studio {
         creation::render(self, w, h)
     }
 
-    fn seed_provider_editor(&mut self) {
+    pub(in crate::studio::services) fn seed_provider_editor_for(&mut self, kind: ProviderKind) {
+        self.gen_ui.active_kind = kind;
         self.gen_ui.top = 0;
         self.gen_ui.picking_template = false;
-        if let Some(p) = self.session.services.profiles().first() {
+        if let Some(p) = self
+            .session
+            .services
+            .profiles()
+            .iter()
+            .find(|p| p.effective_kind() == kind)
+        {
             self.edit_service(p.id.clone());
         } else {
-            self.gen_ui.editor = Some(Form::blank());
+            self.gen_ui.editor = Some(Form::blank_for(kind));
         }
     }
 
     pub(super) fn configure(&mut self) {
+        self.configure_kind(ProviderKind::Media);
+    }
+
+    pub(super) fn configure_kind(&mut self, kind: ProviderKind) {
         self.sync_text();
         self.bridge.menu = false;
         self.deck.stop();
         self.reconcile();
         if self.shell.enabled && self.gen_ui.review.is_none() {
-            self.open_settings(SettingsSection::Providers);
+            let section = match kind {
+                ProviderKind::Text => SettingsSection::TextModels,
+                ProviderKind::Media => SettingsSection::MediaModels,
+            };
+            self.open_settings(section);
         } else {
             self.gen_ui.standalone = true;
-            self.seed_provider_editor();
+            self.seed_provider_editor_for(kind);
         }
     }
 
@@ -231,11 +345,13 @@ impl Studio {
         self.gen_ui.picking_template = false;
         let reg = &self.session.services;
         if let Some(p) = reg.profiles().iter().find(|p| p.id == id) {
+            let kind = p.effective_kind();
+            self.gen_ui.active_kind = kind;
             let selected = p
                 .capabilities
                 .iter()
                 .all(|c| reg.resolve(*c, None).is_ok_and(|p| p.id == id));
-            self.gen_ui.editor = Some(Form::from(p.clone(), true, selected));
+            self.gen_ui.editor = Some(Form::from_with_kind(p.clone(), kind, true, selected));
         }
     }
 

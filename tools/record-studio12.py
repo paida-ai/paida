@@ -112,7 +112,11 @@ def build_scenes(
 ) -> dict[str, SceneSpec]:
     sid = seeded.script_id
     aid = seeded.audio_id
-    open_settings = [act(0.45, "service-settings")]
+    open_media_settings = [act(0.45, "service-settings")]
+    open_text_settings = [
+        act(0.45, "service-settings"),
+        act(0.85, "settings-text-models", wait_s=8),
+    ]
     open_chat = [act(0.45, "agent-on")]
     mention_ref = [
         act(1.00, "director-input", wait_s=8),
@@ -144,14 +148,15 @@ def build_scenes(
         "services": SceneSpec(
             name="services",
             mode="readonly",
-            events=open_settings + [hover(0.95, "provider-editor-card", wait_s=8)],
+            events=open_text_settings + [hover(1.25, "provider-editor-card", wait_s=8)],
             required=[
                 "settings-view",
+                "settings-text-models",
+                "settings-media-models",
                 "providers-settings-pane",
                 "providers-split-card",
                 "providers-split-divider",
                 "service-entry-0",
-                "service-entry-1",
                 "provider-editor-card",
                 "cfg-enabled",
                 "cfg-more",
@@ -161,36 +166,38 @@ def build_scenes(
                 "model-test-0",
                 "model-toggle-0",
             ],
-            forbidden=["cfg-save", "provider-search"],
-            description="设置-模型设置：默认本地可写 generation.json，非只读托管模式。",
+            forbidden=["cfg-save", "provider-search", "settings-providers"],
+            description="设置-文本模型：纯净 ZCode 双栏卡片，默认本地可写 generation.json。",
         ),
         "editor": SceneSpec(
             name="editor",
             mode="readonly",
-            events=open_settings
+            events=open_text_settings
             + [
-                act(0.95, "model-edit-0", wait_s=8),
-                hover(1.30, "cfg-model-id", wait_s=8),
+                act(1.25, "model-edit-0", wait_s=8),
+                hover(1.60, "cfg-model-id", wait_s=8),
             ],
             required=[
                 "cfg-model-dialog",
                 "cfg-model-id",
+                "cfg-model-ctx",
+                "cfg-model-max-out",
                 "cfg-model-vision",
                 "cfg-model-tools",
                 "cfg-model-save",
                 "cfg-model-cancel",
             ],
-            forbidden=["cfg-model-proto-0"],
+            forbidden=["cfg-model-proto-0", "cfg-model-mod-0"],
             bounds_checks=[
                 ("cfg-model-save", "cfg-model-dialog"),
                 ("cfg-model-cancel", "cfg-model-dialog"),
             ],
-            description="编辑模型弹窗，核对协议与视觉/工具能力开关。",
+            description="文本模型编辑弹窗，核对 ZCode 布局与视觉/工具能力开关。",
         ),
         "presets": SceneSpec(
             name="presets",
             mode="readonly",
-            events=open_settings
+            events=open_media_settings
             + [
                 act(0.95, "cfg-preset-open", wait_s=8),
                 hover(1.30, "provider-template-picker", wait_s=8),
@@ -205,15 +212,14 @@ def build_scenes(
                 ("template-back", "provider-template-picker"),
                 ("cfg-import-plugin-new", "provider-template-picker"),
             ],
-            description="添加供应商模板页，必要时滚动确保导入受限 JS 插件按钮可见。",
+            description="媒体模型添加供应商模板页，包含图像与视频预设及受限 JS 插件导入。",
         ),
         "plugin": SceneSpec(
             name="plugin",
             mode="readonly",
-            events=open_settings
+            events=open_media_settings
             + [
-                act(0.95, "service-entry-1", wait_s=8),
-                hover(1.30, "cfg-plugin-import", wait_s=8),
+                hover(1.10, "cfg-plugin-import", wait_s=8),
             ],
             required=[
                 "provider-editor-card",
@@ -222,7 +228,7 @@ def build_scenes(
                 "cfg-plugin-refresh-models",
             ],
             bounds_checks=[("cfg-plugin-import", "provider-editor-card")],
-            description="受限 JS 插件供应商编辑器，可见重新导入更新与刷新插件模型按钮。",
+            description="媒体模型-受限 JS 插件供应商编辑器，可见重新导入更新与刷新插件模型按钮。",
         ),
         "canvas": SceneSpec(
             name="canvas",

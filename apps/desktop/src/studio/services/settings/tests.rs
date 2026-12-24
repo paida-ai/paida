@@ -6,7 +6,8 @@ use crate::studio::view;
 use paida_feature_settings::PluginPreview;
 use paida_generation::{
     AudioControl, Capability, Catalogue, Credential, Driver, ModelEntry, ModelModality,
-    ModelSource, PluginSource, Profile, Settings, TextModel, VideoProfile, chat::ChatProtocol,
+    ModelSource, PluginSource, Profile, ProviderKind, Settings, TextModel, VideoProfile,
+    chat::ChatProtocol,
 };
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, TextEdit};
 use std::path::PathBuf;
@@ -25,12 +26,13 @@ fn temp_home(tag: &str) -> PathBuf {
 }
 
 fn synthetic_mixed_catalogue() -> Catalogue {
-    let mut mixed = Profile::new(Driver::Openai, "director-mixed".into());
-    mixed.name = "拍嗒·导演助手".into();
-    mixed.base_url = "http://127.0.0.1:51819/v1".into();
-    mixed.auth_header = "Authorization".into();
-    mixed.credential = Some(Credential::Env("PAIDA_SYNTH_TEST_KEY".into()));
-    mixed.model = "storyboard-chat".into();
+    let mut director = Profile::new(Driver::Openai, "director-text".into());
+    director.kind = Some(ProviderKind::Text);
+    director.name = "拍嗒·导演助手".into();
+    director.base_url = "http://127.0.0.1:51819/v1".into();
+    director.auth_header = "Authorization".into();
+    director.credential = Some(Credential::Env("PAIDA_SYNTH_TEST_KEY".into()));
+    director.model = "storyboard-chat".into();
 
     let mut chat_c = ModelEntry::new("storyboard-chat".into(), ModelModality::Text);
     chat_c.label = "分镜导演超长名称用来检查窄屏截断与提示".into();
@@ -62,6 +64,24 @@ fn synthetic_mixed_catalogue() -> Catalogue {
         max_output_tokens: None,
     });
 
+    director.models = vec![chat_c, chat_r, chat_m];
+    director.sync_capabilities_from_models();
+
+    let mut chat_only = Profile::new(Driver::Openai, "chat-only".into());
+    chat_only.kind = Some(ProviderKind::Text);
+    chat_only.name = "纯对话服务".into();
+    chat_only.base_url = "https://gateway.example/v1".into();
+    chat_only.capabilities = vec![Capability::Chat];
+    chat_only.model = "chat-base".into();
+    chat_only.models = vec![ModelEntry::new("chat-base".into(), ModelModality::Text)];
+
+    let mut media_studio = Profile::new(Driver::Openai, "media-studio".into());
+    media_studio.kind = Some(ProviderKind::Media);
+    media_studio.name = "拍嗒·影像工坊".into();
+    media_studio.base_url = "http://127.0.0.1:51820/v1".into();
+    media_studio.auth_header = "Authorization".into();
+    media_studio.credential = Some(Credential::Env("PAIDA_SYNTH_TEST_KEY".into()));
+
     let mut audio = ModelEntry::new("voice-narrator".into(), ModelModality::Audio);
     audio.label = "对白配音".into();
     audio.capabilities = vec![Capability::Speech];
@@ -77,17 +97,11 @@ fn synthetic_mixed_catalogue() -> Catalogue {
         aspect_ratios: vec!["16:9".into(), "9:16".into()],
     }];
 
-    mixed.models = vec![chat_c, chat_r, chat_m, audio, video];
-    mixed.sync_capabilities_from_models();
-
-    let mut chat_only = Profile::new(Driver::Openai, "chat-only".into());
-    chat_only.name = "纯对话服务".into();
-    chat_only.base_url = "https://gateway.example/v1".into();
-    chat_only.capabilities = vec![Capability::Chat];
-    chat_only.model = "chat-base".into();
-    chat_only.models = vec![ModelEntry::new("chat-base".into(), ModelModality::Text)];
+    media_studio.models = vec![audio, video];
+    media_studio.sync_capabilities_from_models();
 
     let mut audio_only = Profile::new(Driver::Openai, "audio-only".into());
+    audio_only.kind = Some(ProviderKind::Media);
     audio_only.name = "纯音频服务".into();
     audio_only.base_url = "https://audio.example/v1".into();
     audio_only.capabilities = vec![Capability::Speech];
@@ -98,13 +112,18 @@ fn synthetic_mixed_catalogue() -> Catalogue {
 
     Catalogue::new(Settings {
         version: 1,
-        services: vec![mixed, chat_only, audio_only],
+        services: vec![director, chat_only, media_studio, audio_only],
         defaults: Default::default(),
     })
     .unwrap()
 }
 
-fn boot_settings(size: (f32, f32), managed: bool, dark: bool) -> (Runtime<Studio>, PathBuf) {
+fn boot_settings_section(
+    size: (f32, f32),
+    managed: bool,
+    dark: bool,
+    section: SettingsSection,
+) -> (Runtime<Studio>, PathBuf) {
     let lib = temp_home(if managed { "managed" } else { "edit" });
     let mut studio = Studio::home(lib.clone());
     studio.session.services = synthetic_mixed_catalogue();
@@ -114,12 +133,16 @@ fn boot_settings(size: (f32, f32), managed: bool, dark: bool) -> (Runtime<Studio
     } else {
         paida_ui::tokens::Appearance::Day
     };
-    studio.open_settings(SettingsSection::Providers);
+    studio.open_settings(section);
     let mut rt = Runtime::new(studio, view, size, Env::new(true, 1.));
     for _ in 0..4 {
         rt.frame(0.05);
     }
     (rt, lib)
+}
+
+fn boot_settings(size: (f32, f32), managed: bool, dark: bool) -> (Runtime<Studio>, PathBuf) {
+    boot_settings_section(size, managed, dark, SettingsSection::TextModels)
 }
 
 fn click(rt: &mut Runtime<Studio>, key: &str) {
@@ -232,26 +255,38 @@ fn discovery_bar_and_presets_fit_all_target_sizes_day_and_night() {
             assert!(rt.find(removed).is_none(), "unexpected removed key {removed}");
         }
 
-        // Open inline template picker: JS plugin import card must be reachable inside split card
+        // Open inline template picker in Text Models: chat presets + blank custom only
         click(&mut rt, "cfg-preset-open");
         assert_fully_visible(&rt, "provider-template-picker", size);
         assert_fully_visible(&rt, "template-back", size);
         assert_fully_visible(&rt, "cfg-add-chat-preset-openai-chat", size);
-        // Wheel inside inline template picker scrolls to bottom custom/plugin cards cleanly
+        assert!(rt.find("cfg-import-plugin-new").is_none());
         let (px, py) = rt.find("template-picker-scroll").unwrap();
         rt.wheel(px, py, -1200.);
         rt.frame(0.05);
-        assert_fully_visible(&rt, "cfg-import-plugin-new", size);
         assert_fully_visible(&rt, "cfg-add-blank", size);
         assert_fully_visible(&rt, "template-back", size);
         press_esc(&mut rt);
         assert!(rt.find("provider-template-picker").is_none());
         assert_fully_visible(&rt, "provider-editor-card", size);
 
-        // Switch across chat-only and audio-only entries cleanly
+        // Switch across text entries cleanly
         click(&mut rt, "service-entry-1");
         assert_fully_visible(&rt, "cfg-models-table", size);
-        click(&mut rt, "service-entry-2");
+
+        // Switch to Media Models: JS plugin import + media presets + media entries
+        click(&mut rt, "settings-media-models");
+        assert_fully_visible(&rt, "provider-editor-card", size);
+        click(&mut rt, "cfg-preset-open");
+        assert_fully_visible(&rt, "provider-template-picker", size);
+        assert!(rt.find("cfg-add-chat-preset-openai-chat").is_none());
+        let (mpx, mpy) = rt.find("template-picker-scroll").unwrap();
+        rt.wheel(mpx, mpy, -1200.);
+        rt.frame(0.05);
+        assert_fully_visible(&rt, "cfg-import-plugin-new", size);
+        assert_fully_visible(&rt, "cfg-add-blank", size);
+        press_esc(&mut rt);
+        click(&mut rt, "service-entry-1");
         assert_fully_visible(&rt, "cfg-model-row-0", size);
 
         let _ = std::fs::remove_dir_all(lib);
@@ -302,7 +337,7 @@ fn model_modals_open_centered_scroll_and_discard_on_cancel_at_840x560() {
     click(&mut rt, "cfg-model-id");
     rt.ime(Ime::Commit("custom-draft-chat".into()));
     rt.frame(0.02);
-    click(&mut rt, "cfg-model-mod-0");
+    assert!(rt.find("cfg-model-mod-0").is_none());
     click(&mut rt, "cfg-model-save");
     assert!(rt.find("cfg-model-dialog").is_none());
 
@@ -444,7 +479,7 @@ fn plugin_preview_shows_permissions_and_requires_confirm_before_apply() {
     let mut studio = Studio::home(lib.clone());
     studio.session.services = synthetic_mixed_catalogue();
     studio.shell.appearance = paida_ui::tokens::Appearance::Day;
-    studio.open_settings(SettingsSection::Providers);
+    studio.open_settings(SettingsSection::MediaModels);
     studio.gen_ui.editor = Some(Form::from_imported_plugin(imported, preview));
     let mut rt = Runtime::new(studio, view, size, Env::new(true, 1.));
     for _ in 0..4 {
@@ -514,8 +549,8 @@ fn plugin_preview_shows_permissions_and_requires_confirm_before_apply() {
     let mut studio2 = Studio::home(lib.clone());
     studio2.session.services = synthetic_mixed_catalogue();
     studio2.shell.appearance = paida_ui::tokens::Appearance::Night;
-    studio2.open_settings(SettingsSection::Providers);
-    let mut active_form = Form::from_chat_preset("custom-chat");
+    studio2.open_settings(SettingsSection::MediaModels);
+    let mut active_form = Form::blank_for(ProviderKind::Media);
     active_form.profile.id = "plug-demo".into();
     active_form.profile.driver = Driver::Plugin;
     active_form.profile.name = "Synthetic Plugin v2".into();
@@ -574,7 +609,7 @@ fn plugin_preview_shows_permissions_and_requires_confirm_before_apply() {
 #[test]
 fn video_drawer_and_scroll_isolation_keep_viewport_unchanged() {
     let size = (840., 560.);
-    let (mut rt, lib) = boot_settings(size, false, false);
+    let (mut rt, lib) = boot_settings_section(size, false, false, SettingsSection::MediaModels);
     let orig_vp = (
         rt.state.viewport.origin,
         rt.state.viewport.size,
@@ -583,8 +618,8 @@ fn video_drawer_and_scroll_isolation_keep_viewport_unchanged() {
     );
     let orig_rev = rt.state.revision;
 
-    scroll_into_card_view(&mut rt, "model-edit-4");
-    click(&mut rt, "model-edit-4");
+    scroll_into_card_view(&mut rt, "model-edit-1");
+    click(&mut rt, "model-edit-1");
     assert_fully_visible(&rt, "cfg-model-dialog", size);
     assert_fully_visible(&rt, "cfg-model-adv-toggle", size);
     assert!(rt.find("cfg-model-adv-body").is_none());

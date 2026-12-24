@@ -2,7 +2,7 @@
 //! Base URL -> API 格式 dropdown -> single API Key password box with reveal/clear.
 use super::super::{ApiFormat, Auth, Field, Form, Studio, widgets};
 use super::hints;
-use paida_generation::{Driver, chat::ChatProtocol};
+use paida_generation::{Driver, ProviderKind, chat::ChatProtocol};
 use paida_ui::{appearance::Elevation, controls::ButtonExt, glyph::icon, paint::*, tokens::*};
 use rune::{Cursor, El, TextStyle, Tx, col, el, row, secret_input};
 
@@ -78,11 +78,14 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32, compact: bool, managed: boo
             "cfg-address".into(),
             &f.fields[Field::Address as usize],
             "Base URL",
-            match f.active_protocol() {
-                Some(ChatProtocol::AnthropicMessages) => {
+            match (f.domain, f.active_protocol()) {
+                (ProviderKind::Text, Some(ChatProtocol::AnthropicMessages)) => {
                     "https://api.anthropic.com（已有 /v1 不重复）"
                 }
-                _ => "https://api.example.com/v1（支持自定义前缀）",
+                (ProviderKind::Text, _) => "https://api.openai.com/v1（支持自定义前缀）",
+                (ProviderKind::Media, _) => {
+                    "https://api.example.com/v1 或 http://127.0.0.1:8188/api"
+                }
             },
             w,
             input_h,
@@ -107,11 +110,15 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32, compact: bool, managed: boo
     }
     stack = stack.child(url_block);
 
-    // 2. API 格式 dropdown (editable for presets & custom; read-only only when managed)
+    // 2. API 格式 (Text) / 接入方式 (Media) dropdown
+    let fmt_field_label = match f.domain {
+        ProviderKind::Text => "API 格式",
+        ProviderKind::Media => "接入方式",
+    };
     if managed {
         stack = stack.child(hints::readonly_field_box(
             "cfg-driver-select".into(),
-            "API 格式",
+            fmt_field_label,
             driver_display(f),
             "",
             w,
@@ -123,7 +130,7 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32, compact: bool, managed: boo
         let d_tip = driver_hint(f);
         let dropdown = row()
             .key("cfg-driver-select")
-            .label(format!("API 格式：{d_label}"))
+            .label(format!("{fmt_field_label}：{d_label}"))
             .button_role()
             .size(w, input_h)
             .shrink_by(0.)
@@ -158,7 +165,7 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32, compact: bool, managed: boo
                 .w(w)
                 .shrink_by(0.)
                 .gap(LABEL_GAP)
-                .child(label("API 格式", font::CAPTION, LESS).h(16.))
+                .child(label(fmt_field_label, font::CAPTION, LESS).h(16.))
                 .child(paida_ui::hint::<Studio>(
                     dropdown,
                     "cfg-driver-select",
@@ -339,14 +346,19 @@ pub(super) fn driver_menu_overlay(
     anchor_y: f32,
     menu_w: f32,
 ) -> El {
+    let options = ApiFormat::options_for(f.domain);
     let mw = menu_w.clamp(280., (win_w - 32.).max(280.));
-    let mh = ApiFormat::ALL.len() as f32 * 28. + (ApiFormat::ALL.len() - 1) as f32 * 2. + 8.;
+    let mh = options.len() as f32 * 28. + (options.len().saturating_sub(1)) as f32 * 2. + 8.;
     let mx = anchor_x.clamp(12., (win_w - mw - 12.).max(12.));
     let my = anchor_y.clamp(12., (win_h - mh - 12.).max(12.));
+    let menu_label = match f.domain {
+        ProviderKind::Text => "选择 API 格式",
+        ProviderKind::Media => "选择接入方式",
+    };
     let mut panel = col()
         .key("driver-menu")
         .role("menu")
-        .label("选择 API 格式")
+        .label(menu_label)
         .hit()
         .size(mw, mh)
         .absolute(mx, my)
@@ -357,7 +369,7 @@ pub(super) fn driver_menu_overlay(
         .border(space::HAIR, c(OUTLINE))
         .elevation(POPOVER_SHADOW);
     let current = f.api_format();
-    for (i, fmt) in ApiFormat::ALL.into_iter().enumerate() {
+    for (i, &fmt) in options.iter().enumerate() {
         let active = current == fmt;
         let name = fmt.label();
         let hint_txt = fmt.hint();

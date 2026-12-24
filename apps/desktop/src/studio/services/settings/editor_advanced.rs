@@ -1,10 +1,12 @@
-//! Bottom collapsible "高级设置" section containing auth header presets/override,
-//! allowed download origins, default dimensions/duration/references, extra JSON
-//! options (OpenAI/Tela), provider default capability checkboxes, and safe summary.
+//! Bottom collapsible "高级设置" section tailored per domain:
+//! - Text models: custom auth header override only (default matches API format).
+//! - Media models: auth header, allowed HTTPS download origins, extra JSON options
+//!   (OpenAI/Tela), plus model-less fallback defaults & media capabilities strictly
+//!   when Custom / ComfyUI / Tela has no declared models.
 use super::super::{Field, Form, Studio, discovery};
 use super::editor_protocol::proto_input;
 use paida_feature_settings::{AUTH_HEADER_PRESETS, safe_provider_summary, validate_auth_header};
-use paida_generation::{Capability, Driver};
+use paida_generation::{Capability, Driver, ProviderKind};
 use paida_ui::{controls::ButtonExt, glyph::icon, paint::*, tokens::*};
 use rune::{Cursor, El, Tx, col, el, row};
 
@@ -20,6 +22,11 @@ pub(super) fn render_advanced_collapse(
     managed: bool,
     reg_issue: Option<&str>,
 ) -> El {
+    let summary_hint = match f.domain {
+        ProviderKind::Text => "自定义鉴权请求头",
+        ProviderKind::Media if f.shows_media_fallback() => "鉴权头、域名白名单、默认规格与能力",
+        ProviderKind::Media => "鉴权头、下载白名单与扩展参数",
+    };
     let toggle = row()
         .key("cfg-advanced-toggle")
         .label("高级设置")
@@ -41,10 +48,7 @@ pub(super) fn render_advanced_collapse(
         ))
         .child(caption("高级设置", font::BODY, font::MEDIUM, LESS))
         .child(el().grow(1.))
-        .child(
-            label("鉴权头、域名白名单、默认规格与能力", font::DETAIL, MUTED)
-                .truncate(),
-        )
+        .child(label(summary_hint, font::DETAIL, MUTED).truncate())
         .on_press(|s: &mut Studio, tx: &mut Tx| {
             change(s).show_advanced = !change(s).show_advanced;
             tx.instant();
@@ -161,96 +165,99 @@ pub(super) fn render_advanced_collapse(
                 ),
         );
 
-    // 2. Allowed download origins
-    section = section.child(
-        proto_input(
-            managed,
-            f,
-            Field::Origins,
-            "cfg-origins",
-            "额外授权下载来源（HTTPS，英文逗号分隔）",
-            "默认仅从原服务下载",
-            inner,
-            32.,
-            None,
-        )
-        .key("cfg-proto-origins"),
-    );
-
-    // 3. Default dimensions / seconds / max references
-    let quarter = ((inner - 24.) / 4.).max(40.);
-    section = section.child(
-        row()
-            .key("cfg-proto-defaults")
-            .w(inner)
-            .shrink_by(0.)
-            .gap(8.)
-            .child(proto_input(
-                managed,
-                f,
-                Field::Width,
-                "cfg-width",
-                "默认宽",
-                "自动",
-                quarter,
-                32.,
-                None,
-            ))
-            .child(proto_input(
-                managed,
-                f,
-                Field::Height,
-                "cfg-height",
-                "默认高",
-                "自动",
-                quarter,
-                32.,
-                None,
-            ))
-            .child(proto_input(
-                managed,
-                f,
-                Field::Seconds,
-                "cfg-seconds",
-                "秒数",
-                "自动",
-                quarter,
-                32.,
-                None,
-            ))
-            .child(proto_input(
-                managed,
-                f,
-                Field::Limit,
-                "cfg-limit",
-                "参考上限",
-                "默认",
-                quarter,
-                32.,
-                None,
-            )),
-    );
-
-    // 4. Extra JSON options for OpenAI-compatible & Tela
-    if matches!(f.profile.driver, Driver::Openai | Driver::Tela) {
+    if f.domain == ProviderKind::Media {
+        // 2. Allowed download origins (media assets from external CDNs)
         section = section.child(
             proto_input(
                 managed,
                 f,
-                Field::Extra,
-                "cfg-options",
-                "额外请求参数 JSON（禁止填密钥/模型/提示词）",
-                "{}",
+                Field::Origins,
+                "cfg-origins",
+                "额外授权下载来源（HTTPS，英文逗号分隔）",
+                "默认仅从原服务下载",
                 inner,
                 32.,
                 None,
             )
-            .key("cfg-proto-options"),
+            .key("cfg-proto-origins"),
         );
-    }
 
-    // 5. Provider default capabilities checkbox grid
-    section = section.child(render_capabilities_grid(f, inner, managed));
+        // 3. Extra JSON options for OpenAI-compatible & Tela media endpoints
+        if matches!(f.profile.driver, Driver::Openai | Driver::Tela) {
+            section = section.child(
+                proto_input(
+                    managed,
+                    f,
+                    Field::Extra,
+                    "cfg-options",
+                    "额外请求参数 JSON（禁止填密钥/模型/提示词）",
+                    "{}",
+                    inner,
+                    32.,
+                    None,
+                )
+                .key("cfg-proto-options"),
+            );
+        }
+
+        // 4. Model-less fallback specs & capabilities (Custom / ComfyUI / Tela with 0 models only)
+        if f.shows_media_fallback() {
+            let quarter = ((inner - 24.) / 4.).max(40.);
+            section = section
+                .child(
+                    row()
+                        .key("cfg-proto-defaults")
+                        .w(inner)
+                        .shrink_by(0.)
+                        .gap(8.)
+                        .child(proto_input(
+                            managed,
+                            f,
+                            Field::Width,
+                            "cfg-width",
+                            "默认宽",
+                            "自动",
+                            quarter,
+                            32.,
+                            None,
+                        ))
+                        .child(proto_input(
+                            managed,
+                            f,
+                            Field::Height,
+                            "cfg-height",
+                            "默认高",
+                            "自动",
+                            quarter,
+                            32.,
+                            None,
+                        ))
+                        .child(proto_input(
+                            managed,
+                            f,
+                            Field::Seconds,
+                            "cfg-seconds",
+                            "秒数",
+                            "自动",
+                            quarter,
+                            32.,
+                            None,
+                        ))
+                        .child(proto_input(
+                            managed,
+                            f,
+                            Field::Limit,
+                            "cfg-limit",
+                            "参考上限",
+                            "默认",
+                            quarter,
+                            32.,
+                            None,
+                        )),
+                )
+                .child(render_capabilities_grid(f, inner, managed));
+        }
+    }
 
     // 6. Quiet credential-free summary line
     let status = reg_issue.unwrap_or(&f.status);
@@ -285,13 +292,7 @@ pub(super) fn render_advanced_collapse(
 }
 
 fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
-    let locked_by_models = !f.profile.models.is_empty();
-    let disabled = managed || locked_by_models;
-    let disabled_tip = if managed {
-        READONLY_TIP
-    } else {
-        "能力已由模型列表自动声明"
-    };
+    let disabled = managed;
     let cols = if inner >= 360. { 4 } else { 2 };
     let cw = ((inner - (cols - 1) as f32 * 6.) / cols as f32).max(52.);
     let mut grid = col()
@@ -300,12 +301,13 @@ fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
         .shrink_by(0.)
         .gap(6.)
         .child(label(
-            "默认开放能力（仅模型列表为空时生效；否则由模型列表声明）",
+            "默认开放能力（未添加模型列表时生效）",
             font::CAPTION,
             if disabled { MUTED } else { LESS },
         ));
+    let caps = Capability::MEDIA;
     let mut r = 0;
-    while r * cols < Capability::ALL.len() {
+    while r * cols < caps.len() {
         let mut line = row()
             .key(format!("cfg-cap-row-{r}"))
             .w(inner)
@@ -313,7 +315,7 @@ fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
             .gap(6.);
         for c_idx in 0..cols {
             let i = r * cols + c_idx;
-            if let Some(&capa) = Capability::ALL.get(i) {
+            if let Some(&capa) = caps.get(i) {
                 let on = f.profile.capabilities.contains(&capa);
                 let key = format!("cap-{i}");
                 let checkbox = el()
@@ -380,14 +382,10 @@ fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
                     );
                 if disabled {
                     let ro = chip
-                        .label(format!(
-                            "{}（{}）",
-                            capa.label(),
-                            if managed { "只读" } else { "由模型列表声明" }
-                        ))
+                        .label(format!("{}（只读）", capa.label()))
                         .disabled(true)
                         .a11y_selected(on);
-                    line = line.child(paida_ui::hint::<Studio>(ro, &key, disabled_tip));
+                    line = line.child(paida_ui::hint::<Studio>(ro, &key, READONLY_TIP));
                 } else {
                     line = line.child(
                         chip.label(capa.label())
@@ -399,7 +397,9 @@ fn render_capabilities_grid(f: &Form, inner: f32, managed: bool) -> El {
                             .on_press(move |s: &mut Studio, tx: &mut Tx| {
                                 let list = &mut change(s).profile.capabilities;
                                 if list.contains(&capa) {
-                                    list.retain(|c| *c != capa);
+                                    if list.len() > 1 {
+                                        list.retain(|c| *c != capa);
+                                    }
                                 } else {
                                     list.push(capa);
                                 }

@@ -7,6 +7,7 @@ mod editor_advanced;
 mod editor_basic;
 mod editor_models;
 mod editor_protocol;
+pub(super) mod fingerprint;
 mod header;
 mod hints;
 mod list_col;
@@ -16,8 +17,8 @@ mod presets;
 pub(super) mod state;
 pub(super) mod toast;
 
-use super::{SettingsAction, SettingsSection, Studio, widgets};
-use paida_generation::Driver;
+use super::{SettingsAction, Studio, widgets};
+use paida_generation::{Driver, ProviderKind};
 use paida_ui::{controls, controls::ButtonExt, glyph::icon, paint::*, tokens::*};
 use rune::{Cursor, El, Tx, col, el, row};
 
@@ -196,6 +197,7 @@ struct SplitAnchors {
 
 fn split_card(
     s: &Studio,
+    kind: ProviderKind,
     card_x: f32,
     card_y: f32,
     cw: f32,
@@ -217,7 +219,7 @@ fn split_card(
         .fill(c(PANEL))
         .border(space::HAIR, c(EDGE_SOFT))
         .clip_rounded(radius::MENU)
-        .child(list_col::render(s, nav_w, inner_h).absolute(1., 1.))
+        .child(list_col::render(s, kind, nav_w, inner_h).absolute(1., 1.))
         .child(
             el().key("providers-split-divider")
                 .size(space::HAIR, inner_h)
@@ -227,7 +229,7 @@ fn split_card(
 
     let (driver_ax, driver_ay, driver_w, more_right, more_ay) = if s.gen_ui.picking_template {
         card = card.child(
-            presets::inline_picker(detail_w, inner_h, pad, compact).absolute(2. + nav_w, 1.),
+            presets::inline_picker(kind, detail_w, inner_h, pad, compact).absolute(2. + nav_w, 1.),
         );
         (
             detail_x + pad,
@@ -277,7 +279,7 @@ fn split_card(
 /// Mounted at the top level of `settings-view` and standalone `settings_view`
 /// so the scrim covers the entire window (including the left settings sidebar).
 pub(in crate::studio) fn settings_modal_overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
-    if !s.gen_ui.settings() && s.shell.settings_section != SettingsSection::Providers {
+    if !s.gen_ui.settings() && !s.shell.settings_section.is_providers() {
         return None;
     }
     if s.gen_ui.picking_template {
@@ -358,7 +360,7 @@ fn mount_toasts(page: El, s: &Studio, layout: &SplitAnchors) -> El {
 }
 
 /// Embedded right main area for full-window `shell/preferences.rs` Settings view.
-pub(in crate::studio) fn providers_pane(s: &Studio, w: f32, h: f32) -> El {
+pub(in crate::studio) fn providers_pane(s: &Studio, kind: ProviderKind, w: f32, h: f32) -> El {
     let reg = &s.session.services;
     let managed = reg.managed || reg.issue.is_some();
     let top_y = if cfg!(target_os = "macos") { 50. } else { 22. };
@@ -373,10 +375,23 @@ pub(in crate::studio) fn providers_pane(s: &Studio, w: f32, h: f32) -> El {
     let body_h = (h - body_y - bottom_pad).max(260.);
     let compact = h < 620.;
 
+    let title_text = match kind {
+        ProviderKind::Text => "文本模型",
+        ProviderKind::Media => "媒体模型",
+    };
+    let subtitle_text = if managed {
+        "由部署配置文件管理（只读），修改后请重启拍嗒。"
+    } else {
+        match kind {
+            ProviderKind::Text => "管理导演助手使用的外部对话模型供应商。",
+            ProviderKind::Media => "管理图像、视频、独立音频生成服务、本地工作流与受限 JS 插件。",
+        }
+    };
+
     let mut heading_row = row()
         .items_center()
         .gap(10.)
-        .child(caption("模型设置", font::PAGE, font::BOLD, INK));
+        .child(caption(title_text, font::PAGE, font::BOLD, INK));
     if managed {
         heading_row = heading_row.child(hints::read_only_badge("cfg-page-readonly"));
     }
@@ -395,22 +410,14 @@ pub(in crate::studio) fn providers_pane(s: &Studio, w: f32, h: f32) -> El {
         .items_center()
         .gap(8.)
         .child(
-            label(
-                if managed {
-                    "由部署配置文件管理（只读），修改后请重启拍嗒。"
-                } else {
-                    "管理外部对话、图像、视频、独立音频供应商与受限 JS 插件。"
-                },
-                font::BODY,
-                LESS,
-            )
-            .size((cw - actions_w - 12.).max(140.), 20.)
-            .truncate(),
+            label(subtitle_text, font::BODY, LESS)
+                .size((cw - actions_w - 12.).max(140.), 20.)
+                .truncate(),
         )
         .child(el().grow(1.))
         .child(actions);
 
-    let (card, layout) = split_card(s, cx, body_y, cw, body_h, managed, compact);
+    let (card, layout) = split_card(s, kind, cx, body_y, cw, body_h, managed, compact);
     let mut pane = el()
         .key("providers-settings-pane")
         .size(w, h)
@@ -429,6 +436,7 @@ pub(in crate::studio) fn providers_pane(s: &Studio, w: f32, h: f32) -> El {
 pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
     let reg = &s.session.services;
     let managed = reg.managed || reg.issue.is_some();
+    let kind = s.gen_ui.active_kind;
     let pad_x = 18.;
     let cw = (w - pad_x * 2.).max(520.);
     let body_y = 60.;
@@ -442,6 +450,10 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
     } else {
         "返回画布"
     };
+    let title_text = match kind {
+        ProviderKind::Text => "文本模型",
+        ProviderKind::Media => "媒体模型",
+    };
     let mut actions = row().items_center().gap(8.).child(compact_refresh_btn(
         "测试连接（只读检查，不发起生成）",
     ));
@@ -449,7 +461,7 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
         actions = actions.child(add_provider_btn());
     }
 
-    let (card, layout) = split_card(s, pad_x, body_y, cw, body_h, managed, compact);
+    let (card, layout) = split_card(s, kind, pad_x, body_y, cw, body_h, managed, compact);
     let mut page = el()
         .key("service-settings")
         .size(w, h)
@@ -460,7 +472,7 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
             })
             .absolute(pad_x, 12.),
         )
-        .child(caption("模型设置", font::TITLE, font::BOLD, INK).absolute(pad_x + 112., 16.))
+        .child(caption(title_text, font::TITLE, font::BOLD, INK).absolute(pad_x + 112., 16.))
         .child(
             label(
                 if managed {
@@ -494,6 +506,8 @@ mod fields_tests;
 mod models_tests;
 #[cfg(test)]
 mod shell_tests;
+#[cfg(test)]
+mod split_tests;
 #[cfg(test)]
 mod state_regression_tests;
 #[cfg(test)]

@@ -216,7 +216,7 @@ impl TimelineHost for Studio {
                 TimelineOutcome::FOCUS_INPUT
             }
             TimelineAction::OpenSettings => {
-                self.open_settings(super::super::super::services::SettingsSection::Providers);
+                self.open_settings(super::super::super::services::SettingsSection::TextModels);
                 TimelineOutcome::REDRAW
             }
             TimelineAction::PickSuggestion(idx) => {

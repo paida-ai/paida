@@ -77,8 +77,12 @@ impl Drop for ConfigEnvGuard {
 
 fn boot_runtime(dir: PathBuf, catalogue: Catalogue) -> Runtime<Studio> {
     let mut studio = Studio::home(dir);
+    let section = match catalogue.profiles().first().map(Profile::effective_kind) {
+        Some(paida_generation::ProviderKind::Media) => SettingsSection::MediaModels,
+        _ => SettingsSection::TextModels,
+    };
     studio.session.services = catalogue;
-    studio.open_settings(SettingsSection::Providers);
+    studio.open_settings(section);
     let mut rt = Runtime::new(studio, crate::studio::view, (1280., 800.), Env::new(true, 1.));
     for _ in 0..3 {
         rt.frame(0.02);
@@ -144,8 +148,12 @@ fn dispatch_tx(
     action: impl FnOnce(&mut Studio, &mut rune::Tx) + 'static,
 ) -> Runtime<Studio> {
     let mut studio = Studio::home(dir);
+    let section = match catalogue.profiles().first().map(Profile::effective_kind) {
+        Some(paida_generation::ProviderKind::Media) => SettingsSection::MediaModels,
+        _ => SettingsSection::TextModels,
+    };
     studio.session.services = catalogue;
-    studio.open_settings(SettingsSection::Providers);
+    studio.open_settings(section);
     setup(&mut studio);
     NEXT_TEST_ACTION.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(action));
@@ -400,7 +408,8 @@ fn template_selection_persists_valid_presets_and_keeps_incomplete_as_draft() {
 
     // Incomplete templates stay unsaved draft with NO error toast.
     for choice in [
-        TemplateChoice::Blank,
+        TemplateChoice::Blank(paida_generation::ProviderKind::Text),
+        TemplateChoice::Blank(paida_generation::ProviderKind::Media),
         TemplateChoice::MediaPreset("new-api"),
         TemplateChoice::ChatPreset("custom-chat"),
         TemplateChoice::MediaPreset("comfyui"),
@@ -620,7 +629,11 @@ fn model_modal_add_edit_duplicate_cancel_default_and_reset() {
     let mut form = Form::from(prof, true, false);
 
     // Add duplicate fails and retains modal.
-    let mut mm = ModelModalState::for_new(&form.profile, Some(ChatProtocol::ChatCompletions));
+    let mut mm = ModelModalState::for_new(
+        form.domain,
+        &form.profile,
+        Some(ChatProtocol::ChatCompletions),
+    );
     mm.id_edit = TextEdit::new("gpt-test");
     form.model_modal = Some(mm);
     assert!(form.commit_model_modal().is_err());
@@ -637,7 +650,7 @@ fn model_modal_add_edit_duplicate_cancel_default_and_reset() {
     assert_eq!(form.profile.model, "gpt-second");
 
     // Edit model, mutate, cancel -> discards changes.
-    let mut edit = ModelModalState::for_edit(&form.profile, 0).unwrap();
+    let mut edit = ModelModalState::for_edit(form.domain, &form.profile, 0).unwrap();
     edit.label_edit = TextEdit::new("未保存修改");
     edit.supports_vision = true;
     edit.reset_defaults();
@@ -648,7 +661,7 @@ fn model_modal_add_edit_duplicate_cancel_default_and_reset() {
     assert_eq!(form.profile.models[0].label, "GPT 测试");
 
     // Unchecking make_default on current default model clears `profile.model`.
-    let mut uncheck = ModelModalState::for_edit(&form.profile, 1).unwrap();
+    let mut uncheck = ModelModalState::for_edit(form.domain, &form.profile, 1).unwrap();
     assert!(uncheck.make_default);
     uncheck.make_default = false;
     form.model_modal = Some(uncheck);
@@ -693,14 +706,18 @@ fn test_model_probes_text_via_chat_and_media_via_catalog_only() {
         }
     });
 
-    let mut prof = openai_chat_profile("probe-svc", &format!("{url}/v1"));
+    let text_prof = openai_chat_profile("probe-text", &format!("{url}/v1"));
+    let mut media_prof = Profile::new(Driver::Openai, "probe-media".into());
+    media_prof.kind = Some(paida_generation::ProviderKind::Media);
+    media_prof.name = "媒体探活服务".into();
+    media_prof.base_url = format!("{url}/v1");
     let mut img = ModelEntry::new("img-ok".into(), ModelModality::Image);
     img.audio_control = AudioControl::Unsupported;
-    prof.models.push(img);
-    prof.sync_capabilities_from_models();
+    media_prof.models.push(img);
+    media_prof.sync_capabilities_from_models();
     let cat = Catalogue::new(Settings {
         version: 1,
-        services: vec![prof],
+        services: vec![text_prof, media_prof],
         defaults: Default::default(),
     })
     .unwrap();
@@ -732,10 +749,15 @@ fn test_model_probes_text_via_chat_and_media_via_catalog_only() {
             && matches!(&t.retry, Some(ToastRetry::TestModel(id)) if id == "gpt-test")
     }));
 
-    // 3. Image probe checks catalog only -> zero POST /images/generations.
-    let mut rt_img = dispatch_tx(guard.dir.clone(), cat, |_| {}, |s, tx| {
-        s.apply_connection(SettingsAction::TestModel("img-ok".into()), tx);
-    });
+    // 3. Image probe in MediaModels checks catalog only -> zero POST /images/generations.
+    let mut rt_img = dispatch_tx(
+        guard.dir.clone(),
+        cat,
+        |s| s.open_settings(SettingsSection::MediaModels),
+        |s, tx| {
+            s.apply_connection(SettingsAction::TestModel("img-ok".into()), tx);
+        },
+    );
     wait_for_idle(&mut rt_img, Duration::from_secs(5));
     assert_eq!(media_gen_hits.load(Ordering::SeqCst), 0);
     assert!(catalog_hits.load(Ordering::SeqCst) >= 1);
@@ -782,16 +804,25 @@ fn switch_provider_flushes_dirty_edit_and_escape_closes_transients() {
         "sw-2"
     );
 
-    // 2. ModelModalState modality switch & capability toggle stay bounded to modality.
+    // 2. ModelModalState modality stays locked to Text in Text domain, and switches among media in Media domain.
     let ed = rt.state.gen_ui.editor.as_mut().unwrap();
     ed.open_model_modal_new();
     let mm = ed.model_modal.as_mut().unwrap();
-    mm.set_modality(ModelModality::Video);
-    assert_eq!(mm.capabilities, vec![Capability::Video]);
-    mm.toggle_capability(Capability::ImageToVideo);
-    assert!(mm.capabilities.contains(&Capability::ImageToVideo));
-    mm.toggle_capability(Capability::Chat); // rejected: invalid for Video modality
-    assert!(!mm.capabilities.contains(&Capability::Chat));
+    mm.set_modality(ModelModality::Video); // rejected in Text domain
+    assert_eq!(mm.modality, ModelModality::Text);
+    assert_eq!(mm.capabilities, vec![Capability::Chat]);
+
+    let mut media_form = Form::blank_for(paida_generation::ProviderKind::Media);
+    media_form.open_model_modal_new();
+    let media_mm = media_form.model_modal.as_mut().unwrap();
+    media_mm.set_modality(ModelModality::Video);
+    assert_eq!(media_mm.capabilities, vec![Capability::Video]);
+    media_mm.toggle_capability(Capability::ImageToVideo);
+    assert!(media_mm.capabilities.contains(&Capability::ImageToVideo));
+    media_mm.toggle_capability(Capability::Chat); // rejected: invalid for Video modality
+    assert!(!media_mm.capabilities.contains(&Capability::Chat));
+    media_mm.set_modality(ModelModality::Text); // rejected in Media domain
+    assert_eq!(media_mm.modality, ModelModality::Video);
 
     // 3. close_settings_transient unwinds picking_template -> catalog_modal -> model_modal -> renaming.
     ed.begin_rename();

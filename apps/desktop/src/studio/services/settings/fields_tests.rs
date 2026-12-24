@@ -76,9 +76,10 @@ fn test_view(s: &Studio, cx: &mut rune::Cx<Studio>) -> rune::El {
     )
 }
 
-fn boot(
+fn boot_section(
     dir: PathBuf,
     cat: Catalogue,
+    section: SettingsSection,
     size: (f32, f32),
     managed: bool,
     dark: bool,
@@ -91,12 +92,26 @@ fn boot(
     } else {
         Appearance::Day
     };
-    studio.open_settings(SettingsSection::Providers);
+    studio.open_settings(section);
     let mut rt = Runtime::new(studio, test_view, size, Env::new(true, 1.));
     for _ in 0..4 {
         rt.frame(0.05);
     }
     rt
+}
+
+fn boot(
+    dir: PathBuf,
+    cat: Catalogue,
+    size: (f32, f32),
+    managed: bool,
+    dark: bool,
+) -> Runtime<Studio> {
+    let section = match cat.profiles().first().map(Profile::effective_kind) {
+        Some(paida_generation::ProviderKind::Media) => SettingsSection::MediaModels,
+        _ => SettingsSection::TextModels,
+    };
+    boot_section(dir, cat, section, size, managed, dark)
 }
 
 fn click(rt: &mut Runtime<Studio>, key: &str) {
@@ -291,15 +306,32 @@ fn preset_base_url_and_driver_editable_while_managed_locks_fields() {
     assert!(rt_m.find("cfg-secret-toggle").is_none());
 }
 
+fn media_preset_cat(cred: Option<Credential>) -> Catalogue {
+    let mut p = Profile::new(Driver::Openai, "openai-media-1".into());
+    p.kind = Some(paida_generation::ProviderKind::Media);
+    p.name = "OpenAI 媒体".into();
+    p.preset_id = Some("openai".into());
+    p.base_url = "https://api.example.com/v1".into();
+    p.credential = cred;
+    p.capabilities = vec![Capability::Image];
+    p.models = vec![ModelEntry::new("img-synth".into(), ModelModality::Image)];
+    Catalogue::new(Settings {
+        version: 1,
+        services: vec![p],
+        defaults: Default::default(),
+    })
+    .unwrap()
+}
+
 #[test]
 fn driver_switch_renders_driver_card_directly_below_api_key() {
     let guard = ConfigEnvGuard::new("driver-switch");
-    let mut rt = boot(guard.dir.clone(), preset_cat(None), (1110., 680.), false, false);
+    let mut rt = boot(guard.dir.clone(), media_preset_cat(None), (1110., 680.), false, false);
     assert!(rt.find("cfg-driver-section").is_none());
 
-    // Custom HTTP (driver-3)
+    // Custom HTTP (driver-1 in Media)
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-3");
+    click(&mut rt, "driver-1");
     assert_fully_visible(&rt, "cfg-driver-section", (1110., 680.));
     let key_bottom = rect_of(&rt, "cfg-key-block")[1] + rect_of(&rt, "cfg-key-block")[3];
     let card_top = rect_of(&rt, "cfg-driver-section")[1];
@@ -309,56 +341,47 @@ fn driver_switch_renders_driver_card_directly_below_api_key() {
         assert_fully_visible(&rt, k, (1110., 680.));
     }
 
-    // ComfyUI (driver-4)
+    // ComfyUI (driver-2 in Media)
     scroll_card_to(&mut rt, "cfg-driver-select");
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-4");
+    click(&mut rt, "driver-2");
     assert!(rt.find("cfg-driver-section").is_some());
     for k in ["load-mapping", "cfg-prompt", "cfg-seed", "cfg-image", "cfg-mask", "cfg-output"] {
         scroll_card_to(&mut rt, k);
         assert_fully_visible(&rt, k, (1110., 680.));
     }
 
-    // Plugin (driver-6)
+    // Plugin (driver-4 in Media)
     scroll_card_to(&mut rt, "cfg-driver-select");
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-6");
+    click(&mut rt, "driver-4");
     assert!(rt.find("cfg-driver-section").is_some());
     scroll_card_to(&mut rt, "cfg-plugin-import");
     assert_fully_visible(&rt, "cfg-plugin-import", (1110., 680.));
 
-    // Back to Tela (driver-5) removes cfg-driver-section
+    // Back to Tela (driver-3 in Media) removes cfg-driver-section
     scroll_card_to(&mut rt, "cfg-driver-select");
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-5");
+    click(&mut rt, "driver-3");
     assert!(rt.find("cfg-driver-section").is_none());
 }
 
 #[test]
 fn advanced_collapse_toggles_fields_caps_and_header_chips_with_autosave() {
     let guard = ConfigEnvGuard::new("advanced");
+    // 1. Text models: advanced collapse shows ONLY custom auth header + footer note.
     let mut rt = boot(guard.dir.clone(), preset_cat(None), (1110., 680.), false, true);
     assert!(rt.find("cfg-advanced-section").is_none());
 
     scroll_card_to(&mut rt, "cfg-advanced-toggle");
     click(&mut rt, "cfg-advanced-toggle");
     assert!(rt.find("cfg-advanced-section").is_some());
-    for k in [
-        "header-0",
-        "header-1",
-        "header-2",
-        "cfg-auth-header",
-        "cfg-origins",
-        "cfg-width",
-        "cfg-height",
-        "cfg-seconds",
-        "cfg-limit",
-        "cfg-options",
-        "cap-0",
-        "cfg-footer-note",
-    ] {
+    for k in ["header-0", "header-1", "header-2", "cfg-auth-header", "cfg-footer-note"] {
         scroll_card_to(&mut rt, k);
         assert_fully_visible(&rt, k, (1110., 680.));
+    }
+    for hidden in ["cfg-origins", "cfg-width", "cfg-height", "cfg-seconds", "cfg-limit", "cfg-options", "cfg-cap-grid"] {
+        assert!(rt.find(hidden).is_none(), "text advanced must omit {hidden}");
     }
 
     // Header preset chip sets auth header and autosaves.
@@ -370,20 +393,22 @@ fn advanced_collapse_toggles_fields_caps_and_header_chips_with_autosave() {
         "X-API-Key"
     );
 
-    // Capability chips are disabled when models list is non-empty (no save-and-revert loop).
-    scroll_card_to(&mut rt, "cap-5");
-    let before_caps = rt.state.gen_ui.editor.as_ref().unwrap().profile.capabilities.clone();
-    click(&mut rt, "cap-5");
-    assert!(rt.state.gen_ui.saving.is_none());
-    assert_eq!(
-        rt.state.gen_ui.editor.as_ref().unwrap().profile.capabilities,
-        before_caps
-    );
+    // 2. Media provider WITH models: shows origins + options, hides model-less fallback grid & dimensions.
+    let mut rt_media = boot(guard.dir.clone(), media_preset_cat(None), (1110., 680.), false, false);
+    scroll_card_to(&mut rt_media, "cfg-advanced-toggle");
+    click(&mut rt_media, "cfg-advanced-toggle");
+    for k in ["cfg-auth-header", "cfg-origins", "cfg-options", "cfg-footer-note"] {
+        scroll_card_to(&mut rt_media, k);
+        assert_fully_visible(&rt_media, k, (1110., 680.));
+    }
+    assert!(rt_media.find("cfg-proto-defaults").is_none());
+    assert!(rt_media.find("cfg-cap-grid").is_none());
 
-    // Capability checkbox toggles and autosaves (same-modality capability on model-less profile).
-    let mut cap_p = Profile::new(Driver::Openai, "cap-only-1".into());
+    // 3. Model-less Tela provider in Media: shows default dimensions & 11-item media capabilities grid.
+    let mut cap_p = Profile::new(Driver::Tela, "cap-only-1".into());
+    cap_p.kind = Some(paida_generation::ProviderKind::Media);
     cap_p.name = "默认能力服务".into();
-    cap_p.base_url = "https://cap.example.com/v1".into();
+    cap_p.base_url = "http://127.0.0.1:8765".into();
     cap_p.capabilities = vec![Capability::Image];
     let cap_cat = Catalogue::new(Settings {
         version: 1,
@@ -394,16 +419,21 @@ fn advanced_collapse_toggles_fields_caps_and_header_chips_with_autosave() {
     let mut rt_cap = boot(guard.dir.clone(), cap_cat, (1110., 680.), false, false);
     scroll_card_to(&mut rt_cap, "cfg-advanced-toggle");
     click(&mut rt_cap, "cfg-advanced-toggle");
-    scroll_card_to(&mut rt_cap, "cap-5");
-    let had_cap5 = rt_cap.state.session.services.profiles()[0]
+    for k in ["cfg-width", "cfg-height", "cfg-seconds", "cfg-limit", "cfg-cap-grid", "cap-0"] {
+        scroll_card_to(&mut rt_cap, k);
+        assert_fully_visible(&rt_cap, k, (1110., 680.));
+    }
+    assert!(rt_cap.find("cap-11").is_none(), "media grid has 11 capabilities (no Chat)");
+    scroll_card_to(&mut rt_cap, "cap-4");
+    let had_cap4 = rt_cap.state.session.services.profiles()[0]
         .capabilities
-        .contains(&Capability::ALL[5]);
-    click(&mut rt_cap, "cap-5");
+        .contains(&Capability::MEDIA[4]);
+    click(&mut rt_cap, "cap-4");
     wait_for_idle(&mut rt_cap, Duration::from_secs(3));
-    let has_cap5 = rt_cap.state.session.services.profiles()[0]
+    let has_cap4 = rt_cap.state.session.services.profiles()[0]
         .capabilities
-        .contains(&Capability::ALL[5]);
-    assert_ne!(had_cap5, has_cap5);
+        .contains(&Capability::MEDIA[4]);
+    assert_ne!(had_cap4, has_cap4);
 
     // Collapse hides cfg-advanced-section again.
     scroll_card_to(&mut rt, "cfg-advanced-toggle");
@@ -485,25 +515,32 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
             .eq_ignore_ascii_case("authorization")
     );
 
-    // 1. Openai -> Tela (driver-5) preserves credential/models/enabled and autosaves.
-    click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-5");
-    wait_for_idle(&mut rt, Duration::from_secs(3));
-    let saved_tela = &rt.state.session.services.profiles()[0];
+    // 1. Media domain: OpenAI Media -> Tela (driver-3) preserves credential/models/enabled and autosaves.
+    let mut rt_m = boot(
+        guard.dir.clone(),
+        media_preset_cat(Some(Credential::Env("PAIDA_LEGACY_SWITCH_VAR".into()))),
+        (1110., 680.),
+        false,
+        false,
+    );
+    click(&mut rt_m, "cfg-driver-select");
+    click(&mut rt_m, "driver-3");
+    wait_for_idle(&mut rt_m, Duration::from_secs(3));
+    let saved_tela = &rt_m.state.session.services.profiles()[0];
     assert_eq!(saved_tela.driver, Driver::Tela);
     assert!(saved_tela.enabled);
     assert_eq!(saved_tela.models.len(), 1);
-    assert_eq!(saved_tela.models[0].id, "gpt-synth");
+    assert_eq!(saved_tela.models[0].id, "img-synth");
     assert!(matches!(
         saved_tela.credential.as_ref(),
         Some(Credential::Env(v)) if v == "PAIDA_LEGACY_SWITCH_VAR"
     ));
 
-    // 2. Tela -> Custom (driver-3) initializes valid HttpMapping, preserves state, and autosaves.
-    click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-3");
-    wait_for_idle(&mut rt, Duration::from_secs(3));
-    let saved_custom = &rt.state.session.services.profiles()[0];
+    // 2. Tela -> Custom (driver-1) initializes valid HttpMapping, preserves state, and autosaves.
+    click(&mut rt_m, "cfg-driver-select");
+    click(&mut rt_m, "driver-1");
+    wait_for_idle(&mut rt_m, Duration::from_secs(3));
+    let saved_custom = &rt_m.state.session.services.profiles()[0];
     assert_eq!(saved_custom.driver, Driver::Custom);
     assert!(saved_custom.enabled);
     assert_eq!(saved_custom.models.len(), 1);
@@ -517,11 +554,11 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
     ));
 
     // 3. Toggling Custom HTTP encoding ("表单") marks dirty and persists Multipart to disk.
-    scroll_card_to(&mut rt, "format-1");
-    click(&mut rt, "format-1");
-    wait_for_idle(&mut rt, Duration::from_secs(3));
+    scroll_card_to(&mut rt_m, "format-1");
+    click(&mut rt_m, "format-1");
+    wait_for_idle(&mut rt_m, Duration::from_secs(3));
     assert!(matches!(
-        rt.state.session.services.profiles()[0]
+        rt_m.state.session.services.profiles()[0]
             .http
             .as_ref()
             .unwrap()
@@ -534,27 +571,28 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
         "expected persisted multipart encoding in generation.json, got: {disk_json}"
     );
 
-    // 4. Switching to Comfyui (driver-4) without workflow skips premature autosave and emits no Error toast.
-    scroll_card_to(&mut rt, "cfg-driver-select");
-    click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-4");
-    assert!(rt.state.gen_ui.saving.is_none());
+    // 4. Switching to Comfyui (driver-2) without workflow skips premature autosave and emits no Error toast.
+    scroll_card_to(&mut rt_m, "cfg-driver-select");
+    click(&mut rt_m, "cfg-driver-select");
+    click(&mut rt_m, "driver-2");
+    assert!(rt_m.state.gen_ui.saving.is_none());
     assert_eq!(
-        rt.state.gen_ui.editor.as_ref().unwrap().profile.driver,
+        rt_m.state.gen_ui.editor.as_ref().unwrap().profile.driver,
         Driver::Comfyui
     );
     assert!(
-        !rt.state
+        !rt_m
+            .state
             .gen_ui
             .toasts
             .items()
             .iter()
             .any(|t| t.kind == ToastKind::Error),
         "unexpected error toast on incomplete ComfyUI switch: {:?}",
-        rt.state.gen_ui.toasts.items()
+        rt_m.state.gen_ui.toasts.items()
     );
     assert_eq!(
-        rt.state.session.services.profiles()[0].driver,
+        rt_m.state.session.services.profiles()[0].driver,
         Driver::Custom
     );
 }

@@ -73,8 +73,8 @@ fn synthetic_catalogue() -> Catalogue {
     let mut custom = Profile::new(Driver::Openai, "custom-one".into());
     custom.name = "我的自定义网关名称非常长用来检查左栏截断".into();
     custom.base_url = "https://custom.example.com/v1".into();
-    custom.capabilities = vec![Capability::Image];
-    custom.models = vec![ModelEntry::new("img-synth".into(), ModelModality::Image)];
+    custom.capabilities = vec![Capability::Chat];
+    custom.models = vec![ModelEntry::new("chat-synth".into(), ModelModality::Text)];
 
     let mut disabled = Profile::new(Driver::Openai, "disabled-one".into());
     disabled.name = "停用服务".into();
@@ -114,7 +114,7 @@ fn boot(dir: PathBuf, cat: Catalogue, size: (f32, f32), dark: bool) -> Runtime<S
     } else {
         Appearance::Day
     };
-    studio.open_settings(SettingsSection::Providers);
+    studio.open_settings(SettingsSection::TextModels);
     let mut rt = Runtime::new(studio, test_view, size, Env::new(true, 1.));
     for _ in 0..4 {
         rt.frame(0.05);
@@ -274,7 +274,7 @@ fn nav_draft_indicator_and_status_dot_tones() {
     let mut rt = boot(guard.dir.clone(), synthetic_catalogue(), (1110., 680.), false);
 
     // Unsaved draft shows up in left nav with `"草稿"` indicator
-    rt.state.gen_ui.editor = Some(Form::blank());
+    rt.state.gen_ui.editor = Some(Form::blank_for(paida_generation::ProviderKind::Text));
     rt.invalidate();
     rt.frame(0.05);
     assert_fully_visible(&rt, "provider-draft-tag", (1110., 680.));
@@ -447,7 +447,7 @@ fn review_edge_cases_rename_switch_errors_resave_and_empty_editor() {
     assert!(!ed.deleting);
 
     // 6. Long draft name keeps status dot strictly inside draft row bounds.
-    let mut draft = Form::blank();
+    let mut draft = Form::blank_for(paida_generation::ProviderKind::Text);
     draft.fields[Field::Name as usize] = TextEdit::new("非常长的未保存草稿名称用于验证状态点不越界");
     rt.state.gen_ui.editor = Some(draft);
     rt.invalidate();

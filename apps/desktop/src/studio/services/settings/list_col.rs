@@ -2,7 +2,7 @@
 //! Groups profiles into `预设` / `自定义` (plus any unsaved draft) using clean
 //! outline-only active states and Paida semantic tokens.
 use super::super::{ApiFormat, Field, Studio, widgets};
-use paida_generation::{Capability, Credential, CredentialStatus, Driver, Profile};
+use paida_generation::{Capability, Credential, CredentialStatus, Driver, Profile, ProviderKind};
 use paida_ui::{controls::ButtonExt, glyph::icon, paint::*, tokens::*};
 use rune::{Color, Cursor, El, Tx, col, el, row};
 
@@ -34,6 +34,9 @@ pub(super) fn status_dot_tone(p: &Profile) -> Swatch {
 }
 
 pub(super) fn provider_icon(p: &Profile) -> &'static str {
+    if p.effective_kind() == ProviderKind::Text {
+        return "bubble";
+    }
     match p.driver {
         Driver::Comfyui => "cubes",
         Driver::Plugin => "toolkit",
@@ -61,12 +64,13 @@ struct NavEntry<'a> {
     is_draft: bool,
 }
 
-pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
+pub(super) fn render(s: &Studio, kind: ProviderKind, w: f32, h: f32) -> El {
     let reg = &s.session.services;
     let active_id = s
         .gen_ui
         .editor
         .as_ref()
+        .filter(|e| e.domain == kind)
         .map(|e| e.profile.id.as_str())
         .unwrap_or("");
     let picking = s.gen_ui.picking_template;
@@ -74,7 +78,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
     let mut presets: Vec<NavEntry<'_>> = Vec::new();
     let mut custom: Vec<NavEntry<'_>> = Vec::new();
 
-    for p in reg.profiles() {
+    for p in reg.profiles().iter().filter(|p| p.effective_kind() == kind) {
         let entry = NavEntry {
             profile: p,
             display_name: if p.name.trim().is_empty() {
@@ -91,12 +95,11 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
         }
     }
 
-    if let Some(ed) = s
-        .gen_ui
-        .editor
-        .as_ref()
-        .filter(|ed| !ed.existing && !reg.profiles().iter().any(|p| p.id == ed.profile.id))
-    {
+    if let Some(ed) = s.gen_ui.editor.as_ref().filter(|ed| {
+        ed.domain == kind
+            && !ed.existing
+            && !reg.profiles().iter().any(|p| p.id == ed.profile.id)
+    }) {
         let raw_name = ed.value(Field::Name);
         let display_name = if !raw_name.is_empty() {
             raw_name

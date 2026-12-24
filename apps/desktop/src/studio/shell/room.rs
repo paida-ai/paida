@@ -434,7 +434,7 @@ pub(super) fn rail(s: &Studio, h: f32) -> El {
                 40.,
                 40.,
                 Style::Plain,
-                |s: &mut Studio, _| s.open_settings(SettingsSection::Providers),
+                |s: &mut Studio, _| s.open_settings(SettingsSection::MediaModels),
             )
             .absolute(8., h - 99.),
         )

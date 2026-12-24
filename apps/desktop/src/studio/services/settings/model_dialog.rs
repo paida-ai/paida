@@ -5,7 +5,7 @@ use super::super::{Form, Studio, widgets};
 use super::hints;
 use super::model_dialog_media::{READONLY_TIP, modal_input, render_advanced_section, seg_btn};
 use super::state::{ModelModalState, allowed_caps};
-use paida_generation::{Capability, ModelModality};
+use paida_generation::{Capability, ModelModality, ProviderKind};
 use paida_ui::{
     appearance::{self, Elevation},
     controls::ButtonExt,
@@ -146,48 +146,6 @@ fn render_text_fields(modal: &ModelModalState, w: f32, managed: bool) -> El {
             row()
                 .w(w)
                 .shrink_by(0.)
-                .gap(8.)
-                .child(checkbox_chip(
-                    "cfg-model-vision".into(),
-                    "支持视觉",
-                    modal.supports_vision,
-                    half,
-                    managed,
-                    "声明模型支持图片输入",
-                    |s, _| {
-                        if let Some(m) = s
-                            .gen_ui
-                            .editor
-                            .as_mut()
-                            .and_then(|e| e.model_modal.as_mut())
-                        {
-                            m.supports_vision = !m.supports_vision;
-                        }
-                    },
-                ))
-                .child(checkbox_chip(
-                    "cfg-model-tools".into(),
-                    "支持工具",
-                    modal.supports_tools,
-                    half,
-                    managed,
-                    "声明模型支持函数或工具调用",
-                    |s, _| {
-                        if let Some(m) = s
-                            .gen_ui
-                            .editor
-                            .as_mut()
-                            .and_then(|e| e.model_modal.as_mut())
-                        {
-                            m.supports_tools = !m.supports_tools;
-                        }
-                    },
-                )),
-        )
-        .child(
-            row()
-                .w(w)
-                .shrink_by(0.)
                 .gap(12.)
                 .child(modal_input(
                     "cfg-model-ctx".into(),
@@ -209,7 +167,7 @@ fn render_text_fields(modal: &ModelModalState, w: f32, managed: bool) -> El {
                     "cfg-model-max-out".into(),
                     &modal.max_output_edit,
                     "最大输出 token",
-                    "如 4096",
+                    "如 8192",
                     limit_half,
                     false,
                     managed,
@@ -221,6 +179,55 @@ fn render_text_fields(modal: &ModelModalState, w: f32, managed: bool) -> El {
                             .map(|m| &mut m.max_output_edit)
                     },
                 )),
+        )
+        .child(
+            col()
+                .w(w)
+                .shrink_by(0.)
+                .gap(4.)
+                .child(label("能力与输入模态", font::CAPTION, LESS).h(16.))
+                .child(
+                    row()
+                        .w(w)
+                        .shrink_by(0.)
+                        .gap(8.)
+                        .child(checkbox_chip(
+                            "cfg-model-vision".into(),
+                            "支持视觉",
+                            modal.supports_vision,
+                            half,
+                            managed,
+                            "声明模型支持图片输入",
+                            |s, _| {
+                                if let Some(m) = s
+                                    .gen_ui
+                                    .editor
+                                    .as_mut()
+                                    .and_then(|e| e.model_modal.as_mut())
+                                {
+                                    m.supports_vision = !m.supports_vision;
+                                }
+                            },
+                        ))
+                        .child(checkbox_chip(
+                            "cfg-model-tools".into(),
+                            "支持工具",
+                            modal.supports_tools,
+                            half,
+                            managed,
+                            "声明模型支持函数或工具调用",
+                            |s, _| {
+                                if let Some(m) = s
+                                    .gen_ui
+                                    .editor
+                                    .as_mut()
+                                    .and_then(|e| e.model_modal.as_mut())
+                                {
+                                    m.supports_tools = !m.supports_tools;
+                                }
+                            },
+                        )),
+                ),
         )
 }
 
@@ -473,7 +480,11 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     };
 
     let dw = (w - 32.).clamp(320., 640.);
-    let dh = (h - 32.).clamp(280., 600.);
+    let max_dh = match modal.domain {
+        ProviderKind::Text => 440.,
+        ProviderKind::Media => 600.,
+    };
+    let dh = (h - 32.).clamp(280., max_dh);
     let dx = (w - dw) * 0.5;
     let dy = (h - dh) * 0.5;
     let content_w = (dw - space::HAIR * 2.).max(200.);
@@ -499,31 +510,10 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     }
     header = header.child(el().grow(1.)).child(ghost_close_btn());
 
-    let mod_w = ((inner_w - 24.) / 4.).max(52.);
-    let mut mod_row = row().w(inner_w).shrink_by(0.).gap(8.);
-    for (mi, modality) in [
-        ModelModality::Text,
-        ModelModality::Image,
-        ModelModality::Video,
-        ModelModality::Audio,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        mod_row = mod_row.child(seg_btn(
-            format!("cfg-model-mod-{mi}"),
-            modality.label(),
-            modal.modality == modality,
-            mod_w,
-            managed,
-            modality.label(),
-            move |s, _| {
-                if let Some(m) = s.gen_ui.editor.as_mut().and_then(|e| e.model_modal.as_mut()) {
-                    m.set_modality(modality);
-                }
-            },
-        ));
-    }
+    let id_placeholder = match modal.domain {
+        ProviderKind::Text => "如 deepseek-v4.1-flash",
+        ProviderKind::Media => "如 flux-pro-1.1 或 kling-v2",
+    };
 
     let mut body_col = col()
         .w(content_w)
@@ -535,7 +525,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
             "cfg-model-id".into(),
             &modal.id_edit,
             "模型 ID",
-            "如 deepseek-v4.1-flash",
+            id_placeholder,
             inner_w,
             true,
             managed,
@@ -562,8 +552,34 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
                     .and_then(|e| e.model_modal.as_mut())
                     .map(|m| &mut m.label_edit)
             },
-        ))
-        .child(
+        ));
+
+    if modal.domain == ProviderKind::Media {
+        let mod_w = ((inner_w - 16.) / 3.).max(64.);
+        let mut mod_row = row().w(inner_w).shrink_by(0.).gap(8.);
+        for (mi, modality) in [
+            ModelModality::Image,
+            ModelModality::Video,
+            ModelModality::Audio,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            mod_row = mod_row.child(seg_btn(
+                format!("cfg-model-mod-{mi}"),
+                modality.label(),
+                modal.modality == modality,
+                mod_w,
+                managed,
+                modality.label(),
+                move |s, _| {
+                    if let Some(m) = s.gen_ui.editor.as_mut().and_then(|e| e.model_modal.as_mut()) {
+                        m.set_modality(modality);
+                    }
+                },
+            ));
+        }
+        body_col = body_col.child(
             col()
                 .w(inner_w)
                 .shrink_by(0.)
@@ -571,6 +587,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
                 .child(label("模型类型", font::CAPTION, LESS).h(16.))
                 .child(mod_row),
         );
+    }
 
     body_col = match modal.modality {
         ModelModality::Text => body_col.child(render_text_fields(modal, inner_w, managed)),

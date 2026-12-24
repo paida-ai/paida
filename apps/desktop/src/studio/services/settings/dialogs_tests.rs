@@ -83,10 +83,11 @@ fn test_view(s: &Studio, cx: &mut rune::Cx<Studio>) -> rune::El {
 }
 
 fn base_cat(managed: bool) -> Catalogue {
-    let mut p = Profile::new(Driver::Openai, "dlg-svc".into());
-    p.name = "弹窗测试供应商".into();
-    p.base_url = "https://gateway.example/v1".into();
-    p.model = "existing-chat".into();
+    let mut text_p = Profile::new(Driver::Openai, "dlg-svc".into());
+    text_p.kind = Some(paida_generation::ProviderKind::Text);
+    text_p.name = "弹窗测试文本供应商".into();
+    text_p.base_url = "https://gateway.example/v1".into();
+    text_p.model = "existing-chat".into();
 
     let mut chat = ModelEntry::new("existing-chat".into(), ModelModality::Text);
     chat.label = "现有对话".into();
@@ -97,6 +98,13 @@ fn base_cat(managed: bool) -> Catalogue {
         context_window: Some(128_000),
         max_output_tokens: Some(4096),
     });
+    text_p.models = vec![chat];
+    text_p.sync_capabilities_from_models();
+
+    let mut media_p = Profile::new(Driver::Openai, "dlg-media".into());
+    media_p.kind = Some(paida_generation::ProviderKind::Media);
+    media_p.name = "弹窗测试媒体供应商".into();
+    media_p.base_url = "https://media.example/v1".into();
 
     let mut img = ModelEntry::new("existing-img".into(), ModelModality::Image);
     img.label = "现有图像".into();
@@ -111,11 +119,11 @@ fn base_cat(managed: bool) -> Catalogue {
         aspect_ratios: vec!["16:9".into(), "9:16".into()],
     }];
 
-    p.models = vec![chat, img, vid];
-    p.sync_capabilities_from_models();
+    media_p.models = vec![img, vid];
+    media_p.sync_capabilities_from_models();
     let mut cat = Catalogue::new(Settings {
         version: 1,
-        services: vec![p],
+        services: vec![text_p, media_p],
         defaults: Default::default(),
     })
     .unwrap();
@@ -123,7 +131,13 @@ fn base_cat(managed: bool) -> Catalogue {
     cat
 }
 
-fn boot(dir: PathBuf, cat: Catalogue, size: (f32, f32), dark: bool) -> Runtime<Studio> {
+fn boot_section(
+    dir: PathBuf,
+    cat: Catalogue,
+    section: SettingsSection,
+    size: (f32, f32),
+    dark: bool,
+) -> Runtime<Studio> {
     let mut studio = Studio::home(dir);
     studio.session.services = cat;
     studio.shell.appearance = if dark {
@@ -131,12 +145,16 @@ fn boot(dir: PathBuf, cat: Catalogue, size: (f32, f32), dark: bool) -> Runtime<S
     } else {
         Appearance::Day
     };
-    studio.open_settings(SettingsSection::Providers);
+    studio.open_settings(section);
     let mut rt = Runtime::new(studio, test_view, size, Env::new(true, 1.));
     for _ in 0..4 {
         rt.frame(0.05);
     }
     rt
+}
+
+fn boot(dir: PathBuf, cat: Catalogue, size: (f32, f32), dark: bool) -> Runtime<Studio> {
+    boot_section(dir, cat, SettingsSection::TextModels, size, dark)
 }
 
 fn click(rt: &mut Runtime<Studio>, key: &str) {
@@ -302,7 +320,7 @@ fn catalog_dialog_filters_checks_commits_cancels_and_fits_viewports() {
         assert!(rt.find("settings-view").is_some());
         assert_eq!(
             rt.state.gen_ui.editor.as_ref().unwrap().profile.models.len(),
-            3
+            1
         );
     }
 
@@ -328,7 +346,7 @@ fn catalog_dialog_filters_checks_commits_cancels_and_fits_viewports() {
     assert!(rt_scrim.find("settings-view").is_some());
     assert_eq!(
         rt_scrim.state.shell.settings_section,
-        SettingsSection::Providers
+        SettingsSection::TextModels
     );
 
     // 12+ selected models keep footer confirm button & count strictly inside dialog bounds.
@@ -452,7 +470,7 @@ fn catalog_dialog_filters_checks_commits_cancels_and_fits_viewports() {
     assert!(rt.find("cfg-catalog-dialog").is_none());
     wait_for_idle(&mut rt, Duration::from_secs(3));
     let saved = &rt.state.session.services.profiles()[0];
-    assert_eq!(saved.models.len(), 5);
+    assert_eq!(saved.models.len(), 3);
     assert!(saved.models.iter().any(|m| m.id == "alpha-flash"));
     assert!(saved.models.iter().any(|m| m.id == "beta-pro"));
     assert!(
@@ -487,40 +505,9 @@ fn model_dialog_add_edit_duplicate_cancel_and_no_autosave_until_save() {
     assert!(rt.find("cfg-model-dialog").is_none());
     assert!(!guard.path.exists());
 
-    // 2. Add a new Audio model and save explicitly.
-    click(&mut rt, "cfg-add-model-open");
-    click(&mut rt, "cfg-model-id");
-    rt.ime(Ime::Commit("voice-new".into()));
-    rt.frame(0.02);
-    click(&mut rt, "cfg-model-label");
-    rt.ime(Ime::Commit("新配音".into()));
-    rt.frame(0.02);
-    click(&mut rt, "cfg-model-mod-3");
-    assert!(rt.find("cfg-model-voices").is_some());
-    click(&mut rt, "cfg-model-voices");
-    rt.ime(Ime::Commit("bright, warm".into()));
-    rt.frame(0.02);
-    // Focus/blur inside dialog never triggers provider autosave.
-    rt.state.gen_ui.editor.as_mut().unwrap().fields[Field::Address as usize].focused = true;
-    assert!(!rt.state.gen_ui.editor.as_mut().unwrap().poll_blur());
-    assert!(rt.state.gen_ui.saving.is_none());
-    assert!(!guard.path.exists());
-
-    click(&mut rt, "cfg-model-save");
-    assert!(rt.find("cfg-model-dialog").is_none());
-    wait_for_idle(&mut rt, Duration::from_secs(3));
-    let saved = &rt.state.session.services.profiles()[0];
-    let added = saved
-        .models
-        .iter()
-        .find(|m| m.id == "voice-new")
-        .expect("voice-new saved");
-    assert_eq!(added.modality, ModelModality::Audio);
-    assert_eq!(added.label, "新配音");
-    assert_eq!(added.voices, vec!["bright", "warm"]);
-
-    // 3. Edit mode: no per-model protocol buttons; change vision/tools, ctx/max_out, reset_defaults.
+    // 2. Edit text model in TextModels: no modality bar or protocol buttons; edit vision/tools & reset_defaults.
     click(&mut rt, "model-edit-0");
+    assert!(rt.find("cfg-model-mod-0").is_none());
     assert!(rt.find("cfg-model-proto-0").is_none());
     click(&mut rt, "cfg-model-tools");
     click(&mut rt, "cfg-model-vision");
@@ -551,6 +538,46 @@ fn model_dialog_add_edit_duplicate_cancel_and_no_autosave_until_save() {
         .unwrap();
     assert_eq!(tm.protocol, ChatProtocol::ChatCompletions);
     assert!(tm.supports_tools);
+
+    // 3. Switch to MediaModels and add a new Audio model via 3-tab modality selector (mod-2 = Audio).
+    click(&mut rt, "settings-media-models");
+    click(&mut rt, "cfg-add-model-open");
+    assert!(rt.find("cfg-model-mod-3").is_none());
+    click(&mut rt, "cfg-model-id");
+    rt.ime(Ime::Commit("voice-new".into()));
+    rt.frame(0.02);
+    click(&mut rt, "cfg-model-label");
+    rt.ime(Ime::Commit("新配音".into()));
+    rt.frame(0.02);
+    click(&mut rt, "cfg-model-mod-2");
+    assert!(rt.find("cfg-model-voices").is_some());
+    click(&mut rt, "cfg-model-voices");
+    rt.ime(Ime::Commit("bright, warm".into()));
+    rt.frame(0.02);
+    // Focus/blur inside dialog never triggers provider autosave.
+    rt.state.gen_ui.editor.as_mut().unwrap().fields[Field::Address as usize].focused = true;
+    assert!(!rt.state.gen_ui.editor.as_mut().unwrap().poll_blur());
+    assert!(rt.state.gen_ui.saving.is_none());
+
+    click(&mut rt, "cfg-model-save");
+    assert!(rt.find("cfg-model-dialog").is_none());
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    let saved = rt
+        .state
+        .session
+        .services
+        .profiles()
+        .iter()
+        .find(|p| p.id == "dlg-media")
+        .unwrap();
+    let added = saved
+        .models
+        .iter()
+        .find(|m| m.id == "voice-new")
+        .expect("voice-new saved");
+    assert_eq!(added.modality, ModelModality::Audio);
+    assert_eq!(added.label, "新配音");
+    assert_eq!(added.voices, vec!["bright", "warm"]);
 }
 
 #[test]
@@ -562,15 +589,23 @@ fn model_dialog_media_advanced_collapse_and_managed_readonly_fit_viewports() {
         ((1370., 932.), false),
         ((1370., 932.), true),
     ] {
-        // Editable video model: advanced section collapsed by default, expands cleanly.
-        let mut rt = boot(guard.dir.clone(), base_cat(false), size, dark);
-        click(&mut rt, "model-edit-2");
+        // Editable video model in MediaModels: 3-tab modality bar, advanced collapsed by default.
+        let mut rt = boot_section(
+            guard.dir.clone(),
+            base_cat(false),
+            SettingsSection::MediaModels,
+            size,
+            dark,
+        );
+        click(&mut rt, "model-edit-1");
+        assert!(rt.find("cfg-model-mod-3").is_none());
         for k in [
             "cfg-model-dialog",
             "cfg-model-id",
             "cfg-model-label",
             "cfg-model-mod-0",
-            "cfg-model-mod-3",
+            "cfg-model-mod-1",
+            "cfg-model-mod-2",
             "cfg-model-cap-0",
             "cfg-model-adv-toggle",
             "cfg-model-reset",
@@ -625,7 +660,7 @@ fn blank_draft_commit_and_queued_resave_preserve_toast_messages() {
 
     // 1. Blank draft provider: adding a model shows draft-saved guidance toast instead of silence.
     let mut rt_blank = boot(guard.dir.clone(), base_cat(false), (1110., 680.), false);
-    rt_blank.state.gen_ui.editor = Some(Form::blank());
+    rt_blank.state.gen_ui.editor = Some(Form::blank_for(paida_generation::ProviderKind::Text));
     rt_blank.invalidate();
     rt_blank.frame(0.02);
     click(&mut rt_blank, "cfg-add-model-open");

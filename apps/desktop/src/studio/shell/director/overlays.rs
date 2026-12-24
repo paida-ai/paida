@@ -132,7 +132,7 @@ pub(super) fn model_picker(s: &Studio, w: f32, h: f32) -> Option<El> {
             28.,
             false,
             true,
-            |s: &mut Studio, _| s.open_settings(SettingsSection::Providers),
+            |s: &mut Studio, _| s.open_settings(SettingsSection::TextModels),
         )
         .absolute(space::XS, height - 36.),
     );

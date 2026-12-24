@@ -572,7 +572,7 @@ fn footer(s: &Studio, w: f32, h: f32, configured: bool, chat_mode: bool) -> El {
                     "前往服务设置配置对话模型",
                     64.,
                     18.,
-                    |s: &mut Studio, _| s.open_settings(SettingsSection::Providers),
+                    |s: &mut Studio, _| s.open_settings(SettingsSection::TextModels),
                 )
                 .radius(radius::CHIP)
                 .hover(c(ROW.hover))

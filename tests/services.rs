@@ -63,10 +63,10 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
     assert!(rt.find("cfg-advanced-open").is_none());
     click(&mut rt, "cfg-default");
 
-    // Driver 3: Custom HTTP
+    // Driver 1: Custom HTTP (MediaModels default in standalone demo)
     click(&mut rt, "cfg-driver-select");
-    visible(&rt, "driver-3", size);
-    click(&mut rt, "driver-3");
+    visible(&rt, "driver-1", size);
+    click(&mut rt, "driver-1");
     assert!(rt.find("cfg-driver-section").is_some());
     visible(&rt, "cfg-post", size);
     visible(&rt, "load-mapping", size);
@@ -77,9 +77,9 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
     rt.wheel(560., 360., 360.);
     rt.frame(0.02);
 
-    // Driver 4: ComfyUI
+    // Driver 2: ComfyUI
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-4");
+    click(&mut rt, "driver-2");
     assert!(rt.find("cfg-driver-section").is_some());
     visible(&rt, "load-mapping", size);
     visible(&rt, "cfg-prompt", size);
@@ -90,9 +90,9 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
     rt.wheel(560., 360., 180.);
     rt.frame(0.02);
 
-    // Driver 5: Tela (advanced origins & capabilities live in bottom collapsible)
+    // Driver 3: Tela (advanced origins & capabilities live in bottom collapsible)
     click(&mut rt, "cfg-driver-select");
-    click(&mut rt, "driver-5");
+    click(&mut rt, "driver-3");
     assert!(rt.find("cfg-driver-section").is_none());
     for _ in 0..4 {
         rt.wheel(560., 360., -180.);
@@ -217,8 +217,8 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
     visible(&rt, "settings-mcp-toggle", size);
     click(&mut rt, "settings-sec-about");
 
-    // Model Settings full-window merged split-card layout.
-    click(&mut rt, "settings-providers");
+    // Media Models full-window merged split-card layout.
+    click(&mut rt, "settings-media-models");
     visible(&rt, "providers-settings-pane", size);
     assert!(rt.find("provider-search").is_none());
     visible(&rt, "providers-split-card", size);
@@ -255,7 +255,7 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
     assert!(rt.find("provider-template-picker").is_none());
     assert!(rt.find("settings-view").is_some());
 
-    // Add a model via modal dialog, edit modality & default, remove it.
+    // Add a media model via modal dialog, edit modality (Video = mod-1) & default, remove it.
     click(&mut rt, "cfg-add-model-open");
     visible(&rt, "cfg-model-dialog", size);
     click(&mut rt, "cfg-model-id");
@@ -266,8 +266,8 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
     visible(&rt, "cfg-model-row-0", size);
     click(&mut rt, "model-edit-0");
     visible(&rt, "cfg-model-dialog", size);
-    visible(&rt, "cfg-model-mod-2", size);
-    click(&mut rt, "cfg-model-mod-2");
+    visible(&rt, "cfg-model-mod-1", size);
+    click(&mut rt, "cfg-model-mod-1");
     click(&mut rt, "cfg-model-adv-toggle");
     assert!(rt.find("cfg-model-adv-body").is_some());
     let (sx, sy) = rt.find("cfg-model-dialog-scroll").unwrap();
@@ -462,10 +462,10 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
     click(&mut rt, "create-open-providers");
     visible(&rt, "providers-settings-pane", size);
 
-    // 2. Verify Settings at 1370x932 in Day and Night, plus chat presets & JS plugin import entry.
+    // 2. Verify Settings at 1370x932 in Day and Night, plus chat presets in TextModels & JS plugin in MediaModels.
     click(&mut rt, "settings-sec-appearance");
     click(&mut rt, "appearance-day");
-    click(&mut rt, "settings-providers");
+    click(&mut rt, "settings-text-models");
     visible(&rt, "provider-editor-card", size);
     click(&mut rt, "cfg-preset-open");
     visible(&rt, "cfg-add-chat-preset-openai-chat", size);
@@ -477,7 +477,7 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
     // 3. Verify Night theme & wheel isolation inside settings card.
     click(&mut rt, "settings-sec-appearance");
     click(&mut rt, "appearance-night");
-    click(&mut rt, "settings-providers");
+    click(&mut rt, "settings-media-models");
     let before_offset = rt.state.board.view.offset;
     let before_zoom = rt.state.board.view.zoom;
     rt.wheel(760., 480., -180.);
@@ -494,7 +494,7 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
     }
     click(&mut rt_compact, "preferences");
     click(&mut rt_compact, "appearance-night");
-    click(&mut rt_compact, "settings-providers");
+    click(&mut rt_compact, "settings-media-models");
     visible(&rt_compact, "settings-view", (840., 560.));
     visible(&rt_compact, "provider-editor-card", (840., 560.));
 
@@ -555,7 +555,7 @@ fn managed_catalogue_disables_settings_mutations() {
         rt.frame(0.05);
     }
     click(&mut rt, "preferences");
-    click(&mut rt, "settings-providers");
+    click(&mut rt, "settings-media-models");
     visible(&rt, "providers-settings-pane", size);
     assert!(rt.find("cfg-save").is_none());
     assert!(rt.find("cfg-preset-open").is_none());
