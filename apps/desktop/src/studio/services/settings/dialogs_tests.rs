@@ -686,3 +686,87 @@ fn blank_draft_commit_and_queued_resave_preserve_toast_messages() {
         rt.state.gen_ui.toasts.items()
     );
 }
+
+#[test]
+fn async_catalog_reply_respects_active_model_modal_and_template_picker() {
+    let guard = ConfigEnvGuard::new("catalog-race");
+    let mut rt = boot(guard.dir.clone(), base_cat(false), (1110., 680.), false);
+
+    // 1. Active `model_modal`: opening clears stale blur tracking, and Finish::Catalog
+    //    stores catalog_models + shows quiet toast without hijacking `model_modal`.
+    {
+        let ed = rt.state.gen_ui.editor.as_mut().unwrap();
+        ed.last_focused_field = Some(Field::Address);
+        ed.password_was_focused = true;
+        ed.rename_was_focused = true;
+        ed.open_model_modal_new();
+        assert!(ed.last_focused_field.is_none());
+        assert!(!ed.password_was_focused);
+        assert!(!ed.rename_was_focused);
+    }
+    let (tx1, rx1) = std::sync::mpsc::channel();
+    rt.state.gen_ui.saving = Some(rx1);
+    rt.state.gen_ui.saving_meta = Some(super::autosave::SavingMeta::non_save("dlg-svc".into()));
+    let _ = tx1.send(super::super::Finish::Catalog(Ok(
+        paida_generation::CatalogProbe {
+            status: 200,
+            models: sample_catalog_models(),
+            message: "fetched".into(),
+            hint: None,
+        },
+    )));
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    {
+        let ed = rt.state.gen_ui.editor.as_ref().unwrap();
+        assert!(ed.model_modal.is_some());
+        assert!(ed.catalog_modal.is_none());
+        assert_eq!(ed.catalog_models.len(), 4);
+    }
+    assert!(
+        rt.state
+            .gen_ui
+            .toasts
+            .items()
+            .iter()
+            .any(|t| t.kind == ToastKind::Success && t.message == "目录已拉取（4 个模型）"),
+        "expected quiet catalog toast while model_modal open, got {:?}",
+        rt.state.gen_ui.toasts.items()
+    );
+
+    // 2. Active `picking_template`: Finish::Catalog does not cover inline template picker.
+    rt.state.gen_ui.editor.as_mut().unwrap().cancel_model_modal();
+    rt.state.gen_ui.picking_template = true;
+    rt.state.gen_ui.toasts = super::toast::ToastQueue::default();
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    rt.state.gen_ui.saving = Some(rx2);
+    rt.state.gen_ui.saving_meta = Some(super::autosave::SavingMeta::non_save("dlg-svc".into()));
+    let _ = tx2.send(super::super::Finish::Catalog(Ok(
+        paida_generation::CatalogProbe {
+            status: 200,
+            models: sample_catalog_models(),
+            message: "fetched".into(),
+            hint: None,
+        },
+    )));
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert!(rt.state.gen_ui.picking_template);
+    assert!(
+        rt.state
+            .gen_ui
+            .editor
+            .as_ref()
+            .unwrap()
+            .catalog_modal
+            .is_none()
+    );
+    assert!(
+        rt.state
+            .gen_ui
+            .toasts
+            .items()
+            .iter()
+            .any(|t| t.kind == ToastKind::Success && t.message == "目录已拉取（4 个模型）"),
+        "expected quiet catalog toast while picking_template open, got {:?}",
+        rt.state.gen_ui.toasts.items()
+    );
+}

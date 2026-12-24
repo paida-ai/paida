@@ -534,7 +534,14 @@ pub(in crate::studio::services) fn map_validation_error(err: &str) -> Option<Fie
 }
 
 impl Form {
+    pub fn clear_blur_tracking(&mut self) {
+        self.last_focused_field = None;
+        self.password_was_focused = false;
+        self.rename_was_focused = false;
+    }
+
     pub fn open_model_modal_new(&mut self) {
+        self.clear_blur_tracking();
         self.model_modal = Some(ModelModalState::for_new(
             &self.profile,
             self.settings_state.discovery_protocol,
@@ -542,7 +549,10 @@ impl Form {
     }
 
     pub fn open_model_modal_edit(&mut self, idx: usize) {
-        self.model_modal = ModelModalState::for_edit(&self.profile, idx);
+        if let Some(modal) = ModelModalState::for_edit(&self.profile, idx) {
+            self.clear_blur_tracking();
+            self.model_modal = Some(modal);
+        }
     }
 
     pub fn cancel_model_modal(&mut self) {

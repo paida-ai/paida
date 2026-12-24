@@ -445,15 +445,31 @@ impl Studio {
             Finish::Catalog(res) => match res {
                 Ok(cat) => {
                     if !cat.models.is_empty() {
+                        let count = cat.models.len();
+                        let blocked = matches_editor
+                            && self.gen_ui.editor.as_ref().is_some_and(|form| {
+                                self.gen_ui.picking_template || form.model_modal.is_some()
+                            });
                         if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
                             form.catalog_models = cat.models.clone();
                             form.catalog_message = cat.message.clone();
                             form.status_hint = cat.hint;
                             form.reconcile_unlisted();
-                            form.catalog_modal = Some(CatalogModalState::from_catalog(
-                                &form.profile.models,
-                                cat.models,
-                            ));
+                            if !blocked {
+                                form.clear_blur_tracking();
+                                form.catalog_modal = Some(CatalogModalState::from_catalog(
+                                    &form.profile.models,
+                                    cat.models,
+                                ));
+                            }
+                        }
+                        if blocked {
+                            self.gen_ui.toasts.push(
+                                ToastKind::Success,
+                                format!("目录已拉取（{count} 个模型）"),
+                                None,
+                                now,
+                            );
                         }
                     } else {
                         if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
@@ -492,6 +508,11 @@ impl Studio {
                     } else {
                         format!("插件目录返回 {count} 个模型，勾选后显式合并")
                     };
+                    let blocked = !is_empty
+                        && matches_editor
+                        && self.gen_ui.editor.as_ref().is_some_and(|form| {
+                            self.gen_ui.picking_template || form.model_modal.is_some()
+                        });
                     if matches_editor && let Some(form) = self.gen_ui.editor.as_mut() {
                         let rows =
                             discovery::project_plugin_discovery(&form.profile.models, &models);
@@ -502,7 +523,8 @@ impl Studio {
                             msg.clone(),
                             None,
                         );
-                        if !is_empty {
+                        if !is_empty && !blocked {
+                            form.clear_blur_tracking();
                             form.catalog_modal = Some(CatalogModalState::from_plugin_models(
                                 &form.profile.models,
                                 models,
@@ -513,6 +535,13 @@ impl Studio {
                         self.gen_ui
                             .toasts
                             .push(ToastKind::Success, msg.clone(), None, now);
+                    } else if blocked {
+                        self.gen_ui.toasts.push(
+                            ToastKind::Success,
+                            format!("目录已拉取（{count} 个模型）"),
+                            None,
+                            now,
+                        );
                     }
                     msg
                 }

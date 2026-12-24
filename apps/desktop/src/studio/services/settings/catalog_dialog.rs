@@ -274,10 +274,14 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
                 .gap(8.)
                 .items_center()
                 .child(
-                    label(display_name.clone(), font::BODY, SECONDARY)
-                        .size(name_txt_w, 18.)
-                        .shrink_by(0.)
-                        .truncate(),
+                    label(
+                        display_name.clone(),
+                        font::BODY,
+                        if already_added { MUTED } else { SECONDARY },
+                    )
+                    .size(name_txt_w, 18.)
+                    .shrink_by(0.)
+                    .truncate(),
                 );
             if already_added {
                 right_col = right_col.child(el().grow(1.)).child(added_pill(ri));
@@ -306,7 +310,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
                         .child(
                             text(id.clone())
                                 .font(TextStyle::new(font::BODY, font::NORMAL).mono())
-                                .color(c(INK))
+                                .color(c(if already_added { MUTED } else { INK }))
                                 .size((id_col_w - 10.).max(40.), 18.)
                                 .truncate(),
                         ),
@@ -314,9 +318,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
                 .child(right_col);
 
             let row_el = if already_added {
-                base.label(format!("{id}（已添加）"))
-                    .disabled(true)
-                    .layer_opacity(0.55)
+                base.label(format!("{id}（已添加）")).disabled(true)
             } else {
                 let toggle_id = id.clone();
                 base.label(format!("{} {display_name}", if checked { "取消勾选" } else { "勾选" }))

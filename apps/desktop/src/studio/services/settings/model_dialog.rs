@@ -489,6 +489,14 @@ fn render_footer(modal: &ModelModalState, content_w: f32, managed: bool) -> El {
     bar
 }
 
+fn estimate_error_h(err: &str, text_w: f32) -> f32 {
+    let est_w = err.chars().fold(0.0_f32, |acc, ch| {
+        acc + if ch.is_ascii() { 7.0 } else { 12.5 }
+    });
+    let lines = (est_w / text_w.max(80.)).ceil().clamp(1., 5.);
+    lines * 16. + 24.
+}
+
 pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     let modal = f.model_modal.as_ref().expect("model modal must be present");
     let is_add = modal.editing_index.is_none();
@@ -507,10 +515,11 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     let content_w = (dw - space::HAIR * 2.).max(200.);
     let content_h = (dh - space::HAIR * 2.).max(200.);
     let inner_w = (content_w - PAD_X * 2.).max(160.);
+    let err_txt_w = (inner_w - 42.).max(60.);
     let err_h = modal
         .error
         .as_deref()
-        .map_or(0., |e| if e.chars().count() > 36 { 58. } else { 44. });
+        .map_or(0., |e| estimate_error_h(e, err_txt_w));
     let scroll_h = (content_h - HEADER_H - space::HAIR * 2. - err_h - FOOTER_H).max(80.);
 
     let mut header = row()
@@ -623,7 +632,6 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
         .child(scroll_body);
 
     if let Some(err) = modal.error.as_deref() {
-        let err_txt_w = (inner_w - 42.).max(60.);
         let err_box = row()
             .key("cfg-model-error")
             .w(inner_w)

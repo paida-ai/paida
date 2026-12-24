@@ -16,7 +16,7 @@ mod presets;
 pub(super) mod state;
 pub(super) mod toast;
 
-use super::{SettingsAction, Studio, widgets};
+use super::{SettingsAction, SettingsSection, Studio, widgets};
 use paida_generation::Driver;
 use paida_ui::{controls, controls::ButtonExt, glyph::icon, paint::*, tokens::*};
 use rune::{Cursor, El, Tx, col, el, row};
@@ -274,6 +274,9 @@ fn split_card(
 /// Mounted at the top level of `settings-view` and standalone `settings_view`
 /// so the scrim covers the entire window (including the left settings sidebar).
 pub(in crate::studio) fn settings_modal_overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
+    if !s.gen_ui.settings() && s.shell.settings_section != SettingsSection::Providers {
+        return None;
+    }
     if s.gen_ui.picking_template {
         return None;
     }
