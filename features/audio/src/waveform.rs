@@ -6,9 +6,10 @@ use crate::{
 };
 use paida_ui::{
     Window,
+    appearance::Elevation,
     controls::{self as kit, Style},
     glyph::icon,
-    paint::{box_at, c, caption, label},
+    paint::{c, label},
     tokens::{self as tone, font, radius, space},
 };
 use rune::{Cursor, Drag, El, Phase, Shape, Tx, canvas, col, el, row};
@@ -28,7 +29,8 @@ pub fn compact_card_view(node: &AudioNodeView, nw: f32, nh: f32) -> El {
         .radius(radius::MENU)
         .clip_rounded(radius::MENU)
         .fill(c(tone::SURF))
-        .border(1., c(tone::EDGE_SOFT));
+        .border(1., c(tone::EDGE))
+        .elevation(tone::BUTTON_SHADOW);
     if nw > 88. && nh > 44. {
         card = card.child(
             col()
@@ -77,11 +79,6 @@ pub fn card_view<H: AudioHost + Window + 'static>(
     let muted = engine.muted();
     let tight = nh < 104. || nw < 220.;
     let pad_x = if tight { 8. } else { 12. };
-    let header_h = if tight { 24. } else { 28. };
-    let footer_h = if tight { 28. } else { 32. };
-    let wave_h = (nh - header_h - footer_h - if tight { 8. } else { 12. }).max(24.);
-    let wave_w = (nw - pad_x * 2.).max(40.);
-    let wave_y = header_h + if tight { 2. } else { 4. };
 
     let border_tone = if status_err.is_some() {
         tone::DANGER
@@ -90,7 +87,7 @@ pub fn card_view<H: AudioHost + Window + 'static>(
     } else if node.selected {
         tone::EDGE_STRONG
     } else {
-        tone::EDGE_SOFT
+        tone::EDGE
     };
 
     let mut card = el()
@@ -100,6 +97,7 @@ pub fn card_view<H: AudioHost + Window + 'static>(
         .clip_rounded(radius::MENU)
         .fill(c(tone::SURF))
         .border(1., c(border_tone))
+        .elevation(tone::BUTTON_SHADOW)
         // Keep node drag & context menu on a background sibling (matching `movie.rs`)
         // so child transport buttons and waveform scrubbers always receive clicks directly.
         .child(
@@ -110,10 +108,6 @@ pub fn card_view<H: AudioHost + Window + 'static>(
                 .on_secondary_press_local(move |h: &mut H, p, tx| on_menu(h, [p.x, p.y], tx)),
         );
 
-    // Header row: capability glyph + title + status/duration badge.
-    let cap_glyph = asset
-        .and_then(|a| a.capability)
-        .map_or("wave", |cap| cap.glyph());
     let badge_text = match &node.status {
         AudioStatus::Importing => Some(("导入中".to_owned(), tone::BLUE)),
         AudioStatus::Generating { count, percent } => {
@@ -140,70 +134,78 @@ pub fn card_view<H: AudioHost + Window + 'static>(
             (tag, tone::MUTED)
         }),
     };
-    let badge_w = badge_text
-        .as_ref()
-        .map(|(t, _)| (t.chars().count() as f32 * 8.2 + 12.).min(nw * 0.48))
-        .unwrap_or(0.);
-    let title_w = (nw - pad_x * 2. - 20. - badge_w - 6.).max(40.);
-    let title_text = if node.title.trim().is_empty() {
-        "音频"
-    } else {
-        node.title.as_str()
-    };
 
-    let mut header = box_at(
-        pad_x,
-        if tight { 4. } else { 6. },
-        nw - pad_x * 2.,
-        header_h - 4.,
-    )
-    .child(
-        icon(
-            cap_glyph,
-            14.,
-            if status_err.is_some() {
-                tone::DANGER
-            } else if is_playing {
-                tone::BLUE
-            } else {
-                tone::TAGS[0]
-            },
-        )
-        .absolute(0., (header_h - 18.) * 0.5),
-    )
-    .child(
-        caption(title_text, font::CAPTION, font::MEDIUM, tone::INK)
-            .max_w(title_w)
-            .single_line()
-            .truncate_fade()
-            .absolute(19., (header_h - 20.) * 0.5),
-    );
-    if let Some((btext, bcolor)) = badge_text {
-        let mut badge = el()
-            .size(badge_w, 18.)
-            .radius(radius::SMALL)
-            .center()
-            .absolute(nw - pad_x * 2. - badge_w, (header_h - 22.) * 0.5);
-        if bcolor == tone::WARNING {
-            badge = badge.fill(c(tone::WARNING_BG));
-        } else if bcolor == tone::DANGER {
-            badge = badge.fill(c(tone::DANGER_BG));
-        } else if bcolor == tone::BLUE {
-            badge = badge.fill(c(tone::ACCENT_SOFT));
-        } else {
-            badge = badge.fill(c(tone::CARD));
-        }
-        badge = badge.child(
-            label(btext, font::DETAIL, bcolor)
-                .max_w((badge_w - 6.).max(16.))
-                .single_line()
-                .truncate(),
+    // Empty audio card (no imported/generated asset and no error): stay as calm
+    // and uncluttered as Image/Video/Text empty cards — the node title already
+    // sits in `handle-{id}` above and generation lives in the bottom composer.
+    if asset.is_none() && status_err.is_none() {
+        let wave_w = (nw - pad_x * 2.).max(40.);
+        let wave_h = (nh - 16.).max(44.);
+        card = card.child(
+            empty_waveform(id, &node.status, &node.prompt, wave_w, wave_h).absolute(pad_x, 8.),
         );
-        header = header.child(badge);
+        if let Some((btext, bcolor)) = badge_text {
+            card = card.child(status_badge(btext, bcolor, nw, pad_x));
+        }
+        if matches!(node.status, AudioStatus::Generating { .. }) {
+            card = card.child(
+                kit::tool::<H>(
+                    format!("audio-cancel-{id}"),
+                    "close",
+                    "取消生成",
+                    24.,
+                    24.,
+                    Style::Plain,
+                    move |h: &mut H, _| h.on_audio_action(AudioAction::CancelGeneration(id)),
+                )
+                .absolute(nw - pad_x - 24., nh - 30.),
+            );
+        } else if matches!(node.status, AudioStatus::NeedsReconcile { .. }) {
+            card = card.child(
+                kit::tool::<H>(
+                    format!("audio-reconcile-{id}"),
+                    "task",
+                    "查看待核对任务",
+                    24.,
+                    24.,
+                    Style::Plain,
+                    move |h: &mut H, _| h.on_audio_action(AudioAction::OpenReconcile(id)),
+                )
+                .absolute(nw - pad_x - 24., nh - 30.),
+            );
+        }
+        return card;
     }
-    card = card.child(header);
 
-    // Middle waveform / status area (always consumes wheel events).
+    let footer_h = if tight { 28. } else { 32. };
+    let top_pad = if badge_text.is_some() { 26. } else { 8. };
+    let wave_h = (nh - top_pad - footer_h - if tight { 4. } else { 8. }).max(26.);
+    let wave_w = (nw - pad_x * 2.).max(40.);
+
+    // Optional compact capability/status badge (never repeating the node title).
+    if let Some((btext, bcolor)) = badge_text {
+        let cap_glyph = asset
+            .and_then(|a| a.capability)
+            .map_or("wave", |cap| cap.glyph());
+        card = card
+            .child(
+                icon(
+                    cap_glyph,
+                    13.,
+                    if status_err.is_some() {
+                        tone::DANGER
+                    } else if is_playing {
+                        tone::BLUE
+                    } else {
+                        tone::TAGS[0]
+                    },
+                )
+                .absolute(pad_x, 7.),
+            )
+            .child(status_badge(btext, bcolor, nw, pad_x));
+    }
+
+    // Middle interactive waveform / error plate (always consumes wheel events).
     let middle = if let Some(err) = status_err {
         error_waveform(id, err, wave_w, wave_h)
     } else if let Some(a) = asset {
@@ -219,7 +221,7 @@ pub fn card_view<H: AudioHost + Window + 'static>(
     } else {
         empty_waveform(id, &node.status, &node.prompt, wave_w, wave_h)
     };
-    card = card.child(middle.absolute(pad_x, wave_y));
+    card = card.child(middle.absolute(pad_x, top_pad));
 
     // Bottom transport bar (always consumes wheel events).
     let footer_y = nh - footer_h - if tight { 2. } else { 4. };
@@ -241,52 +243,83 @@ pub fn card_view<H: AudioHost + Window + 'static>(
     card
 }
 
+fn status_badge(btext: String, bcolor: tone::Swatch, nw: f32, pad_x: f32) -> El {
+    let badge_w = (btext.chars().count() as f32 * 8.2 + 12.).min(nw * 0.56);
+    let mut badge = el()
+        .size(badge_w, 18.)
+        .radius(radius::SMALL)
+        .center()
+        .absolute(nw - pad_x - badge_w, 5.);
+    if bcolor == tone::WARNING {
+        badge = badge.fill(c(tone::WARNING_BG));
+    } else if bcolor == tone::DANGER {
+        badge = badge.fill(c(tone::DANGER_BG));
+    } else if bcolor == tone::BLUE {
+        badge = badge.fill(c(tone::ACCENT_SOFT));
+    } else {
+        badge = badge.fill(c(tone::CARD));
+    }
+    badge.child(
+        label(btext, font::DETAIL, bcolor)
+            .max_w((badge_w - 6.).max(16.))
+            .single_line()
+            .truncate(),
+    )
+}
+
 fn empty_waveform(node_id: u64, status: &AudioStatus, prompt: &str, w: f32, h: f32) -> El {
     let hint_text = match status {
         AudioStatus::Importing => "正在导入音频…",
         AudioStatus::Generating { .. } => "正在生成音频…",
         AudioStatus::NeedsReconcile { .. } => "存在待核对任务，请打开任务中心",
         _ if !prompt.trim().is_empty() => prompt.trim(),
-        _ => "拖入音频文件或点击生成",
+        _ => "拖入音频文件或点击下方生成",
     };
+    let active = matches!(
+        status,
+        AudioStatus::Importing | AudioStatus::Generating { .. }
+    );
     let mut wave = Shape::new();
-    let count = ((w / 6.).floor() as usize).clamp(8, 56);
+    let count = ((w / 7.).floor() as usize).clamp(10, 44);
     let step = w / count as f32;
     let mid = h * 0.5;
     for i in 0..count {
-        let bh = if matches!(
-            status,
-            AudioStatus::Importing | AudioStatus::Generating { .. }
-        ) {
-            let phase = (i as f32 * 0.55).sin().abs();
-            (h * (0.16 + phase * 0.42)).max(3.)
+        let phase = (i as f32 * 0.65).sin().abs() * 0.65 + (i as f32 * 0.25).cos().abs() * 0.35;
+        let bh = if active {
+            (h * (0.14 + phase * 0.36)).max(4.)
         } else {
-            2.
+            (h * (0.06 + phase * 0.14)).max(3.)
         };
         let x = i as f32 * step + (step - 2.5).max(0.) * 0.5;
-        let tint = if matches!(
-            status,
-            AudioStatus::Importing | AudioStatus::Generating { .. }
-        ) {
-            c(tone::BLUE).alpha(0.35)
+        let tint = if active {
+            c(tone::BLUE).alpha(0.28)
         } else {
-            c(tone::EDGE_STRONG).alpha(0.55)
+            c(tone::EDGE_STRONG).alpha(0.28)
         };
         wave = wave.rounded_rect([x, mid - bh * 0.5, 2.5, bh], 1.25, tint);
     }
     el().key(format!("audio-wave-empty-{node_id}"))
         .size(w, h)
         .radius(radius::SMALL)
-        .fill(c(tone::CARD))
         .on_wheel_any(|_, _| true)
         .child(canvas(wave).size(w, h).absolute(0., 0.))
         .child(
-            el().size(w - 12., h).absolute(6., 0.).center().child(
-                label(hint_text, font::DETAIL, tone::MUTED)
-                    .max_w((w - 16.).max(20.))
-                    .single_line()
-                    .truncate_fade(),
-            ),
+            col()
+                .size(w - 16., h)
+                .absolute(8., 0.)
+                .center()
+                .gap(space::XS)
+                .child(icon(
+                    "wave",
+                    22.,
+                    if active { tone::BLUE } else { tone::TAGS[0] },
+                ))
+                .child(
+                    label(hint_text, font::CAPTION, tone::MUTED)
+                        .max_w((w - 20.).max(24.))
+                        .single_line()
+                        .truncate_fade(),
+                ),
         )
 }
 

@@ -112,18 +112,30 @@ fn stroke_link(shape: Shape, a: Point, b: Point, col: Color, width: f32) -> Shap
 }
 
 impl Studio {
-    pub(super) fn wire_drag(&mut self, id: Id, anchor: Point, d: &mut Drag, tx: &mut Tx) {
+    pub(super) fn wire_drag(
+        &mut self,
+        id: Id,
+        from_output: bool,
+        anchor: Point,
+        d: &mut Drag,
+        tx: &mut Tx,
+    ) {
         tx.instant();
         let p = [anchor[0] + d.dx, anchor[1] + d.dy];
-        self.editor.wire = Some((id, p));
+        self.editor.wire = Some((id, from_output, p));
         if d.phase == Phase::Up {
             self.editor.wire = None;
             if d.cancelled() {
                 return;
             }
-            if let Some(b) = self.find_drop_node(p, Some(id)) {
-                let connect = !self.session.board.inputs(b).contains(&id);
-                let link = Link { from: id, to: b };
+            if let Some(other) = self.find_drop_node(p, Some(id)) {
+                let (from, to) = if from_output {
+                    (id, other)
+                } else {
+                    (other, id)
+                };
+                let connect = !self.session.board.inputs(to).contains(&from);
+                let link = Link { from, to };
                 self.edit(if connect {
                     Operation::Connect(link)
                 } else {
@@ -224,8 +236,13 @@ pub(super) fn draw_wires(
             if is_picked { 2.6 } else { 1.55 },
         );
     }
-    if let Some((id, p)) = s.editor.wire {
-        shape = stroke_link(shape, port_pos(s, id, true), p, c(tone::BLUE), 2.0);
+    if let Some((id, from_output, p)) = s.editor.wire {
+        let (start, end) = if from_output {
+            (port_pos(s, id, true), p)
+        } else {
+            (p, port_pos(s, id, false))
+        };
+        shape = stroke_link(shape, start, end, c(tone::BLUE), 2.0);
     }
     if let Some(drag) = reconnecting {
         let (start, end) = match drag.end {
@@ -291,45 +308,59 @@ pub(super) fn draw_wires(
 }
 
 pub(super) fn draw_ports(s: &Studio, id: Id, selected: bool, mut page: El) -> El {
+    let hovered = s.editor.hovered_node == Some(id);
+    let wiring = s.editor.wire.is_some() || s.editor.reconnect.is_some();
+    let show_port = selected || hovered || wiring;
+    let active_port = selected || hovered;
     for output in [false, true] {
+        // When a wire is selected, its reconnect handle owns this port's anchor.
+        if s.editor
+            .selected_link
+            .is_some_and(|(from, to)| (output && from == id) || (!output && to == id))
+        {
+            continue;
+        }
         let anchor = port_pos(s, id, output);
-        let mut port = el()
+        let badge = el()
+            .size(18., 18.)
+            .radius(9.)
+            .center()
+            .fill(c(tone::SURF).alpha(if active_port { 0.98 } else { 0.88 }))
+            .border(
+                1.3,
+                if active_port {
+                    c(tone::BLUE)
+                } else {
+                    c(tone::EDGE_STRONG)
+                },
+            )
+            .child(controls::glyph(
+                "plus",
+                10.,
+                if active_port { tone::BLUE } else { tone::MUTED },
+            ))
+            .layer_opacity(if show_port { 1. } else { 0. });
+        let port = el()
             .key(format!("port-{id}-{output}"))
-            .size(20., 20.)
-            .absolute(anchor[0] - 10., anchor[1] - 10.)
+            .size(22., 22.)
+            .absolute(anchor[0] - 11., anchor[1] - 11.)
             .center()
             .cursor(Cursor::Pointer)
             .label(if output {
                 "拖动引出连线"
             } else {
-                "连接输入端口"
+                "拖动连接输入"
             })
-            .child(
-                el().size(16., 16.)
-                    .radius(8.)
-                    .center()
-                    .fill(c(tone::CANVAS).alpha(if selected { 0.96 } else { 0.8 }))
-                    .border(
-                        1.2,
-                        if selected {
-                            c(tone::BLUE)
-                        } else {
-                            c(tone::EDGE_STRONG)
-                        },
-                    )
-                    .child(controls::glyph(
-                        "plus",
-                        10.,
-                        if selected {
-                            tone::BLUE
-                        } else {
-                            tone::MUTED
-                        },
-                    )),
-            );
-        if output {
-            port = port.on_drag(move |s: &mut Studio, d, tx| s.wire_drag(id, anchor, d, tx));
-        }
+            .on_hover_change(move |s: &mut Studio, over, tx| {
+                if over {
+                    s.editor.hovered_node = Some(id);
+                } else if s.editor.hovered_node == Some(id) {
+                    s.editor.hovered_node = None;
+                }
+                tx.instant();
+            })
+            .on_drag(move |s: &mut Studio, d, tx| s.wire_drag(id, output, anchor, d, tx))
+            .child(badge);
         page = page.child(port);
     }
     page

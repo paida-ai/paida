@@ -42,6 +42,7 @@ pub(super) struct DirectorRuntime {
     pub notice: Option<String>,
     pub last_input_text: String,
     pub last_history_query: String,
+    pub skills_open: bool,
     pub previews: BTreeMap<PreviewCacheKey, ProposalPreview>,
     pub last_preview_rev: u64,
 }
@@ -60,6 +61,7 @@ impl Default for DirectorRuntime {
             notice: None,
             last_input_text: String::new(),
             last_history_query: String::new(),
+            skills_open: false,
             previews: BTreeMap::new(),
             last_preview_rev: 0,
         }
@@ -270,6 +272,7 @@ pub(super) fn sync_director_state(s: &mut Studio) {
             rt.history_dirty = project_open;
             rt.previews.clear();
             rt.notice = None;
+            rt.skills_open = false;
         }
         let need_cat = rt.last_services_sig != sig || composer_missing;
         rt.last_services_sig = sig;

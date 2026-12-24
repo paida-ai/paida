@@ -284,10 +284,71 @@ impl Session {
     }
     pub fn centered_placement(&self, kind: Kind, p: Point, name: &str) -> (Point, String) {
         let id = self.board.cursor() + 1;
-        let offset = 18. * ((id % 7) as f32);
         let [width, height] = kind.default_size();
-        let pos = [p[0] - width / 2. + offset, p[1] - height / 2. + offset];
+        let base = [p[0] - width * 0.5, p[1] - height * 0.5];
+        let pos = self.non_overlapping_slot(base, [width, height]);
         (pos, format!("{name} {id:02}"))
+    }
+    fn non_overlapping_slot(&self, base: Point, size: Point) -> Point {
+        // Reserve clear space for node header above, ports on left/right, and
+        // visual breathing room between adjacent cards.
+        const PAD_X: f32 = 44.;
+        const PAD_Y: f32 = 72.;
+        let collides = |cand: Point| -> bool {
+            self.board.nodes.values().any(|n| {
+                cand[0] < n.pos[0] + n.size[0] + PAD_X
+                    && cand[0] + size[0] + PAD_X > n.pos[0]
+                    && cand[1] < n.pos[1] + n.size[1] + PAD_Y
+                    && cand[1] + size[1] + PAD_Y > n.pos[1]
+            })
+        };
+        if !collides(base) {
+            return base;
+        }
+        let step_x = (size[0] + PAD_X).max(280.);
+        let step_y = (size[1] + PAD_Y).max(220.);
+        // Search outward rings in reading order (right, down, left, up) so
+        // newly created nodes fan out cleanly inside or near the viewport.
+        for ring in 1..=8_i32 {
+            let mut offsets = Vec::new();
+            for dx in -ring..=ring {
+                for dy in -ring..=ring {
+                    if dx.abs().max(dy.abs()) == ring {
+                        offsets.push((dx, dy));
+                    }
+                }
+            }
+            offsets.sort_by_key(|&(dx, dy)| {
+                let dir_bias = if dx > 0 && dy == 0 {
+                    0
+                } else if dx == 0 && dy > 0 {
+                    1
+                } else if dx > 0 && dy > 0 {
+                    2
+                } else if dx < 0 && dy == 0 {
+                    3
+                } else if dx == 0 && dy < 0 {
+                    4
+                } else {
+                    5
+                };
+                (dir_bias, dy.abs() * 2 + dx.abs())
+            });
+            for (dx, dy) in offsets {
+                let cand = [base[0] + dx as f32 * step_x, base[1] + dy as f32 * step_y];
+                if !collides(cand) {
+                    return cand;
+                }
+            }
+        }
+        // Fallback: place cleanly to the right of the rightmost existing node.
+        let right = self
+            .board
+            .nodes
+            .values()
+            .map(|n| n.pos[0] + n.size[0])
+            .fold(base[0], f32::max);
+        [right + PAD_X, base[1]]
     }
     pub fn create_centered(&mut self, kind: Kind, p: Point, name: &str) -> Result<Id> {
         let (pos, title) = self.centered_placement(kind, p, name);
@@ -480,4 +541,44 @@ impl Session {
 }
 pub(super) fn valid(p: Point) -> bool {
     p.iter().all(|v| v.is_finite() && v.abs() <= 10_000_000.)
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn centered_placement_avoids_overlapping_existing_nodes() {
+        let mut session = Session::default();
+        let kinds = [
+            Kind::Video,
+            Kind::Text,
+            Kind::Image,
+            Kind::Audio,
+            Kind::Image,
+            Kind::Text,
+        ];
+        for (idx, kind) in kinds.into_iter().enumerate() {
+            session
+                .create_centered(kind, [400., 300.], &format!("节点{idx}"))
+                .unwrap();
+        }
+        let nodes: Vec<_> = session.board.nodes.values().collect();
+        assert_eq!(nodes.len(), 6);
+        for i in 0..nodes.len() {
+            for j in (i + 1)..nodes.len() {
+                let a = nodes[i];
+                let b = nodes[j];
+                let overlaps = a.pos[0] < b.pos[0] + b.size[0]
+                    && a.pos[0] + a.size[0] > b.pos[0]
+                    && a.pos[1] < b.pos[1] + b.size[1]
+                    && a.pos[1] + a.size[1] > b.pos[1];
+                assert!(
+                    !overlaps,
+                    "nodes {} ({:?} {:?}) and {} ({:?} {:?}) overlapped",
+                    a.id, a.pos, a.size, b.id, b.pos, b.size
+                );
+            }
+        }
+    }
 }

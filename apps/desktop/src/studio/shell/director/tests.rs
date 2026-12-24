@@ -302,11 +302,13 @@ fn configured_chat_mode_models_mentions_confirm_gate_and_layout() {
             click(&mut ui, "director-model-picker");
             click(&mut ui, "director-model-opt-1");
 
-            // Explicit mode switching between Chat and Notes stays sticky.
+            // Explicit mode switching between Chat and Notes stays sticky and hides chat model picker in Notes mode.
             click(&mut ui, "director-mode-notes");
             assert!(ui.find("director-save").is_some());
+            assert!(ui.find("director-model-picker").is_none());
             click(&mut ui, "director-mode-chat");
             assert!(ui.find("director-send").is_some());
+            assert!(ui.find("director-model-picker").is_some());
 
             // Inline @ mention includes audio nodes as text-only metadata and dedupes.
             click(&mut ui, "director-input");
@@ -332,12 +334,21 @@ fn configured_chat_mode_models_mentions_confirm_gate_and_layout() {
             assert_eq!(scope.visual_asset_count, 0);
             assert!(scope.describe(false).contains("仅文字信息"));
 
-            // Chat @ picker dialog also includes audio node cleanly.
+            // Chat @ picker button opens sleek in-panel mentions popover (no full-window modal) and includes audio node cleanly.
             click(&mut ui, "agent-mention");
-            assert!(ui.find("intake-dialog").is_some());
+            assert!(ui.find("director-mentions").is_some());
+            assert!(ui.find("intake-dialog").is_none());
             assert!(ui.find("mention-2").is_some());
             press_key(&mut ui, Key::Escape);
+            assert!(ui.find("director-mentions").is_none());
+
+            // Skills button opens sleek in-panel skills popover and Escape closes it cleanly.
+            click(&mut ui, "agent-skill");
+            assert!(ui.find("director-skills").is_some());
             assert!(ui.find("intake-dialog").is_none());
+            assert!(ui.find("skill-0").is_some());
+            press_key(&mut ui, Key::Escape);
+            assert!(ui.find("director-skills").is_none());
 
             // Ctrl/Cmd+Enter in Chat mode opens confirm dialog instead of saving a note.
             let nodes_before = ui.state.board.nodes.len();
@@ -636,6 +647,11 @@ fn hidden_panel_and_parked_tab_poll_director_without_auto_retry() {
     }
     step(&mut ui);
     assert!(ui.state.session.director_current().is_none());
+    assert_eq!(
+        ui.state.session.services.profiles().len(),
+        2,
+        "switching to tab B must preserve configured services"
+    );
     assert!(
         ui.state
             .shell
@@ -644,4 +660,20 @@ fn hidden_panel_and_parked_tab_poll_director_without_auto_retry() {
             .and_then(|s| s.director_current())
             .is_some()
     );
+    // Switching back to tab A keeps all configured services and Chat mode intact.
+    ui.state.begin_open(tab_a_root.clone()).unwrap();
+    let start = Instant::now();
+    while ui.state.project_transition_pending() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        ui.state.poll_project_transition();
+        thread::yield_now();
+    }
+    step(&mut ui);
+    assert_eq!(
+        ui.state.session.services.profiles().len(),
+        2,
+        "switching back to tab A must preserve configured services"
+    );
+    click(&mut ui, "agent-on");
+    assert!(ui.find("director-model-picker").is_some());
 }

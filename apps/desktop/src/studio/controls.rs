@@ -139,7 +139,7 @@ const STUDIO_ACTIONS: &[(&str, &str, &str)] = &[
     ("add-image", "image", "图片"),
     ("add-video", "video", "视频"),
     ("add-audio", "wave", "音频"),
-    ("add-sound", "audio", "对白与声音"),
+    ("add-sound", "microphone", "对白与声音"),
     ("timeline", "filmstrip", "时间线"),
     ("subject", "person", "主体"),
     ("image-scene", "cube", "图片转场景"),

@@ -67,7 +67,7 @@ const STEPS: [Link; 7] = [
     ("生成视频", "video", Start::New(Kind::Video)),
     (
         "对白与声音",
-        "audio",
+        "microphone",
         Start::Draft(Dialogue, "人物\n\n对白\n\n声音参考\n"),
     ),
 ];

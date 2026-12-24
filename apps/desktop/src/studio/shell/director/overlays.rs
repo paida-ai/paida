@@ -1,27 +1,31 @@
 //! In-panel overlays for the Director float: model picker, inline `@` mention
-//! popover, and explicit external-send confirmation card.
+//! popover, inline `/` skills popover, and explicit external-send confirmation card.
 use super::chat::{
-    DIRECTOR_COMPOSER, DIRECTOR_MENTIONS, active_mode, draft_snapshot, mention_candidates,
-    ref_scope,
+    DIRECTOR_COMPOSER, DIRECTOR_MENTIONS, DIRECTOR_RT, active_mode, draft_snapshot,
+    mention_candidates, ref_scope,
 };
 use super::context::thread_send_summary;
 use super::*;
 use crate::studio::services::SettingsSection;
+use hub::{SKILLS, Source};
 use paida_feature_composer_input::{ComposerEvent, ComposerMode};
 use paida_feature_mentions::{MentionKind, MentionsEvent};
 use paida_ui::appearance::Elevation;
 
-pub(super) fn model_picker(s: &Studio, w: f32, h: f32) -> Option<El> {
+pub(super) fn model_picker(s: &Studio, w: f32, h: f32, composer_y: f32) -> Option<El> {
     let state = s.shell.work.slots.get(&DIRECTOR_COMPOSER)?;
-    if !state.picker_open() {
+    if !state.picker_open() || active_mode(s) != ComposerMode::Chat {
         return None;
     }
     let models = state.models();
-    let width = (w - space::MD * 2.).clamp(220., 348.);
-    let row_h = 44.;
-    let max_body_h = (h - 172.).max(row_h);
+    let width = (w - space::MD).clamp(240., 344.);
+    let row_h = 42.;
+    let avail_above = (composer_y - 56.).max(118.);
+    let max_body_h = (avail_above - 76.).max(row_h);
     let body_h = (models.len() as f32 * row_h).min(max_body_h).max(row_h);
-    let height = (body_h + 78.).min((h - 94.).max(118.));
+    let height = (body_h + 76.).min(avail_above);
+    let menu_x = (w - width - space::XS).max(space::XS);
+    let menu_y = (composer_y - height - 6.).max(50.);
     let active = state.active_model();
 
     let mut list = rune::col()
@@ -68,74 +72,63 @@ pub(super) fn model_picker(s: &Studio, w: f32, h: f32) -> Option<El> {
         .hover(c(ROW.hover))
         .press(c(ROW.pressed))
         .child(
-            caption(
-                trim(model.display_model(), 24),
-                font::BODY,
-                font::MEDIUM,
-                INK,
-            )
-            .max_w(width - 56.)
-            .single_line()
-            .truncate_fade()
-            .absolute(space::SM, 6.),
-        )
-        .child(
-            label(trim(&subtitle, 28), font::DETAIL, LESS)
-                .max_w(width - 56.)
+            caption(model.display_model(), font::BODY, font::MEDIUM, INK)
+                .max_w(width - 54.)
                 .single_line()
                 .truncate_fade()
-                .absolute(space::SM, 25.),
+                .absolute(space::SM, 5.),
+        )
+        .child(
+            label(subtitle, font::DETAIL, LESS)
+                .max_w(width - 54.)
+                .single_line()
+                .truncate_fade()
+                .absolute(space::SM, 23.),
         );
         let row = if selected {
             row.fill(c(TOOL.active))
-                .child(icon("check", 14., BLUE).absolute(width - 36., 15.))
+                .child(icon("check", 14., BLUE).absolute(width - 34., 14.))
         } else {
             row
         };
         list = list.child(row);
     }
 
-    let menu = rect(
-        (w - width) - space::SM,
-        86.,
-        width,
-        height,
-        radius::MENU,
-        MENU,
-    )
-    .key("director-models")
-    .role("menu")
-    .label("选择对话模型")
-    .elevation(POPOVER_SHADOW)
-    .on_wheel_any(|_, _| true)
-    .on_magnify(|_: &mut Studio, _, _| true)
-    .child(super::super::panel_backing(width, height))
-    .child(title("选择对话模型", font::CAPTION, space::MD, 11.))
-    .child(
-        controls::tool(
-            "director-models-close",
-            "close",
-            "关闭模型列表",
-            26.,
-            26.,
-            Style::Plain,
-            |s: &mut Studio, tx| s.director_dispatch_composer(ComposerEvent::ClosePicker, tx),
+    let menu = rect(menu_x, menu_y, width, height, radius::MENU, MENU)
+        .key("director-models")
+        .role("menu")
+        .label("选择对话模型")
+        .border(space::HAIR, c(EDGE_SOFT))
+        .elevation(POPOVER_SHADOW)
+        .on_wheel_any(|_, _| true)
+        .on_magnify(|_: &mut Studio, _, _| true)
+        .child(super::super::panel_backing(width, height))
+        .child(title("选择对话模型", font::CAPTION, space::MD, 11.))
+        .child(
+            controls::tool(
+                "director-models-close",
+                "close",
+                "关闭模型列表",
+                26.,
+                26.,
+                Style::Plain,
+                |s: &mut Studio, tx| s.director_dispatch_composer(ComposerEvent::ClosePicker, tx),
+            )
+            .absolute(width - 34., 6.),
         )
-        .absolute(width - 34., 6.),
-    )
-    .child(list.absolute(space::XXS, 36.))
-    .child(
-        controls::button(
-            "director-open-settings",
-            "管理服务与模型…",
-            width - space::MD,
-            28.,
-            false,
-            true,
-            |s: &mut Studio, _| s.open_settings(SettingsSection::TextModels),
-        )
-        .absolute(space::XS, height - 36.),
-    );
+        .child(list.absolute(space::XXS, 35.))
+        .child(
+            controls::button(
+                "director-open-settings",
+                "管理服务与模型…",
+                width - space::MD,
+                28.,
+                false,
+                true,
+                |s: &mut Studio, _| s.open_settings(SettingsSection::TextModels),
+            )
+            .absolute(space::XS, height - 35.),
+        );
 
     Some(
         box_at(0., 0., w, h)
@@ -150,7 +143,100 @@ pub(super) fn model_picker(s: &Studio, w: f32, h: f32) -> Option<El> {
     )
 }
 
-pub(super) fn mentions_popover(s: &Studio, w: f32, composer_y: f32) -> Option<El> {
+pub(super) fn skills_popover(s: &Studio, w: f32, h: f32, composer_y: f32) -> Option<El> {
+    if !s
+        .shell
+        .work
+        .slots
+        .get(&DIRECTOR_RT)
+        .is_some_and(|rt| rt.skills_open)
+    {
+        return None;
+    }
+    let width = (w - space::MD).clamp(220., 300.);
+    let row_h = 34.;
+    let visible = SKILLS.len().min(7);
+    let avail_above = (composer_y - 54.).max(96.);
+    let body_h = (visible as f32 * row_h).min(avail_above - 38.).max(row_h);
+    let height = (34. + body_h + space::XXS).min(avail_above);
+    let top = (composer_y - height - 6.).max(50.);
+
+    let mut list = rune::col()
+        .size(width - space::XS, body_h)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .clip_rounded(radius::ELEMENT);
+
+    for (i, name) in SKILLS.iter().enumerate() {
+        let row = controls::action(
+            format!("skill-{i}"),
+            *name,
+            width - space::XS,
+            row_h,
+            move |s: &mut Studio, tx| {
+                if let Some(rt) = s.shell.work.slots.get_mut(&DIRECTOR_RT) {
+                    rt.skills_open = false;
+                }
+                s.prompt_skill(Source::Director, i, tx);
+            },
+        )
+        .shrink_by(0.)
+        .radius(radius::ELEMENT)
+        .hover(c(ROW.hover))
+        .press(c(ROW.pressed))
+        .child(icon("prompt", 14., LESS).absolute(10., 10.))
+        .child(txt(*name, font::CAPTION, INK, 30., 9.));
+        list = list.child(row);
+    }
+
+    let menu = rect(space::XS, top, width, height, radius::MENU, MENU)
+        .key("director-skills")
+        .role("menu")
+        .label("创作技能模板")
+        .border(space::HAIR, c(EDGE_SOFT))
+        .elevation(POPOVER_SHADOW)
+        .on_wheel_any(|_, _| true)
+        .on_magnify(|_: &mut Studio, _, _| true)
+        .on_secondary_press_local(|_: &mut Studio, _, _| {})
+        .child(super::super::panel_backing(width, height))
+        .child(title("插入创作技能", font::CAPTION, space::SM, 9.))
+        .child(
+            controls::tool(
+                "director-skills-close",
+                "close",
+                "关闭技能菜单",
+                24.,
+                24.,
+                Style::Plain,
+                |s: &mut Studio, tx| {
+                    if let Some(rt) = s.shell.work.slots.get_mut(&DIRECTOR_RT) {
+                        rt.skills_open = false;
+                    }
+                    tx.instant();
+                },
+            )
+            .absolute(width - 30., 4.),
+        )
+        .child(list.absolute(space::XXS, 30.));
+
+    Some(
+        box_at(0., 0., w, h)
+            .on_wheel_any(|_, _| true)
+            .on_magnify(|_: &mut Studio, _, _| true)
+            .child(
+                super::super::scrim(w, h).on_press(|s: &mut Studio, tx: &mut Tx| {
+                    if let Some(rt) = s.shell.work.slots.get_mut(&DIRECTOR_RT) {
+                        rt.skills_open = false;
+                    }
+                    tx.instant();
+                }),
+            )
+            .child(menu),
+    )
+}
+
+pub(super) fn mentions_popover(s: &Studio, w: f32, h: f32, composer_y: f32) -> Option<El> {
     let state = s.shell.work.slots.get(&DIRECTOR_MENTIONS)?;
     if !state.is_open() {
         return None;
@@ -162,7 +248,7 @@ pub(super) fn mentions_popover(s: &Studio, w: f32, composer_y: f32) -> Option<El
     let row_h = 34.;
     let max_rows = filtered.len().max(1).min(5);
     let height = 34. + max_rows as f32 * row_h + space::XS;
-    let top = (composer_y - height - space::XXS).max(52.);
+    let top = (composer_y - height - 6.).max(50.);
 
     let mut list = rune::col()
         .size(width - space::XS, max_rows as f32 * row_h)
@@ -191,7 +277,7 @@ pub(super) fn mentions_popover(s: &Studio, w: f32, composer_y: f32) -> Option<El
                     MentionKind::Text => "text",
                     MentionKind::Image => "image",
                     MentionKind::Video => "video",
-                    MentionKind::Audio => "sound",
+                    MentionKind::Audio => "wave",
                 }
             };
             let badge_text = item.picker_role_label();
@@ -246,30 +332,39 @@ pub(super) fn mentions_popover(s: &Studio, w: f32, composer_y: f32) -> Option<El
     } else {
         format!("筛选：{}", trim(state.query(), 16))
     };
-    Some(
-        rect(space::XS, top, width, height, radius::MENU, MENU)
-            .key("director-mentions")
-            .role("listbox")
-            .label("引用画布节点")
-            .elevation(POPOVER_SHADOW)
-            .on_wheel_any(|_, _| true)
-            .on_magnify(|_: &mut Studio, _, _| true)
-            .on_secondary_press_local(|_: &mut Studio, _, _| {})
-            .child(super::super::panel_backing(width, height))
-            .child(title(query_hint, font::CAPTION, space::SM, 9.))
-            .child(
-                controls::tool(
-                    "director-mentions-close",
-                    "close",
-                    "关闭节点引用",
-                    24.,
-                    24.,
-                    Style::Plain,
-                    |s: &mut Studio, tx| s.director_dispatch_mention(MentionsEvent::Close, tx),
-                )
-                .absolute(width - 30., 4.),
+    let menu = rect(space::XS, top, width, height, radius::MENU, MENU)
+        .key("director-mentions")
+        .role("listbox")
+        .label("引用画布节点")
+        .border(space::HAIR, c(EDGE_SOFT))
+        .elevation(POPOVER_SHADOW)
+        .on_wheel_any(|_, _| true)
+        .on_magnify(|_: &mut Studio, _, _| true)
+        .on_secondary_press_local(|_: &mut Studio, _, _| {})
+        .child(super::super::panel_backing(width, height))
+        .child(title(query_hint, font::CAPTION, space::SM, 9.))
+        .child(
+            controls::tool(
+                "director-mentions-close",
+                "close",
+                "关闭节点引用",
+                24.,
+                24.,
+                Style::Plain,
+                |s: &mut Studio, tx| s.director_dispatch_mention(MentionsEvent::Close, tx),
             )
-            .child(list.absolute(space::XXS, 30.)),
+            .absolute(width - 30., 4.),
+        )
+        .child(list.absolute(space::XXS, 30.));
+
+    Some(
+        box_at(0., 0., w, h)
+            .child(
+                super::super::scrim(w, h).on_press(|s: &mut Studio, tx: &mut Tx| {
+                    s.director_dispatch_mention(MentionsEvent::Close, tx);
+                }),
+            )
+            .child(menu),
     )
 }
 

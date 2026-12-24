@@ -239,7 +239,7 @@ impl Entry {
                     AssetRole::Scene => ("场景", "panels"),
                     AssetRole::Prop => ("道具", "cube"),
                     AssetRole::Script => ("剧本", "book"),
-                    AssetRole::Dialogue => ("对白与声音", "audio"),
+                    AssetRole::Dialogue => ("对白与声音", "microphone"),
                     AssetRole::Storyboard => ("分镜大纲", "board"),
                     _ => ("文本", "text"),
                 };
@@ -265,7 +265,7 @@ impl Entry {
             Self::Image => ("create-image".into(), "图片".into(), "image", "I"),
             Self::Video => ("create-video".into(), "视频".into(), "video", "N"),
             Self::Audio => ("create-audio".into(), "音频".into(), "wave", ""),
-            Self::Sound => ("create-sound".into(), "对白与声音".into(), "audio", ""),
+            Self::Sound => ("create-sound".into(), "对白与声音".into(), "microphone", ""),
             Self::Timeline => ("create-timeline".into(), "时间线".into(), "filmstrip", ""),
             Self::Subject => ("create-subject".into(), "主体".into(), "person", ""),
             Self::Scene => ("create-scene".into(), "图片转场景".into(), "cube", ""),

@@ -49,8 +49,9 @@ pub(super) fn header_label(s: &Studio) -> String {
     }
 }
 
-pub(super) fn title_button_width(s: &Studio, panel_w: f32) -> f32 {
-    let max_w = (panel_w - 134.).clamp(96., 196.);
+pub(super) fn title_button_width(s: &Studio, panel_w: f32, configured: bool) -> f32 {
+    let reserve = if configured { 218. } else { 126. };
+    let max_w = (panel_w - reserve).clamp(76., 176.);
     let text = header_label(s);
     let est = text.chars().fold(0_f32, |acc, ch| {
         acc + if ch.is_ascii() {
@@ -59,17 +60,17 @@ pub(super) fn title_button_width(s: &Studio, panel_w: f32) -> f32 {
             font::CONTROL * 1.05
         }
     });
-    (est + 34.).clamp(82., max_w)
+    (est + 32.).clamp(72., max_w)
 }
 
-pub(super) fn title_button(s: &Studio, panel_w: f32) -> El {
+pub(super) fn title_button(s: &Studio, panel_w: f32, configured: bool) -> El {
     if !has_any_history(s) {
         return caption("新会话", font::CONTROL, font::MEDIUM, INK)
             .key("director-empty")
-            .absolute(space::MD, 18.);
+            .absolute(space::MD, 15.);
     }
     let label_text = header_label(s);
-    let btn_w = title_button_width(s, panel_w);
+    let btn_w = title_button_width(s, panel_w, configured);
     let tip = if show_history_tabs(s) {
         "切换对话或查看本地手记"
     } else {
@@ -79,11 +80,14 @@ pub(super) fn title_button(s: &Studio, panel_w: f32) -> El {
         "list-conversations",
         tip,
         btn_w,
-        metrics::ROW,
+        30.,
         |s: &mut Studio, tx| {
             let float = &mut s.shell.work.floating;
             float.history = !float.history;
             if float.history {
+                if let Some(rt) = s.shell.work.slots.get_mut(&DIRECTOR_RT) {
+                    rt.skills_open = false;
+                }
                 s.shell
                     .work
                     .slots
@@ -100,19 +104,23 @@ pub(super) fn title_button(s: &Studio, panel_w: f32) -> El {
     .a11y_selected(s.shell.work.floating.history)
     .child(
         rune::row()
-            .size(btn_w, metrics::ROW)
+            .size(btn_w, 30.)
             .px(space::XS)
             .gap(space::XXS)
             .items_center()
             .child(
                 caption(label_text, font::CONTROL, font::MEDIUM, INK)
-                    .max_w((btn_w - 34.).max(32.))
+                    .max_w((btn_w - 30.).max(32.))
                     .single_line()
                     .truncate_fade(),
             )
-            .child(icon("drop", font::CONTROL, LESS)),
+            .child(icon(
+                if s.shell.work.floating.history { "up" } else { "drop" },
+                13.,
+                LESS,
+            )),
     );
-    paida_ui::hint::<Studio>(btn, "list-conversations", tip).absolute(space::XS, 10.)
+    paida_ui::hint::<Studio>(btn, "list-conversations", tip).absolute(space::XS, 9.)
 }
 
 pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
@@ -150,11 +158,12 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
         HistoryTab::Threads => filtered_threads.len().max(1),
         HistoryTab::Notes => note_items.len().max(1),
     };
+    let row_h = 46.;
     let extra_top = if dual { 66. } else { 0. };
-    let height = (56. + extra_top + row_count as f32 * 58.)
-        .min(h - 80.)
-        .min(392.);
-    let list_y = 44. + extra_top;
+    let height = (52. + extra_top + row_count as f32 * row_h)
+        .min(h - 76.)
+        .min(368.);
+    let list_y = 42. + extra_top;
     let list_h = (height - list_y - space::XS).max(40.);
 
     let mut log = rune::col()
@@ -171,7 +180,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
                 font::BODY,
                 MUTED,
                 width - space::MD,
-                58.,
+                row_h,
             ));
         } else {
             let active_tid = s.session.director_current().map(|t| t.id);
@@ -183,7 +192,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
                     format!("director-thread-{id}"),
                     format!("打开对话 {}", item.title),
                     width - space::MD,
-                    58.,
+                    row_h,
                     move |s: &mut Studio, tx| {
                         s.director_dispatch_history(HistoryEvent::OpenThread { id, busy }, tx);
                     },
@@ -193,21 +202,21 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
                 .a11y_selected(selected)
                 .hover(c(ROW.hover))
                 .press(c(ROW.pressed))
-                .child(txt(
-                    trim(&item.title, 18),
-                    font::BODY,
-                    INK,
-                    space::SM,
-                    space::XS,
-                ))
                 .child(
-                    txt(trim(&item.model, 24), font::CAPTION, LESS, space::SM, 31.)
-                        .max_w(width - 48.)
+                    txt(trim(&item.title, 18), font::BODY, INK, space::SM, 6.)
+                        .max_w(width - 54.)
+                        .single_line()
+                        .truncate_fade(),
+                )
+                .child(
+                    txt(trim(&item.model, 24), font::DETAIL, LESS, space::SM, 25.)
+                        .max_w(width - 54.)
                         .single_line()
                         .truncate_fade(),
                 );
                 log = log.child(if selected {
                     row.fill(c(TOOL.active))
+                        .child(icon("check", 14., BLUE).absolute(width - 42., 16.))
                 } else {
                     row
                 });
@@ -219,7 +228,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
             font::BODY,
             MUTED,
             width - space::MD,
-            58.,
+            row_h,
         ));
     } else {
         for note in note_items {
@@ -229,7 +238,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
                 format!("director-history-{id}"),
                 format!("查看{}", note.title),
                 width - space::MD,
-                58.,
+                row_h,
                 move |s: &mut Studio, tx| {
                     s.director_dispatch_history(HistoryEvent::ReadNote(id), tx);
                 },
@@ -239,21 +248,21 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
             .a11y_selected(selected)
             .hover(c(ROW.hover))
             .press(c(ROW.pressed))
-            .child(txt(
-                trim(&note.title, 16),
-                font::BODY,
-                INK,
-                space::SM,
-                space::XS,
-            ))
             .child(
-                txt(preview(note, 26), font::CAPTION, LESS, space::SM, 31.)
-                    .max_w(width - 48.)
+                txt(trim(&note.title, 16), font::BODY, INK, space::SM, 6.)
+                    .max_w(width - 54.)
+                    .single_line()
+                    .truncate_fade(),
+            )
+            .child(
+                txt(preview(note, 26), font::DETAIL, LESS, space::SM, 25.)
+                    .max_w(width - 54.)
                     .single_line()
                     .truncate_fade(),
             );
             log = log.child(if selected {
                 row.fill(c(TOOL.active))
+                    .child(icon("check", 14., BLUE).absolute(width - 42., 16.))
             } else {
                 row
             });
@@ -262,7 +271,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
 
     let mut menu = rect(
         space::SM,
-        50. - space::XS * (1. - t),
+        44. - space::XS * (1. - t),
         width,
         height,
         radius::MENU,
@@ -275,6 +284,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
     } else {
         "本画布手记"
     })
+    .border(space::HAIR, c(EDGE_SOFT))
     .elevation(POPOVER_SHADOW)
     .on_wheel_any(|_, _| true)
     .on_magnify(|_: &mut Studio, _, _| true)

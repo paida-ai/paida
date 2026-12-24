@@ -151,15 +151,15 @@ fn act(key: &str, cap: &str, ico: &str, f: impl Fn(&mut Studio, &mut Tx) + 'stat
         .key(key.to_string())
         .button_role()
         .label(cap.to_string())
-        .gap(6.)
+        .gap(5.)
         .items_center()
-        .h(31.)
-        .px(10.)
+        .h(29.)
+        .px(9.)
         .radius(7.)
         .cursor(Cursor::Pointer)
         .hover(c(tone::ROW.hover))
-        .child(glyph(ico, 16., tone::SECONDARY))
-        .child(label(cap, 13., tone::INK))
+        .child(glyph(ico, 15., tone::SECONDARY))
+        .child(label(cap, 12.5, tone::INK))
         .on_press(move |s: &mut Studio, tx: &mut Tx| {
             tx.instant();
             f(s, tx);
@@ -170,13 +170,13 @@ fn tools(n: &Node, pending_count: usize, recoverable_count: usize) -> El {
     let pending = pending_count > 0;
     let mut bar = row()
         .items_center()
-        .gap(3.)
-        .padding(5.)
+        .gap(2.)
+        .padding(4.)
         .key("shot-tools")
-        .radius(12.)
+        .radius(11.)
         .fill(c(tone::SURF))
         .border(1., c(tone::EDGE))
-        .shadow(4., 17., c(tone::SHADE).alpha(0.28));
+        .shadow(4., 16., c(tone::SHADE).alpha(0.24));
     if n.kind == Kind::Image && n.image.is_some() {
         if n.camera().is_some() {
             bar = bar
@@ -236,17 +236,10 @@ fn tools(n: &Node, pending_count: usize, recoverable_count: usize) -> El {
                 |s, _| s.delete_selection(),
             ));
     }
-    if n.kind == Kind::Audio {
-        bar = bar.child(act(
-            "audio-generate",
-            if pending {
-                "停止生成"
-            } else {
-                "生成音频"
-            },
-            if pending { "close" } else { "sparkle" },
-            move |s, _| s.open_audio_generation(id),
-        ));
+    if n.kind == Kind::Audio && pending {
+        bar = bar.child(act("audio-generate", "停止生成", "close", move |s, _| {
+            s.open_audio_generation(id)
+        }));
     }
     if n.kind == Kind::Video && (!n.roll.is_empty() || pending_count > 0 || recoverable_count > 0) {
         bar = bar.child(act(
@@ -335,35 +328,36 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     let show_video_takes =
         n.kind == Kind::Video && (!n.roll.is_empty() || pending_count > 0 || recoverable_count > 0);
     let tools_width = if n.camera().is_some() {
-        286.
+        266.
     } else if n.image.is_some() {
-        463.
+        444.
     } else if n.kind == Kind::Text {
-        150.
+        142.
     } else if n.kind == Kind::Audio {
-        if n.audio.is_some() { 476. } else { 338. }
+        let base = if n.audio.is_some() { 362. } else { 228. };
+        if pending_count > 0 { base + 96. } else { base }
     } else if n.roll.is_empty() && n.image.is_none() {
-        if show_video_takes { 346. } else { 240. }
+        if show_video_takes { 332. } else { 228. }
     } else if show_video_takes {
-        428.
+        410.
     } else {
-        314.
+        298.
     };
     let left = s.shell.left(w);
     let bar_left = (cx - tools_width * 0.5).clamp(
         (left + 76.).min(w - tools_width - 12.),
         w - tools_width - 12.,
     );
-    let (bar_x, bar_y) = if s.shell.enabled && y < 177. {
+    let (bar_x, bar_y) = if s.shell.enabled && y < 164. {
         if n.image.is_some() && y + nh + 70. < h {
-            (bar_left, y + nh + 16.)
+            (bar_left, y + nh + 14.)
         } else {
-            (bar_left, 96.)
+            (bar_left, 94.)
         }
-    } else if y >= 153. || (bar_left >= 321. && y > 94.) {
-        (bar_left, y - 87.)
+    } else if y >= 140. || (bar_left >= 321. && y > 84.) {
+        (bar_left, y - 72.)
     } else if n.kind == Kind::Image && n.image.is_some() && y + nh + 70. < h {
-        (bar_left, y + nh + 16.)
+        (bar_left, y + nh + 14.)
     } else {
         (bar_left.max(321.).min(w - tools_width - 12.), 14.)
     };
@@ -373,15 +367,17 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     }
     let production = s.shell.work.stage == shell::Stage::Assets;
     let floor = h - if production { 68. } else { 0. };
-    let compact = n.kind != Kind::Text && y + nh + 190. > floor;
+    let compact = n.kind != Kind::Text && y + nh + 186. > floor;
     let ph = if n.kind == Kind::Text {
-        81.
+        84.
+    } else if n.kind == Kind::Audio {
+        if compact { 116. } else { 132. }
     } else if compact {
         136.
     } else {
-        164.
+        162.
     };
-    let py = (y + nh + if compact { 12. } else { 18. }).min(h - ph - 8.);
+    let py = (y + nh + if compact { 10. } else { 14. }).min(h - ph - 8.);
     let [vx, vy, vw, _] = super::controls::view_controls_rect(left, w, h);
     let py = py.min(floor - ph);
     let limit = if production {
@@ -414,7 +410,9 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
         .size(pw, ph)
         .absolute(px, py)
         .hit();
-    if n.kind != Kind::Text {
+    if n.kind == Kind::Audio {
+        panel = services::generate_control(s, n, pw, ph, panel);
+    } else if n.kind != Kind::Text {
         let mut refs = row()
             .gap(8.)
             .items_center()
@@ -494,12 +492,12 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
         );
         panel = services::generate_control(s, n, pw, ph, panel);
     }
-    let y = if n.kind == Kind::Text {
-        11.
+    let y = if n.kind == Kind::Text || n.kind == Kind::Audio {
+        13.
     } else if compact {
         44.
     } else {
-        62.
+        60.
     };
     let placeholder = match n.kind {
         Kind::Text => "写下灵感或一段对白…",

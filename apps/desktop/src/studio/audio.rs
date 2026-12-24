@@ -620,46 +620,80 @@ pub(super) fn generate_control(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El
         .as_ref()
         .and_then(|a| a.capability)
         .map_or("独立音频", AudioCapability::label);
-    panel
+    let audio_model = [Capability::Speech, Capability::Music, Capability::SoundEffect]
+        .into_iter()
+        .find_map(|cap| {
+            let p = s.session.services.resolve(cap, None).ok()?;
+            let name = p
+                .select_model(cap, None)
+                .ok()
+                .or_else(|| p.models_for(cap).into_iter().next())
+                .map(|m| m.display_name().to_owned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| p.name.clone());
+            Some(name)
+        })
+        .unwrap_or_else(|| "选择音频服务".to_owned());
+    let btn_w = 104.;
+    let pick_w = (pw - btn_w - 30.).max(120.);
+    let show_cap = pw >= 330.;
+    let cap_w = if show_cap { 62. } else { 0. };
+    let name_w = (pick_w - 46. - if show_cap { cap_w + 8. } else { 0. }).max(48.);
+    let mut pick_row = row()
+        .key("pick-provider")
+        .button_role()
+        .disabled(pending)
+        .label("配置音频生成参数")
+        .items_center()
+        .gap(6.)
+        .radius(8.)
+        .px(8.)
+        .fill(c(tone::CARD))
+        .border(1., c(tone::EDGE_SOFT))
+        .cursor(Cursor::Pointer)
+        .size(pick_w, 32.)
+        .absolute(12., ph - 44.)
+        .hover(c(tone::ROW.hover))
+        .child(super::controls::glyph("wave", 14., tone::TAGS[0]))
         .child(
-            row()
-                .key("pick-provider")
-                .button_role()
-                .disabled(pending)
-                .label("配置音频生成参数")
-                .items_center()
-                .gap(7.)
-                .radius(9.)
-                .px(7.)
-                .cursor(Cursor::Pointer)
-                .size(pw - 151., 34.)
-                .absolute(8., ph - 49.)
-                .hover(c(tone::ROW.hover))
-                .child(super::controls::glyph("wave", 16., tone::BLUE))
-                .child(label(cap_label, 13., tone::SECONDARY))
-                .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                    if !pending {
-                        s.open_audio_generation(id);
-                        tx.instant();
-                    }
-                }),
+            label(audio_model, 12.5, tone::INK)
+                .max_w(name_w)
+                .single_line()
+                .truncate_fade(),
         )
+        .child(super::controls::glyph("drop", 11., tone::LESS));
+    if show_cap {
+        pick_row = pick_row.child(
+            el().size(cap_w, 20.)
+                .radius(6.)
+                .fill(c(tone::SURF))
+                .center()
+                .child(label(cap_label, 11., tone::LESS)),
+        );
+    }
+    panel
+        .child(pick_row.on_press(move |s: &mut Studio, tx: &mut Tx| {
+            if !pending {
+                s.open_audio_generation(id);
+                tx.instant();
+            }
+        }))
         .child(
             row()
                 .key("generate")
                 .button_role()
                 .label(title)
-                .absolute(pw - 129., ph - 50.)
-                .size(115., 36.)
-                .gap(7.)
-                .radius(18.)
+                .absolute(pw - btn_w - 12., ph - 44.)
+                .size(btn_w, 32.)
+                .gap(5.)
+                .radius(16.)
                 .center()
                 .fill(c(if pending { tone::SLOT } else { tone::BLUE }))
                 .hover(c(tone::LINK))
                 .cursor(Cursor::Pointer)
                 .child(label(
                     title,
-                    14.,
+                    13.,
                     if pending {
                         tone::BLUE
                     } else {
@@ -668,7 +702,7 @@ pub(super) fn generate_control(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El
                 ))
                 .child(super::controls::glyph(
                     if pending { "close" } else { "send" },
-                    16.,
+                    14.,
                     if pending {
                         tone::BLUE
                     } else {

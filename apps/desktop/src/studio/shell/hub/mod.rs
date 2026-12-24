@@ -47,7 +47,7 @@ use Tool::*;
 pub(in crate::studio) const TOOLS: [(Tool, &str, &str, &str); 6] = [
     (Image, "image", "生成图片", "设计角色和场景"),
     (Video, "video", "生成视频", "让画面动起来"),
-    (Sound, "sound", "对白与声音", "整理对白和声音参考"),
+    (Sound, "microphone", "对白与声音", "整理对白和声音参考"),
     (Retouch, "brush", "局部修改", "圈出修改区域"),
     (Scene, "cube", "图片转场景", "环视取景"),
     (Board, "clip", "分镜试拍", "比较镜头版本"),

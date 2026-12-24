@@ -140,41 +140,47 @@ pub(super) fn attach(s: &Studio, root: El, w: f32, h: f32, t: f32) -> El {
     let rect: Rect = stored.unwrap_or(&fallback).rect(viewport, limits);
     let [x, y, width, height] = rect.to_array();
     let active = stored.and_then(FloatingPanel::active_handle);
+    let configured = super::chat::has_chat_models(s);
+    let chat_mode = super::chat::active_mode(s) == paida_feature_composer_input::ComposerMode::Chat;
+    let (composer_y, _) = super::composer_metrics(chat_mode, height);
     let mut panel = sidebar(s, width, height);
     // A row of title buttons and a separate grab surface share the header.
-    // Keep the toolbar accessible even at minimum width.
+    // Keep the toolbar and mode pill accessible even at minimum width.
     let start = if has_history {
-        super::history::title_button_width(s, width) + space::SM
+        super::history::title_button_width(s, width, configured) + space::SM
     } else {
         space::XS
     };
+    let trailing = if configured { 202. } else { 110. };
     let title = "拖动对话面板";
     let bar_rect = FloatingPanel::title_handle_rect(
         width,
         start,
         space::XS,
-        124.,
+        trailing,
         metrics::DIRECTOR_HEADER - space::MD,
     );
-    let bar = box_at(bar_rect.x, bar_rect.y, bar_rect.width, bar_rect.height)
-        .key("agent-move")
-        .role("group")
-        .label(title)
-        .cursor(if active == Some(Handle::Title) {
-            Cursor::Grabbing
-        } else {
-            Cursor::Grab
-        })
-        .on_drag(move |s: &mut Studio, d, tx| {
-            let delta = drag_delta(d);
-            let mut adapter = DirectorPanelAdapter {
-                studio: s,
-                tx,
-                viewport,
-            };
-            paida_feature_panels::handle_drag(&mut adapter, Handle::Title, delta);
-        });
-    panel = panel.child(paida_ui::hint::<Studio>(bar, "agent-move", title));
+    if bar_rect.width >= 16. {
+        let bar = box_at(bar_rect.x, bar_rect.y, bar_rect.width, bar_rect.height)
+            .key("agent-move")
+            .role("group")
+            .label(title)
+            .cursor(if active == Some(Handle::Title) {
+                Cursor::Grabbing
+            } else {
+                Cursor::Grab
+            })
+            .on_drag(move |s: &mut Studio, d, tx| {
+                let delta = drag_delta(d);
+                let mut adapter = DirectorPanelAdapter {
+                    studio: s,
+                    tx,
+                    viewport,
+                };
+                paida_feature_panels::handle_drag(&mut adapter, Handle::Title, delta);
+            });
+        panel = panel.child(paida_ui::hint::<Studio>(bar, "agent-move", title));
+    }
     for edge_handle in
         FloatingPanel::edge_handles(rect.size(), metrics::DIRECTOR_EDGE, radius::PANEL)
     {
@@ -201,10 +207,16 @@ pub(super) fn attach(s: &Studio, root: El, w: f32, h: f32, t: f32) -> El {
             });
         panel = panel.child(edge);
     }
+    if let Some(menu) = super::overlays::mentions_popover(s, width, height, composer_y) {
+        panel = panel.child(menu);
+    }
+    if let Some(menu) = super::overlays::skills_popover(s, width, height, composer_y) {
+        panel = panel.child(menu);
+    }
     if let Some(menu) = super::history::overlay(s, width, height) {
         panel = panel.child(menu);
     }
-    if let Some(menu) = super::overlays::model_picker(s, width, height) {
+    if let Some(menu) = super::overlays::model_picker(s, width, height, composer_y) {
         panel = panel.child(menu);
     }
     if let Some(card) = super::overlays::confirm_card(s, width, height) {

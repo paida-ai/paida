@@ -182,6 +182,7 @@ fn render_empty<H: Window + TimelineHost + 'static>(vm: &TimelineVm, w: f32, h: 
             )
             .radius(line_height * 0.5)
             .fill(c(CARD))
+            .border(space::HAIR, c(EDGE_SOFT))
             .hover(c(ROW.hover))
             .press(c(ROW.pressed))
             .child(
@@ -212,9 +213,8 @@ fn render_message<H: Window + TimelineHost + 'static>(
     w: f32,
 ) -> El {
     let is_user = msg.role == TimelineRole::User;
-    let pad = space::SM;
+    let pad = if is_user { space::SM } else { space::XXS };
     let inner_w = (w - pad * 2.).max(80.);
-    let bg = if is_user { PAPER } else { CARD };
 
     let mut card = rune::col()
         .w(inner_w)
@@ -222,24 +222,26 @@ fn render_message<H: Window + TimelineHost + 'static>(
         .shrink_by(0.)
         .child(el().size(inner_w, space::XS).shrink_by(0.));
 
-    let mut meta = el().size(inner_w, 16.).shrink_by(0.);
-    meta = meta.child(caption(
-        if is_user { "我" } else { "导演助手" },
-        font::DETAIL,
-        font::MEDIUM,
-        if is_user { SECONDARY } else { BLUE },
-    ));
     let status = msg.delivery.label();
-    if !status.is_empty() {
-        let tone = match msg.delivery {
-            TimelineDelivery::Streaming => BLUE,
-            TimelineDelivery::Stopped => WARNING,
-            TimelineDelivery::Failed | TimelineDelivery::Interrupted => DANGER,
-            TimelineDelivery::Complete => MUTED,
-        };
-        meta = meta.child(caption(status, font::DETAIL, font::MEDIUM, tone).absolute(56., 0.));
+    if !is_user || !status.is_empty() {
+        let mut meta = el().size(inner_w, 16.).shrink_by(0.);
+        meta = meta.child(caption(
+            if is_user { "我" } else { "导演助手" },
+            font::DETAIL,
+            font::MEDIUM,
+            if is_user { SECONDARY } else { BLUE },
+        ));
+        if !status.is_empty() {
+            let tone = match msg.delivery {
+                TimelineDelivery::Streaming => BLUE,
+                TimelineDelivery::Stopped => WARNING,
+                TimelineDelivery::Failed | TimelineDelivery::Interrupted => DANGER,
+                TimelineDelivery::Complete => MUTED,
+            };
+            meta = meta.child(caption(status, font::DETAIL, font::MEDIUM, tone).absolute(56., 0.));
+        }
+        card = card.child(meta);
     }
-    card = card.child(meta);
 
     if !msg.refs.is_empty() {
         let mut refs_row = rune::row()
@@ -317,7 +319,7 @@ fn render_message<H: Window + TimelineHost + 'static>(
     }
 
     card = card.child(el().size(inner_w, space::XS).shrink_by(0.));
-    rune::row()
+    let row = rune::row()
         .key(format!("timeline-msg-{}", msg.id))
         .role("article")
         .label(if is_user {
@@ -326,12 +328,16 @@ fn render_message<H: Window + TimelineHost + 'static>(
             "导演回复"
         })
         .w(w)
-        .radius(radius::CONTROL)
-        .fill(c(bg))
+        .radius(radius::MENU)
         .shrink_by(0.)
         .child(el().size(pad, 1.).shrink_by(0.))
         .child(card)
-        .child(el().size(pad, 1.).shrink_by(0.))
+        .child(el().size(pad, 1.).shrink_by(0.));
+    if is_user {
+        row.fill(c(CARD)).border(space::HAIR, c(EDGE_SOFT))
+    } else {
+        row
+    }
 }
 
 fn render_busy<H: Window + TimelineHost + 'static>(thread_id: u64, show_stop: bool, w: f32) -> El {

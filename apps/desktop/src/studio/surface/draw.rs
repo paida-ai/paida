@@ -1,4 +1,5 @@
 use super::*;
+use paida_ui::appearance::Elevation;
 use rune::{PixelsWrap, PointerButton, Shape, canvas};
 use std::collections::BTreeSet;
 
@@ -126,11 +127,16 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         let (nw, nh) = (n.size[0] * eye.zoom, n.size[1] * eye.zoom);
         let main = s.visible_clip(n);
         if selected {
+            let ring_r = if main.is_some() || n.image.is_some() {
+                12.5
+            } else {
+                tone::radius::MENU + 1.5
+            };
             canvas_layer = canvas_layer.child(
-                el().size(nw + 8., nh + 8.)
-                    .absolute(x - 4., y - 4.)
+                el().size(nw + 3., nh + 3.)
+                    .absolute(x - 1.5, y - 1.5)
                     .border(1.6, c(tone::BLUE))
-                    .radius(16.),
+                    .radius(ring_r),
             );
         }
         let body = if n.kind == Kind::Audio {
@@ -185,7 +191,8 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .fill(c(tone::SURF))
                 .clip_rounded(tone::radius::MENU)
                 .radius(tone::radius::MENU)
-                .border(1., c(tone::EDGE_SOFT))
+                .border(1., c(if selected { tone::EDGE_STRONG } else { tone::EDGE }))
+                .elevation(tone::BUTTON_SHADOW)
                 .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
                 .on_secondary_press_local(move |s: &mut Studio, p, tx| {
                     if s.shell.enabled {
@@ -195,7 +202,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 });
             if !n.prompt.is_empty() {
                 card.child(
-                    label(&n.prompt, tone::font::CONTROL, tone::SECONDARY)
+                    label(&n.prompt, tone::font::BODY, tone::INK)
                         .max_w((nw - 28.).max(8.))
                         .wrap()
                         .absolute(14., 14.),
@@ -212,14 +219,23 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                         .size(nw, nh)
                         .center()
                         .gap(tone::space::XS)
-                        .child(controls::glyph(drawing, 26., tone::SUBTLE))
+                        .child(controls::glyph(drawing, 24., tone::SUBTLE))
                         .child(label(title, tone::font::CAPTION, tone::MUTED)),
                 )
             } else {
                 card
             }
         };
-        let body = drop::attach_node_drop(body, id, n.kind);
+        let body = drop::attach_node_drop(body, id, n.kind).on_hover_change(
+            move |s: &mut Studio, over, tx| {
+                if over {
+                    s.editor.hovered_node = Some(id);
+                } else if s.editor.hovered_node == Some(id) {
+                    s.editor.hovered_node = None;
+                }
+                tx.instant();
+            },
+        );
         canvas_layer = canvas_layer.child(body.absolute(x, y));
         canvas_layer = drop::draw_node_badge(s, id, n.kind, x, y, nw, nh, canvas_layer);
 
@@ -320,27 +336,49 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             );
         }
         if nw > 100. {
+            let kind_icon = match n.kind {
+                Kind::Text => "text",
+                Kind::Image => "image",
+                Kind::Video => "video",
+                Kind::Audio => "wave",
+            };
+            let icon_tone = if n.kind == Kind::Audio {
+                tone::TAGS[0]
+            } else if selected {
+                tone::SECONDARY
+            } else {
+                tone::MUTED
+            };
             canvas_layer = canvas_layer.child(
-                el().key(format!("handle-{id}"))
-                    .absolute(x, y - 33.)
-                    .size(nw, 30.)
-                    .center_y()
+                rune::row()
+                    .key(format!("handle-{id}"))
+                    .absolute(x, y - 26.)
+                    .size(nw, 22.)
+                    .items_center()
+                    .gap(5.)
+                    .child(controls::glyph(kind_icon, 13., icon_tone))
                     .child(
                         label(
                             &n.title,
-                            13.,
-                            if selected {
-                                tone::SECONDARY
-                            } else {
-                                tone::LESS
-                            },
+                            12.5,
+                            if selected { tone::INK } else { tone::LESS },
                         )
-                        .truncate(),
+                        .max_w((nw - 20.).max(24.))
+                        .single_line()
+                        .truncate_fade(),
                     )
+                    .on_hover_change(move |s: &mut Studio, over, tx| {
+                        if over {
+                            s.editor.hovered_node = Some(id);
+                        } else if s.editor.hovered_node == Some(id) {
+                            s.editor.hovered_node = None;
+                        }
+                        tx.instant();
+                    })
                     .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
                     .on_secondary_press_local(move |s: &mut Studio, p, tx| {
                         if s.shell.enabled {
-                            s.open_node_popup(id, [x + p.x, y - 33. + p.y]);
+                            s.open_node_popup(id, [x + p.x, y - 26. + p.y]);
                             tx.instant();
                         }
                     }),

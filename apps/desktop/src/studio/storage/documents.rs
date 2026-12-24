@@ -106,6 +106,7 @@ impl Studio {
     /// Commit tab removals only after the destination is usable. Strip all
     /// connection grants and release the old decoder on a document change.
     pub(super) fn install(&mut self, mut next: Self, close: &[PathBuf]) {
+        let services = self.session.services.clone();
         self.stop_audio_playback();
         self.close_audio_draft();
         if self.shell.enabled {
@@ -132,7 +133,7 @@ impl Studio {
             next.shell = std::mem::take(&mut self.shell);
         }
         self.gen_ui.handoff_on_switch(&mut next.gen_ui);
-        next.session.services = self.session.services.clone();
+        next.session.services = services;
         next.shell.index.sync(&next.session);
         next.shell.bind(
             next.session

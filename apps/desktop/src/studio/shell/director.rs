@@ -38,6 +38,9 @@ impl Studio {
         if let Some(mentions) = self.shell.work.slots.get_mut(&chat::DIRECTOR_MENTIONS) {
             mentions.close();
         }
+        if let Some(rt) = self.shell.work.slots.get_mut(&chat::DIRECTOR_RT) {
+            rt.skills_open = false;
+        }
         if self.shell.work.message.text.is_empty() {
             self.shell.work.message = TextEdit::new("").with_return_inserts_newline(true);
         }
@@ -54,6 +57,9 @@ impl Studio {
         }
         if let Some(mentions) = self.shell.work.slots.get_mut(&chat::DIRECTOR_MENTIONS) {
             mentions.close();
+        }
+        if let Some(rt) = self.shell.work.slots.get_mut(&chat::DIRECTOR_RT) {
+            rt.skills_open = false;
         }
         self.shell.clear_hints();
     }
@@ -148,6 +154,22 @@ impl Studio {
         {
             if e.key == Key::Escape {
                 self.director_dispatch_composer(ComposerEvent::ClosePicker, tx);
+                return Some(true);
+            }
+            return Some(false);
+        }
+        if self
+            .shell
+            .work
+            .slots
+            .get(&chat::DIRECTOR_RT)
+            .is_some_and(|rt| rt.skills_open)
+        {
+            if e.key == Key::Escape {
+                if let Some(rt) = self.shell.work.slots.get_mut(&chat::DIRECTOR_RT) {
+                    rt.skills_open = false;
+                }
+                tx.instant();
                 return Some(true);
             }
             return Some(false);
@@ -357,8 +379,19 @@ pub(super) fn draw(s: &Studio, mut root: El, w: f32, h: f32) -> El {
     root
 }
 
-fn sidebar(s: &Studio, w: f32, h: f32) -> El {
+pub(super) fn composer_metrics(chat_mode: bool, h: f32) -> (f32, f32) {
     let editing = h < 620.;
+    let input_h = match (chat_mode, editing) {
+        (true, true) => 132.,
+        (true, false) => 148.,
+        (false, true) => 114.,
+        (false, false) => 132.,
+    };
+    let composer_y = h - input_h - 24.;
+    (composer_y, input_h)
+}
+
+fn sidebar(s: &Studio, w: f32, h: f32) -> El {
     let configured = chat::has_chat_models(s);
     let chat_mode = chat::active_mode(s) == ComposerMode::Chat;
     let busy = s.session.director_busy();
@@ -372,7 +405,7 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
         .fill(c(PANEL))
         .border(space::HAIR, c(EDGE_SOFT))
         .child(super::panel_backing(w, h))
-        .child(history::title_button(s, w));
+        .child(history::title_button(s, w, configured));
     let can_return = s
         .shell
         .work
@@ -402,6 +435,9 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
     } else {
         "当前为新会话，可在下方输入"
     };
+    if configured {
+        outside = outside.child(mode_pill(chat_mode).absolute(w - 198., 11.));
+    }
     for (i, (key, glyph, name, enabled)) in [
         ("agent-new", "newchat", new_label, can_return || can_start),
         ("agent-width", "reset", "恢复默认位置和大小", true),
@@ -415,8 +451,8 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
                 key,
                 glyph,
                 name,
-                metrics::HIT,
-                metrics::HIT,
+                30.,
+                30.,
                 if enabled {
                     Style::Plain
                 } else {
@@ -445,53 +481,37 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
                     }
                 },
             )
-            .absolute(w - 120. + i as f32 * 38., space::SM),
+            .absolute(w - 106. + i as f32 * 34., 9.),
         );
     }
 
-    let mut content_y = 60.;
-    if configured {
-        outside = outside.child(mode_bar(s, w - 24.).absolute(12., 52.));
-        content_y = 86.;
-    }
-    let input_h = match (chat_mode, editing) {
-        (true, true) => 140.,
-        (true, false) => 164.,
-        (false, true) => 126.,
-        (false, false) => 164.,
-    };
-    let composer_y = h - input_h - 25.;
-    let body_h = (composer_y - content_y - 12.).max(60.);
+    let content_y = 52.;
+    let (composer_y, input_h) = composer_metrics(chat_mode, h);
+    let body_h = (composer_y - content_y - 10.).max(60.);
 
-    outside = outside
-        .child(content(s, w - 42., body_h).absolute(21., content_y))
-        .child(composer::composer(s, w - 12., input_h).absolute(6., composer_y));
-    if let Some(mentions) = overlays::mentions_popover(s, w, composer_y) {
-        outside = outside.child(mentions);
-    }
-    outside.child(footer(s, w, h, configured, chat_mode))
+    outside
+        .child(content(s, w - 36., body_h).absolute(18., content_y))
+        .child(composer::composer(s, w - 16., input_h).absolute(8., composer_y))
+        .child(footer(s, w, h, configured, chat_mode))
 }
 
-fn mode_bar(s: &Studio, w: f32) -> El {
-    let chat_mode = chat::active_mode(s) == ComposerMode::Chat;
-    let model = s
-        .shell
-        .work
-        .slots
-        .get(&chat::DIRECTOR_COMPOSER)
-        .and_then(|c| c.active_model());
-    let model_name = model.map_or("选择模型", |m| m.display_model());
-    let picker_w = (w - 122.).clamp(112., 232.);
-    el().size(w, 28.)
+fn mode_pill(chat_mode: bool) -> El {
+    el().size(84., 26.)
+        .radius(radius::ELEMENT)
+        .fill(c(CARD))
+        .border(space::HAIR, c(EDGE_SOFT))
         .child(
             paida_ui::hint::<Studio>(
                 controls::select(
                     "director-mode-chat",
                     "对话",
-                    52.,
-                    24.,
+                    40.,
+                    22.,
                     chat_mode,
                     |s: &mut Studio, tx| {
+                        if let Some(rt) = s.shell.work.slots.get_mut(&chat::DIRECTOR_RT) {
+                            rt.skills_open = false;
+                        }
                         s.director_dispatch_composer(
                             ComposerEvent::SetMode(ComposerMode::Chat),
                             tx,
@@ -501,17 +521,20 @@ fn mode_bar(s: &Studio, w: f32) -> El {
                 "director-mode-chat",
                 "切换到 AI 对话",
             )
-            .absolute(0., 2.),
+            .absolute(2., 2.),
         )
         .child(
             paida_ui::hint::<Studio>(
                 controls::select(
                     "director-mode-notes",
                     "手记",
-                    52.,
-                    24.,
+                    40.,
+                    22.,
                     !chat_mode,
                     |s: &mut Studio, tx| {
+                        if let Some(rt) = s.shell.work.slots.get_mut(&chat::DIRECTOR_RT) {
+                            rt.skills_open = false;
+                        }
                         s.director_dispatch_composer(
                             ComposerEvent::SetMode(ComposerMode::Notes),
                             tx,
@@ -521,35 +544,7 @@ fn mode_bar(s: &Studio, w: f32) -> El {
                 "director-mode-notes",
                 "切换到本地手记",
             )
-            .absolute(56., 2.),
-        )
-        .child(
-            paida_ui::hint::<Studio>(
-                controls::action(
-                    "director-model-picker",
-                    format!("切换模型（当前：{model_name}）"),
-                    picker_w,
-                    24.,
-                    |s: &mut Studio, tx| {
-                        s.director_dispatch_composer(ComposerEvent::TogglePicker, tx);
-                    },
-                )
-                .radius(radius::ELEMENT)
-                .fill(c(CARD))
-                .hover(c(ROW.hover))
-                .press(c(ROW.pressed))
-                .child(
-                    caption(trim(model_name, 16), font::DETAIL, font::MEDIUM, INK)
-                        .max_w(picker_w - 28.)
-                        .single_line()
-                        .truncate_fade()
-                        .absolute(space::XS, 5.),
-                )
-                .child(icon("drop", 12., LESS).absolute(picker_w - 18., 6.)),
-                "director-model-picker",
-                &format!("切换模型（当前：{model_name}）"),
-            )
-            .absolute(w - picker_w, 2.),
+            .absolute(42., 2.),
         )
 }
 
@@ -708,6 +703,7 @@ fn content(s: &Studio, w: f32, h: f32) -> El {
             )
             .radius(line_height * 0.5)
             .fill(c(CARD))
+            .border(space::HAIR, c(EDGE_SOFT))
             .hover(c(ROW.hover))
             .press(c(ROW.pressed))
             .child(
