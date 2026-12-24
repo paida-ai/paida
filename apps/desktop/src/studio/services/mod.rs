@@ -4,11 +4,11 @@ use super::controls::{glyph, icon};
 use super::*;
 use paida_feature_settings::{PluginPreview, SettingsEffect, SettingsEvent};
 use paida_generation::{
-    Capability, CatalogProbe, Catalogue, Driver, GenError, ModelEntry, ModelSource, Profile,
+    Capability, CatalogProbe, Catalogue, Driver, GenError, ModelEntry, Profile,
     chat::ChatProtocol,
 };
 use paida_kit::chat::DiscoveredModel;
-use rune::{SecretString, TextEdit, row, text_input};
+use rune::{TextEdit, row, text_input};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 mod creation;
@@ -25,9 +25,12 @@ mod widgets;
 
 pub(in crate::studio) use creation::HistoryStatus;
 use form::{Auth, Field, Form};
+use settings::autosave::{PendingAfterSave, SavingMeta};
+use settings::toast::{ToastKind, ToastQueue, ToastRetry};
 pub(super) use settings::{providers_pane, settings_view};
 use submit::Review;
 pub(super) use submit_view::{confirmation_view, generate_control};
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::studio) enum CreateMode {
@@ -47,6 +50,7 @@ pub(in crate::studio) enum SettingsSection {
 
 enum Finish {
     Probe(Result<String, String>),
+    ModelProbe(usize, String, Result<(), String>),
     Catalog(std::result::Result<CatalogProbe, GenError>),
     ChatModels(ChatProtocol, Result<Vec<DiscoveredModel>, String>),
     PluginModels(Result<Vec<ModelEntry>, String>),
@@ -60,10 +64,14 @@ pub(super) struct Services {
     editor: Option<Form>,
     pub review: Option<Review>,
     saving: Option<Receiver<Finish>>,
+    saving_meta: Option<SavingMeta>,
+    pending_after_save: Option<PendingAfterSave>,
     pub top: usize,
     pub(super) last_result: Option<crate::canvas::Id>,
     pub provider_search: TextEdit,
     pub preset_menu: bool,
+    pub picking_template: bool,
+    pub(in crate::studio::services) toasts: ToastQueue,
     pub(in crate::studio) settings_search: TextEdit,
     pub(in crate::studio) creation: creation::CreationState,
 }
@@ -77,10 +85,14 @@ impl Default for Services {
             editor: None,
             review: None,
             saving: None,
+            saving_meta: None,
+            pending_after_save: None,
             top: 0,
             last_result: None,
             provider_search: TextEdit::new(""),
             preset_menu: false,
+            picking_template: false,
+            toasts: ToastQueue::default(),
             settings_search: TextEdit::new(""),
             creation: creation::CreationState::default(),
         }
@@ -88,6 +100,23 @@ impl Default for Services {
 }
 
 impl Services {
+    pub(in crate::studio::services) fn push_toast(
+        &mut self,
+        kind: ToastKind,
+        message: impl Into<String>,
+        retry: Option<ToastRetry>,
+    ) -> u64 {
+        self.toasts.push_now(kind, message, retry)
+    }
+    pub(in crate::studio::services) fn clear_pending_toasts(&mut self) {
+        self.toasts.clear_pending();
+    }
+    pub(in crate::studio::services) fn dismiss_toast(&mut self, id: u64) -> bool {
+        self.toasts.dismiss(id)
+    }
+    pub(in crate::studio::services) fn prune_expired(&mut self, now: Instant) -> Option<Duration> {
+        self.toasts.prune_expired(now)
+    }
     pub fn page(&self) -> Option<CreateMode> {
         self.page
     }
@@ -198,6 +227,7 @@ impl Studio {
     fn seed_provider_editor(&mut self) {
         self.gen_ui.top = 0;
         self.gen_ui.preset_menu = false;
+        self.gen_ui.picking_template = false;
         if let Some(p) = self.session.services.profiles().first() {
             self.edit_service(p.id.clone());
         } else {
@@ -219,6 +249,7 @@ impl Studio {
     }
 
     pub(super) fn edit_service(&mut self, id: String) {
+        self.gen_ui.picking_template = false;
         let reg = &self.session.services;
         if let Some(p) = reg.profiles().iter().find(|p| p.id == id) {
             let selected = p
@@ -234,6 +265,8 @@ impl Studio {
             return;
         }
         self.gen_ui.preset_menu = false;
+        self.gen_ui.picking_template = false;
+        self.gen_ui.pending_after_save = None;
         if self.gen_ui.standalone && self.gen_ui.editor.take().is_some() {
             self.gen_ui.standalone = false;
         } else {
@@ -392,6 +425,10 @@ impl Studio {
     }
 
     pub(super) fn apply_connection(&mut self, job: SettingsAction, tx: &mut Tx) {
+        if let SettingsAction::TestModel(idx) = job {
+            self.test_model(idx, tx);
+            return;
+        }
         if self.gen_ui.saving.is_some() {
             return;
         }
@@ -432,8 +469,16 @@ impl Studio {
             ) {
                 let draft = editor.draft_profile();
                 if let Err(e) = draft.url() {
-                    editor.status = e;
-                    editor.catalog_message = editor.status.clone();
+                    editor.status = e.clone();
+                    editor.catalog_message = e.clone();
+                    self.gen_ui.toasts.clear_pending();
+                    self.gen_ui.toasts.push(
+                        ToastKind::Error,
+                        e,
+                        Some(ToastRetry::Catalog),
+                        Instant::now(),
+                    );
+                    tx.wake_after(Duration::from_millis(200));
                     return;
                 }
                 draft
@@ -441,28 +486,21 @@ impl Studio {
                 match editor.build() {
                     Ok(p) => p,
                     Err(e) => {
-                        editor.status = e;
+                        editor.status = e.clone();
+                        self.gen_ui.toasts.clear_pending();
+                        self.gen_ui.toasts.push(
+                            ToastKind::Error,
+                            e,
+                            (job == SettingsAction::Save).then_some(ToastRetry::Save),
+                            Instant::now(),
+                        );
+                        tx.wake_after(Duration::from_millis(200));
                         return;
                     }
                 }
             };
-            if editor.auth == Auth::Password
-                && profile.credential.is_none()
-                && editor.password.is_empty()
-            {
-                editor.status = "请填写密钥。服务无需鉴权时，选择「无」。".into();
-                return;
-            }
             let default_for = editor.changed_default.then_some(editor.default_for);
-            let password = if editor.auth == Auth::Password && !editor.password.is_empty() {
-                Some(
-                    editor
-                        .password
-                        .expose_secret(|v| SecretString::new(v.to_owned())),
-                )
-            } else {
-                None
-            };
+            let password = editor.resolve_save_password();
             if matches!(
                 job,
                 SettingsAction::Test
@@ -472,14 +510,30 @@ impl Studio {
             ) && editor.existing
                 && profile.credential.is_some()
                 && password.is_none()
+                && !editor.api_key_cleared
                 && next.profiles().iter().any(|p| {
                     p.id == id
                         && p.base_url != profile.base_url
                         && p.credential == profile.credential
                 })
             {
-                editor.status = "服务地址有变化，请重新指定凭据".into();
+                let msg = "更改服务地址后请重新填写或清除 API Key".to_owned();
+                editor.status = msg.clone();
+                self.gen_ui.toasts.clear_pending();
+                self.gen_ui
+                    .toasts
+                    .push(ToastKind::Error, msg, None, Instant::now());
+                tx.wake_after(Duration::from_millis(200));
                 return;
+            }
+            if job == SettingsAction::Save {
+                let fp = editor.current_fingerprint();
+                self.gen_ui.saving_meta = Some(SavingMeta {
+                    profile_id: id.clone(),
+                    fingerprint: fp,
+                    had_password: password.is_some(),
+                    success_message: None,
+                });
             }
             std::thread::spawn(move || {
                 let execute = |key: Option<&str>| match job {
@@ -502,7 +556,7 @@ impl Studio {
                         let result = next.save(profile, key, default_for);
                         Finish::Change(next, result, Some(id))
                     }
-                    SettingsAction::Remove => unreachable!(),
+                    SettingsAction::Remove | SettingsAction::TestModel(_) => unreachable!(),
                 };
                 let done = if let Some(secret) = password {
                     secret.expose_secret(|v| execute(Some(v)))
@@ -516,144 +570,58 @@ impl Studio {
             });
         }
         self.gen_ui.saving = Some(rx);
-        editor.status = match job {
+        let status = match job {
             SettingsAction::Test => "正在检查连接，不发起生成",
             SettingsAction::Catalog => "正在拉取模型目录，不发起生成",
             SettingsAction::DiscoverChat(_) => "正在发现对话模型目录（仅元数据）",
             SettingsAction::RefreshPlugin => "正在刷新插件模型列表",
             _ => "正在更新设备设置",
-        }
-        .into();
+        };
+        editor.status = status.into();
+        self.gen_ui.toasts.clear_pending();
+        self.gen_ui
+            .toasts
+            .push(ToastKind::Pending, status, None, Instant::now());
         tx.wake_after(Duration::from_millis(120));
         tx.instant();
     }
 
     pub(super) fn services_tick(&mut self, tx: &mut Tx) -> bool {
-        let Some(rx) = &self.gen_ui.saving else {
-            return false;
-        };
-        let reply = match rx.try_recv() {
-            Err(TryRecvError::Empty) => {
-                tx.wake_after(Duration::from_millis(100));
-                return false;
-            }
-            Err(TryRecvError::Disconnected) => Finish::Probe(Err("设置任务中断".into())),
-            Ok(v) => v,
-        };
-        self.gen_ui.saving = None;
-        let mut message = match reply {
-            Finish::Probe(v) => v.unwrap_or_else(|e| e),
-            Finish::Catalog(res) => match res {
-                Ok(cat) => {
-                    if let Some(form) = self.gen_ui.editor.as_mut() {
-                        form.catalog_models = cat.models;
-                        form.catalog_message = cat.message.clone();
-                        form.status_hint = cat.hint;
-                        form.reconcile_unlisted();
-                        if form.profile.models.is_empty() && !form.catalog_models.is_empty() {
-                            let first_id = form.catalog_models[0].id.clone();
-                            form.add_model(first_id, ModelSource::Catalog);
-                        }
-                    }
-                    cat.message
-                }
-                Err(err) => {
-                    if let Some(form) = self.gen_ui.editor.as_mut() {
-                        form.catalog_message = err.message.clone();
-                        form.status_hint = err
-                            .status
-                            .map(|st| paida_generation::probe_hint(st).to_owned());
-                    }
-                    err.message
-                }
-            },
-            Finish::ChatModels(proto, res) => match res {
-                Ok(models) => {
-                    let count = models.len();
-                    let msg = format!("已发现 {count} 个对话模型（不会自动启用画面或音频能力）");
-                    if let Some(form) = self.gen_ui.editor.as_mut() {
-                        let (rows, candidates) =
-                            discovery::project_chat_discovery(&form.profile.models, models, proto);
-                        form.set_discovery_results(
-                            discovery::discovery_source_for_chat(proto),
-                            rows,
-                            candidates,
-                            msg.clone(),
-                            None,
-                        );
-                    }
-                    msg
-                }
-                Err(err) => {
-                    if let Some(form) = self.gen_ui.editor.as_mut() {
-                        form.connect_state.directory.set_error(
-                            discovery::discovery_source_for_chat(proto),
-                            err.clone(),
-                            None,
-                        );
-                        form.catalog_message = err.clone();
-                    }
-                    err
-                }
-            },
-            Finish::PluginModels(res) => match res {
-                Ok(models) => {
-                    let count = models.len();
-                    let msg = format!("插件目录返回 {count} 个模型，勾选后显式合并");
-                    if let Some(form) = self.gen_ui.editor.as_mut() {
-                        let rows =
-                            discovery::project_plugin_discovery(&form.profile.models, &models);
-                        form.set_discovery_results(
-                            paida_feature_connect::DiscoverySource::PluginModels,
-                            rows,
-                            models,
-                            msg.clone(),
-                            None,
-                        );
-                    }
-                    msg
-                }
-                Err(err) => {
-                    if let Some(form) = self.gen_ui.editor.as_mut() {
-                        form.connect_state.directory.set_error(
-                            paida_feature_connect::DiscoverySource::PluginModels,
-                            err.clone(),
-                            None,
-                        );
-                        form.catalog_message = err.clone();
-                    }
-                    err
-                }
-            },
-            Finish::Change(updated, result, selected) => {
-                self.session.services = updated;
-                if result.is_ok() {
-                    self.refresh_capabilities();
-                    if let Some(id) = selected {
-                        self.edit_service(id);
-                    } else {
-                        self.seed_provider_editor();
-                    }
-                    let had_review = if let Some(review) = &mut self.gen_ui.review {
-                        review.on_services_changed(&self.session.services);
-                        true
-                    } else {
-                        false
-                    };
-                    if had_review {
-                        self.refresh_review_plan();
-                    }
-                }
-                result.err().unwrap_or_else(|| "已更新本机连接".into())
-            }
-        };
-        if message.is_empty() {
-            message = "请检查配置".into();
+        let mut changed = false;
+        let now = Instant::now();
+        let before_toasts = self.gen_ui.toasts.items().len();
+        let _ = self.gen_ui.toasts.prune_expired(now);
+        if self.gen_ui.toasts.items().len() != before_toasts {
+            changed = true;
         }
-        if let Some(form) = self.gen_ui.editor.as_mut() {
-            form.status = message;
+        if let Some(rx) = &self.gen_ui.saving {
+            let reply = match rx.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    tx.wake_after(Duration::from_millis(100));
+                    return changed;
+                }
+                Err(TryRecvError::Disconnected) => Finish::Probe(Err("设置任务中断".into())),
+                Ok(v) => v,
+            };
+            self.gen_ui.saving = None;
+            let mut message = self.handle_settings_finish(reply, tx);
+            if message.is_empty() {
+                message = "请检查配置".into();
+            }
+            if let Some(form) = self.gen_ui.editor.as_mut() {
+                form.status = message;
+            }
+            changed = true;
+        } else if let Some(editor) = self.gen_ui.editor.as_mut()
+            && editor.poll_blur()
+        {
+            self.maybe_autosave(tx);
+            changed = true;
         }
-        true
+        if let Some(wait) = self.gen_ui.toasts.prune_expired(Instant::now()) {
+            tx.wake_after(wait.max(Duration::from_millis(16)));
+        }
+        changed
     }
 }
 
@@ -661,6 +629,7 @@ impl Studio {
 pub(super) enum SettingsAction {
     Save,
     Test,
+    TestModel(usize),
     Catalog,
     DiscoverChat(ChatProtocol),
     RefreshPlugin,

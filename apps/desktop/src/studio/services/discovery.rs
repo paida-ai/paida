@@ -415,6 +415,46 @@ pub(super) fn discovery_source_for_chat(protocol: ChatProtocol) -> DiscoverySour
     DiscoverySource::ChatModels(protocol)
 }
 
+/// Infer default modality and chat protocol when importing catalog models or
+/// creating a new model for a profile.
+pub(super) fn infer_default_modality_and_protocol(
+    profile: &Profile,
+    preferred_protocol: Option<ChatProtocol>,
+) -> (ModelModality, ChatProtocol) {
+    let preset_proto = profile.preset_id.as_deref().and_then(|pid| {
+        paida_feature_settings::CHAT_PRESETS
+            .iter()
+            .find(|p| p.id == pid)
+            .map(|p| p.protocol)
+    });
+    let existing_text_proto = profile
+        .models
+        .iter()
+        .find_map(|m| m.text_model.as_ref().map(|t| t.protocol));
+    let chat_only_cap = !profile.capabilities.is_empty()
+        && profile.capabilities.iter().all(|c| *c == Capability::Chat);
+    if preset_proto.is_some() || existing_text_proto.is_some() || chat_only_cap {
+        let proto = preferred_protocol
+            .or(existing_text_proto)
+            .or(preset_proto)
+            .or_else(|| {
+                profile
+                    .auth_header
+                    .eq_ignore_ascii_case("x-api-key")
+                    .then_some(ChatProtocol::AnthropicMessages)
+            })
+            .unwrap_or(ChatProtocol::ChatCompletions);
+        return (ModelModality::Text, proto);
+    }
+    if !profile.capabilities.is_empty() && profile.capabilities.iter().all(|c| c.video()) {
+        return (ModelModality::Video, ChatProtocol::ChatCompletions);
+    }
+    if !profile.capabilities.is_empty() && profile.capabilities.iter().all(|c| c.audio()) {
+        return (ModelModality::Audio, ChatProtocol::ChatCompletions);
+    }
+    (ModelModality::Image, ChatProtocol::ChatCompletions)
+}
+
 pub(super) fn auth_mode_from_form(auth: Auth) -> paida_feature_settings::AuthMode {
     match auth {
         Auth::None => paida_feature_settings::AuthMode::None,

@@ -1,6 +1,7 @@
 //! Single-card provider settings panes matching Reference Screenshot 1.
 //! Reused by both the full-window Settings switch (`shell/preferences.rs`)
 //! and the compact fallback (`settings_view`, used by `Studio::demo()` / review return).
+pub(super) mod autosave;
 mod editor_basic;
 mod editor_models;
 mod editor_protocol;
@@ -10,6 +11,8 @@ mod model_add_drawer;
 mod model_drafts;
 mod model_drawer;
 mod presets;
+pub(super) mod state;
+pub(super) mod toast;
 
 use super::{Form, SettingsAction, Studio, discovery, widgets};
 use paida_feature_settings::safe_provider_summary;
@@ -22,6 +25,10 @@ use rune::{Cursor, El, Tx, col, el, row};
 impl Studio {
     /// Close active provider settings dropdowns or collapsible drawers before leaving Settings.
     pub(in crate::studio) fn close_settings_transient(&mut self) -> bool {
+        if self.gen_ui.picking_template {
+            self.gen_ui.picking_template = false;
+            return true;
+        }
         if self.gen_ui.preset_menu {
             self.gen_ui.preset_menu = false;
             return true;
@@ -580,6 +587,12 @@ pub(in crate::studio) fn providers_pane(s: &Studio, w: f32, h: f32) -> El {
         );
     }
 
+    if let Some(toast_stack) = toast::render_toasts(s.gen_ui.toasts.items(), (card_w - 32.).min(420.))
+    {
+        let tw = (card_w - 32.).min(420.).max(200.);
+        let th = s.gen_ui.toasts.items().len() as f32 * 52.;
+        pane = pane.child(toast_stack.absolute(card_x + card_w - tw - 16., (body_y + body_h - th - 12.).max(body_y)));
+    }
     if let Some(overlays) = render_overlays(
         s,
         w,
@@ -680,6 +693,12 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
         );
     }
 
+    if let Some(toast_stack) = toast::render_toasts(s.gen_ui.toasts.items(), (card_w - 32.).min(420.))
+    {
+        let tw = (card_w - 32.).min(420.).max(200.);
+        let th = s.gen_ui.toasts.items().len() as f32 * 52.;
+        page = page.child(toast_stack.absolute(card_x + card_w - tw - 16., (body_y + body_h - th - 12.).max(body_y)));
+    }
     if let Some(overlays) = render_overlays(
         s,
         w,
@@ -698,5 +717,7 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
     page
 }
 
+#[cfg(test)]
+mod state_tests;
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,731 @@
+//! Modal states, autosave orchestration, template selection, validation error
+//! mapping, fingerprinting, and model-level connectivity probes for Model Settings.
+use super::super::{Auth, Field, Form, discovery};
+use paida_feature_settings::{
+    format_csv_strings, format_csv_u32, parse_csv_durations, parse_csv_strings, parse_csv_voices,
+    parse_opt_u32, parse_opt_u64, parse_opt_usize,
+};
+use paida_generation::{
+    AudioControl, Capability, CatalogModel, Credential, CredentialStatus, ModelEntry,
+    ModelModality, ModelSource, Profile, TextModel, VideoProfile, chat::ChatProtocol,
+};
+use rune::{SecretString, TextEdit};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::studio::services) enum TemplateChoice {
+    ChatPreset(&'static str),
+    MediaPreset(&'static str),
+    Blank,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::studio::services) struct CatalogRow {
+    pub id: String,
+    pub display_name: String,
+    pub already_added: bool,
+    pub plugin_entry: Option<ModelEntry>,
+}
+
+pub(in crate::studio::services) struct CatalogModalState {
+    pub query: TextEdit,
+    pub entries: Vec<CatalogRow>,
+    pub selected: BTreeSet<String>,
+}
+
+impl CatalogModalState {
+    pub fn from_catalog(existing: &[ModelEntry], models: Vec<CatalogModel>) -> Self {
+        let entries = models
+            .into_iter()
+            .map(|m| {
+                let already_added = existing.iter().any(|e| e.id == m.id);
+                let display_name = m
+                    .display_name
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| m.id.clone());
+                CatalogRow {
+                    id: m.id,
+                    display_name,
+                    already_added,
+                    plugin_entry: None,
+                }
+            })
+            .collect();
+        Self {
+            query: TextEdit::new(""),
+            entries,
+            selected: BTreeSet::new(),
+        }
+    }
+
+    pub fn from_plugin_models(existing: &[ModelEntry], models: Vec<ModelEntry>) -> Self {
+        let entries = models
+            .into_iter()
+            .map(|m| {
+                let already_added = existing.iter().any(|e| e.id == m.id);
+                let display_name = m.display_name().to_owned();
+                let id = m.id.clone();
+                CatalogRow {
+                    id,
+                    display_name,
+                    already_added,
+                    plugin_entry: Some(m),
+                }
+            })
+            .collect();
+        Self {
+            query: TextEdit::new(""),
+            entries,
+            selected: BTreeSet::new(),
+        }
+    }
+
+    pub fn filtered(&self) -> Vec<&CatalogRow> {
+        let q = self.query.text.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return self.entries.iter().collect();
+        }
+        self.entries
+            .iter()
+            .filter(|row| {
+                row.id.to_ascii_lowercase().contains(&q)
+                    || row.display_name.to_ascii_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    pub fn toggle(&mut self, id: &str) {
+        let Some(row) = self.entries.iter().find(|r| r.id == id) else {
+            return;
+        };
+        if row.already_added {
+            return;
+        }
+        if !self.selected.remove(id) {
+            self.selected.insert(id.to_owned());
+        }
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.selected.len()
+    }
+}
+
+pub(in crate::studio::services) struct ModelModalState {
+    pub editing_index: Option<usize>,
+    pub id_edit: TextEdit,
+    pub label_edit: TextEdit,
+    pub modality: ModelModality,
+    pub capabilities: Vec<Capability>,
+    pub protocol: ChatProtocol,
+    pub supports_vision: bool,
+    pub supports_tools: bool,
+    pub context_window_edit: TextEdit,
+    pub max_output_edit: TextEdit,
+    pub voices_edit: TextEdit,
+    pub durations_edit: TextEdit,
+    pub aspect_ratios_edit: TextEdit,
+    pub resolutions_edit: TextEdit,
+    pub max_images_edit: TextEdit,
+    pub max_videos_edit: TextEdit,
+    pub audio_control: AudioControl,
+    pub video_profiles: Vec<VideoProfile>,
+    pub make_default: bool,
+    pub show_advanced: bool,
+    pub error: Option<String>,
+}
+
+pub(in crate::studio::services) fn allowed_caps(modality: ModelModality) -> &'static [Capability] {
+    match modality {
+        ModelModality::Text => &[Capability::Chat],
+        ModelModality::Audio => &[
+            Capability::Speech,
+            Capability::Music,
+            Capability::SoundEffect,
+        ],
+        ModelModality::Image => &[
+            Capability::Image,
+            Capability::Edit,
+            Capability::Inpaint,
+            Capability::Panorama,
+        ],
+        ModelModality::Video => &[
+            Capability::Video,
+            Capability::ImageToVideo,
+            Capability::FirstLastFrame,
+            Capability::ReferenceToVideo,
+        ],
+    }
+}
+
+fn default_caps_for(modality: ModelModality) -> Vec<Capability> {
+    match modality {
+        ModelModality::Text => vec![Capability::Chat],
+        ModelModality::Audio => vec![Capability::Speech],
+        ModelModality::Image => vec![Capability::Image],
+        ModelModality::Video => vec![Capability::Video],
+    }
+}
+
+impl ModelModalState {
+    pub fn for_new(profile: &Profile, default_proto: Option<ChatProtocol>) -> Self {
+        let (modality, protocol) =
+            discovery::infer_default_modality_and_protocol(profile, default_proto);
+        Self {
+            editing_index: None,
+            id_edit: TextEdit::new(""),
+            label_edit: TextEdit::new(""),
+            modality,
+            capabilities: default_caps_for(modality),
+            protocol,
+            supports_vision: false,
+            supports_tools: false,
+            context_window_edit: TextEdit::new(""),
+            max_output_edit: TextEdit::new(""),
+            voices_edit: TextEdit::new(""),
+            durations_edit: TextEdit::new(""),
+            aspect_ratios_edit: TextEdit::new(""),
+            resolutions_edit: TextEdit::new(""),
+            max_images_edit: TextEdit::new(""),
+            max_videos_edit: TextEdit::new(""),
+            audio_control: AudioControl::Unknown,
+            video_profiles: Vec::new(),
+            make_default: false,
+            show_advanced: false,
+            error: None,
+        }
+    }
+
+    pub fn for_edit(profile: &Profile, idx: usize) -> Option<Self> {
+        let m = profile.models.get(idx)?;
+        let tm = m.text_model.as_ref();
+        Some(Self {
+            editing_index: Some(idx),
+            id_edit: TextEdit::new(m.id.clone()),
+            label_edit: TextEdit::new(m.label.clone()),
+            modality: m.modality,
+            capabilities: if m.capabilities.is_empty() {
+                default_caps_for(m.modality)
+            } else {
+                m.capabilities.clone()
+            },
+            protocol: tm.map_or(ChatProtocol::ChatCompletions, |t| t.protocol),
+            supports_vision: tm.is_some_and(|t| t.supports_vision),
+            supports_tools: tm.is_some_and(|t| t.supports_tools),
+            context_window_edit: TextEdit::new(
+                tm.and_then(|t| t.context_window)
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            ),
+            max_output_edit: TextEdit::new(
+                tm.and_then(|t| t.max_output_tokens)
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            ),
+            voices_edit: TextEdit::new(format_csv_strings(&m.voices)),
+            durations_edit: TextEdit::new(format_csv_u32(&m.durations)),
+            aspect_ratios_edit: TextEdit::new(format_csv_strings(&m.aspect_ratios)),
+            resolutions_edit: TextEdit::new(format_csv_strings(&m.resolutions)),
+            max_images_edit: TextEdit::new(
+                m.max_input_images
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            ),
+            max_videos_edit: TextEdit::new(
+                m.max_input_videos
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            ),
+            audio_control: m.audio_control,
+            video_profiles: m.video_profiles.clone(),
+            make_default: !profile.model.trim().is_empty() && profile.model.trim() == m.id,
+            show_advanced: false,
+            error: None,
+        })
+    }
+
+    pub fn set_modality(&mut self, modality: ModelModality) {
+        if self.modality == modality {
+            return;
+        }
+        self.modality = modality;
+        self.capabilities = default_caps_for(modality);
+        self.error = None;
+    }
+
+    pub fn toggle_capability(&mut self, cap: Capability) {
+        if !allowed_caps(self.modality).contains(&cap) {
+            return;
+        }
+        if self.capabilities.contains(&cap) {
+            if self.capabilities.len() > 1 {
+                self.capabilities.retain(|c| *c != cap);
+            }
+        } else {
+            self.capabilities.push(cap);
+        }
+        self.error = None;
+    }
+
+    pub fn reset_defaults(&mut self) {
+        self.capabilities = default_caps_for(self.modality);
+        self.protocol = ChatProtocol::ChatCompletions;
+        self.supports_vision = false;
+        self.supports_tools = false;
+        self.context_window_edit = TextEdit::new("");
+        self.max_output_edit = TextEdit::new("");
+        self.voices_edit = TextEdit::new("");
+        self.durations_edit = TextEdit::new("");
+        self.aspect_ratios_edit = TextEdit::new("");
+        self.resolutions_edit = TextEdit::new("");
+        self.max_images_edit = TextEdit::new("");
+        self.max_videos_edit = TextEdit::new("");
+        self.audio_control = AudioControl::Unknown;
+        self.video_profiles.clear();
+        self.error = None;
+    }
+
+    pub fn build_entry(&self) -> Result<ModelEntry, String> {
+        let id = self.id_edit.text.trim();
+        if id.is_empty() {
+            return Err("请输入模型 ID".into());
+        }
+        if id.len() > 256 || id.chars().any(char::is_control) {
+            return Err("模型 ID 无效或超过 256 字节".into());
+        }
+        let label = self.label_edit.text.trim();
+        if label.chars().count() > 80 || label.chars().any(char::is_control) {
+            return Err("模型显示名称不能超过 80 个字符".into());
+        }
+        let mut entry = ModelEntry::new(id.to_owned(), self.modality);
+        entry.label = label.to_owned();
+        entry.capabilities = self.capabilities.clone();
+        match self.modality {
+            ModelModality::Text => {
+                let context_window = parse_opt_u64(&self.context_window_edit.text, "上下文窗口")?;
+                let max_output_tokens =
+                    parse_opt_u32(&self.max_output_edit.text, "最大输出 token")?;
+                let tm = TextModel {
+                    protocol: self.protocol,
+                    supports_vision: self.supports_vision,
+                    supports_tools: self.supports_tools,
+                    context_window,
+                    max_output_tokens,
+                };
+                tm.validate()?;
+                entry.text_model = Some(tm);
+            }
+            ModelModality::Audio => {
+                entry.voices = parse_csv_voices(&self.voices_edit.text)?;
+                let allows_dur = entry
+                    .capabilities
+                    .iter()
+                    .any(|c| matches!(c, Capability::Music | Capability::SoundEffect));
+                entry.durations = if allows_dur {
+                    parse_csv_durations(&self.durations_edit.text)?
+                } else {
+                    Vec::new()
+                };
+            }
+            ModelModality::Image => {
+                entry.aspect_ratios = parse_csv_strings(&self.aspect_ratios_edit.text, 32, 32)?;
+                entry.resolutions = parse_csv_strings(&self.resolutions_edit.text, 64, 32)?;
+                entry.max_input_images =
+                    parse_opt_usize(&self.max_images_edit.text, "参考图上限", 16)?;
+            }
+            ModelModality::Video => {
+                entry.aspect_ratios = parse_csv_strings(&self.aspect_ratios_edit.text, 32, 32)?;
+                entry.resolutions = parse_csv_strings(&self.resolutions_edit.text, 64, 32)?;
+                entry.durations = parse_csv_durations(&self.durations_edit.text)?;
+                entry.max_input_images =
+                    parse_opt_usize(&self.max_images_edit.text, "参考图上限", 16)?;
+                entry.max_input_videos =
+                    parse_opt_usize(&self.max_videos_edit.text, "参考视频上限", 8)?;
+                entry.audio_control = self.audio_control;
+                entry.video_profiles = self.video_profiles.clone();
+            }
+        }
+        entry.validate()?;
+        Ok(entry)
+    }
+}
+
+/// Deterministic 64-bit FNV-1a fingerprint covering all persisted form fields.
+struct Fnv64(u64);
+
+impl Fnv64 {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+    fn bytes(&mut self, data: &[u8]) {
+        for &b in data {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.0 ^= 0xff;
+        self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    fn str(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
+    }
+    fn bool(&mut self, v: bool) {
+        self.bytes(&[u8::from(v)]);
+    }
+    fn u64(&mut self, v: u64) {
+        self.bytes(&v.to_le_bytes());
+    }
+}
+
+pub(in crate::studio::services) const WATCHED_BLUR_FIELDS: &[Field] = &[
+    Field::Address,
+    Field::Name,
+    Field::AuthHeader,
+    Field::Url,
+    Field::Body,
+    Field::Result,
+    Field::Base64,
+    Field::Poll,
+    Field::Output,
+    Field::Prompt,
+    Field::Image,
+    Field::Mask,
+    Field::Seed,
+    Field::Width,
+    Field::Height,
+    Field::Seconds,
+    Field::Origins,
+    Field::Extra,
+    Field::Limit,
+];
+
+pub(in crate::studio::services) fn form_fingerprint(form: &Form) -> u64 {
+    let mut h = Fnv64::new();
+    h.str(&form.profile.id);
+    h.u64(form.profile.driver as u64);
+    h.bool(form.profile.enabled);
+    h.str(form.profile.preset_id.as_deref().unwrap_or(""));
+    h.u64(form.profile.timeout_seconds);
+    h.u64(form.profile.poll_ms);
+    h.u64(form.auth as u64);
+    h.bool(form.default_for);
+    h.bool(form.changed_default);
+    h.bool(form.api_key_cleared);
+    for &field in WATCHED_BLUR_FIELDS {
+        h.str(form.fields[field as usize].text.trim());
+    }
+    h.str(form.fields[Field::Model as usize].text.trim());
+    h.str(form.fields[Field::Key as usize].text.trim());
+    if let Ok(caps) = serde_json::to_string(&form.profile.capabilities) {
+        h.str(&caps);
+    }
+    if let Ok(models) = serde_json::to_string(&form.profile.models) {
+        h.str(&models);
+    }
+    if let Ok(flow) = serde_json::to_string(&form.profile.workflow) {
+        h.str(&flow);
+    }
+    h.str(
+        form.profile
+            .plugin
+            .as_ref()
+            .map_or("", |p| p.sha256.as_str()),
+    );
+    if let Ok(cred) = serde_json::to_string(&form.profile.credential) {
+        h.str(&cred);
+    }
+    h.0
+}
+
+pub(in crate::studio::services) fn map_validation_error(err: &str) -> Option<Field> {
+    if err.contains("服务地址")
+        || err.contains("Base URL")
+        || err.contains("HTTPS")
+        || err.contains("URL")
+        || err.contains("http")
+        || err.contains("主机")
+        || err.contains("查询参数")
+    {
+        return Some(Field::Address);
+    }
+    if err.contains("服务名称") {
+        return Some(Field::Name);
+    }
+    if err.contains("凭据请求头") {
+        return Some(Field::AuthHeader);
+    }
+    if err.contains("宽和高") || err.contains("宽度") {
+        return Some(Field::Width);
+    }
+    if err.contains("高度") {
+        return Some(Field::Height);
+    }
+    if err.contains("时长") {
+        return Some(Field::Seconds);
+    }
+    if err.contains("参考图上限") {
+        return Some(Field::Limit);
+    }
+    if err.contains("扩展参数") {
+        return Some(Field::Extra);
+    }
+    if err.contains("下载来源") {
+        return Some(Field::Origins);
+    }
+    if err.contains("请求体") {
+        return Some(Field::Body);
+    }
+    if err.contains("提交路径") || err.contains("映射") {
+        return Some(Field::Url);
+    }
+    None
+}
+
+impl Form {
+    pub fn open_model_modal_new(&mut self) {
+        self.model_modal = Some(ModelModalState::for_new(
+            &self.profile,
+            self.settings_state.discovery_protocol,
+        ));
+    }
+
+    pub fn open_model_modal_edit(&mut self, idx: usize) {
+        self.model_modal = ModelModalState::for_edit(&self.profile, idx);
+    }
+
+    pub fn cancel_model_modal(&mut self) {
+        self.model_modal = None;
+    }
+
+    pub fn cancel_catalog_modal(&mut self) {
+        self.catalog_modal = None;
+    }
+
+    pub fn commit_catalog_modal(&mut self) -> usize {
+        let Some(modal) = self.catalog_modal.take() else {
+            return 0;
+        };
+        let (default_mod, default_proto) = discovery::infer_default_modality_and_protocol(
+            &self.profile,
+            self.settings_state.discovery_protocol,
+        );
+        let mut added = 0usize;
+        for row in modal.entries {
+            if row.already_added || !modal.selected.contains(&row.id) {
+                continue;
+            }
+            if self.profile.models.iter().any(|m| m.id == row.id) {
+                continue;
+            }
+            let entry = if let Some(mut plugin_entry) = row.plugin_entry {
+                plugin_entry.enabled = true;
+                plugin_entry
+            } else {
+                let mut e = ModelEntry::new(row.id.clone(), default_mod);
+                e.source = ModelSource::Catalog;
+                e.enabled = true;
+                let lbl = row.display_name.trim();
+                e.label = if lbl.is_empty() {
+                    row.id.chars().take(80).collect()
+                } else {
+                    lbl.chars().take(80).collect()
+                };
+                if default_mod == ModelModality::Text {
+                    e.text_model = Some(TextModel {
+                        protocol: default_proto,
+                        ..Default::default()
+                    });
+                }
+                e
+            };
+            self.profile.models.push(entry);
+            added += 1;
+        }
+        if added > 0 {
+            self.profile.sync_capabilities_from_models();
+        }
+        added
+    }
+
+    pub fn commit_model_modal(&mut self) -> Result<String, String> {
+        let (editing_idx, make_default, built) = {
+            let modal = self.model_modal.as_ref().ok_or("未打开模型编辑弹窗")?;
+            (modal.editing_index, modal.make_default, modal.build_entry())
+        };
+        let mut entry = match built {
+            Ok(e) => e,
+            Err(err) => {
+                if let Some(m) = self.model_modal.as_mut() {
+                    m.error = Some(err.clone());
+                }
+                return Err(err);
+            }
+        };
+        if self
+            .profile
+            .models
+            .iter()
+            .enumerate()
+            .any(|(i, m)| Some(i) != editing_idx && m.id == entry.id)
+        {
+            let err = format!("模型 \"{}\" 已存在，请直接编辑现有条目", entry.id);
+            if let Some(m) = self.model_modal.as_mut() {
+                m.error = Some(err.clone());
+            }
+            return Err(err);
+        }
+        let prev_id = if let Some(idx) = editing_idx
+            && let Some(prev) = self.profile.models.get(idx).cloned()
+        {
+            entry.enabled = prev.enabled;
+            entry.source = prev.source;
+            if prev.id == entry.id {
+                entry.unlisted = prev.unlisted;
+            }
+            if prev.modality == entry.modality {
+                entry.image_profiles = prev.image_profiles;
+                entry.edit_profiles = prev.edit_profiles;
+            }
+            self.profile.models[idx] = entry.clone();
+            Some(prev.id)
+        } else {
+            entry.enabled = true;
+            entry.source = ModelSource::Manual;
+            self.profile.models.push(entry.clone());
+            None
+        };
+        if make_default {
+            self.profile.model = entry.id.clone();
+            self.fields[Field::Model as usize] = TextEdit::new(entry.id.clone());
+        } else if prev_id
+            .as_deref()
+            .is_some_and(|old| self.profile.model.trim() == old)
+            || self.profile.model.trim() == entry.id
+        {
+            self.profile.model.clear();
+            self.fields[Field::Model as usize] = TextEdit::new("");
+        }
+        self.profile.sync_capabilities_from_models();
+        self.model_modal = None;
+        Ok(entry.id)
+    }
+
+    pub fn legacy_credential_note(&self) -> Option<String> {
+        if self.api_key_cleared || !self.password.is_empty() {
+            return None;
+        }
+        match self.profile.credential.as_ref()? {
+            Credential::Env(name) => Some(format!(
+                "当前使用配置中的环境变量 {name}；输入新密钥将改存系统凭据管理器"
+            )),
+            Credential::File(path) => Some(format!(
+                "当前使用配置中的密钥文件 {}；输入新密钥将改存系统凭据管理器",
+                path.display()
+            )),
+            Credential::Keychain(_) => None,
+        }
+    }
+
+    pub fn has_saved_keychain(&self) -> bool {
+        !self.api_key_cleared && matches!(self.profile.credential, Some(Credential::Keychain(_)))
+    }
+
+    pub fn has_any_saved_credential(&self) -> bool {
+        !self.api_key_cleared && self.profile.credential.is_some()
+    }
+
+    pub fn clear_api_key(&mut self) {
+        self.password.clear_and_hide();
+        self.api_key_cleared = true;
+        self.auth = Auth::None;
+        self.profile.credential = None;
+        self.fields[Field::Key as usize] = TextEdit::new("");
+    }
+
+    pub fn resolve_save_password(&self) -> Option<SecretString> {
+        if self.password.is_empty() {
+            None
+        } else {
+            Some(
+                self.password
+                    .expose_secret(|v| SecretString::new(v.to_owned())),
+            )
+        }
+    }
+
+    pub fn begin_rename(&mut self) {
+        self.renaming = true;
+        self.rename_edit = TextEdit::new(self.fields[Field::Name as usize].text.clone());
+    }
+
+    pub fn commit_rename(&mut self) -> bool {
+        let trimmed = self.rename_edit.text.trim().to_owned();
+        if trimmed.is_empty() {
+            self.cancel_rename();
+            return false;
+        }
+        if trimmed.chars().count() > 64 || trimmed.contains(['\n', '\r']) {
+            self.field_errors
+                .insert(Field::Name, "服务名称需在 1 至 64 个字符内且不含换行".into());
+            return false;
+        }
+        let changed = self.value(Field::Name) != trimmed;
+        self.profile.name = trimmed.clone();
+        self.fields[Field::Name as usize] = TextEdit::new(trimmed);
+        self.field_errors.remove(&Field::Name);
+        self.renaming = false;
+        changed
+    }
+
+    pub fn cancel_rename(&mut self) {
+        self.renaming = false;
+        self.rename_edit = TextEdit::new(self.fields[Field::Name as usize].text.clone());
+    }
+
+    pub fn current_fingerprint(&self) -> u64 {
+        form_fingerprint(self)
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        !self.password.is_empty()
+            || self.api_key_cleared
+            || self.current_fingerprint() != self.saved_fingerprint
+    }
+
+    pub fn mark_saved(&mut self, profile: Profile, clear_password: bool) {
+        self.profile = profile;
+        self.cred_status = self
+            .profile
+            .credential
+            .as_ref()
+            .map_or(CredentialStatus::None, Credential::status);
+        self.existing = true;
+        self.changed_default = false;
+        self.api_key_cleared = false;
+        if clear_password {
+            self.password.clear_and_hide();
+        }
+        self.auth = match &self.profile.credential {
+            Some(Credential::Keychain(_)) => Auth::Password,
+            Some(Credential::File(_)) => Auth::File,
+            Some(Credential::Env(_)) => Auth::Environment,
+            None => Auth::None,
+        };
+        self.field_errors.clear();
+        self.saved_fingerprint = self.current_fingerprint();
+    }
+
+    pub fn poll_blur(&mut self) -> bool {
+        let prev_field = self.last_focused_field;
+        let prev_pw = self.password_was_focused;
+        let cur_field = WATCHED_BLUR_FIELDS
+            .iter()
+            .copied()
+            .find(|&f| self.fields[f as usize].focused);
+        let cur_pw = self.password.is_focused();
+        self.last_focused_field = cur_field;
+        self.password_was_focused = cur_pw;
+        prev_field.is_some_and(|pf| cur_field != Some(pf)) || (prev_pw && !cur_pw)
+    }
+}
+

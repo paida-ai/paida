@@ -9,11 +9,12 @@ use paida_generation::{
     ModelEntry, ModelModality, ModelSource, Profile, TextModel, Workflow, apply_preset,
     chat::ChatProtocol,
 };
+use super::settings::state::{CatalogModalState, ModelModalState};
 use rune::{SecretInput, TextEdit};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(usize)]
 pub(super) enum Field {
     Name,
@@ -54,7 +55,7 @@ pub(super) enum Field {
     Size,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Auth {
     None,
     Password,
@@ -93,6 +94,15 @@ pub(super) struct Form {
     pub settings_state: SettingsFeatureState,
     pub connect_state: ConnectState,
     pub staged_plugin_profile: Option<Profile>,
+    pub api_key_cleared: bool,
+    pub renaming: bool,
+    pub rename_edit: TextEdit,
+    pub saved_fingerprint: u64,
+    pub field_errors: BTreeMap<Field, String>,
+    pub last_focused_field: Option<Field>,
+    pub password_was_focused: bool,
+    pub catalog_modal: Option<CatalogModalState>,
+    pub model_modal: Option<ModelModalState>,
 }
 
 fn text(value: impl Into<String>) -> TextEdit {
@@ -207,6 +217,15 @@ impl Form {
             settings_state,
             connect_state: ConnectState::default(),
             staged_plugin_profile: None,
+            api_key_cleared: false,
+            renaming: false,
+            rename_edit: text(profile.name.clone()),
+            saved_fingerprint: 0,
+            field_errors: BTreeMap::new(),
+            last_focused_field: None,
+            password_was_focused: false,
+            catalog_modal: None,
+            model_modal: None,
             profile,
         };
         let p = &f.profile;
@@ -242,6 +261,7 @@ impl Form {
             f.fields[Limit as usize] = text(n.to_string());
         }
         f.load_mapping();
+        f.saved_fingerprint = f.current_fingerprint();
         f
     }
 
@@ -343,13 +363,17 @@ impl Form {
         p.base_url = self.value(Field::Address).trim_end_matches('/').to_owned();
         p.auth_header =
             normalize_auth_header(self.value(Field::AuthHeader), self.active_protocol());
-        p.credential = match self.auth {
-            Auth::None => None,
-            Auth::Environment => Some(Credential::Env(self.value(Field::Key).to_string())),
-            Auth::File => Some(Credential::File(self.value(Field::Key).into())),
-            Auth::Password => p
-                .credential
-                .filter(|v| matches!(v, Credential::Keychain(_))),
+        p.credential = if self.api_key_cleared {
+            None
+        } else {
+            match self.auth {
+                Auth::None => None,
+                Auth::Environment => Some(Credential::Env(self.value(Field::Key).to_string())),
+                Auth::File => Some(Credential::File(self.value(Field::Key).into())),
+                Auth::Password => p
+                    .credential
+                    .filter(|v| matches!(v, Credential::Keychain(_))),
+            }
         };
         if !p.models.is_empty() {
             p.sync_capabilities_from_models();
@@ -669,6 +693,16 @@ impl Form {
     }
 
     pub fn close_transient(&mut self) -> bool {
+        if self.catalog_modal.take().is_some() {
+            return true;
+        }
+        if self.model_modal.take().is_some() {
+            return true;
+        }
+        if self.renaming {
+            self.cancel_rename();
+            return true;
+        }
         if self.driver_menu || self.overflow_menu {
             self.driver_menu = false;
             self.overflow_menu = false;
