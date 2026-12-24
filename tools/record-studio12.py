@@ -170,7 +170,7 @@ def build_scenes(
             events=open_settings
             + [
                 act(0.95, "model-edit-0", wait_s=8),
-                hover(1.30, "cfg-model-dialog", wait_s=8),
+                hover(1.30, "cfg-model-id", wait_s=8),
             ],
             required=[
                 "cfg-model-dialog",
