@@ -51,22 +51,23 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
         "cfg-enabled",
         "cfg-test",
         "cfg-secret",
-        "cap-5",
         "cfg-more",
     ] {
         visible(&rt, k, size);
     }
+    assert!(rt.find("auth-0").is_none());
+    assert!(rt.find("cfg-driver-section").is_none());
+    assert!(rt.find("cfg-meta-section").is_none());
     click(&mut rt, "cfg-more");
     visible(&rt, "cfg-default", size);
+    assert!(rt.find("cfg-advanced-open").is_none());
     click(&mut rt, "cfg-default");
-
-    // Collapse inline name/caps section so protocol mapping sits comfortably above the fold.
-    click(&mut rt, "cfg-meta-close");
 
     // Driver 1: Custom HTTP
     click(&mut rt, "cfg-driver-select");
     visible(&rt, "driver-1", size);
     click(&mut rt, "driver-1");
+    assert!(rt.find("cfg-driver-section").is_some());
     visible(&rt, "cfg-post", size);
     visible(&rt, "load-mapping", size);
     // Scroll down to verify model catalog fetch button is reachable too.
@@ -79,21 +80,31 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
     // Driver 2: ComfyUI
     click(&mut rt, "cfg-driver-select");
     click(&mut rt, "driver-2");
+    assert!(rt.find("cfg-driver-section").is_some());
     visible(&rt, "load-mapping", size);
+    visible(&rt, "cfg-prompt", size);
+    visible(&rt, "cfg-seed", size);
     rt.wheel(560., 360., -180.);
     rt.frame(0.02);
     visible(&rt, "cfg-output", size);
     rt.wheel(560., 360., 180.);
     rt.frame(0.02);
 
-    // Driver 3: Tela (advanced routes/origins toggled from overflow menu)
+    // Driver 3: Tela (advanced origins & capabilities live in bottom collapsible)
     click(&mut rt, "cfg-driver-select");
     click(&mut rt, "driver-3");
-    click(&mut rt, "cfg-more");
-    click(&mut rt, "cfg-advanced-open");
-    rt.wheel(560., 360., -240.);
-    rt.frame(0.02);
+    assert!(rt.find("cfg-driver-section").is_none());
+    for _ in 0..4 {
+        rt.wheel(560., 360., -180.);
+        rt.frame(0.02);
+    }
+    click(&mut rt, "cfg-advanced-toggle");
+    for _ in 0..6 {
+        rt.wheel(560., 360., -180.);
+        rt.frame(0.02);
+    }
     visible(&rt, "cfg-origins", size);
+    assert!(rt.find("cap-5").is_some());
 
     click(&mut rt, "cfg-close");
     assert!(rt.find("generate").is_some());
@@ -218,8 +229,8 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
     visible(&rt, "cfg-fetch-models", size);
     visible(&rt, "cfg-add-model-open", size);
 
-    // Password reveal toggle works in Password auth mode.
-    click(&mut rt, "auth-0");
+    // Password reveal toggle works directly in the single API Key input.
+    assert!(rt.find("auth-0").is_none());
     visible(&rt, "cfg-secret-toggle", size);
     click(&mut rt, "cfg-secret-toggle");
     click(&mut rt, "cfg-secret-toggle");

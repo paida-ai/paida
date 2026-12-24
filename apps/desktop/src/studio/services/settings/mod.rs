@@ -2,6 +2,7 @@
 //! Reused by both the full-window Settings switch (`shell/preferences.rs`)
 //! and the standalone fallback (`settings_view`, used by `Studio::demo()` / review return).
 pub(super) mod autosave;
+mod editor_advanced;
 mod editor_basic;
 mod editor_models;
 mod editor_protocol;
@@ -15,8 +16,7 @@ mod presets;
 pub(super) mod state;
 pub(super) mod toast;
 
-use super::{Field, SettingsAction, Studio, discovery, widgets};
-use paida_feature_settings::safe_provider_summary;
+use super::{SettingsAction, Studio, widgets};
 use paida_generation::Driver;
 use paida_ui::{controls, controls::ButtonExt, glyph::icon, paint::*, tokens::*};
 use rune::{Cursor, El, Tx, col, el, row};
@@ -89,10 +89,11 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
     let f = s.gen_ui.editor.as_ref().unwrap();
     let reg = &s.session.services;
     let pad = if compact { 16. } else { 24. };
-    let input_h = if compact { 32. } else { 38. };
+    let input_h = 32.;
     let inner = (w - pad * 2.).max(180.);
     let body_top = pad + 32. + if compact { 10. } else { 18. };
     let scroll_h = (h - body_top).max(120.);
+    let scroll_gap = if compact { 10. } else { 18. };
     let drawer_open = f.adding_model || f.editing_model.is_some();
 
     let mut content = col()
@@ -103,80 +104,64 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
             stick_bottom: false,
         })
         .clip_rounded(0.)
-        .gap(if compact { 10. } else { 18. });
+        .gap(scroll_gap);
 
     if managed {
         content = content.child(hints::read_only_banner(inner));
     }
 
-    let show_protocol = matches!(
-        f.profile.driver,
-        Driver::Custom | Driver::Comfyui | Driver::Plugin
-    ) || f.show_advanced;
     let prioritize_plugin_preview =
         f.profile.driver == Driver::Plugin && f.settings_state.staged_plugin.is_some();
+    let driver_required = editor_protocol::render_driver_required(f, inner, managed);
+    let mut top_protocol_h = 0.;
 
-    if prioritize_plugin_preview && show_protocol {
+    if prioritize_plugin_preview && let Some(proto_card) = driver_required {
+        top_protocol_h = editor_protocol::driver_required_height_estimate(f, managed) + scroll_gap;
         content = content.child(
             el().key("cfg-slot-protocol")
                 .w(inner)
                 .shrink_by(0.)
-                .child(editor_protocol::render(f, inner, managed)),
+                .child(proto_card),
         );
-    }
-
-    let basic = editor_basic::render(f, inner, input_h, compact, managed);
-    content = content.child(
-        el().key("cfg-slot-basic")
-            .w(inner)
-            .shrink_by(0.)
-            .child(basic),
-    );
-
-    if show_protocol && !prioritize_plugin_preview {
+        let basic = editor_basic::render(f, inner, input_h, compact, managed);
         content = content.child(
-            el().key("cfg-slot-protocol")
+            el().key("cfg-slot-basic")
                 .w(inner)
                 .shrink_by(0.)
-                .child(editor_protocol::render(f, inner, managed)),
+                .child(basic),
         );
+    } else {
+        let basic = editor_basic::render(f, inner, input_h, compact, managed);
+        content = content.child(
+            el().key("cfg-slot-basic")
+                .w(inner)
+                .shrink_by(0.)
+                .child(basic),
+        );
+        if let Some(proto_card) = driver_required {
+            content = content.child(
+                el().key("cfg-slot-protocol")
+                    .w(inner)
+                    .shrink_by(0.)
+                    .child(proto_card),
+            );
+        }
     }
 
     let models = editor_models::render(f, inner, managed, drawer_open);
-    content = content.child(
-        el().key("cfg-slot-models")
-            .w(inner)
-            .shrink_by(0.)
-            .child(models),
-    );
-
-    let status = reg.issue.as_deref().unwrap_or(&f.status);
-    let note = if !status.is_empty() {
-        status.to_owned()
-    } else if managed {
-        format!("服务 ID {} · 仅可在部署配置文件中变更", f.profile.id)
-    } else if f.existing || f.profile.plugin.is_some() {
-        safe_provider_summary(
-            &f.profile.id,
-            discovery::to_driver_choice(f.profile.driver),
-            f.value(Field::AuthHeader),
-            f.profile.plugin.as_ref().map(|p| p.sha256.as_str()),
-        )
-    } else {
-        "仅接入外部生成服务；拍嗒不下载权重或启动推理进程。".into()
-    };
     content = content
         .child(
-            label(
-                note,
-                font::DETAIL,
-                if status.is_empty() { MUTED } else { WARNING },
-            )
-            .key("cfg-footer-note")
-            .size(inner, 18.)
-            .shrink_by(0.)
-            .truncate(),
+            el().key("cfg-slot-models")
+                .w(inner)
+                .shrink_by(0.)
+                .child(models),
         )
+        .child(editor_protocol::render_advanced_collapse(
+            f,
+            inner,
+            managed,
+            reg.issue.as_deref(),
+        ))
         .child(el().size(inner, 88.).shrink_by(0.));
 
     let mut card = el()
@@ -205,15 +190,9 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
     }
 
     let driver_y_in_card = body_top
-        + if managed {
-            30. + if compact { 10. } else { 18. }
-        } else {
-            0.
-        }
-        + (if compact { 19. } else { 22. } + input_h)
-        + if compact { 8. } else { 14. }
-        + (if compact { 19. } else { 22. } + input_h)
-        + 4.;
+        + if managed { 30. + scroll_gap } else { 0. }
+        + top_protocol_h
+        + editor_basic::driver_dropdown_y_offset(f, inner, input_h, compact, managed);
     (card, pad, driver_y_in_card, pad + 36.)
 }
 
@@ -493,6 +472,8 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
     page
 }
 
+#[cfg(test)]
+mod fields_tests;
 #[cfg(test)]
 mod shell_tests;
 #[cfg(test)]

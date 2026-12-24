@@ -215,7 +215,7 @@ pub(super) fn soft_btn(
         })
 }
 
-/// Airy full-width input styled after Reference Screenshot 1 (`PANEL` fill + `EDGE` hairline).
+/// Airy full-width input styled with Paida monochrome hairline tokens and optional inline error.
 pub(super) fn settings_input<G>(
     key: String,
     value: &TextEdit,
@@ -228,11 +228,37 @@ pub(super) fn settings_input<G>(
 where
     G: Fn(&mut Studio) -> Option<&mut TextEdit> + 'static,
 {
+    settings_input_with_error(key, value, caption_text, hint, w, input_h, None, getter)
+}
+
+/// Settings text input supporting inline `DANGER` validation errors and Enter-key autosave.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn settings_input_with_error<G>(
+    key: String,
+    value: &TextEdit,
+    caption_text: &str,
+    hint: &str,
+    w: f32,
+    input_h: f32,
+    error: Option<&str>,
+    getter: G,
+) -> El
+where
+    G: Fn(&mut Studio) -> Option<&mut TextEdit> + 'static,
+{
     let focused = value.focused;
-    col()
+    let err_key = format!("{key}-error");
+    let border_tone = if error.is_some() {
+        DANGER
+    } else if focused {
+        EDGE_STRONG
+    } else {
+        EDGE
+    };
+    let mut stack = col()
         .w(w)
         .shrink_by(0.)
-        .gap(6.)
+        .gap(4.)
         .child(label(caption_text, font::CAPTION, LESS).h(16.))
         .child(
             row()
@@ -241,20 +267,33 @@ where
                 .px(11.)
                 .items_center()
                 .fill(c(PANEL))
-                .border(space::HAIR, c(if focused { FIELD.focus } else { EDGE }))
+                .border(space::HAIR, c(border_tone))
                 .radius(radius::ELEMENT)
                 .child(
                     text_input(value, TextStyle::new(font::BODY, font::NORMAL))
                         .key(key)
                         .label(caption_text.to_owned())
                         .on_edit_opt(getter)
+                        .on_submit(|s: &mut Studio, tx: &mut Tx| {
+                            s.maybe_autosave(tx);
+                        })
                         .single_line()
                         .color(c(INK))
                         .placeholder(hint.to_owned(), c(PLACEHOLDER))
                         .caret(c(BLUE), c(SELECTION))
                         .size((w - 22.).max(40.), 19.),
                 ),
-        )
+        );
+    if let Some(msg) = error {
+        stack = stack.child(
+            label(msg, font::CAPTION, DANGER)
+                .key(err_key)
+                .size(w, 16.)
+                .shrink_by(0.)
+                .truncate(),
+        );
+    }
+    stack
 }
 
 /// Hairline separator sized for flex columns (`shrink_by(0.)`).

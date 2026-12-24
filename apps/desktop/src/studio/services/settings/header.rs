@@ -64,9 +64,12 @@ pub(super) fn overflow_menu_overlay(
     anchor_y: f32,
 ) -> El {
     let mw = 196.;
-    // Bridge: keep `cfg-advanced-open` until Task 5 moves advanced settings into a bottom collapsible.
     let show_delete = f.existing && !managed;
-    let rows = if managed { 2 } else { 4 + usize::from(show_delete) };
+    let rows = if managed {
+        1
+    } else {
+        3 + usize::from(show_delete)
+    };
     let divider_h = if show_delete { 9. } else { 0. };
     let mh = rows as f32 * 34.
         + (rows.saturating_sub(1) + usize::from(show_delete)) as f32 * 2.
@@ -130,37 +133,21 @@ pub(super) fn overflow_menu_overlay(
             ));
     }
 
-    panel = panel
-        .child(menu_item(
-            mw,
-            "cfg-test-menu",
-            Some("plug"),
-            "测试连接",
-            false,
-            false,
-            Box::new(|s, tx| {
-                if let Some(edit) = s.gen_ui.editor.as_mut() {
-                    edit.overflow_menu = false;
-                    edit.deleting = false;
-                }
-                s.apply_connection(SettingsAction::Test, tx);
-            }),
-        ))
-        .child(menu_item(
-            mw,
-            "cfg-advanced-open",
-            Some("sliders"),
-            "高级接口与工作流",
-            f.show_advanced,
-            false,
-            Box::new(|s, _| {
-                if let Some(edit) = s.gen_ui.editor.as_mut() {
-                    edit.show_advanced = !edit.show_advanced;
-                    edit.overflow_menu = false;
-                    edit.deleting = false;
-                }
-            }),
-        ));
+    panel = panel.child(menu_item(
+        mw,
+        "cfg-test-menu",
+        Some("plug"),
+        "测试连接",
+        false,
+        false,
+        Box::new(|s, tx| {
+            if let Some(edit) = s.gen_ui.editor.as_mut() {
+                edit.overflow_menu = false;
+                edit.deleting = false;
+            }
+            s.apply_connection(SettingsAction::Test, tx);
+        }),
+    ));
 
     if show_delete {
         panel = panel

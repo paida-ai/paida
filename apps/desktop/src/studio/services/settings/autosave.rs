@@ -550,7 +550,7 @@ impl Studio {
                 if needs_resave && self.gen_ui.saving.is_none() {
                     self.gen_ui.pending_after_save =
                         Some(PendingAfterSave::SwitchTo(target_id.clone()));
-                    if !self.maybe_autosave(tx) {
+                    if !self.maybe_autosave(tx) || self.gen_ui.saving.is_none() {
                         self.gen_ui.pending_after_save = None;
                         self.edit_service(target_id);
                     }

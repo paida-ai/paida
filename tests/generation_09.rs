@@ -229,8 +229,7 @@ fn three_column_settings_dual_theme_search_and_presets() {
     assert!(rt.find("provider-search").is_none());
     assert!(rt.find("providers-split-card").is_some());
     assert!(rt.find("cfg-fetch-models").is_some()); // single card shows model section directly
-    click(&mut rt, "cfg-more");
-    click(&mut rt, "cfg-advanced-open");
+    click(&mut rt, "cfg-advanced-toggle");
     assert!(rt.find("cfg-origins").is_some());
 
     // Open inline template picker and confirm all 11 presets exist.
