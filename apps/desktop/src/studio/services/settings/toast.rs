@@ -17,11 +17,11 @@ pub(in crate::studio::services) enum ToastKind {
     Error,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::studio::services) enum ToastRetry {
     Save,
     TestProvider,
-    TestModel(usize),
+    TestModel(String),
     Catalog,
 }
 
@@ -125,8 +125,8 @@ impl Studio {
             ToastRetry::TestProvider => {
                 self.apply_connection(SettingsAction::Test, tx);
             }
-            ToastRetry::TestModel(idx) => {
-                self.test_model(idx, tx);
+            ToastRetry::TestModel(model_id) => {
+                self.test_model(&model_id, tx);
             }
             ToastRetry::Catalog => {
                 self.apply_connection(SettingsAction::Catalog, tx);
@@ -149,7 +149,11 @@ pub(super) fn render_toasts(toasts: &[SettingsToast], w: f32) -> Option<El> {
             ToastKind::Error => (DANGER_BG, DANGER, "warning", DANGER, DANGER),
         };
         let tid = t.id;
-        let retry = t.retry.filter(|_| matches!(t.kind, ToastKind::Error));
+        let retry = t
+            .retry
+            .as_ref()
+            .filter(|_| matches!(t.kind, ToastKind::Error))
+            .cloned();
         let retry_reserve = if retry.is_some() { 54. } else { 0. };
         let text_w = (width - 24. - 16. - 8. - 24. - 8. - retry_reserve).max(60.);
 
@@ -190,7 +194,7 @@ pub(super) fn render_toasts(toasts: &[SettingsToast], w: f32) -> Option<El> {
                     .center()
                     .child(caption("重试", font::DETAIL, font::MEDIUM, fg))
                     .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                        s.retry_toast(tid, retry_op, tx);
+                        s.retry_toast(tid, retry_op.clone(), tx);
                         tx.instant();
                     }),
             );

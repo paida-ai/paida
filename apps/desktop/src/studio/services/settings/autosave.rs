@@ -13,7 +13,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::studio::services) enum PendingAfterSave {
     SwitchTo(String),
-    TestModel(usize),
+    TestModel(String),
     SelectTemplate(TemplateChoice),
 }
 
@@ -249,7 +249,7 @@ impl Studio {
         }
     }
 
-    pub(in crate::studio::services) fn test_model(&mut self, idx: usize, tx: &mut Tx) {
+    pub(in crate::studio::services) fn test_model(&mut self, model_id: &str, tx: &mut Tx) {
         if self.gen_ui.saving.is_some() {
             return;
         }
@@ -269,7 +269,7 @@ impl Studio {
             return;
         };
         if editor.is_dirty() {
-            self.gen_ui.pending_after_save = Some(PendingAfterSave::TestModel(idx));
+            self.gen_ui.pending_after_save = Some(PendingAfterSave::TestModel(model_id.to_owned()));
             if !self.maybe_autosave(tx) {
                 self.gen_ui.pending_after_save = None;
             }
@@ -288,7 +288,13 @@ impl Studio {
             tx.instant();
             return;
         }
-        let Some(model) = profile.models.get(idx).cloned() else {
+        let Some(model) = profile.models.iter().find(|m| m.id == model_id).cloned() else {
+            self.gen_ui.toasts.clear_pending();
+            self.gen_ui
+                .toasts
+                .push(ToastKind::Error, "模型已移除", None, Instant::now());
+            tx.wake_after(Duration::from_millis(200));
+            tx.instant();
             return;
         };
         let display = model.display_name().to_owned();
@@ -328,7 +334,7 @@ impl Studio {
             } else {
                 run(None)
             };
-            let _ = send.send(Finish::ModelProbe(idx, model_display, res));
+            let _ = send.send(Finish::ModelProbe(model.id.clone(), model_display, res));
             if let Some(w) = wake {
                 w();
             }
@@ -394,7 +400,7 @@ impl Studio {
                     err
                 }
             },
-            Finish::ModelProbe(idx, display, res) => match res {
+            Finish::ModelProbe(model_id, display, res) => match res {
                 Ok(()) => {
                     let msg = format!("模型 {display} 连接测试通过");
                     self.gen_ui
@@ -406,7 +412,7 @@ impl Studio {
                     self.gen_ui.toasts.push(
                         ToastKind::Error,
                         err.clone(),
-                        matches_editor.then_some(ToastRetry::TestModel(idx)),
+                        matches_editor.then_some(ToastRetry::TestModel(model_id)),
                         now,
                     );
                     err
@@ -665,7 +671,7 @@ impl Studio {
             } else if let Some(next_op) = self.gen_ui.pending_after_save.take() {
                 match next_op {
                     PendingAfterSave::SwitchTo(target_id) => self.edit_service(target_id),
-                    PendingAfterSave::TestModel(idx) => self.test_model(idx, tx),
+                    PendingAfterSave::TestModel(model_id) => self.test_model(&model_id, tx),
                     PendingAfterSave::SelectTemplate(choice) => self.select_template(choice, tx),
                 }
             }

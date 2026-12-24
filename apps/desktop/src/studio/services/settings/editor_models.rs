@@ -74,7 +74,10 @@ fn dashed_empty_border(w: f32, h: f32, r: f32) -> El {
     let y0 = 0.5_f32;
     let x1 = (w - 0.5).max(1.0);
     let y1 = (h - 0.5).max(1.0);
-    let cr = r.min((x1 - x0) * 0.5).min((y1 - y0) * 0.5);
+    let cr = (r - 0.5)
+        .max(0.)
+        .min((x1 - x0) * 0.5)
+        .min((y1 - y0) * 0.5);
     let d = format!(
         "M {:.2} {:.2} H {:.2} Q {:.2} {:.2} {:.2} {:.2} V {:.2} Q {:.2} {:.2} {:.2} {:.2} H {:.2} Q {:.2} {:.2} {:.2} {:.2} V {:.2} Q {:.2} {:.2} {:.2} {:.2} Z",
         x0 + cr,
@@ -298,7 +301,7 @@ fn render_row(
     let label_trimmed = m.label.trim();
     let has_distinct_label = !label_trimmed.is_empty() && label_trimmed != m.id;
     let row_inner_w = (row_w - ROW_PAD_X * 2.).max(0.);
-    let left_budget = (row_inner_w - ACTIONS_W - ROW_GAP).max(0.);
+    let left_budget = (row_inner_w - ACTIONS_W - ROW_GAP * 2.).max(0.);
     let min_name_w = if left_budget >= 180. {
         68.
     } else {
@@ -420,6 +423,7 @@ fn render_row(
         switch_tip,
     );
 
+    let test_model_id = m.id.clone();
     let actions = row()
         .gap(4.)
         .items_center()
@@ -431,7 +435,7 @@ fn render_row(
             false,
             test_enabled,
             move |s, tx| {
-                s.apply_connection(SettingsAction::TestModel(idx), tx);
+                s.apply_connection(SettingsAction::TestModel(test_model_id.clone()), tx);
             },
         ))
         .child(ghost_icon(

@@ -183,7 +183,7 @@ fn stale_non_save_reply_never_mutates_switched_editor_or_sets_retry() {
             // Stale Ok catalog reply for old-id must not open modal on new-id.
             s.gen_ui.saving = None;
             s.gen_ui.saving_meta = Some(SavingMeta::non_save("old-id".into()));
-            s.gen_ui.pending_after_save = Some(PendingAfterSave::TestModel(0));
+            s.gen_ui.pending_after_save = Some(PendingAfterSave::TestModel("gpt-test".into()));
             s.handle_settings_finish(
                 Finish::Catalog(Ok(CatalogProbe {
                     status: 200,
@@ -528,7 +528,7 @@ globalThis.paida = {
     .unwrap();
 
     let mut rt = dispatch_tx(guard.dir.clone(), cat, |_| {}, |s, tx| {
-        s.test_model(0, tx);
+        s.test_model("plug-text-1", tx);
     });
     wait_for_idle(&mut rt, Duration::from_secs(5));
     assert_eq!(chat_hits.load(Ordering::SeqCst), 0);

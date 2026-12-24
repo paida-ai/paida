@@ -498,7 +498,7 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
                     .absolute(0., 0.)
                     .hit()
                     .on_press(|s: &mut Studio, tx: &mut rune::Tx| {
-                        s.test_model(0, tx);
+                        s.test_model("vision-chat", tx);
                     }),
             )
         },
@@ -521,5 +521,74 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
         }),
         "expected invalid-config error toast, got {:?}",
         rt_issue.state.gen_ui.toasts.items()
+    );
+
+    // Long label + all 3 badges stay strictly contained at 840x560 (accounts for both row gaps).
+    let mut long_cat = mixed_cat("http://127.0.0.1:9/v1", true);
+    let mut p = long_cat.profiles()[0].clone();
+    p.models[0].label = "超长模型显示名称-LongVisionModelName-用于验证窄屏不越界".into();
+    long_cat = Catalogue::new(Settings {
+        version: 1,
+        services: vec![p],
+        defaults: Default::default(),
+    })
+    .unwrap();
+    let rt_long = boot(guard.dir.clone(), long_cat, (840., 560.), false, false);
+    for k in [
+        "model-label-0",
+        "model-ctx-0",
+        "model-badge-0",
+        "model-default-badge-0",
+        "model-test-0",
+        "model-edit-0",
+        "model-remove-0",
+        "model-toggle-0",
+    ] {
+        assert_inside(&rt_long, k, "cfg-model-row-0");
+    }
+    assert_no_overlap(
+        rect_of(&rt_long, "model-default-badge-0"),
+        rect_of(&rt_long, "model-test-0"),
+        "long row default badge vs test",
+    );
+
+    // Calling test_model for a removed model ID emits `"模型已移除"` without starting a probe.
+    let mut studio_rm = Studio::home(guard.dir.clone());
+    studio_rm.session.services = mixed_cat("http://127.0.0.1:9/v1", true);
+    studio_rm.open_settings(SettingsSection::Providers);
+    let mut rt_rm = Runtime::new(
+        studio_rm,
+        |s: &Studio, cx: &mut rune::Cx<Studio>| {
+            let base = view(s, cx);
+            let [_, _, w, h] = cx.visible_viewport();
+            rune::el().size(w, h).child(base).child(
+                rune::el()
+                    .key("rm-test-probe")
+                    .size(6., 6.)
+                    .absolute(0., 0.)
+                    .hit()
+                    .on_press(|s: &mut Studio, tx: &mut rune::Tx| {
+                        s.test_model("deleted-model-id", tx);
+                    }),
+            )
+        },
+        (1110., 680.),
+        Env::new(true, 1.),
+    );
+    for _ in 0..4 {
+        rt_rm.frame(0.05);
+    }
+    click(&mut rt_rm, "rm-test-probe");
+    assert!(rt_rm.state.gen_ui.saving.is_none());
+    assert!(
+        rt_rm
+            .state
+            .gen_ui
+            .toasts
+            .items()
+            .iter()
+            .any(|t| matches!(t.kind, ToastKind::Error) && t.message == "模型已移除"),
+        "expected removed-model error toast, got {:?}",
+        rt_rm.state.gen_ui.toasts.items()
     );
 }

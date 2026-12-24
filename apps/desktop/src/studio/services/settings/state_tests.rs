@@ -707,7 +707,7 @@ fn test_model_probes_text_via_chat_and_media_via_catalog_only() {
 
     // 1. Text probe succeeds -> green ConnectivitySuccess toast.
     let mut rt_ok = dispatch_tx(guard.dir.clone(), cat.clone(), |_| {}, |s, tx| {
-        s.apply_connection(SettingsAction::TestModel(0), tx);
+        s.apply_connection(SettingsAction::TestModel("gpt-test".into()), tx);
     });
     wait_for_idle(&mut rt_ok, Duration::from_secs(5));
     assert_eq!(chat_hits.load(Ordering::SeqCst), 1);
@@ -721,19 +721,20 @@ fn test_model_probes_text_via_chat_and_media_via_catalog_only() {
             .any(|t| matches!(t.kind, ToastKind::ConnectivitySuccess))
     );
 
-    // 2. Text probe error -> red Error toast with Retry(TestModel(0)).
+    // 2. Text probe error -> red Error toast with Retry(TestModel("gpt-test")).
     let mut rt_err = dispatch_tx(guard.dir.clone(), cat.clone(), |_| {}, |s, tx| {
-        s.apply_connection(SettingsAction::TestModel(0), tx);
+        s.apply_connection(SettingsAction::TestModel("gpt-test".into()), tx);
     });
     wait_for_idle(&mut rt_err, Duration::from_secs(5));
     assert_eq!(chat_hits.load(Ordering::SeqCst), 2);
     assert!(rt_err.state.gen_ui.toasts.items().iter().any(|t| {
-        matches!(t.kind, ToastKind::Error) && matches!(t.retry, Some(ToastRetry::TestModel(0)))
+        matches!(t.kind, ToastKind::Error)
+            && matches!(&t.retry, Some(ToastRetry::TestModel(id)) if id == "gpt-test")
     }));
 
     // 3. Image probe checks catalog only -> zero POST /images/generations.
     let mut rt_img = dispatch_tx(guard.dir.clone(), cat, |_| {}, |s, tx| {
-        s.apply_connection(SettingsAction::TestModel(1), tx);
+        s.apply_connection(SettingsAction::TestModel("img-ok".into()), tx);
     });
     wait_for_idle(&mut rt_img, Duration::from_secs(5));
     assert_eq!(media_gen_hits.load(Ordering::SeqCst), 0);

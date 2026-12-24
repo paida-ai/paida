@@ -46,7 +46,7 @@ pub(in crate::studio) enum SettingsSection {
 
 enum Finish {
     Probe(Result<String, String>),
-    ModelProbe(usize, String, Result<(), String>),
+    ModelProbe(String, String, Result<(), String>),
     Catalog(std::result::Result<CatalogProbe, GenError>),
     PluginModels(Result<Vec<ModelEntry>, String>),
     Change(Catalogue, Result<(), String>, Option<String>),
@@ -452,8 +452,8 @@ impl Studio {
     }
 
     pub(super) fn apply_connection(&mut self, job: SettingsAction, tx: &mut Tx) {
-        if let SettingsAction::TestModel(idx) = job {
-            self.test_model(idx, tx);
+        if let SettingsAction::TestModel(model_id) = job {
+            self.test_model(&model_id, tx);
             return;
         }
         if self.gen_ui.saving.is_some() {
@@ -473,6 +473,12 @@ impl Studio {
         let wake = self.waker.clone();
         let (send, rx) = mpsc::channel();
         let id = editor.profile.id.clone();
+        let status = match &job {
+            SettingsAction::Test => "正在检查连接，不发起生成",
+            SettingsAction::Catalog => "正在拉取模型目录，不发起生成",
+            SettingsAction::RefreshPlugin => "正在刷新插件模型列表",
+            _ => "正在更新设备设置",
+        };
         if job == SettingsAction::Remove {
             if !editor.deleting {
                 editor.status = "仅移除连接设置，不删除项目素材。再次点击确认。".into();
@@ -598,12 +604,6 @@ impl Studio {
             });
         }
         self.gen_ui.saving = Some(rx);
-        let status = match job {
-            SettingsAction::Test => "正在检查连接，不发起生成",
-            SettingsAction::Catalog => "正在拉取模型目录，不发起生成",
-            SettingsAction::RefreshPlugin => "正在刷新插件模型列表",
-            _ => "正在更新设备设置",
-        };
         editor.status = status.into();
         self.gen_ui.toasts.clear_pending();
         self.gen_ui
@@ -654,11 +654,11 @@ impl Studio {
     }
 }
 
-#[derive(PartialEq, Eq, Clone, Copy)]
+#[derive(PartialEq, Eq, Clone)]
 pub(super) enum SettingsAction {
     Save,
     Test,
-    TestModel(usize),
+    TestModel(String),
     Catalog,
     RefreshPlugin,
     Remove,
