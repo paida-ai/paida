@@ -117,10 +117,13 @@ pub fn probe_catalog(
             let entries = crate::plugin::fetch_models_checked(profile, temporary_key, &stop)?;
             let models: Vec<CatalogModel> = entries
                 .into_iter()
-                .map(|m| CatalogModel {
-                    display_name: (!m.label.trim().is_empty()).then(|| m.label.clone()),
-                    id: m.id,
-                    owned_by: None,
+                .map(|m| {
+                    let trimmed = m.label.trim();
+                    CatalogModel {
+                        display_name: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
+                        id: m.id,
+                        owned_by: None,
+                    }
                 })
                 .collect();
             let message = if !models.is_empty() {

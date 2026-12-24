@@ -285,9 +285,93 @@ fn openai_profile_without_models_passes_validation() {
     profile.models.clear();
 
     assert!(validate_profile(&profile).is_ok());
+    assert!(!profile.supports(Chat));
     assert!(
         profile.effective_models().is_empty(),
         "0-model OpenAI profile must not synthesize a placeholder model"
     );
     assert!(profile.select_model(Chat, None).is_err());
+
+    // Empty OpenAI preset cannot be registered as default or chosen over a configured provider.
+    let mut bad_defaults = Settings::default();
+    bad_defaults.services.push(profile.clone());
+    bad_defaults.defaults.insert(Chat, profile.id.clone());
+    assert!(bad_defaults.validate().is_err());
+
+    let mut real = Profile::new(Driver::Openai, "svc-real".into());
+    real.name = "已配置服务".into();
+    real.base_url = "https://api.openai.com/v1".into();
+    real.capabilities = vec![Chat];
+    real.model = "gpt-real".into();
+    let cat = Catalogue::new(Settings {
+        version: 1,
+        services: vec![profile, real],
+        defaults: Default::default(),
+    })
+    .unwrap();
+    assert_eq!(cat.resolve(Chat, None).unwrap().id, "svc-real");
+}
+
+#[test]
+fn catalogue_save_make_default_only_inserts_supported_capabilities() {
+    struct EnvGuard {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        dir: std::path::PathBuf,
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                // Single test in this binary touches config_path()/env vars.
+                unsafe {
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("paida-profiles-save-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let keys = ["PAIDA_GENERATION_CONFIG", "HOME", "XDG_CONFIG_HOME", "APPDATA"];
+    let saved = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
+    let _guard = EnvGuard { saved, dir: dir.clone() };
+    unsafe {
+        std::env::remove_var("PAIDA_GENERATION_CONFIG");
+        std::env::set_var("HOME", &dir);
+        std::env::set_var("XDG_CONFIG_HOME", &dir);
+        std::env::set_var("APPDATA", &dir);
+    }
+
+    let mut mixed = Profile::new(Driver::Openai, "svc-mixed".into());
+    mixed.name = "混合服务".into();
+    mixed.base_url = "https://api.openai.com/v1".into();
+    let chat_on = paida_generation::ModelEntry::new("m-chat".into(), paida_generation::ModelModality::Text);
+    let mut img_off = paida_generation::ModelEntry::new("m-img".into(), paida_generation::ModelModality::Image);
+    img_off.enabled = false;
+    mixed.models = vec![chat_on, img_off];
+    mixed.sync_capabilities_from_models();
+    assert_eq!(mixed.capabilities, vec![Chat, Image]);
+    assert!(mixed.supports(Chat));
+    assert!(!mixed.supports(Image));
+
+    let mut cat = Catalogue::default();
+    cat.save(mixed, None, Some(true)).unwrap();
+    let defaults = cat.default_ids();
+    assert_eq!(defaults.get(&Chat).map(String::as_str), Some("svc-mixed"));
+    assert!(!defaults.contains_key(&Image));
+
+    // Also verify a 0-model OpenAI profile saves cleanly with make_default = Some(true)
+    // without inserting unsupported capabilities into defaults.
+    let mut empty = Profile::new(Driver::Openai, "svc-empty-save".into());
+    empty.name = "空服务".into();
+    empty.base_url = "https://api.openai.com/v1".into();
+    empty.capabilities = vec![Chat];
+    cat.save(empty, None, Some(true)).unwrap();
+    assert_eq!(cat.default_ids().get(&Chat).map(String::as_str), Some("svc-mixed"));
 }

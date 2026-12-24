@@ -1,7 +1,10 @@
 //! Loopback tests for per-model text connectivity probing (`chat::probe_model`)
 //! and Anthropic-compatible `/v1/models` discovery via `probe_catalog`.
 use paida_generation::chat::{self, ChatProtocol};
-use paida_generation::{Capability, Credential, Driver, ModelEntry, ModelModality, Profile, TextModel, probe_catalog};
+use paida_generation::{
+    Capability, Credential, Driver, ModelEntry, ModelModality, Profile, TextModel, install_plugin,
+    probe_catalog,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
@@ -204,12 +207,23 @@ fn probe_model_hits_all_protocols_with_clamped_budget_and_redacts_errors() {
             }),
         ),
         json_resp(
+            "200 OK",
+            json!({
+                "model": "zero-budget",
+                "choices": [{ "index": 0, "message": { "role": "assistant", "content": "ok" }, "finish_reason": "stop" }]
+            }),
+        ),
+        json_resp(
             "401 Unauthorized",
             json!({ "error": { "message": format!("bad key {FAKE_KEY}") } }),
         ),
         json_resp(
             "404 Not Found",
             json!({ "error": { "message": format!("model missing {FAKE_KEY}") } }),
+        ),
+        json_resp(
+            "401 Unauthorized",
+            json!({ "error": { "message": "echoed temp-probe-secret-789" } }),
         ),
     ]);
 
@@ -234,6 +248,16 @@ fn probe_model_hits_all_protocols_with_clamped_budget_and_redacts_errors() {
         "claude-probe",
         None,
         Some("temp-probe-key-999"),
+        &stop,
+    )
+    .unwrap();
+    // Output limit 0 clamps to 1.
+    chat::probe_model(
+        &p,
+        ChatProtocol::ChatCompletions,
+        "zero-budget",
+        Some(0),
+        None,
         &stop,
     )
     .unwrap();
@@ -262,6 +286,27 @@ fn probe_model_hits_all_protocols_with_clamped_budget_and_redacts_errors() {
     assert!(err_404.contains("404"), "expected 404 in {err_404}");
     assert!(!err_404.contains(FAKE_KEY));
 
+    // Echoed temporary_key must be redacted from returned error message.
+    let err_temp = chat::probe_model(
+        &p,
+        ChatProtocol::ChatCompletions,
+        "gpt-probe",
+        Some(32),
+        Some("temp-probe-secret-789"),
+        &stop,
+    )
+    .unwrap_err();
+    assert!(err_temp.contains("401"), "expected 401 in {err_temp}");
+    assert!(!err_temp.contains("temp-probe-secret-789"));
+
+    // Blank model_id rejects locally without sending any request.
+    let count_before_blank = server.requests().len();
+    assert!(
+        chat::probe_model(&p, ChatProtocol::ChatCompletions, "   ", Some(32), None, &stop)
+            .is_err()
+    );
+    assert_eq!(server.requests().len(), count_before_blank);
+
     // Disabled profile rejects locally without sending any request.
     p.enabled = false;
     let count_before = server.requests().len();
@@ -272,7 +317,7 @@ fn probe_model_hits_all_protocols_with_clamped_budget_and_redacts_errors() {
     assert_eq!(server.requests().len(), count_before);
 
     let reqs = server.requests();
-    assert_eq!(reqs.len(), 5);
+    assert_eq!(reqs.len(), 7);
 
     assert_eq!(reqs[0].method, "POST");
     assert_eq!(reqs[0].target, "/v1/chat/completions");
@@ -287,6 +332,9 @@ fn probe_model_hits_all_protocols_with_clamped_budget_and_redacts_errors() {
     assert_eq!(reqs[2].header("anthropic-version"), Some("2023-06-01"));
     assert_eq!(reqs[2].header("x-api-key"), Some("temp-probe-key-999"));
     assert_eq!(reqs[2].json()["max_tokens"], 64);
+
+    assert_eq!(reqs[3].target, "/v1/chat/completions");
+    assert_eq!(reqs[3].json()["max_tokens"], 1);
 }
 
 #[test]
@@ -353,4 +401,47 @@ fn probe_catalog_sends_anthropic_version_and_parses_display_name() {
     assert_eq!(reqs[0].header("anthropic-version"), Some("2023-06-01"));
     assert_eq!(reqs[1].target, "/v1/models");
     assert_eq!(reqs[1].header("anthropic-version"), Some("2023-06-01"));
+}
+
+#[test]
+fn probe_catalog_trims_plugin_display_name() {
+    let plugin_src = r#"globalThis.paida = {
+        apiVersion: 1,
+        id: "trim-test-plugin",
+        name: "Trim Test Plugin",
+        models: [
+            { id: "m-init", label: "Init Model", modality: "image", capabilities: ["image"] }
+        ],
+        modelsRequest() { return { method: "GET", path: "models" }; },
+        parseModels(input) { return input.data.data; },
+        parameters() { return {}; },
+        estimate() { return null; },
+        submit() { return { method: "POST", path: "gen", body: {} }; },
+        poll(id) { return { method: "GET", path: "jobs/" + id }; },
+        parse() { return { state: "pending" }; }
+    };"#;
+
+    let server = MockServer::spawn(vec![json_resp(
+        "200 OK",
+        json!({
+            "data": [
+                { "id": "plug-trimmed", "label": "  Trimmed Plugin Label  ", "modality": "image", "capabilities": ["image"] },
+                { "id": "plug-blank", "label": "   ", "modality": "image", "capabilities": ["image"] }
+            ]
+        }),
+    )]);
+
+    let mut p = install_plugin(plugin_src.to_owned(), "plug-trim".into()).unwrap();
+    p.base_url = server.addr.clone();
+    p.timeout_seconds = 10;
+
+    let probed = probe_catalog(&p, None).unwrap();
+    assert_eq!(probed.models.len(), 2);
+    assert_eq!(probed.models[0].id, "plug-trimmed");
+    assert_eq!(
+        probed.models[0].display_name.as_deref(),
+        Some("Trimmed Plugin Label")
+    );
+    assert_eq!(probed.models[1].id, "plug-blank");
+    assert_eq!(probed.models[1].display_name, None);
 }

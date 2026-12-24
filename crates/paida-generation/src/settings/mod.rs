@@ -604,12 +604,15 @@ impl Profile {
     pub fn supports(&self, c: Capability) -> bool {
         self.enabled
             && self.capabilities.contains(&c)
-            && (self.models.is_empty()
-                || self.models.iter().any(|m| {
+            && if self.models.is_empty() {
+                !(self.driver == Driver::Openai && self.model.trim().is_empty())
+            } else {
+                self.models.iter().any(|m| {
                     m.enabled
                         && m.capabilities.contains(&c)
                         && discovery::modality_allows_capability(m.modality, c)
-                }))
+                })
+            }
     }
 }
 
@@ -828,7 +831,9 @@ impl Catalogue {
         });
         if make_default == Some(true) && profile.enabled {
             for cap in &profile.capabilities {
-                next.defaults.insert(*cap, profile.id.clone());
+                if profile.supports(*cap) {
+                    next.defaults.insert(*cap, profile.id.clone());
+                }
             }
         }
         if let Some(i) = index {
