@@ -14,6 +14,36 @@ fn examples() -> Catalogue {
 }
 
 #[test]
+fn legacy_seconds_are_a_default_while_explicit_model_durations_are_limits() {
+    let services = examples();
+    let mut video = services
+        .resolve(Video, Some("studio-video"))
+        .unwrap()
+        .clone();
+    assert_eq!(video.seconds, Some(4));
+    assert!(video.models.is_empty());
+    for capability in [Video, ImageToVideo] {
+        let count = usize::from(capability.reference());
+        let selected = video.select_model(capability, None).unwrap();
+        assert!(selected.legal_video_durations().is_empty());
+        for value in [None, Some(4), Some(5)] {
+            validate_inputs(&video, capability, "车站", count, None, value).unwrap();
+        }
+        for value in [0, 601] {
+            assert!(validate_inputs(&video, capability, "车站", count, None, Some(value)).is_err());
+        }
+    }
+    assert_eq!(video.seconds, Some(4));
+    let mut model = video.select_model(Video, None).unwrap();
+    model.durations = vec![4, 8];
+    video.models = vec![model];
+    validate_profile(&video).unwrap();
+    validate_inputs(&video, Video, "车站", 0, None, None).unwrap();
+    validate_inputs(&video, Video, "车站", 0, None, Some(8)).unwrap();
+    assert!(validate_inputs(&video, Video, "车站", 0, None, Some(5)).is_err());
+}
+
+#[test]
 fn shipped_examples_are_valid_and_selection_never_leaks_config() {
     let mut c = examples();
     assert_eq!(c.default_ids().len(), Capability::CORE.len());

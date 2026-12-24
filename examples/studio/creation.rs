@@ -357,8 +357,13 @@ mod tests {
         g.preset.count = 3;
         g.preset.length = 1;
         g.preset.style = 2;
+        let plan = s
+            .generation_plan(mode)
+            .expect("sample video preset must validate");
+        assert_eq!(plan.preset.count, 3);
         s.plan_creation(mode);
         s.confirm_creation();
+        assert_eq!(s.jobs.len(), 3);
         s.tick_jobs(10.);
         s.tick_jobs(11.81);
         s.place_creation(mode, None);

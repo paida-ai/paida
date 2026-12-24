@@ -331,7 +331,6 @@ impl Profile {
             } else {
                 ModelModality::Image
             };
-            let has_video = pic_caps.iter().any(|c| c.video());
             out.push(ModelEntry {
                 id: id.clone(),
                 label: label.clone(),
@@ -343,11 +342,9 @@ impl Profile {
                 resolutions: vec![],
                 image_profiles: vec![],
                 edit_profiles: vec![],
-                durations: if has_video {
-                    self.seconds.into_iter().collect()
-                } else {
-                    vec![]
-                },
+                // A v1 service's `seconds` is only a request default. A closed
+                // set of durations must come from the model's own metadata.
+                durations: vec![],
                 max_input_images: self.max_references,
                 max_input_videos: None,
                 unlisted: false,

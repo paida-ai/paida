@@ -548,6 +548,10 @@ jobs:
       - name: Exercise playback and interaction
         timeout-minutes: 5
         run: cargo test --release --workspace --features verify --locked --no-fail-fast -- --nocapture
+      - name: Check the 05 sample against current service defaults
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        timeout-minutes: 12
+        run: cargo test --release --locked --features verify --example studio
       - name: Verify upstream map and boundary tests
         if: "!cancelled() && steps.fetched.outcome == 'success'"
         shell: bash
