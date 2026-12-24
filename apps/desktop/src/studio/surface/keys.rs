@@ -37,6 +37,11 @@ impl Studio {
             tx.instant();
             return true;
         }
+        if e.key == Key::Escape && self.draft.popover_open() {
+            self.draft.close_popover();
+            tx.instant();
+            return true;
+        }
         if e.key == Key::Escape && self.editor.selected_link.is_some() {
             self.editor.selected_link = None;
             tx.instant();

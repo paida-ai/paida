@@ -1,15 +1,45 @@
 //! UI is anchored to the selected object. Changing a view never changes a take.
-use super::controls::{glyph, icon, shell};
+use super::controls::{glyph, icon};
 use super::*;
 use crate::canvas::{Id, Node};
-use rune::{FileDialogOptions, TextEdit, row, text_input};
+use paida_feature_audio::AudioCapabilityKind;
+use rune::{FileDialogOptions, TextEdit, row};
+use std::collections::HashMap;
 
+mod composer;
 mod multi;
+mod params_popover;
+mod popovers;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NodePopover {
+    Model,
+    Params,
+    Duration,
+    RefPicker,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(in crate::studio) struct NodePrefs {
+    pub service_id: Option<String>,
+    pub model_id: Option<String>,
+    pub aspect_ratio: Option<String>,
+    pub resolution: Option<String>,
+    pub seconds: Option<u32>,
+    pub generate_audio: Option<bool>,
+    pub count: u32,
+    pub audio_cap: Option<AudioCapabilityKind>,
+    pub audio_voice: Option<String>,
+    pub audio_seconds: Option<u32>,
+}
 
 pub(super) struct Draft {
     pub owner: Option<Id>,
     pub input: TextEdit,
     group: Option<u64>,
+    pub(super) popover: Option<NodePopover>,
+    pub(super) model_search: TextEdit,
+    saved_prefs: HashMap<Id, NodePrefs>,
 }
 impl Draft {
     pub fn new(board: &Board, id: Option<Id>) -> Self {
@@ -21,8 +51,52 @@ impl Draft {
             owner: id,
             input: TextEdit::new(text),
             group: None,
+            popover: None,
+            model_search: TextEdit::new(""),
+            saved_prefs: HashMap::new(),
         }
     }
+    pub fn rebind(&mut self, board: &Board, id: Option<Id>) {
+        if self.owner != id {
+            self.popover = None;
+            self.model_search = TextEdit::new("");
+        }
+        let text = id
+            .and_then(|v| board.get(v))
+            .map(|n| n.prompt.as_str())
+            .unwrap_or("");
+        self.owner = id;
+        self.input = TextEdit::new(text);
+        self.group = None;
+    }
+    pub fn prefs_for(&self, id: Id) -> Option<&NodePrefs> {
+        self.saved_prefs.get(&id)
+    }
+    pub fn prefs_mut(&mut self, id: Id) -> &mut NodePrefs {
+        self.saved_prefs.entry(id).or_default()
+    }
+    pub fn popover_open(&self) -> bool {
+        self.popover.is_some()
+    }
+    pub fn close_popover(&mut self) {
+        self.popover = None;
+        self.model_search = TextEdit::new("");
+    }
+    pub fn toggle_popover(&mut self, which: NodePopover) {
+        if self.popover == Some(which) {
+            self.close_popover();
+        } else {
+            self.popover = Some(which);
+            self.model_search = TextEdit::new("");
+        }
+    }
+}
+
+pub(super) fn panel_backing(w: f32, h: f32) -> El {
+    el().size(w, h)
+        .absolute(0., 0.)
+        .on_wheel_any(|_, _| true)
+        .on_magnify(|_: &mut Studio, _, _| true)
 }
 
 impl Studio {
@@ -54,7 +128,7 @@ impl Studio {
         }
         let selection = self.current();
         if self.draft.owner != selection {
-            self.draft = Draft::new(&self.session.board, selection);
+            self.draft.rebind(&self.session.board, selection);
             dirty = true;
         }
         self.draft
@@ -349,33 +423,29 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
         w - tools_width - 12.,
     );
     let (bar_x, bar_y) = if s.shell.enabled && y < 164. {
-        if n.image.is_some() && y + nh + 70. < h {
-            (bar_left, y + nh + 14.)
-        } else {
-            (bar_left, 94.)
-        }
+        (bar_left, 94.)
     } else if y >= 140. || (bar_left >= 321. && y > 84.) {
         (bar_left, y - 72.)
-    } else if n.kind == Kind::Image && n.image.is_some() && y + nh + 70. < h {
-        (bar_left, y + nh + 14.)
     } else {
         (bar_left.max(321.).min(w - tools_width - 12.), 14.)
     };
-    stage = stage.child(tools(n, pending_count, recoverable_count).absolute(bar_x, bar_y));
-    if n.kind == Kind::Image && n.image.is_some() {
+    if !s.draft.popover_open() {
+        stage = stage.child(tools(n, pending_count, recoverable_count).absolute(bar_x, bar_y));
+    }
+    if n.camera().is_some() {
         return stage;
     }
     let production = s.shell.work.stage == shell::Stage::Assets;
     let floor = h - if production { 68. } else { 0. };
     let compact = n.kind != Kind::Text && y + nh + 186. > floor;
     let ph = if n.kind == Kind::Text {
-        84.
+        100.
     } else if n.kind == Kind::Audio {
-        if compact { 116. } else { 132. }
+        if compact { 120. } else { 136. }
     } else if compact {
-        136.
+        138.
     } else {
-        162.
+        164.
     };
     let py = (y + nh + if compact { 10. } else { 14. }).min(h - ph - 8.);
     let [vx, vy, vw, _] = super::controls::view_controls_rect(left, w, h);
@@ -387,7 +457,7 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     } else {
         left + 76.
     };
-    let pw = nw.clamp(372., 640.).min(w - limit - 14.);
+    let pw = nw.clamp(436., 620.).min(w - limit - 14.);
     let px = (cx - pw * 0.5).clamp(limit, (w - pw - 14.).max(limit));
     // Reserve the floating conversation button in both the compact and full
     // layouts. In particular a 840 x 560 window can have the shelf open,
@@ -405,134 +475,9 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     } else {
         (px, py)
     };
-    let mut panel = shell()
-        .key("edit-panel")
-        .size(pw, ph)
-        .absolute(px, py)
-        .hit();
-    if n.kind == Kind::Audio {
-        panel = services::generate_control(s, n, pw, ph, panel);
-    } else if n.kind != Kind::Text {
-        let mut refs = row()
-            .gap(8.)
-            .items_center()
-            .absolute(15., if compact { 6. } else { 13. });
-        for from in s.session.board.inputs(id).into_iter().take(5) {
-            let Some(r) = s.session.board.get(from) else {
-                continue;
-            };
-            let mut thumb = el()
-                .key(format!("ref-{from}"))
-                .button_role()
-                .label(format!("定位 {}", r.title))
-                .size(41., 36.)
-                .radius(7.)
-                .clip_rounded(7.)
-                .fill(c(tone::PAPER))
-                .center()
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                    tx.instant();
-                    s.session.selected = vec![from];
-                    s.sync_text();
-                });
-            if let Some(path) = r.image.as_ref() {
-                thumb = thumb.fill(c(tone::MEDIA_TILE)).child(
-                    el().size(41., 36.)
-                        .pixels_fit(&s.still_card(from, path, 360.), SurfaceFit::Fill),
-                );
-            } else if let Some(clip) = r.roll.main() {
-                if let Some(image) = s.video_poster(clip) {
-                    thumb = thumb.pixels_fit(&image, SurfaceFit::Fill);
-                }
-            } else if r.kind == Kind::Audio {
-                thumb = thumb.child(glyph("wave", 17., tone::TAGS[0]));
-            } else {
-                thumb = thumb.child(glyph("text", 17., tone::SECONDARY));
-            }
-            refs = refs.child(thumb);
-        }
-        panel = panel.child(
-            refs.child(
-                icon(
-                    "add-ref",
-                    "plus",
-                    "添加参考素材",
-                    false,
-                    move |studio, tx| {
-                        let source = studio.session.root.clone();
-                        tx.open_files(
-                            FileDialogOptions {
-                                title: "添加参考素材并连接到节点".into(),
-                                ..Default::default()
-                            },
-                            move |s: &mut Studio, result, tx| {
-                                if !s.accepts_picker(&source) {
-                                    return;
-                                }
-                                match result {
-                                    Ok(Some(files)) => {
-                                        for file in files {
-                                            if let Err(err) = s.import_reference(id, file) {
-                                                s.session.jobs.note(err);
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    Err(e) => s.session.jobs.note(format!("选择文件失败 · {e}")),
-                                    Ok(None) => (),
-                                }
-                                tx.wake_after(Duration::from_millis(50));
-                            },
-                        )
-                    },
-                )
-                .fill(c(tone::EDGE)),
-            ),
-        );
-        panel = services::generate_control(s, n, pw, ph, panel);
-    }
-    let y = if n.kind == Kind::Text || n.kind == Kind::Audio {
-        13.
-    } else if compact {
-        44.
-    } else {
-        60.
-    };
-    let placeholder = match n.kind {
-        Kind::Text => "写下灵感或一段对白…",
-        Kind::Image => "描述想要的画面，或添加一张参考图…",
-        Kind::Video => "描述画面、人物和镜头运动…",
-        Kind::Audio => "描述想要的语音、音乐或音效…",
-    };
-    // Rune text inputs grow with composition and multi-line pastes. Clip
-    // and scroll in the editor rather than spilling onto the next card.
-    // Reserve whole rows above the provider and generate buttons. Longer
-    // prompts remain scrollable instead of showing a slice of another row.
-    let field_h = if n.kind == Kind::Text {
-        tone::metrics::PROMPT_LINE * 3.
-    } else {
-        tone::metrics::PROMPT_LINE * 2.
-    };
-    let field_w = pw - 34.;
-    let input = text_input(
-        &s.draft.input,
-        TextStyle::new(tone::font::LEAD, tone::font::NORMAL),
-    )
-    .on_edit(|s: &mut Studio| &mut s.draft.input)
-    .on_submit(|s: &mut Studio, _| {
-        s.sync_text();
-    })
-    .label("节点描述")
-    .key("node-prompt")
-    .color(c(tone::INK))
-    .placeholder(placeholder, c(tone::PLACEHOLDER))
-    .caret(c(tone::BLUE), c(tone::SELECTION));
-    panel = panel.child(
-        paida_ui::paint::text_viewport(format!("node-prompt-scroll-{id}"), input, field_w, field_h)
-            .absolute(17., y),
-    );
-    stage.child(panel)
+    let panel = composer::build_panel(s, n, px, py, pw, ph, compact);
+    let stage = stage.child(panel);
+    popovers::overlay(s, n, px, py, pw, ph, w, h, stage)
 }
 
 pub(super) fn notice(s: &Studio, w: f32, h: f32, root: El) -> El {

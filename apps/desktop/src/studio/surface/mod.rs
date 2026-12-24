@@ -32,6 +32,8 @@ pub(super) struct Editor {
     pub(super) drag: Option<Point>,
     pub(super) marquee: Option<(Point, Point)>,
     right_pan: Option<RightPan>,
+    pub(super) panning: bool,
+    pub(super) wire_phase: f32,
     pub wire: Option<(Id, bool, Point)>,
     pub(super) hovered_node: Option<Id>,
     reconnect: Option<ReconnectDrag>,
@@ -55,6 +57,8 @@ impl Editor {
             drag: None,
             marquee: None,
             right_pan: None,
+            panning: false,
+            wire_phase: 0.35,
             wire: None,
             hovered_node: None,
             reconnect: None,
@@ -96,7 +100,8 @@ impl Studio {
         {
             self.editor.group_rename = None;
         }
-        self.draft = panel::Draft::new(&self.session.board, self.session.selected.first().copied());
+        self.draft
+            .rebind(&self.session.board, self.session.selected.first().copied());
         self.draft
             .input
             .set_return_inserts_newline(self.shell.work.stage == shell::Stage::Script);
@@ -163,7 +168,27 @@ impl Studio {
     pub(super) fn editor_blocking(&self) -> bool {
         self.editor.template_open || self.editor.group_rename.is_some() || self.audio_blocking()
     }
-    pub(super) fn editor_poll(&mut self, _clock: f64, _reduce: bool, _tx: &mut Tx) -> bool {
+    pub(super) fn has_highlighted_wire(&self) -> bool {
+        if self.editor.selected_link.is_some() {
+            return true;
+        }
+        self.session.selected.iter().any(|&id| {
+            !self.session.board.inputs(id).is_empty() || !self.session.board.outputs(id).is_empty()
+        })
+    }
+    pub(super) fn editor_poll(&mut self, clock: f64, reduce: bool, tx: &mut Tx) -> bool {
+        if !self.snapshot
+            && !reduce
+            && self.covered.is_none()
+            && !self.shell.home_visible
+            && self.gen_ui.page().is_none()
+            && self.has_highlighted_wire()
+        {
+            let next = ((clock * 0.55).rem_euclid(1.0)) as f32;
+            self.editor.wire_phase = next;
+            tx.wake_after(Duration::from_millis(16));
+            return true;
+        }
         false
     }
     pub(super) fn editor_overlay(&self, w: f32, h: f32) -> Option<El> {

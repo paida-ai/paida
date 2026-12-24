@@ -269,7 +269,7 @@ fn assistant_floats_moves_and_resizes_without_reflow_or_event_leaks() {
                     "agent-south",
                     "agent-move",
                     "director-input",
-                    "director-save",
+                    "director-send",
                     "agent-close",
                 ],
                 size,
@@ -345,34 +345,21 @@ fn assistant_floats_moves_and_resizes_without_reflow_or_event_leaks() {
     }
 }
 #[test]
-fn title_history_reads_in_place_without_changing_draft_view_selection_or_project() {
+fn director_draft_and_refs_stay_isolated_from_canvas_view_selection_and_project() {
     run((1370., 932.), false, |ui| {
         blank(ui);
         click(ui, "start-asset-1-0");
         click(ui, "agent-on");
-        click(ui, "agent-options");
-        click(ui, "director-input");
-        ui.ime(Ime::Commit("保留这个场景的灯光".into()));
-        step(ui);
-        click(ui, "director-save");
-        assert_eq!(ui.state.board.inputs(2), vec![1]);
+        click(ui, "agent-prefs");
         click(ui, "agent-options");
         click(ui, "director-input");
         ui.ime(Ime::Commit("草稿🚃".into()));
         step(ui);
         let refs = ui.state.shell.work.refs.clone();
+        assert_eq!(refs, vec![1]);
         let view = ui.state.board.view;
         let selected = ui.state.session.selected.clone();
         let root = ui.state.root.clone();
-        click(ui, "list-conversations");
-        assert!(ui.find("director-history").is_some());
-        click(ui, "director-history-2");
-        assert!(ui.find("director-reading").is_some());
-        key(ui, Key::Escape);
-        assert!(ui.find("director-reading").is_none());
-        click(ui, "list-conversations");
-        key(ui, Key::Escape);
-        assert!(ui.find("director-history").is_none());
         assert_eq!(ui.state.root, root);
         assert_eq!(ui.state.shell.work.stage, Stage::Assets);
         assert!(!ui.state.shell.home_visible);
@@ -382,7 +369,7 @@ fn title_history_reads_in_place_without_changing_draft_view_selection_or_project
         click(ui, "agent-on");
         assert_eq!(ui.state.shell.work.message.text, "草稿🚃");
         assert_eq!(ui.state.shell.work.refs, refs);
-        assert_eq!(ui.state.board.nodes.len(), 2);
+        assert_eq!(ui.state.board.nodes.len(), 1);
     });
 }
 
@@ -463,6 +450,7 @@ fn panels_are_local_to_a_tab_and_lookups_stay_inside_the_current_production() {
         click(ui, "agent-on");
         drag(ui, "agent-move", -200., -65.);
         let moved = rect(ui, "assistant");
+        click(ui, "agent-prefs");
         click(ui, "agent-options");
         click(ui, "director-input");
         ui.ime(Ime::Commit("雨天".into()));
@@ -498,34 +486,21 @@ fn panels_are_local_to_a_tab_and_lookups_stay_inside_the_current_production() {
 }
 
 #[test]
-fn title_menu_is_keyboard_navigable_and_closes_on_an_outside_click() {
+fn director_panel_popovers_close_cleanly_on_escape_and_outside_click() {
     run((932., 620.), true, |ui| {
         blank(ui);
         click(ui, "agent-on");
-        for idea in ["方案一", "方案二"] {
-            click(ui, "director-input");
-            ui.ime(Ime::Commit(idea.into()));
-            step(ui);
-            click(ui, "director-save");
-        }
-        click(ui, "list-conversations");
-        ui.pointer_down(145., 240.);
-        ui.pointer_up(145., 240.);
-        step(ui);
-        assert!(ui.find("director-history").is_none());
-        assert!(ui.find("assistant").is_some());
-        click(ui, "list-conversations");
-        key(ui, Key::Down);
-        key(ui, Key::Down);
-        key(ui, Key::Enter);
-        assert!(ui.find("director-reading").is_some());
-        click(ui, "director-cite");
-        assert_eq!(ui.state.shell.work.refs, vec![1]);
+        click(ui, "agent-skill");
+        assert!(ui.find("director-skills").is_some());
         key(ui, Key::Escape);
+        assert!(ui.find("director-skills").is_none());
+        click(ui, "agent-prefs");
+        assert!(ui.find("director-prefs").is_some());
+        key(ui, Key::Escape);
+        assert!(ui.find("director-prefs").is_none());
         key(ui, Key::Escape);
         assert!(ui.find("assistant").is_none());
         assert!(ui.find("production-library").is_some());
-        assert_eq!(ui.state.board.nodes.len(), 2);
     });
 }
 

@@ -169,17 +169,21 @@ impl Studio {
                 active: false,
             });
             self.deck.cancel_pending();
+            tx.set_cursor(Some(Cursor::Grabbing));
+            tx.instant();
             return;
         }
         let Some(mut pan) = self.editor.right_pan.take() else {
+            tx.set_cursor(None);
             return;
         };
         if d.cancelled() {
             if pan.active {
                 self.session.board.view = pan.without_pan;
                 self.release_outside_view();
-                tx.instant();
             }
+            tx.set_cursor(None);
+            tx.instant();
             return;
         }
         pan.active |= d.dx.abs() > RIGHT_DRAG_SLOP || d.dy.abs() > RIGHT_DRAG_SLOP;
@@ -194,8 +198,12 @@ impl Studio {
         }
         if d.phase != Phase::Up {
             self.editor.right_pan = Some(pan);
-        } else if pan.active && self.session.board.view != pan.without_pan {
-            self.session.changed();
+        } else {
+            tx.set_cursor(None);
+            if pan.active && self.session.board.view != pan.without_pan {
+                self.session.changed();
+            }
+            tx.instant();
         }
     }
 
@@ -203,6 +211,8 @@ impl Studio {
         tx.instant();
         if d.phase == Phase::Down {
             d.data_xy = self.session.board.view.offset;
+            self.editor.panning = true;
+            tx.set_cursor(Some(Cursor::Grabbing));
         } else {
             self.session.board.view.offset = d.data_xy;
             if !d.cancelled() {
@@ -210,6 +220,8 @@ impl Studio {
             }
             self.release_outside_view();
             if d.phase == Phase::Up {
+                self.editor.panning = false;
+                tx.set_cursor(None);
                 self.session.changed();
             }
         }
@@ -250,9 +262,16 @@ impl Studio {
                     && tx.button() == PointerButton::Primary
                 {
                     self.editor.marquee = Some(([d.x, d.y], [d.x, d.y]));
+                } else {
+                    self.editor.panning = true;
+                    tx.set_cursor(Some(Cursor::Grabbing));
                 }
             }
             _ => {
+                if d.phase == Phase::Up {
+                    self.editor.panning = false;
+                    tx.set_cursor(None);
+                }
                 if d.data == 2. {
                     return;
                 }

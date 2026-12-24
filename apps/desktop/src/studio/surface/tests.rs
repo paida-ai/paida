@@ -657,3 +657,43 @@ fn wheel_pinch_dispatch_keeps_notches_consistent_and_survives_pan_cancel() {
     );
     scene.close();
 }
+
+#[test]
+fn right_drag_shows_grabbing_hand_cursor_and_selected_wire_animates_flow() {
+    let mut scene = Scene::open();
+    // 1. Right-drag on blank canvas AND on a node switches cursor to Grabbing immediately and restores on release.
+    let blank = scene.blank_point();
+    scene.rt.pointer_move(blank[0], blank[1]);
+    scene.rt.frame(0.);
+    assert_eq!(scene.rt.cursor(), rune::Cursor::Default);
+
+    scene.rt.secondary_down(blank[0], blank[1]);
+    scene.rt.frame(0.);
+    assert_eq!(scene.rt.cursor(), rune::Cursor::Grabbing);
+    scene.rt.pointer_move(blank[0] + 24., blank[1] - 12.);
+    scene.rt.frame(0.);
+    assert_eq!(scene.rt.cursor(), rune::Cursor::Grabbing);
+    scene.rt.secondary_up(blank[0] + 24., blank[1] - 12.);
+    scene.rt.frame(0.);
+    assert_eq!(scene.rt.cursor(), rune::Cursor::Default);
+
+    let (nx, ny) = scene.rt.find(&format!("node-body-{}", scene.a)).unwrap();
+    scene.rt.secondary_down(nx, ny);
+    scene.rt.pointer_move(nx + 18., ny + 10.);
+    scene.rt.frame(0.);
+    assert_eq!(scene.rt.cursor(), rune::Cursor::Grabbing);
+    scene.rt.secondary_up(nx + 18., ny + 10.);
+    scene.rt.frame(0.);
+    assert_eq!(scene.rt.cursor(), rune::Cursor::Default);
+
+    // 2. Selecting a connected node advances wire_phase during runtime polling.
+    scene.rt.poll = Some(crate::studio::poll);
+    assert!(scene.rt.state.has_highlighted_wire());
+    let phase0 = scene.rt.state.editor.wire_phase;
+    scene.rt.frame(0.25);
+    assert!(
+        (scene.rt.state.editor.wire_phase - phase0).abs() > 0.01,
+        "wire_phase must advance while a connected node is selected"
+    );
+    scene.close();
+}

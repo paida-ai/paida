@@ -22,6 +22,7 @@ mod submit_view;
 mod widgets;
 
 pub(in crate::studio) use creation::HistoryStatus;
+pub(in crate::studio) use media_options::{MediaConstraints, MediaTuple};
 use form::{ApiFormat, Auth, Field, Form};
 use settings::autosave::{PendingAfterSave, SavingMeta};
 use settings::toast::{ToastKind, ToastQueue, ToastRetry};
@@ -29,7 +30,7 @@ pub(super) use settings::{
     providers_pane, settings_modal_overlay, settings_popover_overlays, settings_view,
 };
 use submit::Review;
-pub(super) use submit_view::{confirmation_view, generate_control};
+pub(super) use submit_view::confirmation_view;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

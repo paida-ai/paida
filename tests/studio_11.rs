@@ -203,17 +203,11 @@ fn director_uses_local_text_nodes_and_keeps_unsent_text_and_refs_in_their_own_ta
     t.paste("director-input", "另一个项目");
     t.go(&first);
     t.click("agent-on");
-    t.click("director-save");
-    assert_eq!(t.ui.state.node(2).unwrap().prompt, "保留车铃");
-    assert_eq!(t.ui.state.board.inputs(2), vec![1]);
-    assert!(t.ui.find("drop-ref-1").is_none());
-    t.ui.state.undo();
-    assert!(t.ui.state.board.get(2).is_none());
-    assert!(t.ui.state.board.get(1).is_some());
+    assert_eq!(t.ui.state.director_draft_text(), "保留车铃");
+    assert_eq!(t.ui.state.director_refs(), &[1]);
     t.go(&second);
-    t.click("director-save");
-    assert_eq!(t.ui.state.node(2).unwrap().prompt, "另一个项目");
-    assert_eq!(t.ui.state.board.inputs(2), vec![1]);
+    assert_eq!(t.ui.state.director_draft_text(), "另一个项目");
+    assert_eq!(t.ui.state.director_refs(), &[1]);
     assert_eq!(t.ui.state.jobs.receipts().count(), 0);
     t.close();
 }
@@ -323,18 +317,17 @@ fn audition_renders_the_requested_alternate_without_changing_the_selected_take()
 }
 
 #[test]
-fn pinning_a_director_note_does_not_replace_the_active_script() {
+fn citing_active_script_in_director_does_not_replace_the_active_script() {
     let mut t = Trial::new(false, (1370., 932.));
     t.click("nav-studio");
     t.paste("drama-idea", "原剧本");
     t.click("open-drama");
     t.click("script-mention");
     t.paste("director-input", "保留对白，改成远景");
-    t.click("director-save");
     assert_eq!(t.ui.state.session.selected, vec![1]);
     assert_eq!(t.ui.state.node(1).unwrap().prompt, "原剧本");
-    assert_eq!(t.ui.state.node(2).unwrap().prompt, "保留对白，改成远景");
-    assert_eq!(t.ui.state.board.inputs(2), vec![1]);
+    assert_eq!(t.ui.state.director_refs(), &[1]);
+    assert_eq!(t.ui.state.director_draft_text(), "保留对白，改成远景");
     assert!(t.ui.find("script-field").is_some());
     assert!(t.ui.find("manuscript-text-1").is_some());
     t.close();

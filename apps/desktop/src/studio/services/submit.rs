@@ -438,7 +438,9 @@ impl Studio {
             uploads = vec![id];
         }
         let kind = node.kind;
+        let prefs = self.draft.prefs_for(id).cloned();
         let frozen_seed = (paida_core::project::uid() % 2_000_000_000) as u32;
+        let has_explicit_model = prefs.as_ref().and_then(|p| p.model_id.as_ref()).is_some();
         let mut review = Review {
             id,
             kind,
@@ -448,13 +450,16 @@ impl Studio {
             available,
             uploads,
             first: 0,
-            selected: None,
-            model: None,
-            seconds: None,
-            aspect_ratio: None,
-            resolution: None,
-            generate_audio: None,
-            count: 1,
+            selected: prefs.as_ref().and_then(|p| p.service_id.clone()),
+            model: prefs.as_ref().and_then(|p| p.model_id.clone()),
+            seconds: prefs.as_ref().and_then(|p| p.seconds),
+            aspect_ratio: prefs.as_ref().and_then(|p| p.aspect_ratio.clone()),
+            resolution: prefs.as_ref().and_then(|p| p.resolution.clone()),
+            generate_audio: prefs.as_ref().and_then(|p| p.generate_audio),
+            count: prefs
+                .as_ref()
+                .map(|p| p.count.clamp(1, 4))
+                .unwrap_or(1),
             frozen_seed,
             error: String::new(),
             model_error: None,
@@ -462,8 +467,9 @@ impl Studio {
             plan_cache: None,
             quote_evals: 0,
         };
-        review.reconcile_with(&self.session.services, true);
+        review.reconcile_with(&self.session.services, !has_explicit_model);
         review.refresh_plan(&self.session);
+        self.draft.close_popover();
         self.gen_ui.review = Some(review);
         self.deck.stop();
         self.reconcile();

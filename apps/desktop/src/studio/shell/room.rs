@@ -172,7 +172,11 @@ impl Studio {
             {
                 let active = match field {
                     Some("director-input") => {
-                        Some((hub::Source::Director, &self.shell.work.message))
+                        if self.shell.work.message.text.is_empty() && matches!(value.as_str(), "/" | "／") {
+                            self.open_director_skills(tx);
+                            return Some(true);
+                        }
+                        None
                     }
                     Some("drama-idea") => Some((hub::Source::Drama, &self.shell.hub.script)),
                     Some("idea") => Some((hub::Source::Home, &self.shell.hub.idea)),
@@ -196,7 +200,7 @@ impl Studio {
             if e.key == Key::Enter && (e.mods.ctrl || e.mods.cmd) {
                 match field {
                     Some("drama-idea") => self.start_idea(hub::Source::Drama),
-                    Some("director-input") => self.save_director(),
+                    Some("director-input") => self.submit_director_chat(tx),
                     Some("idea") => self.start_idea(hub::Source::Home),
                     _ => return Some(false),
                 }

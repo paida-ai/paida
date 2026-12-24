@@ -15,6 +15,15 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
     }
     let dx = eye.offset[0].rem_euclid(gap);
     let dy = eye.offset[1].rem_euclid(gap);
+    let pan_cursor = if s.editor.right_pan.is_some() || s.editor.panning {
+        Cursor::Grabbing
+    } else if s.lab.space {
+        Cursor::Grab
+    } else if s.editor.select_tool {
+        Cursor::Crosshair
+    } else {
+        Cursor::Default
+    };
     let mut page = el()
         // A retiring board stays visible, but has no interactive identity
         // until a successful hand-off or recovery of the previous session.
@@ -26,6 +35,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         .absolute(0., 0.)
         .size(w, h)
         .fill(c(tone::CANVAS))
+        .cursor(pan_cursor)
         .clip_rounded(0.)
         .on_layout_tx(|s: &mut Studio, [_, _, width, height], tx| {
             s.initial_layout(width, height, tx)
@@ -37,6 +47,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         .key("canvas-layer")
         .absolute(0., 0.)
         .size(w, h)
+        .cursor(pan_cursor)
         .pointer_buttons([PointerButton::Secondary])
         .on_secondary_press_local(move |s: &mut Studio, p, tx| {
             s.backdrop_context([p.x, p.y], w, h, tx);
@@ -52,15 +63,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 PixelsWrap::Repeat,
             )
             .layer_opacity(if s.board.nodes.is_empty() { 0.78 } else { 0.46 })
-            .cursor(if s.editor.right_pan.is_some_and(|p| p.active) {
-                Cursor::Grabbing
-            } else if s.lab.space {
-                Cursor::Grab
-            } else if s.editor.select_tool {
-                Cursor::Crosshair
-            } else {
-                Cursor::Default
-            })
+            .cursor(pan_cursor)
             .pointer_buttons([PointerButton::Middle])
             .on_drag(Studio::backdrop),
     );

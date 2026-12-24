@@ -4,8 +4,10 @@ use super::chat::{
     DIRECTOR_COMPOSER, DIRECTOR_MENTIONS, DIRECTOR_RT, active_mode, draft_snapshot,
     mention_candidates, ref_scope,
 };
+use super::composer::provider_mark_for_service;
 use super::context::thread_send_summary;
 use super::*;
+use crate::canvas::Kind;
 use crate::studio::services::SettingsSection;
 use hub::{SKILLS, Source};
 use paida_feature_composer_input::{ComposerEvent, ComposerMode};
@@ -72,18 +74,32 @@ pub(super) fn model_picker(s: &Studio, w: f32, h: f32, composer_y: f32) -> Optio
         .hover(c(ROW.hover))
         .press(c(ROW.pressed))
         .child(
+            el().size(28., 28.)
+                .radius(radius::SMALL)
+                .fill(c(CARD))
+                .border(space::HAIR, c(EDGE_SOFT))
+                .center()
+                .absolute(space::XS, 7.)
+                .child(provider_mark_for_service(
+                    s,
+                    &model.service_id,
+                    &model.model_id,
+                    16.,
+                )),
+        )
+        .child(
             caption(model.display_model(), font::BODY, font::MEDIUM, INK)
-                .max_w(width - 54.)
+                .max_w(width - 84.)
                 .single_line()
                 .truncate_fade()
-                .absolute(space::SM, 5.),
+                .absolute(44., 5.),
         )
         .child(
             label(subtitle, font::DETAIL, LESS)
-                .max_w(width - 54.)
+                .max_w(width - 84.)
                 .single_line()
                 .truncate_fade()
-                .absolute(space::SM, 23.),
+                .absolute(44., 23.),
         );
         let row = if selected {
             row.fill(c(TOOL.active))
@@ -137,6 +153,200 @@ pub(super) fn model_picker(s: &Studio, w: f32, h: f32, composer_y: f32) -> Optio
             .child(
                 super::super::scrim(w, h).on_press(|s: &mut Studio, tx: &mut Tx| {
                     s.director_dispatch_composer(ComposerEvent::ClosePicker, tx);
+                }),
+            )
+            .child(menu),
+    )
+}
+
+pub(super) fn prefs_popover(s: &Studio, w: f32, h: f32, composer_y: f32) -> Option<El> {
+    if !s
+        .shell
+        .work
+        .slots
+        .get(&DIRECTOR_RT)
+        .is_some_and(|rt| rt.prefs_open)
+    {
+        return None;
+    }
+    let state = s.shell.work.slots.get(&DIRECTOR_COMPOSER);
+    let model = state.and_then(|c| c.active_model());
+    let supports_vision = model.is_some_and(|m| m.supports_vision);
+    let supports_tools = model.is_some_and(|m| m.supports_tools);
+    let images_on = state.is_some_and(|c| c.include_images());
+    let tools_on = state.is_some_and(|c| c.tools_enabled());
+    let scope = ref_scope(s);
+    let scope_text = scope.describe(images_on);
+    let has_sel = !s.session.selected.is_empty();
+
+    let width = (w - space::MD).clamp(248., 312.);
+    let inner_w = width - space::MD;
+    let height = 186.;
+    let top = (composer_y - height - 6.).max(50.);
+
+    let toggle_row = |key: &'static str,
+                      name: &'static str,
+                      desc: &'static str,
+                      on: bool,
+                      enabled: bool,
+                      run: fn(&mut Studio, &mut Tx)| {
+        let base = if enabled {
+            controls::action(key, desc, inner_w, 40., run)
+                .hover(c(ROW.hover))
+                .press(c(ROW.pressed))
+        } else {
+            el().key(key)
+                .label(desc)
+                .role("button")
+                .disabled(true)
+                .size(inner_w, 40.)
+        };
+        let pill_bg = if !enabled {
+            CARD
+        } else if on {
+            BLUE
+        } else {
+            SLOT
+        };
+        let knob_x = if on && enabled { 18. } else { 2. };
+        base.radius(radius::ELEMENT)
+            .a11y_selected(on && enabled)
+            .child(
+                caption(
+                    name,
+                    font::CAPTION,
+                    font::MEDIUM,
+                    if enabled { INK } else { DISABLED },
+                )
+                .absolute(space::XS, 5.),
+            )
+            .child(
+                label(desc, font::DETAIL, if enabled { LESS } else { DISABLED })
+                    .max_w(inner_w - 58.)
+                    .single_line()
+                    .truncate_fade()
+                    .absolute(space::XS, 22.),
+            )
+            .child(
+                el().size(34., 18.)
+                    .radius(9.)
+                    .fill(c(pill_bg))
+                    .absolute(inner_w - 42., 11.)
+                    .child(
+                        el().size(14., 14.)
+                            .radius(7.)
+                            .fill(c(ON_PRIMARY))
+                            .absolute(knob_x, 2.),
+                    ),
+            )
+    };
+
+    let sel_row = if has_sel {
+        controls::action(
+            "agent-options",
+            "引用画布中选中的节点",
+            inner_w,
+            34.,
+            |s: &mut Studio, tx| {
+                for id in s.session.selected.clone() {
+                    s.add_reference(id);
+                }
+                if let Some(rt) = s.shell.work.slots.get_mut(&DIRECTOR_RT) {
+                    rt.prefs_open = false;
+                }
+                tx.focus("director-input", false);
+                tx.instant();
+            },
+        )
+        .hover(c(ROW.hover))
+        .press(c(ROW.pressed))
+    } else {
+        el().key("agent-options")
+            .label("请先在画布中选中节点")
+            .role("button")
+            .disabled(true)
+            .size(inner_w, 34.)
+    }
+    .radius(radius::ELEMENT)
+    .child(
+        icon("select", 14., if has_sel { INK } else { DISABLED }).absolute(space::XS, 10.),
+    )
+    .child(
+        caption(
+            if has_sel {
+                format!("引用画布中选中的 {} 个节点", s.session.selected.len())
+            } else {
+                "引用画布选中节点（当前未选中）".to_owned()
+            },
+            font::CAPTION,
+            font::NORMAL,
+            if has_sel { INK } else { DISABLED },
+        )
+        .absolute(28., 9.),
+    );
+
+    let menu = rect(space::XS, top, width, height, radius::MENU, MENU)
+        .key("director-prefs")
+        .role("menu")
+        .label("对话发送偏好")
+        .border(space::HAIR, c(EDGE_SOFT))
+        .elevation(POPOVER_SHADOW)
+        .on_wheel_any(|_, _| true)
+        .on_magnify(|_: &mut Studio, _, _| true)
+        .on_secondary_press_local(|_: &mut Studio, _, _| {})
+        .child(super::super::panel_backing(width, height))
+        .child(title("对话偏好", font::CAPTION, space::SM, 10.))
+        .child(
+            toggle_row(
+                "director-scope-images",
+                "附带图片",
+                if supports_vision {
+                    "发送时附带引用节点的图片或封面"
+                } else {
+                    "当前模型不支持识图"
+                },
+                images_on,
+                supports_vision,
+                |s, tx| s.director_dispatch_composer(ComposerEvent::ToggleImages, tx),
+            )
+            .absolute(space::XS, 32.),
+        )
+        .child(
+            toggle_row(
+                "director-scope-tools",
+                "修改建议",
+                if supports_tools {
+                    "允许提出新建节点或改写提示词提案"
+                } else {
+                    "当前模型不支持提案工具"
+                },
+                tools_on,
+                supports_tools,
+                |s, tx| s.director_dispatch_composer(ComposerEvent::ToggleTools, tx),
+            )
+            .absolute(space::XS, 76.),
+        )
+        .child(el().size(inner_w, 1.).fill(c(EDGE_SOFT)).absolute(space::XS, 120.))
+        .child(sel_row.absolute(space::XS, 124.))
+        .child(
+            caption(scope_text, font::DETAIL, font::NORMAL, MUTED)
+                .key("director-scope-summary")
+                .max_w(inner_w)
+                .single_line()
+                .truncate_fade()
+                .absolute(space::SM, 162.),
+        );
+
+    Some(
+        box_at(0., 0., w, h)
+            .on_wheel_any(|_, _| true)
+            .on_magnify(|_: &mut Studio, _, _| true)
+            .child(
+                super::super::scrim(w, h).on_press(|s: &mut Studio, tx: &mut Tx| {
+                    if let Some(rt) = s.shell.work.slots.get_mut(&DIRECTOR_RT) {
+                        rt.prefs_open = false;
+                    }
+                    tx.instant();
                 }),
             )
             .child(menu),

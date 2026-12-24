@@ -141,23 +141,20 @@ pub(super) fn attach(s: &Studio, root: El, w: f32, h: f32, t: f32) -> El {
     let [x, y, width, height] = rect.to_array();
     let active = stored.and_then(FloatingPanel::active_handle);
     let configured = super::chat::has_chat_models(s);
-    let chat_mode = super::chat::active_mode(s) == paida_feature_composer_input::ComposerMode::Chat;
-    let (composer_y, _) = super::composer_metrics(chat_mode, height);
+    let (composer_y, _) = super::composer_metrics(configured, height);
     let mut panel = sidebar(s, width, height);
     // A row of title buttons and a separate grab surface share the header.
-    // Keep the toolbar and mode pill accessible even at minimum width.
     let start = if has_history {
-        super::history::title_button_width(s, width, configured) + space::SM
+        super::history::title_button_width(s, width) + space::SM
     } else {
         space::XS
     };
-    let trailing = if configured { 202. } else { 110. };
     let title = "拖动对话面板";
     let bar_rect = FloatingPanel::title_handle_rect(
         width,
         start,
         space::XS,
-        trailing,
+        110.,
         metrics::DIRECTOR_HEADER - space::MD,
     );
     if bar_rect.width >= 16. {
@@ -211,6 +208,9 @@ pub(super) fn attach(s: &Studio, root: El, w: f32, h: f32, t: f32) -> El {
         panel = panel.child(menu);
     }
     if let Some(menu) = super::overlays::skills_popover(s, width, height, composer_y) {
+        panel = panel.child(menu);
+    }
+    if let Some(menu) = super::overlays::prefs_popover(s, width, height, composer_y) {
         panel = panel.child(menu);
     }
     if let Some(menu) = super::history::overlay(s, width, height) {

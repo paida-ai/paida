@@ -136,6 +136,53 @@ impl ProviderBrand {
         }
         None
     }
+
+    /// Infers a vendor brand mark directly from a model ID / display name when
+    /// the model is accessed through an aggregator or router service.
+    pub fn from_model_id(model: &str) -> Option<Self> {
+        let m = model.trim().to_ascii_lowercase();
+        if m.is_empty() {
+            return None;
+        }
+        if m.contains("deepseek") {
+            return Some(Self::DeepSeek);
+        }
+        if m.contains("claude") || m.contains("anthropic") {
+            return Some(Self::Anthropic);
+        }
+        if m.contains("glm")
+            || m.contains("cogview")
+            || m.contains("cogvideo")
+            || m.contains("zhipu")
+        {
+            return Some(Self::BigModel);
+        }
+        if m.contains("gpt-")
+            || m.starts_with("gpt")
+            || m.contains("/gpt")
+            || m.contains("dall-e")
+            || m.contains("sora")
+            || m.starts_with("o1")
+            || m.starts_with("o3")
+            || m.starts_with("o4")
+        {
+            return Some(Self::OpenAi);
+        }
+        if m.contains("gemini") || m.contains("imagen") || m.contains("veo") {
+            return Some(Self::Gemini);
+        }
+        if m.contains("doubao")
+            || m.contains("seedream")
+            || m.contains("seedance")
+            || m.contains("jimeng")
+        {
+            return Some(Self::Ark);
+        }
+        if m.contains("runway") || m.contains("gen-3") || m.contains("gen-4") {
+            return Some(Self::Runway);
+        }
+        None
+    }
 }
 
 /// Renders a crisp 24×24 vector logo for a built-in provider brand.

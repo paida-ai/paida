@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ImagePair {
+pub(in crate::studio) struct ImagePair {
     pub ratio: String,
     pub resolution: String,
     pub dimensions: Option<Dimensions>,
@@ -34,7 +34,7 @@ impl LimitKey {
 
 /// Narrowed runtime parameter metadata returned by `provider_parameters` for plugins.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct DynamicLimits {
+pub(in crate::studio) struct DynamicLimits {
     pub durations: Option<Vec<u32>>,
     pub resolutions: Option<Vec<String>>,
     pub aspect_ratios: Option<Vec<String>>,

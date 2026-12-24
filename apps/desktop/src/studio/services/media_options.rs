@@ -8,7 +8,7 @@ use paida_generation::{AudioControl, Capability, Dimensions, ModelEntry, Profile
 
 /// Active media generation tuple shared across review and standalone flows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct MediaTuple {
+pub(in crate::studio) struct MediaTuple {
     pub seconds: Option<u32>,
     pub resolution: Option<String>,
     pub aspect_ratio: Option<String>,
@@ -17,7 +17,7 @@ pub(super) struct MediaTuple {
 
 /// Combined legal matrix derived from `ModelEntry` plus optional cached plugin limits.
 #[derive(Clone, Debug)]
-pub(super) struct MediaConstraints {
+pub(in crate::studio) struct MediaConstraints {
     pub capability: Capability,
     pub is_video: bool,
     pub is_mask: bool,
@@ -31,7 +31,7 @@ pub(super) struct MediaConstraints {
 }
 
 impl MediaConstraints {
-    pub(super) fn build(
+    pub(in crate::studio) fn build(
         profile: &Profile,
         model: &ModelEntry,
         capability: Capability,
@@ -89,7 +89,7 @@ impl MediaConstraints {
                 || !self.fallback_ratios.is_empty())
     }
 
-    pub(super) fn legal_durations(&self) -> Vec<u32> {
+    pub(in crate::studio) fn legal_durations(&self) -> Vec<u32> {
         if self.is_video {
             self.video_cascade.legal_durations()
         } else {
@@ -97,7 +97,7 @@ impl MediaConstraints {
         }
     }
 
-    pub(super) fn legal_resolutions(&self, seconds: Option<u32>) -> Vec<String> {
+    pub(in crate::studio) fn legal_resolutions(&self, seconds: Option<u32>) -> Vec<String> {
         if self.is_mask {
             return Vec::new();
         }
@@ -108,7 +108,7 @@ impl MediaConstraints {
     }
 
     /// Returns `(ratios, constrained)` for the active `(seconds, resolution)`.
-    pub(super) fn legal_ratios(
+    pub(in crate::studio) fn legal_ratios(
         &self,
         seconds: Option<u32>,
         resolution: Option<&str>,
@@ -233,7 +233,7 @@ impl MediaConstraints {
     /// Reconciles `(seconds, resolution, aspect_ratio, generate_audio)` against
     /// declared legal choices. When `preserve_auto_ratio` is true, an omitted
     /// ratio (`None`) stays omitted instead of snapping to the first ratio.
-    pub(super) fn reconcile_tuple(
+    pub(in crate::studio) fn reconcile_tuple(
         &self,
         mut tuple: MediaTuple,
         fallback_seconds: Option<u32>,

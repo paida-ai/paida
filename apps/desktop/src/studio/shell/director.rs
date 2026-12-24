@@ -1,11 +1,10 @@
-//! Director floating panel. Preserves local notes when no chat model is
-//! configured, and upgrades to real streaming AI conversation with explicit
-//! confirmation, reference scoping, history, and proposal review when configured.
+//! Director floating panel — pure Jimeng-style AI conversation assistant
+//! with explicit confirmation, reference scoping, history, and proposal review.
 use super::*;
-use crate::canvas::{Id, Kind};
+use crate::canvas::Id;
 use crate::studio::services::SettingsSection;
-use paida_feature_composer_input::{ComposerEvent, ComposerMode};
-use paida_feature_history::{HistoryEvent, HistoryTab};
+use paida_feature_composer_input::ComposerEvent;
+use paida_feature_history::HistoryEvent;
 use paida_feature_mentions::{MentionsEvent, MentionsState};
 use rune::{Phase, TextEdit};
 mod chat;
@@ -21,7 +20,6 @@ mod tests;
 mod tests_proposals;
 mod timeline;
 pub(super) use floating::Float;
-use history::notes;
 
 impl Studio {
     pub(in crate::studio) fn show_director(&mut self, id: Option<Id>) {
@@ -40,6 +38,7 @@ impl Studio {
         }
         if let Some(rt) = self.shell.work.slots.get_mut(&chat::DIRECTOR_RT) {
             rt.skills_open = false;
+            rt.prefs_open = false;
         }
         if self.shell.work.message.text.is_empty() {
             self.shell.work.message = TextEdit::new("").with_return_inserts_newline(true);
@@ -60,8 +59,22 @@ impl Studio {
         }
         if let Some(rt) = self.shell.work.slots.get_mut(&chat::DIRECTOR_RT) {
             rt.skills_open = false;
+            rt.prefs_open = false;
         }
         self.shell.clear_hints();
+    }
+    pub(in crate::studio::shell) fn open_director_skills(&mut self, tx: &mut Tx) {
+        self.shell.work.floating.history = false;
+        if let Some(m) = self.shell.work.slots.get_mut(&chat::DIRECTOR_MENTIONS) {
+            m.close();
+        }
+        if let Some(c) = self.shell.work.slots.get_mut(&chat::DIRECTOR_COMPOSER) {
+            c.suspend_overlays();
+        }
+        let rt = self.shell.work.slots.get_or_default(&chat::DIRECTOR_RT);
+        rt.prefs_open = false;
+        rt.skills_open = true;
+        tx.instant();
     }
     pub(in crate::studio::shell) fn add_reference(&mut self, id: Id) {
         let candidates = chat::mention_candidates(self);
@@ -102,7 +115,7 @@ impl Studio {
         }
     }
     pub(in crate::studio::shell) fn director_chat_active(&self) -> bool {
-        chat::active_mode(self) == ComposerMode::Chat
+        chat::has_chat_models(self)
     }
     pub(in crate::studio::shell) fn sync_director_history_query(&mut self) {
         if let Some(rt) = self.shell.work.slots.get(&chat::DIRECTOR_RT) {
@@ -120,13 +133,11 @@ impl Studio {
 }
 
 impl Studio {
-    fn go_to_note(&mut self, id: Id) {
-        let [w, h] = self.editor.viewport.get();
-        self.enter_stage(self.shell.work.canvas());
-        self.locate_node(id, w, h);
-        if w < 1110. {
-            self.hide_director();
-        }
+    pub fn director_draft_text(&self) -> &str {
+        &self.shell.work.message.text
+    }
+    pub fn director_refs(&self) -> &[Id] {
+        &self.shell.work.refs
     }
     pub(super) fn director_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         if !self.shell.work.assistant || self.shell.home_visible || self.gen_ui.page().is_some() {
@@ -163,11 +174,12 @@ impl Studio {
             .work
             .slots
             .get(&chat::DIRECTOR_RT)
-            .is_some_and(|rt| rt.skills_open)
+            .is_some_and(|rt| rt.skills_open || rt.prefs_open)
         {
             if e.key == Key::Escape {
                 if let Some(rt) = self.shell.work.slots.get_mut(&chat::DIRECTOR_RT) {
                     rt.skills_open = false;
+                    rt.prefs_open = false;
                 }
                 tx.instant();
                 return Some(true);
@@ -233,71 +245,34 @@ impl Studio {
             if tx.focused() == Some("director-history-search") && e.key != Key::Escape {
                 return Some(false);
             }
-            let dual = chat::show_history_tabs(self);
-            let tab = if dual {
-                chat::history_tab(self)
-            } else {
-                HistoryTab::Notes
-            };
-            if tab == HistoryTab::Threads {
-                let ids: Vec<u64> = self
-                    .shell
-                    .work
-                    .slots
-                    .get(&chat::DIRECTOR_RT)
-                    .map(|rt| {
-                        self.shell
-                            .work
-                            .slots
-                            .get(&chat::DIRECTOR_HISTORY)
-                            .map(|hs| hs.filter_threads(&rt.history_cache))
-                            .unwrap_or_else(|| rt.history_cache.iter().collect())
-                            .into_iter()
-                            .map(|t| t.id)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if ids.is_empty() {
-                    if e.key == Key::Escape {
-                        self.director_dispatch_history(HistoryEvent::Close, tx);
-                        tx.focus("list-conversations", false);
-                        return Some(true);
-                    }
-                    return None;
-                }
-                let current = ids
-                    .iter()
-                    .position(|id| tx.focused() == Some(format!("director-thread-{id}").as_str()));
-                match e.key {
-                    Key::Escape => {
-                        self.director_dispatch_history(HistoryEvent::Close, tx);
-                        tx.focus("list-conversations", false);
-                    }
-                    Key::Up | Key::Down | Key::Tab => {
-                        let up = e.key == Key::Up || (e.key == Key::Tab && e.mods.shift);
-                        if let Some(i) = paida_ui::menu::advance(current, ids.len(), up, |_| true) {
-                            tx.focus(&format!("director-thread-{}", ids[i]), false);
-                        }
-                    }
-                    Key::Enter => {
-                        let id = ids[current.unwrap_or(0)];
-                        let busy = self.session.director_busy();
-                        self.director_dispatch_history(HistoryEvent::OpenThread { id, busy }, tx);
-                        tx.blur();
-                    }
-                    _ => {}
-                }
-                tx.instant();
-                return Some(true);
-            }
-            let ids: Vec<_> = history::notes(self).map(|n| n.id).collect();
+            let ids: Vec<u64> = self
+                .shell
+                .work
+                .slots
+                .get(&chat::DIRECTOR_RT)
+                .map(|rt| {
+                    self.shell
+                        .work
+                        .slots
+                        .get(&chat::DIRECTOR_HISTORY)
+                        .map(|hs| hs.filter_threads(&rt.history_cache))
+                        .unwrap_or_else(|| rt.history_cache.iter().collect())
+                        .into_iter()
+                        .map(|t| t.id)
+                        .collect()
+                })
+                .unwrap_or_default();
             if ids.is_empty() {
-                self.shell.work.floating.history = false;
+                if e.key == Key::Escape {
+                    self.director_dispatch_history(HistoryEvent::Close, tx);
+                    tx.focus("list-conversations", false);
+                    return Some(true);
+                }
                 return None;
             }
             let current = ids
                 .iter()
-                .position(|id| tx.focused() == Some(format!("director-history-{id}").as_str()));
+                .position(|id| tx.focused() == Some(format!("director-thread-{id}").as_str()));
             match e.key {
                 Key::Escape => {
                     self.director_dispatch_history(HistoryEvent::Close, tx);
@@ -306,24 +281,17 @@ impl Studio {
                 Key::Up | Key::Down | Key::Tab => {
                     let up = e.key == Key::Up || (e.key == Key::Tab && e.mods.shift);
                     if let Some(i) = paida_ui::menu::advance(current, ids.len(), up, |_| true) {
-                        tx.focus(&format!("director-history-{}", ids[i]), false);
+                        tx.focus(&format!("director-thread-{}", ids[i]), false);
                     }
                 }
                 Key::Enter => {
                     let id = ids[current.unwrap_or(0)];
-                    self.director_dispatch_history(HistoryEvent::ReadNote(id), tx);
+                    let busy = self.session.director_busy();
+                    self.director_dispatch_history(HistoryEvent::OpenThread { id, busy }, tx);
                     tx.blur();
                 }
                 _ => {}
             }
-            tx.instant();
-            return Some(true);
-        }
-        let float = &mut self.shell.work.floating;
-        if e.key == Key::Escape
-            && tx.focused() != Some("director-input")
-            && float.reading.take().is_some()
-        {
             tx.instant();
             return Some(true);
         }
@@ -342,15 +310,11 @@ pub(super) fn draw(s: &Studio, mut root: El, w: f32, h: f32) -> El {
         let in_canvas = s.shell.work.stage.on_canvas() || s.shell.work.stage == Stage::AssetList;
         let configured = chat::has_chat_models(s);
         let tip = if configured {
-            "打开导演助手，进行 AI 对话或记录本地手记"
+            "打开导演助手，与 AI 协作创作"
         } else {
-            "收集参考，保存本地导演手记"
+            "打开导演助手（需先配置文本模型）"
         };
-        let label_name = if configured {
-            "与 AI 对话"
-        } else {
-            "与 AI 对话 · 本地手记"
-        };
+        let label_name = "与 AI 对话";
         let button = controls::action("agent-on", label_name, bw, bh, |s: &mut Studio, _| {
             s.show_director(None);
         })
@@ -379,21 +343,15 @@ pub(super) fn draw(s: &Studio, mut root: El, w: f32, h: f32) -> El {
     root
 }
 
-pub(super) fn composer_metrics(chat_mode: bool, h: f32) -> (f32, f32) {
+pub(super) fn composer_metrics(_configured: bool, h: f32) -> (f32, f32) {
     let editing = h < 620.;
-    let input_h = match (chat_mode, editing) {
-        (true, true) => 132.,
-        (true, false) => 148.,
-        (false, true) => 114.,
-        (false, false) => 132.,
-    };
+    let input_h = if editing { 108. } else { 126. };
     let composer_y = h - input_h - 24.;
     (composer_y, input_h)
 }
 
 fn sidebar(s: &Studio, w: f32, h: f32) -> El {
     let configured = chat::has_chat_models(s);
-    let chat_mode = chat::active_mode(s) == ComposerMode::Chat;
     let busy = s.session.director_busy();
     let mut outside = el()
         .size(w, h)
@@ -405,41 +363,19 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
         .fill(c(PANEL))
         .border(space::HAIR, c(EDGE_SOFT))
         .child(super::panel_backing(w, h))
-        .child(history::title_button(s, w, configured));
-    let can_return = s
-        .shell
-        .work
-        .floating
-        .reading
-        .is_some_and(|id| s.board.get(id).is_some());
-    let can_start = if chat_mode {
-        !busy && (can_return || s.session.director_current().is_some())
-    } else {
-        !s.shell.work.floating.fresh
-            && notes(s).next().is_some()
-            && s.shell.work.message.text.is_empty()
-            && s.shell.work.refs.is_empty()
-    };
-    let new_label = if chat_mode && busy {
+        .child(history::title_button(s, w));
+    let can_start = configured && !busy && s.session.director_current().is_some();
+    let new_label = if !configured {
+        "请先配置文本模型"
+    } else if busy {
         "回复中，请先停止"
-    } else if can_return {
-        "返回当前草稿"
     } else if can_start {
-        if chat_mode {
-            "新建对话"
-        } else {
-            "新建手记"
-        }
-    } else if !chat_mode && !s.shell.work.message.text.is_empty() {
-        "请先保存当前手记"
+        "新建对话"
     } else {
         "当前为新会话，可在下方输入"
     };
-    if configured {
-        outside = outside.child(mode_pill(chat_mode).absolute(w - 198., 11.));
-    }
     for (i, (key, glyph, name, enabled)) in [
-        ("agent-new", "newchat", new_label, can_return || can_start),
+        ("agent-new", "newchat", new_label, can_start),
         ("agent-width", "reset", "恢复默认位置和大小", true),
         ("agent-close", "float-hide", "收起对话面板", true),
     ]
@@ -459,18 +395,7 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
                     Style::Disabled
                 },
                 move |s: &mut Studio, tx| match i {
-                    0 => {
-                        if chat::active_mode(s) == ComposerMode::Chat {
-                            s.director_new_thread(tx);
-                        } else {
-                            let floating = &mut s.shell.work.floating;
-                            floating.reading = None;
-                            if can_start && !can_return {
-                                floating.fresh = true;
-                            }
-                            tx.focus("director-input", false);
-                        }
-                    }
+                    0 => s.director_new_thread(tx),
                     1 => {
                         let work = &mut s.shell.work;
                         work.floating.reset(&mut work.slots);
@@ -485,100 +410,18 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
         );
     }
 
-    let content_y = 52.;
-    let (composer_y, input_h) = composer_metrics(chat_mode, h);
+    let content_y = 50.;
+    let (composer_y, input_h) = composer_metrics(configured, h);
     let body_h = (composer_y - content_y - 10.).max(60.);
 
     outside
-        .child(content(s, w - 36., body_h).absolute(18., content_y))
+        .child(content(s, w - 32., body_h, configured).absolute(16., content_y))
         .child(composer::composer(s, w - 16., input_h).absolute(8., composer_y))
-        .child(footer(s, w, h, configured, chat_mode))
+        .child(footer(s, w, h, configured))
 }
 
-fn mode_pill(chat_mode: bool) -> El {
-    el().size(84., 26.)
-        .radius(radius::ELEMENT)
-        .fill(c(CARD))
-        .border(space::HAIR, c(EDGE_SOFT))
-        .child(
-            paida_ui::hint::<Studio>(
-                controls::select(
-                    "director-mode-chat",
-                    "对话",
-                    40.,
-                    22.,
-                    chat_mode,
-                    |s: &mut Studio, tx| {
-                        if let Some(rt) = s.shell.work.slots.get_mut(&chat::DIRECTOR_RT) {
-                            rt.skills_open = false;
-                        }
-                        s.director_dispatch_composer(
-                            ComposerEvent::SetMode(ComposerMode::Chat),
-                            tx,
-                        );
-                    },
-                ),
-                "director-mode-chat",
-                "切换到 AI 对话",
-            )
-            .absolute(2., 2.),
-        )
-        .child(
-            paida_ui::hint::<Studio>(
-                controls::select(
-                    "director-mode-notes",
-                    "手记",
-                    40.,
-                    22.,
-                    !chat_mode,
-                    |s: &mut Studio, tx| {
-                        if let Some(rt) = s.shell.work.slots.get_mut(&chat::DIRECTOR_RT) {
-                            rt.skills_open = false;
-                        }
-                        s.director_dispatch_composer(
-                            ComposerEvent::SetMode(ComposerMode::Notes),
-                            tx,
-                        );
-                    },
-                ),
-                "director-mode-notes",
-                "切换到本地手记",
-            )
-            .absolute(42., 2.),
-        )
-}
-
-fn footer(s: &Studio, w: f32, h: f32, configured: bool, chat_mode: bool) -> El {
-    if !configured {
-        return rune::row()
-            .size(w, 22.)
-            .center()
-            .gap(space::XS)
-            .absolute(0., h - 24.)
-            .child(caption(
-                "手记仅保存到画布，未连接对话模型",
-                font::DETAIL,
-                font::NORMAL,
-                LESS,
-            ))
-            .child(paida_ui::hint::<Studio>(
-                controls::action(
-                    "director-open-settings",
-                    "前往服务设置配置对话模型",
-                    64.,
-                    18.,
-                    |s: &mut Studio, _| s.open_settings(SettingsSection::TextModels),
-                )
-                .radius(radius::CHIP)
-                .hover(c(ROW.hover))
-                .press(c(ROW.pressed))
-                .center()
-                .child(caption("配置模型", font::DETAIL, font::MEDIUM, BLUE)),
-                "director-open-settings",
-                "前往服务设置配置对话模型",
-            ));
-    }
-    let text = if chat_mode {
+fn footer(s: &Studio, w: f32, h: f32, configured: bool) -> El {
+    let text = if configured {
         let svc = s
             .shell
             .work
@@ -586,139 +429,57 @@ fn footer(s: &Studio, w: f32, h: f32, configured: bool, chat_mode: bool) -> El {
             .get(&chat::DIRECTOR_COMPOSER)
             .and_then(|c| c.active_model())
             .map_or("外部服务", |m| m.display_service());
-        format!("发送至 {}（含本对话历史），默认每次需确认", trim(svc, 14))
+        format!("内容由 {} 生成 · 发送前可确认范围", trim(svc, 14))
     } else {
-        "本地手记 · 仅保存在当前画布".into()
+        "请先在「设置 → 文本模型」配置模型".to_owned()
     };
-    el().size(w, 19.)
+    el().size(w, 18.)
         .center()
         .child(
-            label(text, font::DETAIL, LESS)
+            label(text, font::DETAIL, MUTED)
                 .max_w((w - space::MD).max(80.))
                 .single_line()
                 .truncate_fade(),
         )
-        .absolute(0., h - 23.)
+        .absolute(0., h - 22.)
 }
 
-fn content(s: &Studio, w: f32, h: f32) -> El {
-    if let Some(page) = history::reading(s, w, h) {
-        return page;
-    }
-    if chat::active_mode(s) == ComposerMode::Chat {
+fn content(s: &Studio, w: f32, h: f32, configured: bool) -> El {
+    if configured {
         return timeline::timeline_view(s, w, h);
     }
-    let mut panel = el().size(w, h);
-    let mut notes = s
-        .board
-        .nodes
-        .values()
-        .rev()
-        .filter(|n| {
-            n.kind == Kind::Text
-                && (n.role() == crate::canvas::AssetRole::Note || s.shell.work.refs.contains(&n.id))
-                && !n.prompt.trim().is_empty()
-        })
-        .take(24)
-        .peekable();
-    if !s.shell.work.floating.fresh && notes.peek().is_some() {
-        let mut log = rune::col()
-            .key("local-notes")
-            .size(w, h - 44.)
-            .gap(space::SM)
-            .scroll(rune::ScrollSpec { stick_bottom: true })
-            .clip_rounded(radius::CONTROL);
-        let mut items = notes.collect::<Vec<_>>();
-        items.reverse();
-        for note in items {
-            let id = note.id;
-            let text = trim(
-                &note.prompt.replace(['\n', '\r'], " "),
-                ((w - 44.) / font::BODY * 2.) as usize,
-            );
-            let card = controls::action(
-                format!("director-note-{id}"),
-                format!("查看{}", note.title),
-                w,
-                91.,
-                move |s: &mut Studio, _| {
-                    s.shell.work.floating.reading = Some(id);
-                },
-            )
-            .shrink_by(0.)
-            .radius(radius::MENU)
-            .fill(c(CARD))
-            .hover(c(ROW.hover))
-            .press(c(ROW.pressed))
-            .child(title(trim(&note.title, 19), font::BODY, 16., 11.))
-            .child(
-                label(text, font::BODY, LESS)
-                    .max_w(w - 34.)
-                    .max_lines(2)
-                    .absolute(16., 40.),
-            );
-            log = log.child(card);
-        }
-        return panel
-            .child(icon("assistant", 18., BRAND).absolute(0., 7.))
-            .child(title("导演手记", font::CONTROL, 28., 6.))
-            .child(log.absolute(0., 44.));
-    }
-    let (name, suggestions) = timeline::stage_meta(s.shell.work.stage);
-    let count = if h < 136. { 2 } else { 3 };
-    let pitch = (h / 5.).clamp(32., 44.);
-    let line_height = pitch - 6.;
-    let y = ((h - 52. - count as f32 * pitch) * 0.42).max(0.);
-    panel = panel.child(
-        el().size(w, 36.)
-            .center()
-            .child(caption(
-                format!("一起完成{name}"),
-                font::BRAND,
-                font::BOLD,
-                INK,
-            ))
-            .absolute(0., y),
-    );
-    for (i, item) in suggestions.into_iter().take(count).enumerate() {
-        let width = (item.label.chars().count() as f32 * font::BODY + 66.).min(w);
-        let text_val = item.label.clone();
-        let insert_val = text_val.clone();
-        panel = panel.child(
-            controls::action(
-                format!("suggestion-{i}"),
-                item.label,
-                width,
-                line_height,
-                move |s: &mut Studio, tx| {
-                    let mut value = s.shell.work.message.text.clone();
-                    if !value.is_empty() {
-                        value.push('\n');
-                    }
-                    value.push_str(&insert_val);
-                    s.shell.work.message = TextEdit::new(&value).with_return_inserts_newline(true);
-                    s.shell.work.message.set_caret(value.len());
-                    tx.focus("director-input", false);
-                },
-            )
-            .radius(line_height * 0.5)
-            .fill(c(CARD))
-            .border(space::HAIR, c(EDGE_SOFT))
-            .hover(c(ROW.hover))
-            .press(c(ROW.pressed))
-            .child(
-                icon(item.icon, font::SECTION, INK)
-                    .absolute(space::MD, (line_height - font::SECTION) * 0.5),
-            )
-            .child(txt(
-                text_val,
-                font::BODY,
-                INK,
-                40.,
-                (line_height - 19.) * 0.5,
-            ))
-            .absolute((w - width) * 0.5, y + 44. + i as f32 * pitch),
-        );
-    }
-    panel
+    let y = ((h - 146.) * 0.44).max(12.);
+    el().size(w, h)
+        .child(
+            rune::col()
+                .size(w, 146.)
+                .center()
+                .gap(space::SM)
+                .child(icon("assistant", 30., BRAND))
+                .child(caption(
+                    "连接文本模型开始创作",
+                    font::SECTION,
+                    font::BOLD,
+                    INK,
+                ))
+                .child(
+                    label(
+                        "在设置中添加任意文本模型后，即可在此进行对话、引用画布节点并生成创作建议。",
+                        font::CAPTION,
+                        MUTED,
+                    )
+                    .max_w((w - 28.).min(280.))
+                    .wrap(),
+                )
+                .child(controls::button(
+                    "director-open-settings",
+                    "前往配置文本模型",
+                    148.,
+                    34.,
+                    true,
+                    true,
+                    |s: &mut Studio, _| s.open_settings(SettingsSection::TextModels),
+                ))
+                .absolute(0., y),
+        )
 }

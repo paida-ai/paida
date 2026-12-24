@@ -8,7 +8,7 @@ use rune::{Color, Drag, Shape, canvas};
 use std::collections::BTreeSet;
 
 pub(super) const HIT_RADIUS: f32 = 7.;
-const SEGMENTS: usize = 22;
+const SEGMENTS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WireEnd {
@@ -105,6 +105,89 @@ pub(super) fn hit_test_wire(
         }
     }
     best.map(|(edge, _)| edge)
+}
+
+pub(super) fn curve_at(a: Point, b: Point, t: f32) -> Point {
+    let t = t.clamp(0., 1.);
+    if (a[1] - b[1]).abs() < 0.5 && a[0] < b[0] {
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    }
+    let bend = (0.51 * (b[0] - a[0]).abs()).clamp(45., 280.);
+    let u = 1. - t;
+    [
+        a[0] * u * u * u
+            + 3. * u * u * t * (a[0] + bend)
+            + 3. * u * t * t * (b[0] - bend)
+            + b[0] * t * t * t,
+        a[1] * (u * u * u + 3. * u * u * t) + b[1] * (3. * u * t * t + t * t * t),
+    ]
+}
+
+fn curve_tangent(a: Point, b: Point, t: f32) -> Point {
+    let p0 = curve_at(a, b, (t - 0.01).max(0.));
+    let p1 = curve_at(a, b, (t + 0.01).min(1.));
+    let dx = p1[0] - p0[0];
+    let dy = p1[1] - p0[1];
+    let len = dx.hypot(dy).max(1e-4);
+    [dx / len, dy / len]
+}
+
+fn stroke_flow_pulse(mut shape: Shape, a: Point, b: Point, head: f32, animated: bool) -> Shape {
+    let dark = paida_ui::appearance::dark();
+    if !animated {
+        // Under Reduce Motion, render a crisp static directional arrow at midpoint.
+        let tip = curve_at(a, b, 0.52);
+        let [tx, ty] = curve_tangent(a, b, 0.52);
+        let [nx, ny] = [-ty, tx];
+        let back = [tip[0] - tx * 7., tip[1] - ty * 7.];
+        let wing_l = [back[0] + nx * 4.5, back[1] + ny * 4.5];
+        let wing_r = [back[0] - nx * 4.5, back[1] - ny * 4.5];
+        return shape.stroke(vec![wing_l, tip, wing_r], 1.8, c(tone::BLUE));
+    }
+    // Draw a glowing directional energy comet sweeping smoothly from `a` -> `b`
+    // (upstream -> downstream) so data flow direction is unmistakable.
+    let tail_len = 0.20_f32;
+    let steps = 8usize;
+    for i in 0..steps {
+        let f0 = i as f32 / steps as f32;
+        let f1 = (i + 1) as f32 / steps as f32;
+        let t0 = head - tail_len * (1. - f0);
+        let t1 = head - tail_len * (1. - f1);
+        if t1 <= 0. || t0 >= 1. {
+            continue;
+        }
+        let s0 = t0.clamp(0., 1.);
+        let s1 = t1.clamp(0., 1.);
+        if (s1 - s0).abs() < 1e-4 {
+            continue;
+        }
+        let pts = vec![
+            curve_at(a, b, s0),
+            curve_at(a, b, (s0 + s1) * 0.5),
+            curve_at(a, b, s1),
+        ];
+        let glow_alpha = (f1 * f1) * if dark { 0.34 } else { 0.24 };
+        shape = shape.stroke(pts.clone(), 5.8 * (0.45 + 0.55 * f1), c(tone::BLUE).alpha(glow_alpha));
+        let core_col = if f1 > 0.65 {
+            if dark { c(tone::SKY) } else { c(tone::BRAND) }
+        } else {
+            c(tone::LINK)
+        };
+        let core_alpha = (f1 * 0.95).clamp(0.08, 0.98);
+        shape = shape.stroke(pts, 2.2 + 1.1 * f1, core_col.alpha(core_alpha));
+    }
+    // Crisp directional chevron & bright head tip at `head`.
+    if (0.04..=0.98).contains(&head) {
+        let tip = curve_at(a, b, head);
+        let [tx, ty] = curve_tangent(a, b, head);
+        let [nx, ny] = [-ty, tx];
+        let back = [tip[0] - tx * 6.5, tip[1] - ty * 6.5];
+        let wing_l = [back[0] + nx * 4., back[1] + ny * 4.];
+        let wing_r = [back[0] - nx * 4., back[1] - ny * 4.];
+        let head_col = if dark { c(tone::SKY) } else { c(tone::BLUE) };
+        shape = shape.stroke(vec![wing_l, tip, wing_r], 1.9, head_col.alpha(0.95));
+    }
+    shape
 }
 
 fn stroke_link(shape: Shape, a: Point, b: Point, col: Color, width: f32) -> Shape {
@@ -217,6 +300,8 @@ pub(super) fn draw_wires(
     let mut shape = Shape::new();
     let reconnecting = s.editor.reconnect;
     let active_link = s.editor.selected_link;
+    let animated = !s.shell.reduce_motion();
+    let phase = s.editor.wire_phase;
     for (a, b) in s.session.board.touching(ids) {
         if reconnecting.is_some_and(|r| r.old_from == a && r.old_to == b) {
             continue;
@@ -224,17 +309,34 @@ pub(super) fn draw_wires(
         let is_picked = active_link == Some((a, b));
         let highlighted =
             is_picked || s.session.selected.contains(&a) || s.session.selected.contains(&b);
+        let p_from = port_pos(s, a, true);
+        let p_to = port_pos(s, b, false);
         shape = stroke_link(
             shape,
-            port_pos(s, a, true),
-            port_pos(s, b, false),
+            p_from,
+            p_to,
             if highlighted {
                 c(tone::BLUE)
             } else {
                 c(tone::CONNECTOR)
             },
-            if is_picked { 2.6 } else { 1.55 },
+            if is_picked {
+                2.6
+            } else if highlighted {
+                1.85
+            } else {
+                1.55
+            },
         );
+        if highlighted {
+            // Stagger dual pulses slightly on long wires for smooth continuous motion.
+            shape = stroke_flow_pulse(shape, p_from, p_to, phase, animated);
+            let span = (p_to[0] - p_from[0]).hypot(p_to[1] - p_from[1]);
+            if animated && span > 260. {
+                let second = (phase + 0.5) % 1.0;
+                shape = stroke_flow_pulse(shape, p_from, p_to, second, true);
+            }
+        }
     }
     if let Some((id, from_output, p)) = s.editor.wire {
         let (start, end) = if from_output {
@@ -253,6 +355,11 @@ pub(super) fn draw_wires(
     }
     page = page.child(canvas(shape).size(w, h).absolute(0., 0.));
 
+    let port_cursor = if s.editor.right_pan.is_some() || s.editor.panning {
+        Cursor::Grabbing
+    } else {
+        Cursor::Pointer
+    };
     if let Some((a, b)) = active_link
         && reconnecting.is_none()
         && s.session.board.has_link(a, b)
@@ -288,7 +395,7 @@ pub(super) fn draw_wires(
                 .size(18., 18.)
                 .absolute(pos[0] - 9., pos[1] - 9.)
                 .center()
-                .cursor(Cursor::Pointer)
+                .cursor(port_cursor)
                 .label(if which == WireEnd::From {
                     "拖动重连起点"
                 } else {
@@ -312,6 +419,11 @@ pub(super) fn draw_ports(s: &Studio, id: Id, selected: bool, mut page: El) -> El
     let wiring = s.editor.wire.is_some() || s.editor.reconnect.is_some();
     let show_port = selected || hovered || wiring;
     let active_port = selected || hovered;
+    let port_cursor = if s.editor.right_pan.is_some() || s.editor.panning {
+        Cursor::Grabbing
+    } else {
+        Cursor::Pointer
+    };
     for output in [false, true] {
         // When a wire is selected, its reconnect handle owns this port's anchor.
         if s.editor
@@ -345,7 +457,7 @@ pub(super) fn draw_ports(s: &Studio, id: Id, selected: bool, mut page: El) -> El
             .size(22., 22.)
             .absolute(anchor[0] - 11., anchor[1] - 11.)
             .center()
-            .cursor(Cursor::Pointer)
+            .cursor(port_cursor)
             .label(if output {
                 "拖动引出连线"
             } else {

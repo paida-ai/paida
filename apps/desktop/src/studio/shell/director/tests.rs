@@ -212,7 +212,7 @@ fn wait_idle(ui: &mut Runtime<Studio>) {
 }
 
 #[test]
-fn unconfigured_preserves_local_notes_and_reaches_settings() {
+fn unconfigured_guides_to_text_model_settings() {
     let env = TrialEnv::new("unconfigured");
     for dark in [true, false] {
         for size in [(1370., 932.), (840., 560.)] {
@@ -225,19 +225,14 @@ fn unconfigured_preserves_local_notes_and_reaches_settings() {
                     "assistant",
                     "director-empty",
                     "director-input",
-                    "director-save",
+                    "director-send",
                     "director-open-settings",
                     "agent-close",
                 ],
                 size,
             );
             assert!(ui.find("director-mode-chat").is_none());
-            click(&mut ui, "director-input");
-            ui.ime(Ime::Commit("只存本地手记".into()));
-            step(&mut ui);
-            click(&mut ui, "director-save");
-            assert_eq!(ui.state.board.nodes.len(), 1);
-            assert_eq!(ui.state.jobs.receipts().count(), 0);
+            assert!(ui.find("director-mode-notes").is_none());
             click(&mut ui, "director-open-settings");
             assert!(ui.state.shell.preferences);
         }
@@ -267,24 +262,38 @@ fn configured_chat_mode_models_mentions_confirm_gate_and_layout() {
             step(&mut ui);
 
             click(&mut ui, "agent-on");
-            assert!(ui.find("director-mode-chat").is_some());
+            assert!(ui.find("director-mode-chat").is_none());
+            assert!(ui.find("director-mode-notes").is_none());
             assert!(ui.find("director-model-picker").is_some());
             assert!(ui.find("director-send").is_some());
             within(
                 &ui,
                 &[
                     "assistant",
-                    "director-mode-chat",
-                    "director-mode-notes",
+                    "agent-prefs",
                     "director-model-picker",
-                    "director-scope-images",
-                    "director-scope-tools",
                     "director-input",
                     "director-send",
                     "agent-close",
                 ],
                 size,
             );
+
+            // Prefs popover exposes vision, tools, and selection-ref controls cleanly.
+            click(&mut ui, "agent-prefs");
+            within(
+                &ui,
+                &[
+                    "director-prefs",
+                    "director-scope-images",
+                    "director-scope-tools",
+                    "director-scope-summary",
+                    "agent-options",
+                ],
+                size,
+            );
+            press_key(&mut ui, Key::Escape);
+            assert!(ui.find("director-prefs").is_none());
 
             // Switch providers/models and verify capability clamping.
             click(&mut ui, "director-model-picker");
@@ -301,14 +310,6 @@ fn configured_chat_mode_models_mentions_confirm_gate_and_layout() {
             );
             click(&mut ui, "director-model-picker");
             click(&mut ui, "director-model-opt-1");
-
-            // Explicit mode switching between Chat and Notes stays sticky and hides chat model picker in Notes mode.
-            click(&mut ui, "director-mode-notes");
-            assert!(ui.find("director-save").is_some());
-            assert!(ui.find("director-model-picker").is_none());
-            click(&mut ui, "director-mode-chat");
-            assert!(ui.find("director-send").is_some());
-            assert!(ui.find("director-model-picker").is_some());
 
             // Inline @ mention includes audio nodes as text-only metadata and dedupes.
             click(&mut ui, "director-input");
@@ -487,11 +488,11 @@ fn relaunch_restores_long_unicode_thread_history_search_and_continue_prefill() {
     assert!(!ui.state.shell.work.message.text.is_empty());
     assert!(!ui.state.session.director_busy());
 
-    // History popover lists both tabs and filters threads by Unicode query.
+    // History popover lists pure conversation threads (no Notes tab) and filters by Unicode query.
     click(&mut ui, "list-conversations");
     assert!(ui.find("director-history").is_some());
-    assert!(ui.find("history-tab-threads").is_some());
-    assert!(ui.find("history-tab-notes").is_some());
+    assert!(ui.find("history-tab-threads").is_none());
+    assert!(ui.find("history-tab-notes").is_none());
     click(&mut ui, "director-history-search");
     ui.ime(Ime::Commit("定妆".into()));
     step(&mut ui);

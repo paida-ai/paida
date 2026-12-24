@@ -12,8 +12,8 @@ use paida_feature_composer_input::{
     ComposerState, DraftSnapshot, SendAvailability,
 };
 use paida_feature_history::{
-    self as history_feat, HistoryEffect, HistoryEvent, HistoryHost, HistoryState, HistoryTab,
-    NoteSummaryItem, ThreadSummaryItem,
+    self as history_feat, HistoryEffect, HistoryEvent, HistoryHost, HistoryState,
+    ThreadSummaryItem,
 };
 use paida_feature_mentions::{
     self as mentions_feat, MentionCandidate, MentionKind, MentionsEffect, MentionsEvent,
@@ -43,6 +43,7 @@ pub(super) struct DirectorRuntime {
     pub last_input_text: String,
     pub last_history_query: String,
     pub skills_open: bool,
+    pub prefs_open: bool,
     pub previews: BTreeMap<PreviewCacheKey, ProposalPreview>,
     pub last_preview_rev: u64,
 }
@@ -62,6 +63,7 @@ impl Default for DirectorRuntime {
             last_input_text: String::new(),
             last_history_query: String::new(),
             skills_open: false,
+            prefs_open: false,
             previews: BTreeMap::new(),
             last_preview_rev: 0,
         }
@@ -214,14 +216,11 @@ pub(super) fn has_chat_models(s: &Studio) -> bool {
 }
 
 pub(super) fn active_mode(s: &Studio) -> ComposerMode {
-    if !has_chat_models(s) {
-        return ComposerMode::Notes;
+    if has_chat_models(s) {
+        ComposerMode::Chat
+    } else {
+        ComposerMode::Notes
     }
-    s.shell
-        .work
-        .slots
-        .get(&DIRECTOR_COMPOSER)
-        .map_or(ComposerMode::Chat, ComposerState::mode)
 }
 
 pub(super) fn has_thread_history(s: &Studio) -> bool {
@@ -233,24 +232,12 @@ pub(super) fn has_thread_history(s: &Studio) -> bool {
         || s.session.director_current().is_some()
 }
 
-pub(super) fn show_history_tabs(s: &Studio) -> bool {
-    has_chat_models(s) || has_thread_history(s)
-}
-
 pub(super) fn send_availability(s: &Studio) -> SendAvailability {
     let draft = draft_snapshot(s);
     match s.shell.work.slots.get(&DIRECTOR_COMPOSER) {
         Some(state) => state.availability(&draft),
         None => ComposerState::default().availability(&draft),
     }
-}
-
-pub(super) fn history_tab(s: &Studio) -> HistoryTab {
-    s.shell
-        .work
-        .slots
-        .get(&DIRECTOR_HISTORY)
-        .map_or(HistoryTab::Notes, HistoryState::tab)
 }
 
 pub(super) fn sync_director_state(s: &mut Studio) {
@@ -273,6 +260,7 @@ pub(super) fn sync_director_state(s: &mut Studio) {
             rt.previews.clear();
             rt.notice = None;
             rt.skills_open = false;
+            rt.prefs_open = false;
         }
         let need_cat = rt.last_services_sig != sig || composer_missing;
         rt.last_services_sig = sig;
@@ -687,16 +675,6 @@ impl Studio {
         sync_director_context(self);
         tx.focus("director-input", false);
         tx.instant();
-    }
-
-    pub(super) fn director_note_items(&self) -> Vec<NoteSummaryItem> {
-        super::history::notes(self)
-            .map(|n| NoteSummaryItem {
-                id: n.id,
-                title: n.title.clone(),
-                preview: n.prompt.split_whitespace().collect::<Vec<_>>().join(" "),
-            })
-            .collect()
     }
 }
 

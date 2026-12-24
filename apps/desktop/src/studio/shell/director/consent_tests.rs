@@ -325,8 +325,10 @@ fn default_confirms_every_send_and_opt_in_respects_all_reset_boundaries() {
     click(&mut ui, "director-confirm-suppress");
     click(&mut ui, "director-confirm-send");
     wait_idle(&mut ui);
+    click(&mut ui, "agent-prefs");
     click(&mut ui, "director-scope-tools");
     click(&mut ui, "director-scope-tools");
+    click(&mut ui, "agent-prefs");
     type_draft(&mut ui, "工具切换后");
     click(&mut ui, "director-send");
     assert!(ui.find("director-confirm-card").is_some());
@@ -541,24 +543,26 @@ fn real_image_reference_chips_and_many_refs_stay_visible_at_840x560_and_1370x932
             let strip = rect(&ui, "reference-strip");
             let input = rect(&ui, "director-input");
             let send = rect(&ui, "director-send");
-            let images_pill = rect(&ui, "director-scope-images");
-            let tools_pill = rect(&ui, "director-scope-tools");
-            let scope_lbl = rect(&ui, "director-scope-summary");
+            let prefs_btn = rect(&ui, "agent-prefs");
 
             inside(strip, panel, "reference-strip");
             inside(input, panel, "director-input");
             inside(send, panel, "director-send");
-            inside(images_pill, panel, "director-scope-images");
-            inside(tools_pill, panel, "director-scope-tools");
-            inside(scope_lbl, panel, "director-scope-summary");
+            inside(prefs_btn, panel, "agent-prefs");
             assert!(
                 strip[1] + strip[3] <= input[1] + 0.5,
                 "reference strip overlapped input: strip={strip:?} input={input:?}"
             );
-            assert!(
-                scope_lbl[0] + scope_lbl[2] <= images_pill[0] + 0.5,
-                "scope label overlapped toggle pill: scope={scope_lbl:?} pill={images_pill:?}"
-            );
+
+            // Prefs popover exposes vision/tools/scope inside panel bounds cleanly.
+            click(&mut ui, "agent-prefs");
+            let images_pill = rect(&ui, "director-scope-images");
+            let tools_pill = rect(&ui, "director-scope-tools");
+            let scope_lbl = rect(&ui, "director-scope-summary");
+            inside(images_pill, panel, "director-scope-images");
+            inside(tools_pill, panel, "director-scope-tools");
+            inside(scope_lbl, panel, "director-scope-summary");
+            click(&mut ui, "agent-prefs");
 
             // Wheel on reference strip must never leak to canvas.
             let view_before = ui.state.board.view;

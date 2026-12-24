@@ -12,7 +12,7 @@ use paida_feature_audio::{
 use paida_generation::{Capability, Catalogue};
 use paida_kernel::{HostEvent, HostFeedback};
 use paida_service::{Access, Operation, dispatch::Request};
-use rune::{FileDialogOptions, row};
+use rune::FileDialogOptions;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -436,15 +436,39 @@ impl Studio {
         self.deck.stop();
         self.reconcile();
         self.audio.catalog = build_catalog(&self.session.services);
+        let prefs = self.draft.prefs_for(id).cloned();
+        let cap = prefs
+            .as_ref()
+            .and_then(|p| p.audio_cap)
+            .unwrap_or(initial_cap);
         let req_id = self.next_audio_request_id(id);
-        self.audio.draft = Some(AudioGenDraft::new(
+        let mut draft = AudioGenDraft::new(
             id,
             self.session.revision,
             &prompt,
-            initial_cap,
+            cap,
             req_id,
             &self.audio.catalog,
-        ));
+        );
+        if let Some(p) = prefs {
+            if let Some(sid) = p.service_id
+                && self.audio.catalog.iter().any(|svc| svc.id == sid)
+            {
+                draft.service_id = Some(sid);
+            }
+            if let Some(mid) = p.model_id {
+                draft.model_id = Some(mid);
+            }
+            if cap == AudioCapabilityKind::Speech {
+                if let Some(v) = p.audio_voice {
+                    draft.voice = Some(v);
+                }
+            } else if let Some(sec) = p.audio_seconds {
+                draft.seconds = Some(sec);
+            }
+        }
+        self.draft.close_popover();
+        self.audio.draft = Some(draft);
     }
 
     pub(super) fn poll_audio(&mut self, _clock: f64, tx: &mut Tx) -> bool {
@@ -605,115 +629,6 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32, root: El) -> El {
     } else {
         root
     }
-}
-
-pub(super) fn generate_control(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> El {
-    let id = n.id;
-    let pending = s.session.jobs.generating(id).is_some();
-    let title = if pending {
-        "停止生成"
-    } else {
-        "生成音频"
-    };
-    let cap_label = n
-        .audio
-        .as_ref()
-        .and_then(|a| a.capability)
-        .map_or("独立音频", AudioCapability::label);
-    let audio_model = [Capability::Speech, Capability::Music, Capability::SoundEffect]
-        .into_iter()
-        .find_map(|cap| {
-            let p = s.session.services.resolve(cap, None).ok()?;
-            let name = p
-                .select_model(cap, None)
-                .ok()
-                .or_else(|| p.models_for(cap).into_iter().next())
-                .map(|m| m.display_name().to_owned())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| p.name.clone());
-            Some(name)
-        })
-        .unwrap_or_else(|| "选择音频服务".to_owned());
-    let btn_w = 104.;
-    let pick_w = (pw - btn_w - 30.).max(120.);
-    let show_cap = pw >= 330.;
-    let cap_w = if show_cap { 62. } else { 0. };
-    let name_w = (pick_w - 46. - if show_cap { cap_w + 8. } else { 0. }).max(48.);
-    let mut pick_row = row()
-        .key("pick-provider")
-        .button_role()
-        .disabled(pending)
-        .label("配置音频生成参数")
-        .items_center()
-        .gap(6.)
-        .radius(8.)
-        .px(8.)
-        .fill(c(tone::CARD))
-        .border(1., c(tone::EDGE_SOFT))
-        .cursor(Cursor::Pointer)
-        .size(pick_w, 32.)
-        .absolute(12., ph - 44.)
-        .hover(c(tone::ROW.hover))
-        .child(super::controls::glyph("wave", 14., tone::TAGS[0]))
-        .child(
-            label(audio_model, 12.5, tone::INK)
-                .max_w(name_w)
-                .single_line()
-                .truncate_fade(),
-        )
-        .child(super::controls::glyph("drop", 11., tone::LESS));
-    if show_cap {
-        pick_row = pick_row.child(
-            el().size(cap_w, 20.)
-                .radius(6.)
-                .fill(c(tone::SURF))
-                .center()
-                .child(label(cap_label, 11., tone::LESS)),
-        );
-    }
-    panel
-        .child(pick_row.on_press(move |s: &mut Studio, tx: &mut Tx| {
-            if !pending {
-                s.open_audio_generation(id);
-                tx.instant();
-            }
-        }))
-        .child(
-            row()
-                .key("generate")
-                .button_role()
-                .label(title)
-                .absolute(pw - btn_w - 12., ph - 44.)
-                .size(btn_w, 32.)
-                .gap(5.)
-                .radius(16.)
-                .center()
-                .fill(c(if pending { tone::SLOT } else { tone::BLUE }))
-                .hover(c(tone::LINK))
-                .cursor(Cursor::Pointer)
-                .child(label(
-                    title,
-                    13.,
-                    if pending {
-                        tone::BLUE
-                    } else {
-                        tone::ON_PRIMARY
-                    },
-                ))
-                .child(super::controls::glyph(
-                    if pending { "close" } else { "send" },
-                    14.,
-                    if pending {
-                        tone::BLUE
-                    } else {
-                        tone::ON_PRIMARY
-                    },
-                ))
-                .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                    s.open_audio_generation(id);
-                    tx.instant();
-                }),
-        )
 }
 
 #[cfg(test)]

@@ -207,6 +207,22 @@ fn render_empty<H: Window + TimelineHost + 'static>(vm: &TimelineVm, w: f32, h: 
     panel
 }
 
+fn estimate_line_width(text: &str, font_size: f32) -> f32 {
+    text.lines()
+        .map(|line| {
+            line.chars()
+                .map(|ch| {
+                    if ch.is_ascii() {
+                        font_size * 0.62
+                    } else {
+                        font_size * 1.05
+                    }
+                })
+                .sum::<f32>()
+        })
+        .fold(0_f32, f32::max)
+}
+
 fn render_message<H: Window + TimelineHost + 'static>(
     thread_id: u64,
     msg: &TimelineMessageVm,
@@ -214,33 +230,33 @@ fn render_message<H: Window + TimelineHost + 'static>(
 ) -> El {
     let is_user = msg.role == TimelineRole::User;
     let pad = if is_user { space::SM } else { space::XXS };
-    let inner_w = (w - pad * 2.).max(80.);
+    let max_bubble_w = if is_user { (w * 0.82).max(96.) } else { w };
+    let bubble_w = if is_user {
+        let est = estimate_line_width(&msg.text, font::BODY) + pad * 2. + 6.;
+        let refs_min = if msg.refs.is_empty() { 0. } else { 148. };
+        est.max(refs_min).clamp(52., max_bubble_w)
+    } else {
+        w
+    };
+    let inner_w = (bubble_w - pad * 2.).max(32.);
 
     let mut card = rune::col()
         .w(inner_w)
         .gap(space::XS)
         .shrink_by(0.)
-        .child(el().size(inner_w, space::XS).shrink_by(0.));
+        .child(el().size(inner_w, if is_user { 6. } else { 4. }).shrink_by(0.));
 
+    // Keep Jimeng's clean borderless assistant stream: show a quiet status badge
+    // only when non-complete (Streaming / Stopped / Failed / Interrupted).
     let status = msg.delivery.label();
-    if !is_user || !status.is_empty() {
-        let mut meta = el().size(inner_w, 16.).shrink_by(0.);
-        meta = meta.child(caption(
-            if is_user { "我" } else { "导演助手" },
-            font::DETAIL,
-            font::MEDIUM,
-            if is_user { SECONDARY } else { BLUE },
-        ));
-        if !status.is_empty() {
-            let tone = match msg.delivery {
-                TimelineDelivery::Streaming => BLUE,
-                TimelineDelivery::Stopped => WARNING,
-                TimelineDelivery::Failed | TimelineDelivery::Interrupted => DANGER,
-                TimelineDelivery::Complete => MUTED,
-            };
-            meta = meta.child(caption(status, font::DETAIL, font::MEDIUM, tone).absolute(56., 0.));
-        }
-        card = card.child(meta);
+    if !status.is_empty() {
+        let tone = match msg.delivery {
+            TimelineDelivery::Streaming => BLUE,
+            TimelineDelivery::Stopped => WARNING,
+            TimelineDelivery::Failed | TimelineDelivery::Interrupted => DANGER,
+            TimelineDelivery::Complete => MUTED,
+        };
+        card = card.child(caption(status, font::DETAIL, font::MEDIUM, tone).shrink_by(0.));
     }
 
     if !msg.refs.is_empty() {
@@ -302,7 +318,7 @@ fn render_message<H: Window + TimelineHost + 'static>(
     }
 
     if msg.text.is_empty() && msg.delivery == TimelineDelivery::Streaming {
-        card = card.child(label("正在生成回复…", font::BODY, MUTED).shrink_by(0.));
+        card = card.child(label("正在思考…", font::BODY, MUTED).shrink_by(0.));
     } else {
         for chunk in split_unicode_chunks(&msg.text, MAX_SEGMENT_CHARS) {
             card = card.child(
@@ -318,8 +334,8 @@ fn render_message<H: Window + TimelineHost + 'static>(
         card = card.child(render_proposal::<H>(thread_id, msg.id, proposal, inner_w));
     }
 
-    card = card.child(el().size(inner_w, space::XS).shrink_by(0.));
-    let row = rune::row()
+    card = card.child(el().size(inner_w, if is_user { 6. } else { 4. }).shrink_by(0.));
+    let bubble = rune::row()
         .key(format!("timeline-msg-{}", msg.id))
         .role("article")
         .label(if is_user {
@@ -327,16 +343,22 @@ fn render_message<H: Window + TimelineHost + 'static>(
         } else {
             "导演回复"
         })
-        .w(w)
+        .w(bubble_w)
         .radius(radius::MENU)
         .shrink_by(0.)
         .child(el().size(pad, 1.).shrink_by(0.))
         .child(card)
         .child(el().size(pad, 1.).shrink_by(0.));
+
     if is_user {
-        row.fill(c(CARD)).border(space::HAIR, c(EDGE_SOFT))
+        let spacer = (w - bubble_w).max(0.);
+        rune::row()
+            .w(w)
+            .shrink_by(0.)
+            .child(el().size(spacer, 1.).shrink_by(0.))
+            .child(bubble.fill(c(CARD)).border(space::HAIR, c(EDGE_SOFT)))
     } else {
-        row
+        bubble
     }
 }
 
