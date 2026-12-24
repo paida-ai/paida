@@ -84,9 +84,6 @@ impl Studio {
         if self.session.services.managed || self.session.services.issue.is_some() {
             return false;
         }
-        if self.gen_ui.saving.is_some() {
-            return false;
-        }
         let Some(editor) = self.gen_ui.editor.as_mut() else {
             return false;
         };
@@ -105,6 +102,10 @@ impl Studio {
             && editor.value(Field::Address).is_empty()
             && editor.value(Field::Name).is_empty()
         {
+            return false;
+        }
+        if self.gen_ui.saving.is_some() {
+            self.gen_ui.needs_resave = true;
             return false;
         }
         let id = editor.profile.id.clone();
@@ -197,6 +198,23 @@ impl Studio {
     }
 
     pub(in crate::studio::services) fn switch_provider(&mut self, target_id: String, tx: &mut Tx) {
+        if let Some(ed) = self.gen_ui.editor.as_mut()
+            && ed.profile.id != target_id
+            && ed.renaming
+        {
+            let prev_err = ed.field_errors.get(&Field::Name).cloned();
+            let committed = ed.commit_rename();
+            if !committed
+                && let Some(err) = ed.field_errors.get(&Field::Name).cloned()
+                && Some(&err) != prev_err.as_ref()
+            {
+                self.gen_ui.toasts.push_now(ToastKind::Error, err, None);
+            }
+            if ed.renaming {
+                tx.instant();
+                return;
+            }
+        }
         let save_in_flight = self.gen_ui.saving.is_some()
             && self.gen_ui.saving_meta.as_ref().is_some_and(|m| m.is_save);
         if save_in_flight {
@@ -515,6 +533,9 @@ impl Studio {
         if let Some(choice) = queued_template {
             self.select_template(choice, tx);
         }
+        if std::mem::take(&mut self.gen_ui.needs_resave) && self.gen_ui.saving.is_none() {
+            self.maybe_autosave(tx);
+        }
     }
 
     pub(in crate::studio::services) fn finish_change(
@@ -650,8 +671,12 @@ impl Studio {
                     PendingAfterSave::SelectTemplate(choice) => self.select_template(choice, tx),
                 }
             }
+            if std::mem::take(&mut self.gen_ui.needs_resave) && self.gen_ui.saving.is_none() {
+                self.maybe_autosave(tx);
+            }
         } else {
             self.gen_ui.pending_after_save = None;
+            self.gen_ui.needs_resave = false;
             let err_msg = result.err().unwrap_or_else(|| "保存失败".into());
             if let Some(edit) = self.gen_ui.editor.as_mut()
                 && meta.as_ref().is_some_and(|m| m.profile_id == edit.profile.id)

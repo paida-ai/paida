@@ -170,9 +170,10 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
             } else {
                 format!("{display} · {}", service.driver.label())
             };
-            let draft_reserve = if is_draft { 30. } else { 0. };
-            // 16 (px) + 16 (icon) + 8 (gap) + 8 (gap) + 8 (dot) = 56
-            let name_w = (inner_w - 56. - draft_reserve).max(32.);
+            let draft_reserve = if is_draft { 96. } else { 64. };
+            // Non-draft: px(16) + icon(16) + 3 gaps(24) + dot(8) = 64.
+            // Draft: adds 1 gap(8) + "草稿"(24) = 96.
+            let name_w = (inner_w - draft_reserve).max(40.);
             let mut item = row()
                 .key(key.clone())
                 .label(tip.clone())
@@ -209,15 +210,21 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
                 );
             }
             item = item
-                .child(widgets::status_dot(8., status_dot_tone(service)))
+                .child(
+                    widgets::status_dot(8., status_dot_tone(service))
+                        .key(format!("service-dot-{idx}")),
+                )
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
+                    let already_active =
+                        s.gen_ui.editor.as_ref().is_some_and(|e| e.profile.id == id);
                     s.gen_ui.picking_template = false;
                     s.gen_ui.preset_menu = false;
                     if let Some(edit) = s.gen_ui.editor.as_mut() {
                         edit.driver_menu = false;
                         edit.overflow_menu = false;
+                        edit.deleting = false;
                     }
-                    if is_draft && s.gen_ui.editor.as_ref().is_some_and(|e| e.profile.id == id) {
+                    if already_active {
                         tx.instant();
                     } else {
                         s.switch_provider(id.clone(), tx);

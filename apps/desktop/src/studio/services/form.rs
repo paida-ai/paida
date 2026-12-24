@@ -708,6 +708,7 @@ impl Form {
         if self.driver_menu || self.overflow_menu {
             self.driver_menu = false;
             self.overflow_menu = false;
+            self.deleting = false;
             return true;
         }
         if self.adding_model {

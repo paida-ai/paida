@@ -677,7 +677,9 @@ impl Form {
 
     pub fn cancel_rename(&mut self) {
         self.renaming = false;
+        self.rename_was_focused = false;
         self.rename_edit = TextEdit::new(self.fields[Field::Name as usize].text.clone());
+        self.field_errors.remove(&Field::Name);
     }
 
     pub fn current_fingerprint(&self) -> u64 {

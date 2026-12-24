@@ -1,7 +1,7 @@
 //! Detail pane header (inline rename, enable switch, overflow button)
 //! and overflow action menu popover for Model Settings.
 use super::super::{Field, Form, SettingsAction, Studio, widgets};
-use super::{hints, list_col};
+use super::{hints, list_col, toast::ToastKind};
 use paida_ui::{
     appearance::Elevation, controls, controls::ButtonExt, glyph::icon, paint::*, tokens::*,
 };
@@ -98,6 +98,7 @@ pub(super) fn overflow_menu_overlay(
                 Box::new(|s, tx| {
                     if let Some(edit) = s.gen_ui.editor.as_mut() {
                         edit.overflow_menu = false;
+                        edit.deleting = false;
                         edit.begin_rename();
                     }
                     tx.focus("cfg-rename-input", false);
@@ -119,6 +120,7 @@ pub(super) fn overflow_menu_overlay(
                         edit.default_for = !edit.default_for;
                         edit.changed_default = true;
                         edit.overflow_menu = false;
+                        edit.deleting = false;
                     }
                     s.maybe_autosave(tx);
                 }),
@@ -136,6 +138,7 @@ pub(super) fn overflow_menu_overlay(
             Box::new(|s, tx| {
                 if let Some(edit) = s.gen_ui.editor.as_mut() {
                     edit.overflow_menu = false;
+                    edit.deleting = false;
                 }
                 s.apply_connection(SettingsAction::Test, tx);
             }),
@@ -151,6 +154,7 @@ pub(super) fn overflow_menu_overlay(
                 if let Some(edit) = s.gen_ui.editor.as_mut() {
                     edit.show_advanced = !edit.show_advanced;
                     edit.overflow_menu = false;
+                    edit.deleting = false;
                 }
             }),
         ));
@@ -175,7 +179,8 @@ pub(super) fn overflow_menu_overlay(
                 false,
                 true,
                 Box::new(|s, tx| {
-                    let close = s.gen_ui.editor.as_ref().is_some_and(|e| e.deleting);
+                    let close = s.gen_ui.saving.is_none()
+                        && s.gen_ui.editor.as_ref().is_some_and(|e| e.deleting);
                     s.apply_connection(SettingsAction::Remove, tx);
                     if close && let Some(edit) = s.gen_ui.editor.as_mut() {
                         edit.overflow_menu = false;
@@ -235,13 +240,23 @@ pub(super) fn editor_header(f: &Form, inner: f32, managed: bool) -> El {
                     .caret(c(BLUE), c(SELECTION))
                     .size((title_w - 16.).max(40.), 20.)
                     .on_submit(|s: &mut Studio, tx: &mut Tx| {
-                        let committed = s
-                            .gen_ui
-                            .editor
-                            .as_mut()
-                            .is_some_and(Form::commit_rename);
-                        if committed {
-                            s.maybe_autosave(tx);
+                        let outcome = s.gen_ui.editor.as_mut().map(|ed| {
+                            let ok = ed.commit_rename();
+                            let err = if ok {
+                                None
+                            } else {
+                                ed.field_errors.get(&Field::Name).cloned()
+                            };
+                            (ok, err)
+                        });
+                        match outcome {
+                            Some((true, _)) => {
+                                s.maybe_autosave(tx);
+                            }
+                            Some((false, Some(err))) => {
+                                s.gen_ui.toasts.push_now(ToastKind::Error, err, None);
+                            }
+                            _ => {}
                         }
                         tx.instant();
                     }),
@@ -312,6 +327,7 @@ pub(super) fn editor_header(f: &Form, inner: f32, managed: bool) -> El {
             .radius(radius::SMALL)
             .fill(c(if f.overflow_menu { RAIL_ACTIVE } else { PANEL }))
             .hover_fill(c(ROW.hover))
+            .press_fill(c(ROW.pressed))
             .center()
             .child(icon("more", 15., if f.overflow_menu { INK } else { LESS })),
             "cfg-more",

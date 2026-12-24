@@ -70,11 +70,16 @@ fn add_provider_btn() -> El {
         .child(icon("add", 13., ON_PRIMARY))
         .child(caption("添加供应商", font::CAPTION, font::MEDIUM, ON_PRIMARY))
         .on_press(|s: &mut Studio, tx: &mut Tx| {
-            s.gen_ui.picking_template = !s.gen_ui.picking_template;
+            let next = !s.gen_ui.picking_template;
+            s.gen_ui.picking_template = next;
             s.gen_ui.preset_menu = false;
             if let Some(edit) = s.gen_ui.editor.as_mut() {
                 edit.driver_menu = false;
                 edit.overflow_menu = false;
+                edit.deleting = false;
+                if next {
+                    edit.cancel_rename();
+                }
             }
             tx.instant();
         })
@@ -343,6 +348,14 @@ fn render_overlays(
 }
 
 fn mount_toasts(page: El, s: &Studio, layout: &SplitAnchors) -> El {
+    let drawer_open = !s.gen_ui.picking_template
+        && s.gen_ui
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.adding_model || e.editing_model.is_some());
+    if drawer_open {
+        return page;
+    }
     let toast_w = (layout.detail_w - 32.).clamp(200., 420.);
     if let Some(stack) = toast::render_toasts(s.gen_ui.toasts.items(), toast_w) {
         let th = s.gen_ui.toasts.items().len() as f32 * 52.;

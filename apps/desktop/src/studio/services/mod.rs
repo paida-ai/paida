@@ -66,6 +66,7 @@ pub(super) struct Services {
     saving: Option<Receiver<Finish>>,
     saving_meta: Option<SavingMeta>,
     pending_after_save: Option<PendingAfterSave>,
+    pub(in crate::studio::services) needs_resave: bool,
     pub top: usize,
     pub(super) last_result: Option<crate::canvas::Id>,
     pub provider_search: TextEdit,
@@ -87,6 +88,7 @@ impl Default for Services {
             saving: None,
             saving_meta: None,
             pending_after_save: None,
+            needs_resave: false,
             top: 0,
             last_result: None,
             provider_search: TextEdit::new(""),
@@ -269,6 +271,7 @@ impl Studio {
         self.gen_ui.preset_menu = false;
         self.gen_ui.picking_template = false;
         self.gen_ui.pending_after_save = None;
+        self.gen_ui.needs_resave = false;
         if self.gen_ui.standalone && self.gen_ui.editor.take().is_some() {
             self.gen_ui.standalone = false;
         } else {
@@ -621,11 +624,19 @@ impl Studio {
             self.gen_ui.saving = None;
             self.handle_settings_finish(reply, tx);
             changed = true;
-        } else if let Some(editor) = self.gen_ui.editor.as_mut()
-            && editor.poll_blur()
+        } else if !self.gen_ui.picking_template
+            && let Some(editor) = self.gen_ui.editor.as_mut()
         {
-            self.maybe_autosave(tx);
-            changed = true;
+            let prev_err = editor.field_errors.get(&Field::Name).cloned();
+            if editor.poll_blur() {
+                self.maybe_autosave(tx);
+                changed = true;
+            } else if let Some(err) = editor.field_errors.get(&Field::Name).cloned()
+                && Some(&err) != prev_err.as_ref()
+            {
+                self.gen_ui.toasts.push_now(ToastKind::Error, err, None);
+                changed = true;
+            }
         }
         if let Some(wait) = self.gen_ui.toasts.prune_expired(Instant::now()) {
             tx.wake_after(wait.max(Duration::from_millis(16)));

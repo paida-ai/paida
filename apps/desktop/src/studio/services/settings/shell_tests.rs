@@ -211,6 +211,9 @@ fn split_card_geometry_fits_all_four_sizes_in_day_and_night() {
             assert_inside(&rt, "providers-nav-col", "providers-split-card");
             assert_inside(&rt, "providers-split-divider", "providers-split-card");
             assert_inside(&rt, "provider-editor-card", "providers-split-card");
+            assert_inside(&rt, "service-dot-0", "service-entry-0");
+            assert_inside(&rt, "service-dot-1", "service-entry-1");
+            assert_inside(&rt, "service-dot-2", "service-entry-2");
             assert_no_overlap(
                 rect_of(&rt, "providers-nav-col"),
                 rect_of(&rt, "provider-editor-card"),
@@ -358,6 +361,135 @@ fn overflow_rename_enter_esc_blur_and_enable_switch_autosave() {
             .resolve(Capability::Chat, None)
             .is_ok_and(|p| p.id == "preset-one")
     );
+}
+
+#[test]
+fn review_edge_cases_rename_switch_errors_resave_and_empty_editor() {
+    use super::super::Field;
+    use super::toast::ToastKind;
+    use std::sync::mpsc;
+
+    let guard = ConfigEnvGuard::new("edge-cases");
+    let mut rt = boot(guard.dir.clone(), synthetic_catalogue(), (1110., 680.), false);
+
+    // 1. Re-clicking active saved provider preserves in-progress edits & active rename.
+    rt.state.gen_ui.editor.as_mut().unwrap().fields[Field::Address as usize] =
+        TextEdit::new("https://edited.example.com/v1");
+    click(&mut rt, "cfg-more");
+    click(&mut rt, "cfg-rename");
+    rt.state.gen_ui.editor.as_mut().unwrap().rename_edit = TextEdit::new("暂存名称");
+    rt.invalidate();
+    rt.frame(0.02);
+    click(&mut rt, "service-entry-0");
+    let ed = rt.state.gen_ui.editor.as_ref().unwrap();
+    assert!(ed.renaming);
+    assert_eq!(ed.rename_edit.text, "暂存名称");
+    assert_eq!(ed.value(Field::Address), "https://edited.example.com/v1");
+
+    // 2. Switching provider while renaming commits valid rename and flushes before switch.
+    rt.state.gen_ui.editor.as_mut().unwrap().fields[Field::Address as usize] =
+        TextEdit::new("https://api.example.com/v1");
+    click(&mut rt, "service-entry-1");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert_eq!(rt.state.session.services.profiles()[0].name, "暂存名称");
+    assert_eq!(
+        rt.state.gen_ui.editor.as_ref().unwrap().profile.id,
+        "custom-one"
+    );
+
+    // 3. >64-char rename shows Error toast; Escape cancels rename and clears Field::Name error.
+    click(&mut rt, "cfg-more");
+    click(&mut rt, "cfg-rename");
+    rt.state.gen_ui.editor.as_mut().unwrap().rename_edit = TextEdit::new("长".repeat(65));
+    rt.invalidate();
+    rt.frame(0.02);
+    click(&mut rt, "cfg-rename-input");
+    press_key(&mut rt, Key::Enter);
+    assert!(
+        rt.state
+            .gen_ui
+            .editor
+            .as_ref()
+            .unwrap()
+            .field_errors
+            .contains_key(&Field::Name)
+    );
+    assert!(
+        rt.state
+            .gen_ui
+            .toasts
+            .items()
+            .iter()
+            .any(|t| t.kind == ToastKind::Error)
+    );
+    assert_fully_visible(&rt, "cfg-toasts", (1110., 680.));
+    press_key(&mut rt, Key::Escape);
+    let ed = rt.state.gen_ui.editor.as_ref().unwrap();
+    assert!(!ed.renaming);
+    assert!(!ed.field_errors.contains_key(&Field::Name));
+
+    // 4. Floating toasts stay hidden while a legacy model drawer is open.
+    rt.state.gen_ui.editor.as_mut().unwrap().adding_model = true;
+    rt.invalidate();
+    rt.frame(0.02);
+    assert!(rt.find("cfg-toasts").is_none());
+    rt.state.gen_ui.editor.as_mut().unwrap().adding_model = false;
+
+    // 5. Escape resets overflow_menu deleting confirmation flag.
+    click(&mut rt, "cfg-more");
+    click(&mut rt, "cfg-delete");
+    assert!(rt.state.gen_ui.editor.as_ref().unwrap().deleting);
+    press_key(&mut rt, Key::Escape);
+    let ed = rt.state.gen_ui.editor.as_ref().unwrap();
+    assert!(!ed.overflow_menu);
+    assert!(!ed.deleting);
+
+    // 6. Long draft name keeps status dot strictly inside draft row bounds.
+    let mut draft = Form::blank();
+    draft.fields[Field::Name as usize] = TextEdit::new("非常长的未保存草稿名称用于验证状态点不越界");
+    rt.state.gen_ui.editor = Some(draft);
+    rt.invalidate();
+    rt.frame(0.05);
+    assert_inside(&rt, "service-dot-3", "service-entry-3");
+    assert_inside(&rt, "provider-draft-tag", "service-entry-3");
+
+    // 7. Dirty edit while saving is in flight sets `needs_resave` and flushes on finish.
+    click(&mut rt, "service-entry-0");
+    let (_hold_tx, hold_rx) = mpsc::channel();
+    rt.state.gen_ui.saving = Some(hold_rx);
+    rt.state.gen_ui.saving_meta = Some(super::autosave::SavingMeta::non_save("preset-one".into()));
+    click(&mut rt, "cfg-enabled"); // flips true -> false while saving == Some
+    assert!(rt.state.gen_ui.needs_resave);
+    let (done_tx, done_rx) = mpsc::channel();
+    done_tx
+        .send(super::super::Finish::Probe(Ok("probe ok".into())))
+        .unwrap();
+    rt.state.gen_ui.saving = Some(done_rx);
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert!(!rt.state.gen_ui.needs_resave);
+    assert!(!rt.state.session.services.profiles()[0].enabled);
+
+    // 8. cfg-preset-open cancels active rename, skips poll_blur, and works with editor == None.
+    click(&mut rt, "cfg-more");
+    click(&mut rt, "cfg-rename");
+    rt.state.gen_ui.editor.as_mut().unwrap().rename_edit = TextEdit::new("不应提交");
+    rt.state.gen_ui.editor.as_mut().unwrap().rename_edit.focused = true;
+    click(&mut rt, "cfg-preset-open");
+    assert_fully_visible(&rt, "provider-template-picker", (1110., 680.));
+    assert!(!rt.state.gen_ui.editor.as_ref().unwrap().renaming);
+    // Even if a field blurs while picking_template is true, services_tick skips poll_blur.
+    rt.state.gen_ui.editor.as_mut().unwrap().fields[Field::Name as usize].focused = true;
+    rt.state.gen_ui.editor.as_mut().unwrap().poll_blur();
+    rt.state.gen_ui.editor.as_mut().unwrap().fields[Field::Name as usize] = TextEdit::new("未失焦");
+    click(&mut rt, "shell-test-tick");
+    assert!(rt.state.gen_ui.saving.is_none());
+
+    rt.state.gen_ui.editor = None;
+    rt.state.gen_ui.picking_template = false;
+    rt.invalidate();
+    rt.frame(0.05);
+    click(&mut rt, "cfg-preset-open");
+    assert_fully_visible(&rt, "provider-template-picker", (1110., 680.));
 }
 
 #[test]
