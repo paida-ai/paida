@@ -316,7 +316,10 @@ fn render_plugin_body(mut box_col: El, f: &Form, inner: f32, managed: bool) -> E
                     font::DETAIL,
                     MUTED,
                 )
-                .key("cfg-plugin-hint"),
+                .key("cfg-plugin-hint")
+                .size(inner, 14.)
+                .shrink_by(0.)
+                .truncate(),
             );
     } else if f.settings_state.staged_plugin.is_none() {
         box_col = box_col.child(
@@ -325,7 +328,10 @@ fn render_plugin_body(mut box_col: El, f: &Form, inner: f32, managed: bool) -> E
                 font::DETAIL,
                 WARNING,
             )
-            .key("cfg-plugin-empty-hint"),
+            .key("cfg-plugin-empty-hint")
+            .size(inner, 14.)
+            .shrink_by(0.)
+            .truncate(),
         );
     }
     box_col

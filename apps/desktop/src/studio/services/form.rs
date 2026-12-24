@@ -87,7 +87,6 @@ pub(super) struct Form {
     pub model_drawer_backup: Option<(usize, ModelEntry)>,
     pub model_drafts: BTreeMap<String, (ModelEntry, ModelDraft)>,
     pub drawer_error: Option<String>,
-    pub editing_meta: bool,
     pub show_advanced: bool,
     pub discovery_query: TextEdit,
     pub discovery_candidates: Vec<ModelEntry>,
@@ -153,7 +152,6 @@ impl Form {
         shell.capabilities = imported.capabilities.clone();
         let mut form = Self::from(shell, false, false);
         form.auth = Auth::Password;
-        form.editing_meta = false;
         form.staged_plugin_profile = Some(imported);
         form.settings_state.staged_plugin = Some(preview);
         form
@@ -211,7 +209,6 @@ impl Form {
             model_drawer_backup: None,
             model_drafts: BTreeMap::new(),
             drawer_error: None,
-            editing_meta: !existing,
             show_advanced: false,
             discovery_query: text(""),
             discovery_candidates: Vec::new(),
@@ -299,31 +296,15 @@ impl Form {
         if self.profile.driver == driver {
             return;
         }
-        let old = self.profile.clone();
-        let mut new = Profile::new(driver, old.id);
-        new.name = self.value(Field::Name).into();
-        new.base_url = self.value(Field::Address).to_owned();
-        new.auth_header = normalize_auth_header(self.value(Field::AuthHeader), None);
-        new.capabilities = old.capabilities;
-        if driver == Driver::Custom {
-            new.http = Some(HttpMapping::simple("/generate"));
+        self.profile.driver = driver;
+        if driver == Driver::Custom && self.profile.http.is_none() {
+            self.profile.http = Some(HttpMapping::simple("/generate"));
+            self.load_mapping();
         }
-        if driver == Driver::Plugin {
-            new.plugin = old.plugin;
-            new.models = old.models;
+        if driver == Driver::Comfyui {
+            self.load_mapping();
         }
-        let existing = self.existing;
-        let tab = self.tab;
-        let changed_default = self.changed_default;
-        let editing_meta = self.editing_meta;
-        let prev_auth = self.auth;
-        *self = Self::from(new, existing, self.default_for);
-        self.changed_default = changed_default;
-        self.tab = tab;
-        self.editing_meta = editing_meta;
-        if existing {
-            self.auth = prev_auth;
-        }
+        self.field_errors.clear();
     }
 
     pub fn load_mapping(&mut self) {
@@ -450,6 +431,14 @@ impl Form {
             mapping.result_base64 = self.opt(Base64);
             mapping.poll_path = self.opt(Poll);
             p.http = Some(mapping);
+        } else {
+            p.http = None;
+        }
+        if p.driver != Driver::Comfyui {
+            p.workflow = None;
+        }
+        if p.driver != Driver::Plugin {
+            p.plugin = None;
         }
         if let Some(flow) = p.workflow.as_mut() {
             flow.output_node = self.opt(Output);
@@ -542,9 +531,9 @@ impl Form {
         }
         self.settings_state.staged_plugin = None;
         self.status = if self.value(Field::Address).is_empty() {
-            "已载入插件。请填写 Base URL 与鉴权信息后点击「保存」".into()
+            "已载入插件，请填写 Base URL 与身份凭据（将自动保存）".into()
         } else {
-            "已应用插件更新（保留原服务 ID 与凭据引用），请点击「保存」生效".into()
+            "已应用插件更新（保留原服务 ID 与凭据引用）".into()
         };
         true
     }
@@ -725,10 +714,6 @@ impl Form {
         }
         if self.show_advanced {
             self.show_advanced = false;
-            return true;
-        }
-        if self.editing_meta && self.existing {
-            self.editing_meta = false;
             return true;
         }
         false

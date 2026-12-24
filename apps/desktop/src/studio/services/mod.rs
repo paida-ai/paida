@@ -303,8 +303,13 @@ impl Studio {
                     self.import_plugin_script(reimport, tx);
                 }
                 SettingsEffect::ApplyPluginPreview => {
-                    if let Some(edit) = self.gen_ui.editor.as_mut() {
-                        edit.apply_staged_plugin_update();
+                    let should_save = if let Some(edit) = self.gen_ui.editor.as_mut() {
+                        edit.apply_staged_plugin_update() && !edit.value(Field::Address).is_empty()
+                    } else {
+                        false
+                    };
+                    if should_save {
+                        self.maybe_autosave(tx);
                     }
                 }
                 SettingsEffect::ClearPluginPreview => {

@@ -424,3 +424,93 @@ fn inline_field_errors_render_for_address_and_api_key() {
     assert_fully_visible(&rt, "cfg-secret-error", (1110., 680.));
     assert!(rt.find("cfg-secret-legacy-note").is_none());
 }
+
+#[test]
+fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui_toast() {
+    use super::toast::ToastKind;
+    use paida_generation::Encoding;
+
+    let guard = ConfigEnvGuard::new("switch-persist");
+    let mut rt = boot(
+        guard.dir.clone(),
+        preset_cat(Some(Credential::Env("PAIDA_LEGACY_SWITCH_VAR".into()))),
+        (1110., 680.),
+        false,
+        false,
+    );
+    assert_eq!(rt.state.session.services.profiles()[0].driver, Driver::Openai);
+    assert!(rt.state.session.services.profiles()[0].enabled);
+
+    // 1. Openai -> Tela preserves credential/models/enabled and autosaves.
+    click(&mut rt, "cfg-driver-select");
+    click(&mut rt, "driver-3");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    let saved_tela = &rt.state.session.services.profiles()[0];
+    assert_eq!(saved_tela.driver, Driver::Tela);
+    assert!(saved_tela.enabled);
+    assert_eq!(saved_tela.models.len(), 1);
+    assert_eq!(saved_tela.models[0].id, "gpt-synth");
+    assert!(matches!(
+        saved_tela.credential.as_ref(),
+        Some(Credential::Env(v)) if v == "PAIDA_LEGACY_SWITCH_VAR"
+    ));
+
+    // 2. Tela -> Custom initializes valid HttpMapping, preserves state, and autosaves.
+    click(&mut rt, "cfg-driver-select");
+    click(&mut rt, "driver-1");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    let saved_custom = &rt.state.session.services.profiles()[0];
+    assert_eq!(saved_custom.driver, Driver::Custom);
+    assert!(saved_custom.enabled);
+    assert_eq!(saved_custom.models.len(), 1);
+    assert!(matches!(
+        saved_custom.credential.as_ref(),
+        Some(Credential::Env(v)) if v == "PAIDA_LEGACY_SWITCH_VAR"
+    ));
+    assert!(matches!(
+        saved_custom.http.as_ref().unwrap().encoding,
+        Encoding::Json
+    ));
+
+    // 3. Toggling Custom HTTP encoding ("表单") marks dirty and persists Multipart to disk.
+    scroll_card_to(&mut rt, "format-1");
+    click(&mut rt, "format-1");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert!(matches!(
+        rt.state.session.services.profiles()[0]
+            .http
+            .as_ref()
+            .unwrap()
+            .encoding,
+        Encoding::Multipart
+    ));
+    let disk_json = fs::read_to_string(guard.dir.join("generation.json")).unwrap();
+    assert!(
+        disk_json.contains("multipart"),
+        "expected persisted multipart encoding in generation.json, got: {disk_json}"
+    );
+
+    // 4. Switching to Comfyui without workflow skips premature autosave and emits no Error toast.
+    scroll_card_to(&mut rt, "cfg-driver-select");
+    click(&mut rt, "cfg-driver-select");
+    click(&mut rt, "driver-2");
+    assert!(rt.state.gen_ui.saving.is_none());
+    assert_eq!(
+        rt.state.gen_ui.editor.as_ref().unwrap().profile.driver,
+        Driver::Comfyui
+    );
+    assert!(
+        !rt.state
+            .gen_ui
+            .toasts
+            .items()
+            .iter()
+            .any(|t| t.kind == ToastKind::Error),
+        "unexpected error toast on incomplete ComfyUI switch: {:?}",
+        rt.state.gen_ui.toasts.items()
+    );
+    assert_eq!(
+        rt.state.session.services.profiles()[0].driver,
+        Driver::Custom
+    );
+}

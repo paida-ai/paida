@@ -9,7 +9,7 @@ use rune::{Cursor, El, TextStyle, Tx, col, el, row, secret_input};
 const READONLY_TIP: &str = "部署配置为只读，请在配置文件中修改后重启拍嗒";
 const LABEL_GAP: f32 = 4.;
 const SECRET_H: f32 = 34.;
-const CLEAR_BTN_W: f32 = 40.;
+const CLEAR_BTN_W: f32 = 46.;
 const EYE_BTN_W: f32 = 24.;
 
 fn change(s: &mut Studio) -> &mut Form {
@@ -402,10 +402,16 @@ pub(super) fn driver_menu_overlay(
                     el().size(13., 13.).shrink_by(0.)
                 })
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                    let edit = change(s);
-                    edit.switch(driver);
-                    edit.driver_menu = false;
-                    s.maybe_autosave(tx);
+                    let should_save = {
+                        let edit = change(s);
+                        edit.switch(driver);
+                        edit.driver_menu = false;
+                        !(driver == Driver::Comfyui && edit.profile.workflow.is_none())
+                            && !(driver == Driver::Plugin && edit.profile.plugin.is_none())
+                    };
+                    if should_save {
+                        s.maybe_autosave(tx);
+                    }
                     tx.instant();
                 }),
         );
