@@ -148,14 +148,20 @@ def build_scenes(
             required=[
                 "settings-view",
                 "providers-settings-pane",
+                "providers-split-card",
+                "providers-split-divider",
                 "service-entry-0",
                 "service-entry-1",
                 "provider-editor-card",
-                "cfg-save",
+                "cfg-enabled",
+                "cfg-more",
                 "cfg-preset-open",
                 "cfg-models-table",
                 "model-edit-0",
+                "model-test-0",
+                "model-toggle-0",
             ],
+            forbidden=["cfg-save", "provider-search"],
             description="设置-模型设置：默认本地可写 generation.json，非只读托管模式。",
         ),
         "editor": SceneSpec(
@@ -164,18 +170,22 @@ def build_scenes(
             events=open_settings
             + [
                 act(0.95, "model-edit-0", wait_s=8),
-                hover(1.30, "model-drawer-0", wait_s=8),
+                hover(1.30, "cfg-model-dialog", wait_s=8),
             ],
             required=[
-                "provider-editor-card",
-                "model-drawer-0",
+                "cfg-model-dialog",
+                "cfg-model-id",
                 "cfg-model-proto-0",
-                "model-vision-0",
-                "model-tools-0",
-                "cfg-model-apply",
+                "cfg-model-vision",
+                "cfg-model-tools",
+                "cfg-model-save",
+                "cfg-model-cancel",
             ],
-            bounds_checks=[("model-drawer-0", "provider-editor-card")],
-            description="供应商模型列表展开抽屉，核对协议与视觉/工具能力开关。",
+            bounds_checks=[
+                ("cfg-model-save", "cfg-model-dialog"),
+                ("cfg-model-cancel", "cfg-model-dialog"),
+            ],
+            description="编辑模型弹窗，核对协议与视觉/工具能力开关。",
         ),
         "presets": SceneSpec(
             name="presets",
@@ -183,14 +193,19 @@ def build_scenes(
             events=open_settings
             + [
                 act(0.95, "cfg-preset-open", wait_s=8),
-                hover(1.30, "preset-picker", wait_s=8),
+                hover(1.30, "provider-template-picker", wait_s=8),
             ],
             required=[
-                "preset-picker",
+                "provider-template-picker",
+                "template-back",
+                "cfg-add-blank",
                 "cfg-import-plugin-new",
             ],
-            bounds_checks=[("cfg-import-plugin-new", "preset-picker")],
-            description="添加供应商预设弹窗，必要时滚动确保导入受限 JS 插件按钮可见。",
+            bounds_checks=[
+                ("template-back", "provider-template-picker"),
+                ("cfg-import-plugin-new", "provider-template-picker"),
+            ],
+            description="添加供应商模板页，必要时滚动确保导入受限 JS 插件按钮可见。",
         ),
         "plugin": SceneSpec(
             name="plugin",
@@ -202,7 +217,7 @@ def build_scenes(
             ],
             required=[
                 "provider-editor-card",
-                "cfg-advanced-section",
+                "cfg-driver-section",
                 "cfg-plugin-import",
                 "cfg-plugin-refresh-models",
             ],
@@ -592,9 +607,9 @@ def _capture_scene(
     scrolled = False
     if spec.name == "presets":
         by_key = {e["key"]: e for e in elements if e.get("key")}
-        picker = by_key.get("preset-picker")
+        picker = by_key.get("provider-template-picker")
         plugin_btn = by_key.get("cfg-import-plugin-new")
-        scroll_el = by_key.get("preset-picker-scroll") or picker
+        scroll_el = by_key.get("template-picker-scroll") or picker
         if picker and scroll_el and (not plugin_btn or not rect_inside(plugin_btn["rect"], picker["rect"])):
             cx, cy = scroll_center(scroll_el["rect"])
             retry_events = spec.events + [
@@ -755,10 +770,11 @@ def record_film(binary: Path, out_dir: Path, server: fix.LoopbackDirectorServer)
             act(5.05, "audio-gen-close", wait_s=8),
             act(5.75, "service-settings", wait_s=8),
             act(6.65, "model-edit-0", wait_s=8),
+            act(7.25, "cfg-model-close-x", wait_s=8),
             act(7.55, "service-entry-1", wait_s=8),
             hover(8.25, "cfg-plugin-import", wait_s=8),
             act(8.95, "cfg-preset-open", wait_s=8),
-            act(9.85, "preset-close", wait_s=8),
+            act(9.85, "template-back", wait_s=8),
             act(10.45, "settings-back", wait_s=8),
             act(11.15, "agent-on", wait_s=8),
             act(11.95, "director-model-picker", wait_s=8),
@@ -781,9 +797,9 @@ def record_film(binary: Path, out_dir: Path, server: fix.LoopbackDirectorServer)
         expected = {
             1.0: f"audio-wave-{aid}",
             4.6: "audio-gen-preview",
-            7.0: "model-drawer-0",
+            7.0: "cfg-model-dialog",
             8.4: "cfg-plugin-import",
-            9.3: "preset-picker",
+            9.3: "provider-template-picker",
             12.3: "director-models",
             16.5: "director-confirm-card",
             19.1: f"proposal-{call_id}",

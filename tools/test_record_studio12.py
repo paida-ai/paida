@@ -270,14 +270,18 @@ class RecorderLogicTests(unittest.TestCase):
             _tiny_png(png)
             spec = rec.build_scenes(self.seeded)["presets"]
             good = [
-                {"key": "preset-picker", "rect": [500, 100, 376, 496]},
+                {"key": "provider-template-picker", "rect": [500, 100, 376, 496]},
+                {"key": "template-back", "rect": [512, 112, 24, 24]},
+                {"key": "cfg-add-blank", "rect": [512, 460, 340, 60]},
                 {"key": "cfg-import-plugin-new", "rect": [512, 530, 340, 34]},
             ]
             rec.verify_scene(spec, good, png_path=png, scale=1, requests_delta=[])
 
-            # Clipped plugin install button outside preset-picker fails bounds check
+            # Clipped plugin install button outside provider-template-picker fails bounds check
             clipped = [
-                {"key": "preset-picker", "rect": [500, 100, 376, 496]},
+                {"key": "provider-template-picker", "rect": [500, 100, 376, 496]},
+                {"key": "template-back", "rect": [512, 112, 24, 24]},
+                {"key": "cfg-add-blank", "rect": [512, 460, 340, 60]},
                 {"key": "cfg-import-plugin-new", "rect": [512, 620, 340, 34]},
             ]
             with self.assertRaises(AssertionError):
