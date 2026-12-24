@@ -166,12 +166,22 @@ pub struct EditSizeProfile {
     pub max_inputs: Option<usize>,
 }
 
+fn default_enabled() -> bool {
+    true
+}
+
+fn is_enabled(v: &bool) -> bool {
+    *v
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelEntry {
     pub id: String,
     #[serde(default)]
     pub label: String,
+    #[serde(default = "default_enabled", skip_serializing_if = "is_enabled")]
+    pub enabled: bool,
     #[serde(default)]
     pub modality: ModelModality,
     #[serde(default)]
@@ -217,6 +227,7 @@ impl ModelEntry {
         Self {
             id,
             label: String::new(),
+            enabled: true,
             modality,
             source: ModelSource::Manual,
             capabilities,

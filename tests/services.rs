@@ -330,6 +330,7 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
         ModelEntry {
             id: "chat-resp".into(),
             label: "对话 Responses".into(),
+            enabled: true,
             modality: ModelModality::Text,
             source: ModelSource::Manual,
             capabilities: vec![Capability::Chat],
@@ -355,6 +356,7 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
         ModelEntry {
             id: "speech-tts".into(),
             label: "独立语音".into(),
+            enabled: true,
             modality: ModelModality::Audio,
             source: ModelSource::Manual,
             capabilities: vec![Capability::Speech],
@@ -375,6 +377,7 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
         ModelEntry {
             id: "vid-prof".into(),
             label: "约束视频".into(),
+            enabled: true,
             modality: ModelModality::Video,
             source: ModelSource::Manual,
             capabilities: vec![Capability::Video],

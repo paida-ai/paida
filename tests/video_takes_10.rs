@@ -132,6 +132,7 @@ fn video_profile(base_url: String) -> Profile {
         ModelEntry {
             id: "motion-a".into(),
             label: "动态 A".into(),
+            enabled: true,
             modality: ModelModality::Video,
             source: ModelSource::Manual,
             capabilities: vec![Capability::Video, Capability::ImageToVideo],
@@ -151,6 +152,7 @@ fn video_profile(base_url: String) -> Profile {
         ModelEntry {
             id: "motion-b".into(),
             label: "动态 B".into(),
+            enabled: true,
             modality: ModelModality::Video,
             source: ModelSource::Manual,
             capabilities: vec![Capability::Video, Capability::ImageToVideo],

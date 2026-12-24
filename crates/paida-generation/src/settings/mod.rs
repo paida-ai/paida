@@ -294,7 +294,10 @@ impl Profile {
 
     pub fn effective_models(&self) -> Vec<ModelEntry> {
         if !self.models.is_empty() {
-            return self.models.clone();
+            return self.models.iter().filter(|m| m.enabled).cloned().collect();
+        }
+        if self.model.trim().is_empty() && self.driver == Driver::Openai {
+            return Vec::new();
         }
         let id = if !self.model.trim().is_empty() {
             self.model.trim().to_owned()
@@ -334,6 +337,7 @@ impl Profile {
             out.push(ModelEntry {
                 id: id.clone(),
                 label: label.clone(),
+                enabled: true,
                 modality,
                 source: ModelSource::Manual,
                 capabilities: pic_caps,
@@ -357,6 +361,7 @@ impl Profile {
             out.push(ModelEntry {
                 id: id.clone(),
                 label: label.clone(),
+                enabled: true,
                 modality: ModelModality::Text,
                 source: ModelSource::Manual,
                 capabilities: chat_caps,
@@ -378,6 +383,7 @@ impl Profile {
             out.push(ModelEntry {
                 id,
                 label,
+                enabled: true,
                 modality: ModelModality::Audio,
                 source: ModelSource::Manual,
                 capabilities: audio_caps,
@@ -439,6 +445,9 @@ impl Profile {
                     .iter()
                     .find(|m| m.id == id)
                     .ok_or_else(|| format!("所选模型 {id} 未在当前服务声明"))?;
+                if !entry.enabled {
+                    return Err(format!("所选模型 {id} 已停用"));
+                }
                 if !entry.capabilities.contains(&cap)
                     || !discovery::modality_allows_capability(entry.modality, cap)
                 {
@@ -459,6 +468,11 @@ impl Profile {
                     .ok_or_else(|| {
                         format!("默认模型 {default_id} 未在当前服务模型列表中声明，请显式选择模型")
                     })?;
+                if !entry.enabled {
+                    return Err(format!(
+                        "默认模型 {default_id} 已停用，请启用或显式选择其他模型"
+                    ));
+                }
                 if !entry.capabilities.contains(&cap)
                     || !discovery::modality_allows_capability(entry.modality, cap)
                 {
@@ -479,6 +493,9 @@ impl Profile {
                     cap.label()
                 )),
             };
+        }
+        if self.model.trim().is_empty() && self.driver == Driver::Openai {
+            return Err(format!("当前服务尚未添加支持{}的模型", cap.label()));
         }
         if let Some(id) = requested
             && !self.model.trim().is_empty()
@@ -517,10 +534,19 @@ impl Profile {
     }
 
     /// Update `self.capabilities` to the union of declared model capabilities
-    /// when `self.models` is non-empty.
+    /// when `self.models` is non-empty (retains capabilities of disabled models
+    /// so re-enabling does not lose declarations or fail validation).
     pub fn sync_capabilities_from_models(&mut self) {
         if !self.models.is_empty() {
-            self.capabilities = self.capabilities_union();
+            let mut out = Vec::new();
+            for model in &self.models {
+                for &cap in &model.capabilities {
+                    if !out.contains(&cap) {
+                        out.push(cap);
+                    }
+                }
+            }
+            self.capabilities = out;
         }
     }
 
@@ -541,6 +567,7 @@ impl Profile {
             let safe_models: Vec<Value> = self
                 .models
                 .iter()
+                .filter(|m| m.enabled)
                 .map(|m| {
                     json!({
                         "id": m.id,
@@ -579,7 +606,8 @@ impl Profile {
             && self.capabilities.contains(&c)
             && (self.models.is_empty()
                 || self.models.iter().any(|m| {
-                    m.capabilities.contains(&c)
+                    m.enabled
+                        && m.capabilities.contains(&c)
                         && discovery::modality_allows_capability(m.modality, c)
                 }))
     }

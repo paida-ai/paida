@@ -125,9 +125,6 @@ pub fn validate_profile(p: &Profile) -> Result<()> {
         plugin.validate()?;
     }
     match p.driver {
-        Driver::Openai if p.model.trim().is_empty() && p.models.is_empty() => {
-            return Err("请填写模型标识或添加至少一个模型".into());
-        }
         Driver::Openai
             if p.capabilities.contains(&Capability::ImageToVideo)
                 && !p.capabilities.contains(&Capability::FirstLastFrame)

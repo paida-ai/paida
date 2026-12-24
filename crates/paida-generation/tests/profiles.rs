@@ -213,3 +213,81 @@ fn a_cancelled_request_never_needs_secrets_or_a_runtime() {
     });
     assert!(result.unwrap_err().contains("停止"));
 }
+
+#[test]
+fn disabled_model_is_hidden_from_effective_models_and_rejected_by_select() {
+    let mut profile = Profile::new(Driver::Openai, "svc-toggle".into());
+    profile.name = "模型启停测试".into();
+    profile.base_url = "https://api.openai.com/v1".into();
+    profile.capabilities = vec![Chat];
+
+    let mut m_on = paida_generation::ModelEntry::new("m-on".into(), paida_generation::ModelModality::Text);
+    m_on.enabled = true;
+    let mut m_off = paida_generation::ModelEntry::new("m-off".into(), paida_generation::ModelModality::Text);
+    m_off.enabled = false;
+    profile.models = vec![m_on.clone(), m_off];
+    validate_profile(&profile).unwrap();
+
+    // Only enabled models appear in effective_models() and models_for().
+    let eff = profile.effective_models();
+    assert_eq!(eff.len(), 1);
+    assert_eq!(eff[0].id, "m-on");
+    assert_eq!(profile.models_for(Chat).len(), 1);
+    assert_eq!(profile.models_for(Chat)[0].id, "m-on");
+    assert_eq!(profile.summary()["models"].as_array().unwrap().len(), 1);
+    assert_eq!(profile.summary()["models"][0]["id"], "m-on");
+
+    // Explicit selection of a disabled model is rejected clearly.
+    let err = profile.select_model(Chat, Some("m-off")).unwrap_err();
+    assert!(err.contains("已停用"), "unexpected error: {err}");
+
+    // Default pointing to a disabled model is also rejected instead of silently switching.
+    profile.model = "m-off".into();
+    let err = profile.select_model(Chat, None).unwrap_err();
+    assert!(err.contains("已停用"), "unexpected error: {err}");
+
+    // Empty default falls back cleanly among enabled models only.
+    profile.model.clear();
+    assert_eq!(profile.select_model(Chat, None).unwrap().id, "m-on");
+
+    // Disabling all models marks supports(Chat) false and keeps sync_capabilities_from_models valid.
+    profile.models[0].enabled = false;
+    profile.sync_capabilities_from_models();
+    assert_eq!(profile.capabilities, vec![Chat]);
+    assert!(!profile.supports(Chat));
+    validate_profile(&profile).unwrap();
+    assert!(profile.effective_models().is_empty());
+
+    // Legacy JSON omitting `enabled` defaults to true, default true omits key, false persists.
+    let legacy: paida_generation::ModelEntry = serde_json::from_value(json!({
+        "id": "legacy-m",
+        "modality": "text",
+        "capabilities": ["chat"]
+    }))
+    .unwrap();
+    assert!(legacy.enabled);
+    assert!(serde_json::to_value(&legacy).unwrap().get("enabled").is_none());
+    let mut off = legacy;
+    off.enabled = false;
+    assert_eq!(serde_json::to_value(&off).unwrap()["enabled"], json!(false));
+    let roundtrip: paida_generation::ModelEntry =
+        serde_json::from_value(serde_json::to_value(&off).unwrap()).unwrap();
+    assert!(!roundtrip.enabled);
+}
+
+#[test]
+fn openai_profile_without_models_passes_validation() {
+    let mut profile = Profile::new(Driver::Openai, "svc-empty".into());
+    profile.name = "空模型服务".into();
+    profile.base_url = "https://api.openai.com/v1".into();
+    profile.capabilities = vec![Chat];
+    profile.model.clear();
+    profile.models.clear();
+
+    assert!(validate_profile(&profile).is_ok());
+    assert!(
+        profile.effective_models().is_empty(),
+        "0-model OpenAI profile must not synthesize a placeholder model"
+    );
+    assert!(profile.select_model(Chat, None).is_err());
+}

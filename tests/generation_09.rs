@@ -131,6 +131,7 @@ fn test_catalogue(img_url: String, vid_url: String) -> Catalogue {
     img.models = vec![ModelEntry {
         id: "painter-v1".into(),
         label: "画师 V1".into(),
+        enabled: true,
         modality: ModelModality::Image,
         source: ModelSource::Manual,
         capabilities: vec![Capability::Image, Capability::Edit],
@@ -160,6 +161,7 @@ fn test_catalogue(img_url: String, vid_url: String) -> Catalogue {
     vid.models = vec![ModelEntry {
         id: "motion-v1".into(),
         label: "动态 V1".into(),
+        enabled: true,
         modality: ModelModality::Video,
         source: ModelSource::Catalog,
         capabilities: vec![

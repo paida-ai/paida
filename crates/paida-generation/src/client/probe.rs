@@ -13,6 +13,7 @@ use tokio::{sync::Notify, time::timeout};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogModel {
     pub id: String,
+    pub display_name: Option<String>,
     pub owned_by: Option<String>,
 }
 
@@ -117,6 +118,7 @@ pub fn probe_catalog(
             let models: Vec<CatalogModel> = entries
                 .into_iter()
                 .map(|m| CatalogModel {
+                    display_name: (!m.label.trim().is_empty()).then(|| m.label.clone()),
                     id: m.id,
                     owned_by: None,
                 })
@@ -167,9 +169,19 @@ pub fn probe_catalog(
                 }
                 Driver::Plugin => unreachable!(),
             };
-            let req = wire
+            let mut req = wire
                 .get(path)
                 .map_err(|m| GenError::rejected("invalid_path", m))?;
+            if matches!(profile.driver, Driver::Openai | Driver::Tela)
+                && (profile.auth_header.eq_ignore_ascii_case("x-api-key")
+                    || profile.models.iter().any(|m| {
+                        m.text_model.as_ref().is_some_and(|t| {
+                            t.protocol == crate::chat::ChatProtocol::AnthropicMessages
+                        })
+                    }))
+            {
+                req = req.header("anthropic-version", "2023-06-01");
+            }
             let res = timeout(Duration::from_secs(12), wire.metadata_checked(req))
                 .await
                 .map_err(|_| GenError::unknown("timeout", "连接测试超时"))??;
@@ -177,8 +189,14 @@ pub fn probe_catalog(
             if let Some(arr) = res.get("data").and_then(Value::as_array) {
                 for item in arr {
                     if let Some(id) = item["id"].as_str().filter(|s| !s.is_empty()) {
+                        let display_name = item["display_name"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
                         models.push(CatalogModel {
                             id: id.to_owned(),
+                            display_name,
                             owned_by: item["owned_by"].as_str().map(str::to_owned),
                         });
                     }

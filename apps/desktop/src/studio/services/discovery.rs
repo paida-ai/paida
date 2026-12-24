@@ -128,6 +128,7 @@ pub(super) fn project_chat_discovery(
         let entry = ModelEntry {
             id: model.id.clone(),
             label: model.label.clone(),
+            enabled: true,
             modality: ModelModality::Text,
             source: ModelSource::Catalog,
             capabilities: vec![Capability::Chat],

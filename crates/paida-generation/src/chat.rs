@@ -61,3 +61,69 @@ pub fn models(
 ) -> Result<Vec<DiscoveredModel>, String> {
     paida_kit::chat::models(profile, protocol, stop)
 }
+
+struct ProbeEndpoint<'a> {
+    profile: &'a Profile,
+    temp_key: Option<Zeroizing<String>>,
+}
+
+impl ProviderEndpoint for ProbeEndpoint<'_> {
+    fn enabled(&self) -> bool {
+        self.profile.enabled
+    }
+
+    fn base_url(&self) -> &str {
+        &self.profile.base_url
+    }
+
+    fn auth_header(&self) -> &str {
+        &self.profile.auth_header
+    }
+
+    fn timeout_seconds(&self) -> u64 {
+        self.profile.timeout_seconds
+    }
+
+    fn read_secret(&self) -> Result<Option<Zeroizing<String>>, String> {
+        if let Some(ref key) = self.temp_key {
+            return Ok(Some(Zeroizing::new(key.as_str().to_owned())));
+        }
+        <Profile as ProviderEndpoint>::read_secret(self.profile)
+    }
+}
+
+/// Run a minimal real chat request against one declared text model.
+///
+/// Output tokens are clamped to `1..=64` (never exceeding `max_output_tokens`),
+/// no tools are sent, and `temporary_key` lets unsaved keys be verified without
+/// touching credential storage.
+pub fn probe_model(
+    profile: &Profile,
+    protocol: ChatProtocol,
+    model_id: &str,
+    max_output_tokens: Option<u32>,
+    temporary_key: Option<&str>,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    if !profile.enabled {
+        return Err("此服务已停用，未发送探测请求".into());
+    }
+    let model = model_id.trim();
+    if model.is_empty() {
+        return Err("请填写有效的模型标识".into());
+    }
+    let budget = max_output_tokens.map_or(64, |m| m.clamp(1, 64));
+    let endpoint = ProbeEndpoint {
+        profile,
+        temp_key: temporary_key.map(|k| Zeroizing::new(k.to_owned())),
+    };
+    let req = ChatRequest {
+        model: model.to_owned(),
+        system: Some("You are Paida connectivity probe.".into()),
+        messages: vec![ChatMessage::user_text("hi")],
+        tools: vec![],
+        max_output_tokens: Some(budget),
+        temperature: None,
+    };
+    paida_kit::chat::stream(&endpoint, protocol, &req, stop, &|_| {}).map(|_| ())
+}

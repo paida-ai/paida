@@ -165,6 +165,7 @@ fn sha256_and_presets_and_multimodel_compatibility() {
     let model = ModelEntry {
         id: "vid-pro".into(),
         label: "视频增强版".into(),
+        enabled: true,
         modality: ModelModality::Video,
         source: ModelSource::Manual,
         capabilities: vec![Capability::Video, Capability::FirstLastFrame],
