@@ -428,12 +428,14 @@ fn review_edge_cases_rename_switch_errors_resave_and_empty_editor() {
     assert!(!ed.renaming);
     assert!(!ed.field_errors.contains_key(&Field::Name));
 
-    // 4. Floating toasts stay hidden while a legacy model drawer is open.
-    rt.state.gen_ui.editor.as_mut().unwrap().adding_model = true;
+    // 4. Floating toasts stay hidden while a model modal dialog is open.
+    rt.state.gen_ui.editor.as_mut().unwrap().open_model_modal_new();
     rt.invalidate();
     rt.frame(0.02);
     assert!(rt.find("cfg-toasts").is_none());
-    rt.state.gen_ui.editor.as_mut().unwrap().adding_model = false;
+    rt.state.gen_ui.editor.as_mut().unwrap().cancel_model_modal();
+    rt.invalidate();
+    rt.frame(0.02);
 
     // 5. Escape resets overflow_menu deleting confirmation flag.
     click(&mut rt, "cfg-more");

@@ -2,7 +2,7 @@
 //! checklist pills, and safe plugin fingerprint indicators.
 use super::super::{Studio, discovery};
 use paida_feature_settings::{endpoint_protocol_hint, short_sha256};
-use paida_generation::{CredentialStatus, Driver, chat::ChatProtocol};
+use paida_generation::{Driver, chat::ChatProtocol};
 use paida_ui::{glyph::icon, paint::*, tokens::*};
 use rune::{El, col, el, row};
 
@@ -38,23 +38,6 @@ pub(super) fn endpoint_banner(
                     .size((w - 36.).max(40.), 16.),
             ),
     )
-}
-
-pub(super) fn credential_badge(status: CredentialStatus) -> El {
-    let (fg, bg) = match status {
-        CredentialStatus::Available => (SUCCESS, SUCCESS_BG),
-        CredentialStatus::None => (LESS, CARD),
-        CredentialStatus::KeychainUnavailable | CredentialStatus::CredentialUnreadable => {
-            (DANGER, DANGER_BG)
-        }
-        CredentialStatus::MissingEnv | CredentialStatus::MissingFile => (WARNING, WARNING_BG),
-    };
-    let text = status.label();
-    let chars = text.chars().fold(0.0_f32, |acc, ch| {
-        acc + if ch.is_ascii() { 6.2 } else { 10.6 }
-    });
-    let w = (chars + 14.).min(260.);
-    el_badge(text, w, fg, bg)
 }
 
 pub(super) fn fingerprint_badge(key: &str, sha256: &str) -> El {
@@ -188,39 +171,4 @@ fn el_badge(text: &str, w: f32, fg: Swatch, bg: Swatch) -> El {
         .fill(c(bg))
         .center()
         .child(caption(text, font::DETAIL, font::MEDIUM, fg).truncate())
-}
-
-pub(super) fn probe_banner(message: &str, hint: Option<&str>, w: f32) -> Option<El> {
-    if message.is_empty() && hint.is_none() {
-        return None;
-    }
-    let ok = message.starts_with("已连接")
-        || message.starts_with("已发现")
-        || message.starts_with("插件目录返回");
-    let (fg, bg) = if ok {
-        (SUCCESS, SUCCESS_BG)
-    } else {
-        (WARNING, WARNING_BG)
-    };
-    let display = if let Some(h) = hint {
-        h.to_owned()
-    } else {
-        message.to_owned()
-    };
-    Some(
-        row()
-            .size(w, 28.)
-            .shrink_by(0.)
-            .radius(radius::SMALL)
-            .fill(c(bg))
-            .px(10.)
-            .gap(6.)
-            .items_center()
-            .child(icon(if ok { "done" } else { "warning" }, 14., fg))
-            .child(
-                label(display, font::CAPTION, fg)
-                    .truncate()
-                    .size((w - 40.).max(40.), 18.),
-            ),
-    )
 }

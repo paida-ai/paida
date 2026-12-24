@@ -218,7 +218,6 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
                     let already_active =
                         s.gen_ui.editor.as_ref().is_some_and(|e| e.profile.id == id);
                     s.gen_ui.picking_template = false;
-                    s.gen_ui.preset_menu = false;
                     if let Some(edit) = s.gen_ui.editor.as_mut() {
                         edit.driver_menu = false;
                         edit.overflow_menu = false;

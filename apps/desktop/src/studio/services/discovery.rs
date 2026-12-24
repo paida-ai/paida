@@ -3,10 +3,9 @@
 //!
 //! Credentials remain strictly in memory (`Zeroizing<String>`) during temporary
 //! discovery probes and are never written to summaries, logs, or feature state.
-use super::form::{Auth, Field, Form};
 use paida_feature_connect::{
-    ConnectEffect, ConnectEvent, ConnectHost, ConnectState, DirectoryEntry, PickerCapability,
-    PickerModality, PickerModel, PickerProvider, QuoteState, VideoCascade, VideoProfileView,
+    DirectoryEntry, PickerCapability, PickerModality, PickerModel, PickerProvider, QuoteState,
+    VideoCascade, VideoProfileView,
 };
 use paida_feature_settings::{
     DriverChoice, PluginPreview, SettingsEffect, SettingsEvent, SettingsFeatureState, SettingsHost,
@@ -269,48 +268,6 @@ pub(super) fn apply_settings_event(
     (adapter.effects, adapter.redraw)
 }
 
-pub(super) fn apply_connect_event(
-    state: &mut ConnectState,
-    providers: &[PickerProvider],
-    event: ConnectEvent,
-) -> (Vec<ConnectEffect>, bool) {
-    struct Adapter<'a> {
-        state: &'a mut ConnectState,
-        providers: &'a [PickerProvider],
-        effects: Vec<ConnectEffect>,
-        redraw: bool,
-    }
-    impl HostFeedback for Adapter<'_> {
-        fn emit(&mut self, event: HostEvent) {
-            if matches!(event, HostEvent::RequestRedraw) {
-                self.redraw = true;
-            }
-        }
-    }
-    impl ConnectHost for Adapter<'_> {
-        fn connect_state(&self) -> &ConnectState {
-            self.state
-        }
-        fn connect_state_mut(&mut self) -> &mut ConnectState {
-            self.state
-        }
-        fn providers(&self) -> &[PickerProvider] {
-            self.providers
-        }
-        fn on_connect_effect(&mut self, effect: ConnectEffect) {
-            self.effects.push(effect);
-        }
-    }
-    let mut adapter = Adapter {
-        state,
-        providers,
-        effects: Vec::new(),
-        redraw: false,
-    };
-    paida_feature_connect::dispatch(&mut adapter, event);
-    (adapter.effects, adapter.redraw)
-}
-
 /// Infer default modality and chat protocol when importing catalog models or
 /// creating a new model for a profile.
 pub(super) fn infer_default_modality_and_protocol(
@@ -349,27 +306,4 @@ pub(super) fn infer_default_modality_and_protocol(
         return (ModelModality::Audio, ChatProtocol::ChatCompletions);
     }
     (ModelModality::Image, ChatProtocol::ChatCompletions)
-}
-
-pub(super) fn auth_mode_from_form(auth: Auth) -> paida_feature_settings::AuthMode {
-    match auth {
-        Auth::None => paida_feature_settings::AuthMode::None,
-        Auth::Password => paida_feature_settings::AuthMode::Password,
-        Auth::Environment => paida_feature_settings::AuthMode::Environment,
-        Auth::File => paida_feature_settings::AuthMode::File,
-    }
-}
-
-pub(super) fn form_has_credential(form: &Form) -> bool {
-    match form.auth {
-        Auth::None => true,
-        Auth::Password => {
-            !form.password.is_empty()
-                || matches!(
-                    form.profile.credential,
-                    Some(paida_generation::Credential::Keychain(_))
-                )
-        }
-        Auth::Environment | Auth::File => !form.value(Field::Key).is_empty(),
-    }
 }

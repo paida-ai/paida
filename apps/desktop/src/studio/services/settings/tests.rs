@@ -263,40 +263,51 @@ fn model_drawers_open_above_fold_scroll_and_retain_drafts_on_840x560() {
     let size = (840., 560.);
     let (mut rt, lib) = boot_settings(size, false, true);
 
-    // 1. Add drawer opens immediately above the fold with Save/Cancel visible
+    // 1. Add modal opens centered with Save/Cancel visible
     click(&mut rt, "cfg-add-model-open");
     for k in [
-        "cfg-add-model-bar",
-        "cfg-add-model",
-        "cfg-add-model-label",
-        "cfg-add-model-close",
-        "cfg-add-model-btn",
+        "cfg-model-dialog",
+        "cfg-model-id",
+        "cfg-model-label",
+        "cfg-model-close-x",
+        "cfg-model-cancel",
+        "cfg-model-save",
     ] {
         assert_fully_visible(&rt, k, size);
-        assert_inside_card(&rt, k);
     }
-    // Empty submit shows inline error without losing drawer
-    click(&mut rt, "cfg-add-model-btn");
-    assert_fully_visible(&rt, "cfg-add-model-error", size);
+    // Empty submit shows inline error without closing dialog
+    click(&mut rt, "cfg-model-save");
+    assert_fully_visible(&rt, "cfg-model-error", size);
 
-    // Type draft, close via Escape, reopen -> draft retained
-    click(&mut rt, "cfg-add-model");
+    // Type draft, close via Escape -> discarded cleanly on reopen
+    click(&mut rt, "cfg-model-id");
     rt.ime(Ime::Commit("custom-draft-chat".into()));
     rt.frame(0.02);
     press_esc(&mut rt);
-    assert!(rt.find("cfg-add-model-bar").is_none());
+    assert!(rt.find("cfg-model-dialog").is_none());
     click(&mut rt, "cfg-add-model-open");
     assert_eq!(
-        rt.state.gen_ui.editor.as_ref().unwrap().fields[super::super::Field::NewModel as usize]
+        rt.state
+            .gen_ui
+            .editor
+            .as_ref()
+            .unwrap()
+            .model_modal
+            .as_ref()
+            .unwrap()
+            .id_edit
             .text,
-        "custom-draft-chat"
+        ""
     );
-    click(&mut rt, "cfg-new-mod-2");
-    click(&mut rt, "cfg-add-model-btn");
-    assert!(rt.find("cfg-add-model-bar").is_none());
+    click(&mut rt, "cfg-model-id");
+    rt.ime(Ime::Commit("custom-draft-chat".into()));
+    rt.frame(0.02);
+    click(&mut rt, "cfg-model-mod-0");
+    click(&mut rt, "cfg-model-save");
+    assert!(rt.find("cfg-model-dialog").is_none());
 
-    // 2. Edit drawer opens immediately above the fold with Save/Cancel/Default visible
-    // Preserve provider draft Base URL across drawer scroll/close/apply
+    // 2. Edit modal opens centered with Save/Cancel/Default visible
+    // Preserve provider draft Base URL across modal scroll/cancel/save
     click(&mut rt, "cfg-address");
     rt.state.gen_ui.editor.as_mut().unwrap().fields[super::super::Field::Address as usize] =
         TextEdit::new("http://127.0.0.1:59999/v1");
@@ -305,66 +316,61 @@ fn model_drawers_open_above_fold_scroll_and_retain_drafts_on_840x560() {
     scroll_into_card_view(&mut rt, "model-edit-0");
     click(&mut rt, "model-edit-0");
     for k in [
-        "model-drawer-0",
-        "model-default-0",
-        "cfg-model-close",
+        "cfg-model-dialog",
+        "cfg-model-make-default",
+        "cfg-model-close-x",
         "cfg-model-cancel",
-        "cfg-model-apply",
-        "model-proto-0",
-        "model-proto-1",
-        "model-proto-2",
-        "model-vision-0",
-        "model-tools-0",
+        "cfg-model-save",
+        "cfg-model-proto-0",
+        "cfg-model-proto-1",
+        "cfg-model-proto-2",
+        "cfg-model-vision",
+        "cfg-model-tools",
     ] {
         assert_fully_visible(&rt, k, size);
-        assert_inside_card(&rt, k);
     }
 
-    // Edit label, scroll drawer body, close via Escape -> draft retained & committed model untouched
+    // Edit protocol/tools, scroll modal body, close via Escape -> edits discarded
     let original_label = rt.state.gen_ui.editor.as_ref().unwrap().profile.models[0]
         .label
         .clone();
-    click(&mut rt, "model-proto-1");
-    click(&mut rt, "model-tools-0");
-    let (sx, sy) = rt.find("cfg-model-scroll-0").unwrap();
+    click(&mut rt, "cfg-model-proto-1");
+    click(&mut rt, "cfg-model-tools");
+    let (sx, sy) = rt.find("cfg-model-dialog-scroll").unwrap();
     rt.wheel(sx, sy, -180.);
     rt.frame(0.02);
-    assert_fully_visible(&rt, "cfg-model-apply", size);
+    assert_fully_visible(&rt, "cfg-model-save", size);
     assert_fully_visible(&rt, "cfg-model-cancel", size);
-    assert_fully_visible(&rt, "cfg-model-ctx-0", size);
+    assert_fully_visible(&rt, "cfg-model-ctx", size);
     press_esc(&mut rt);
-    assert!(rt.find("model-drawer-0").is_none());
+    assert!(rt.find("cfg-model-dialog").is_none());
     let ed = rt.state.gen_ui.editor.as_ref().unwrap();
     assert_eq!(ed.profile.models[0].label, original_label);
-    assert!(ed.has_model_draft("storyboard-chat"));
+    assert_eq!(
+        ed.profile.models[0].text_model.as_ref().unwrap().protocol,
+        ChatProtocol::ChatCompletions
+    );
     assert_eq!(
         ed.value(super::super::Field::Address),
         "http://127.0.0.1:59999/v1"
     );
 
-    // Reopen restores draft; Cancel discards draft and restores original protocol
+    // Reopen, toggle Responses + tools, click Cancel -> discards cleanly
     click(&mut rt, "model-edit-0");
-    assert_eq!(
-        rt.state.gen_ui.editor.as_ref().unwrap().profile.models[0]
-            .text_model
-            .as_ref()
-            .unwrap()
-            .protocol,
-        ChatProtocol::Responses
-    );
+    click(&mut rt, "cfg-model-proto-1");
+    click(&mut rt, "cfg-model-tools");
     click(&mut rt, "cfg-model-cancel");
     let ed = rt.state.gen_ui.editor.as_ref().unwrap();
-    assert!(!ed.has_model_draft("storyboard-chat"));
     assert_eq!(
         ed.profile.models[0].text_model.as_ref().unwrap().protocol,
         ChatProtocol::ChatCompletions
     );
 
-    // Reopen, toggle Responses + tools, click Apply -> commits into in-memory profile
+    // Reopen, toggle Responses + tools, click Save -> commits into profile
     click(&mut rt, "model-edit-0");
-    click(&mut rt, "model-proto-1");
-    click(&mut rt, "model-tools-0");
-    click(&mut rt, "cfg-model-apply");
+    click(&mut rt, "cfg-model-proto-1");
+    click(&mut rt, "cfg-model-tools");
+    click(&mut rt, "cfg-model-save");
     let ed = rt.state.gen_ui.editor.as_ref().unwrap();
     let tm = ed.profile.models[0].text_model.as_ref().unwrap();
     assert_eq!(tm.protocol, ChatProtocol::Responses);
@@ -409,13 +415,12 @@ fn managed_mode_renders_read_only_and_allows_inspect_without_mutation() {
     // Scroll card so cfg-model-row-0 is inside the viewport at 840x560, then inspect
     scroll_into_card_view(&mut rt, "model-edit-0");
     click(&mut rt, "model-edit-0");
-    assert_fully_visible(&rt, "model-drawer-0", size);
+    assert_fully_visible(&rt, "cfg-model-dialog", size);
     assert_fully_visible(&rt, "cfg-model-readonly", size);
-    assert_fully_visible(&rt, "cfg-model-close-btn", size);
-    assert!(rt.find("cfg-model-apply").is_none());
-    assert!(rt.find("cfg-model-cancel").is_none());
-    click(&mut rt, "cfg-model-close-btn");
-    assert!(rt.find("model-drawer-0").is_none());
+    assert_fully_visible(&rt, "cfg-model-cancel", size);
+    assert!(rt.find("cfg-model-save").is_none());
+    click(&mut rt, "cfg-model-cancel");
+    assert!(rt.find("cfg-model-dialog").is_none());
 
     let _ = std::fs::remove_dir_all(lib);
 }
@@ -588,25 +593,28 @@ fn video_drawer_and_scroll_isolation_keep_viewport_unchanged() {
 
     scroll_into_card_view(&mut rt, "model-edit-4");
     click(&mut rt, "model-edit-4");
+    assert_fully_visible(&rt, "cfg-model-dialog", size);
+    assert_fully_visible(&rt, "cfg-model-adv-toggle", size);
+    assert!(rt.find("cfg-model-adv-body").is_none());
+    click(&mut rt, "cfg-model-adv-toggle");
+    assert!(rt.find("cfg-model-adv-body").is_some());
     for k in [
-        "model-drawer-4",
-        "model-audio-3",
+        "cfg-model-audio-0",
         "cfg-vp-row-0",
         "cfg-vp-add",
         "cfg-model-cancel",
-        "cfg-model-apply",
+        "cfg-model-save",
     ] {
-        // Scroll inside drawer if needed for lower video profile fields
-        if k == "cfg-vp-add" || k == "cfg-vp-row-0" {
-            let (sx, sy) = rt.find("cfg-model-scroll-4").unwrap();
-            rt.wheel(sx, sy, -220.);
+        // Scroll inside modal if needed for lower video profile fields
+        if k != "cfg-model-cancel" && k != "cfg-model-save" {
+            let (sx, sy) = rt.find("cfg-model-dialog-scroll").unwrap();
+            rt.wheel(sx, sy, -300.);
             rt.frame(0.05);
         }
         assert_fully_visible(&rt, k, size);
-        assert_inside_card(&rt, k);
     }
 
-    // Wheel inside drawer must not move background canvas viewport or mutate project revision
+    // Wheel inside modal must not move background canvas viewport or mutate project revision
     let cur_vp = (
         rt.state.viewport.origin,
         rt.state.viewport.size,
@@ -616,7 +624,7 @@ fn video_drawer_and_scroll_isolation_keep_viewport_unchanged() {
     assert_eq!(cur_vp, orig_vp);
     assert_eq!(rt.state.revision, orig_rev);
     press_esc(&mut rt);
-    assert!(rt.find("model-drawer-4").is_none());
+    assert!(rt.find("cfg-model-dialog").is_none());
     assert!(rt.find("settings-view").is_some());
     let after_vp = (
         rt.state.viewport.origin,
@@ -636,24 +644,17 @@ fn custom_chat_endpoint_roundtrip_preserves_models_and_credential_pointer() {
     form.fields[super::super::Field::Address as usize] = TextEdit::new("http://127.0.0.1:50001/v1");
     form.auth = super::super::Auth::Environment;
     form.fields[super::super::Field::Key as usize] = TextEdit::new("PAIDA_SYNTH_ENV_PTR");
-    form.fields[super::super::Field::NewModel as usize] = TextEdit::new("my-director-v1");
-    form.fields[super::super::Field::NewModelLabel as usize] = TextEdit::new("自定义导演");
-    form.new_model_modality = ModelModality::Text;
-    form.try_add_new_model().unwrap();
-
-    form.open_model_drawer(0);
-    form.profile.models[0].text_model.as_mut().unwrap().protocol = ChatProtocol::Responses;
-    form.profile.models[0]
-        .text_model
-        .as_mut()
-        .unwrap()
-        .supports_vision = true;
-    form.profile.models[0]
-        .text_model
-        .as_mut()
-        .unwrap()
-        .supports_tools = true;
-    form.apply_model_drawer(0).unwrap();
+    form.open_model_modal_new();
+    {
+        let m = form.model_modal.as_mut().unwrap();
+        m.id_edit = TextEdit::new("my-director-v1");
+        m.label_edit = TextEdit::new("自定义导演");
+        m.set_modality(ModelModality::Text);
+        m.protocol = ChatProtocol::Responses;
+        m.supports_vision = true;
+        m.supports_tools = true;
+    }
+    form.commit_model_modal().unwrap();
 
     let built = form.build().expect("valid custom chat profile");
     assert_eq!(built.base_url, "http://127.0.0.1:50001/v1");

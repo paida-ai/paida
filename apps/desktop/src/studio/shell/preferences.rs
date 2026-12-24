@@ -399,7 +399,6 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, _insets: rune::ChromeInsets) -> E
                 |s: &mut Studio, _| {
                     s.close_settings_transient();
                     s.shell.preferences = false;
-                    s.gen_ui.preset_menu = false;
                     s.shell.reset_hover();
                 },
             )

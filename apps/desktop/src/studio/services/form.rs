@@ -1,15 +1,14 @@
 //! Form state and conservative model/plugin draft helpers for provider Settings.
+use super::settings::state::{CatalogModalState, ModelModalState};
 use paida_feature_connect::{ConnectState, DirectoryEntry, DiscoverySource};
 use paida_feature_settings::{
-    AUTH_HEADER_PRESETS, AuthHeaderChoice, CHAT_PRESETS, ModelDraft, PluginPreview,
-    SettingsFeatureState, normalize_auth_header, validate_auth_header,
+    AuthHeaderChoice, CHAT_PRESETS, PluginPreview, SettingsFeatureState, normalize_auth_header,
+    validate_auth_header,
 };
 use paida_generation::{
     Capability, CatalogModel, Credential, CredentialStatus, Dimensions, Driver, HttpMapping,
-    ModelEntry, ModelModality, ModelSource, Profile, TextModel, Workflow, apply_preset,
-    chat::ChatProtocol,
+    ModelEntry, ModelSource, Profile, Workflow, apply_preset, chat::ChatProtocol,
 };
-use super::settings::state::{CatalogModalState, ModelModalState};
 use rune::{SecretInput, TextEdit};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
@@ -38,20 +37,6 @@ pub(super) enum Field {
     Origins,
     Extra,
     Limit,
-    NewModel,
-    NewModelLabel,
-    ModelLabel,
-    ModelContextWindow,
-    ModelMaxOutput,
-    ModelVoices,
-    ModelDurations,
-    ModelAspectRatios,
-    ModelResolutions,
-    ModelMaxImages,
-    ModelMaxVideos,
-    VideoProfSeconds,
-    VideoProfResolution,
-    VideoProfRatios,
     Size,
 }
 
@@ -68,7 +53,6 @@ pub(super) struct Form {
     pub fields: Vec<TextEdit>,
     pub password: SecretInput,
     pub auth: Auth,
-    pub tab: usize,
     pub default_for: bool,
     pub changed_default: bool,
     pub existing: bool,
@@ -76,20 +60,11 @@ pub(super) struct Form {
     pub status: String,
     pub status_hint: Option<String>,
     pub cred_status: CredentialStatus,
-    pub selected_model: usize,
     pub catalog_models: Vec<CatalogModel>,
     pub catalog_message: String,
     pub driver_menu: bool,
     pub overflow_menu: bool,
-    pub adding_model: bool,
-    pub new_model_modality: ModelModality,
-    pub editing_model: Option<usize>,
-    pub model_drawer_backup: Option<(usize, ModelEntry)>,
-    pub model_drafts: BTreeMap<String, (ModelEntry, ModelDraft)>,
-    pub drawer_error: Option<String>,
     pub show_advanced: bool,
-    pub discovery_query: TextEdit,
-    pub discovery_candidates: Vec<ModelEntry>,
     pub settings_state: SettingsFeatureState,
     pub connect_state: ConnectState,
     pub staged_plugin_profile: Option<Profile>,
@@ -163,7 +138,6 @@ impl Form {
             .credential
             .as_ref()
             .map_or(CredentialStatus::None, Credential::status);
-        let default_mod = default_modality_for_profile(&profile);
         let default_proto = profile
             .models
             .iter()
@@ -190,7 +164,6 @@ impl Form {
             fields: (0..Size as usize).map(|_| text("")).collect(),
             password: SecretInput::empty().single_line(),
             auth: Auth::None,
-            tab: 0,
             existing,
             default_for,
             changed_default: false,
@@ -198,20 +171,11 @@ impl Form {
             status: String::new(),
             status_hint: None,
             cred_status,
-            selected_model: 0,
             catalog_models: Vec::new(),
             catalog_message: String::new(),
             driver_menu: false,
             overflow_menu: false,
-            adding_model: false,
-            new_model_modality: default_mod,
-            editing_model: None,
-            model_drawer_backup: None,
-            model_drafts: BTreeMap::new(),
-            drawer_error: None,
             show_advanced: false,
-            discovery_query: text(""),
-            discovery_candidates: Vec::new(),
             settings_state,
             connect_state: ConnectState::default(),
             staged_plugin_profile: None,
@@ -282,14 +246,6 @@ impl Form {
         self.settings_state.auth_header_choice = AuthHeaderChoice::from_header(&raw);
         self.profile.auth_header = raw.trim().to_owned();
         self.fields[Field::AuthHeader as usize] = text(raw);
-    }
-
-    pub fn is_custom_auth_header(&self) -> bool {
-        let cur = self.value(Field::AuthHeader);
-        !cur.is_empty()
-            && !AUTH_HEADER_PRESETS
-                .iter()
-                .any(|(_, hdr, _)| cur.eq_ignore_ascii_case(hdr))
     }
 
     pub fn switch(&mut self, driver: Driver) {
@@ -366,17 +322,6 @@ impl Form {
 
     pub fn build(&mut self) -> std::result::Result<Profile, String> {
         use Field::*;
-        if let Some(idx) = self.editing_model {
-            if let Err(err) = self.commit_model_draft(idx) {
-                self.drawer_error = Some(err.clone());
-                return Err(err);
-            }
-            if let Some(id) = self.profile.models.get(idx).map(|m| m.id.clone()) {
-                self.model_drafts.remove(&id);
-            }
-            self.model_drawer_backup = None;
-            self.drawer_error = None;
-        }
         if self.profile.driver == Driver::Plugin
             && self.staged_plugin_profile.is_some()
             && self.profile.plugin.is_none()
@@ -538,97 +483,19 @@ impl Form {
         true
     }
 
-    pub fn add_model(&mut self, id: String, source: ModelSource) {
-        self.add_model_with(id, String::new(), self.new_model_modality, source);
-    }
-
-    pub fn add_model_with(
-        &mut self,
-        id: String,
-        label: String,
-        modality: ModelModality,
-        source: ModelSource,
-    ) {
-        let id = id.trim().to_owned();
-        if id.is_empty() || self.profile.models.iter().any(|m| m.id == id) {
-            return;
-        }
-        let mut entry = ModelEntry::new(id.clone(), modality);
-        entry.label = if label.trim().is_empty() {
-            id.clone()
-        } else {
-            label.trim().chars().take(80).collect()
-        };
-        entry.source = source;
-        if modality == ModelModality::Text {
-            entry.text_model = Some(TextModel {
-                protocol: self
-                    .settings_state
-                    .discovery_protocol
-                    .unwrap_or(ChatProtocol::ChatCompletions),
-                ..Default::default()
-            });
-        }
-        entry.unlisted =
-            !self.catalog_models.is_empty() && !self.catalog_models.iter().any(|c| c.id == id);
-        self.profile.models.push(entry);
-        self.profile.sync_capabilities_from_models();
-        if self.profile.model.trim().is_empty() {
-            self.profile.model = id.clone();
-            self.fields[Field::Model as usize] = text(id);
-        }
-        self.selected_model = self.profile.models.len().saturating_sub(1);
-    }
-
     pub fn set_discovery_results(
         &mut self,
         source: DiscoverySource,
         rows: Vec<DirectoryEntry>,
-        candidates: Vec<ModelEntry>,
+        _candidates: Vec<ModelEntry>,
         message: String,
         hint: Option<String>,
     ) {
-        self.discovery_candidates = candidates;
         self.connect_state
             .directory
             .replace(source, rows, message.clone(), hint.clone());
         self.catalog_message = message;
         self.status_hint = hint;
-    }
-
-    pub fn import_selected_discovered(&mut self) -> usize {
-        let ids = self.connect_state.directory.selected_ids();
-        let mut added = 0usize;
-        for id in ids {
-            let Some(candidate) = self
-                .discovery_candidates
-                .iter()
-                .find(|m| m.id == id)
-                .cloned()
-            else {
-                continue;
-            };
-            if let Some(existing) = self.profile.models.iter_mut().find(|m| m.id == id) {
-                if existing.source != ModelSource::Manual {
-                    *existing = candidate;
-                    added += 1;
-                }
-            } else {
-                self.profile.models.push(candidate);
-                added += 1;
-            }
-        }
-        if added > 0 {
-            self.profile.sync_capabilities_from_models();
-            if self.profile.model.trim().is_empty()
-                && let Some(first) = self.profile.models.first()
-            {
-                self.profile.model = first.id.clone();
-                self.fields[Field::Model as usize] = text(first.id.clone());
-            }
-            self.connect_state.directory.clear_selection();
-        }
-        added
     }
 
     pub fn reconcile_unlisted(&mut self) {
@@ -645,36 +512,11 @@ impl Form {
             return;
         }
         let removed_id = self.profile.models.remove(idx).id;
-        self.model_drafts.remove(&removed_id);
-        self.model_drawer_backup = match self.model_drawer_backup.take() {
-            Some((b_idx, _)) if b_idx == idx => None,
-            Some((b_idx, entry)) if b_idx > idx => Some((b_idx - 1, entry)),
-            other => other,
-        };
         if self.profile.model.trim() == removed_id {
             self.profile.model.clear();
             self.fields[Field::Model as usize] = text("");
         }
         self.profile.sync_capabilities_from_models();
-        self.selected_model = self.selected_model.saturating_sub(1);
-        self.editing_model = match self.editing_model {
-            Some(open) if open == idx => None,
-            Some(open) if open > idx => Some(open - 1),
-            other => other,
-        };
-    }
-
-    pub fn toggle_default_model(&mut self, idx: usize, allow_clear: bool) {
-        let Some(model) = self.profile.models.get(idx) else {
-            return;
-        };
-        let next = if allow_clear && self.profile.model == model.id {
-            String::new()
-        } else {
-            model.id.clone()
-        };
-        self.profile.model = next.clone();
-        self.fields[Field::Model as usize] = text(next);
     }
 
     pub fn close_transient(&mut self) -> bool {
@@ -694,15 +536,6 @@ impl Form {
             self.deleting = false;
             return true;
         }
-        if self.adding_model {
-            self.adding_model = false;
-            self.drawer_error = None;
-            return true;
-        }
-        if self.editing_model.is_some() {
-            self.close_model_drawer_keep_draft();
-            return true;
-        }
         if self.settings_state.close_transient() {
             return true;
         }
@@ -711,19 +544,5 @@ impl Form {
             return true;
         }
         false
-    }
-}
-
-fn default_modality_for_profile(profile: &Profile) -> ModelModality {
-    if !profile.capabilities.is_empty()
-        && profile.capabilities.iter().all(|c| *c == Capability::Chat)
-    {
-        ModelModality::Text
-    } else if !profile.capabilities.is_empty() && profile.capabilities.iter().all(|c| c.audio()) {
-        ModelModality::Audio
-    } else if !profile.capabilities.is_empty() && profile.capabilities.iter().all(|c| c.video()) {
-        ModelModality::Video
-    } else {
-        ModelModality::Image
     }
 }

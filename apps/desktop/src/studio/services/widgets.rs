@@ -1,7 +1,7 @@
 //! Shared Phase-09 UI primitives built solely from `paida_ui` semantic tokens.
 use super::Studio;
 use paida_ui::{
-    controls::{self, ButtonExt},
+    controls::ButtonExt,
     glyph::icon as glyph,
     paint::*,
     tokens::*,
@@ -109,28 +109,6 @@ pub(super) fn badge_chip(text: &str, fg: Swatch, bg: Swatch) -> El {
         .child(caption(text, font::DETAIL, font::MEDIUM, fg).truncate())
 }
 
-pub(super) fn icon_btn(
-    key: impl Into<String>,
-    ic: &str,
-    tip: &str,
-    active: bool,
-    run: impl Fn(&mut Studio, &mut Tx) + 'static,
-) -> El {
-    controls::tool(
-        key,
-        ic,
-        tip,
-        metrics::HIT,
-        metrics::HIT,
-        if active {
-            controls::Style::Selected
-        } else {
-            controls::Style::Plain
-        },
-        run,
-    )
-}
-
 /// High-contrast solid action button (matches Settings `+ 添加供应商` / `保存`).
 pub(super) fn solid_action(
     key: &str,
@@ -160,27 +138,6 @@ pub(super) fn solid_action(
             act(s, tx);
             tx.instant();
         })
-}
-
-/// Square hairline icon button (used for refresh / overflow actions in Settings header).
-pub(super) fn square_icon_btn(
-    key: impl Into<String>,
-    ic: &str,
-    tip: &str,
-    size: f32,
-    active: bool,
-    run: impl Fn(&mut Studio, &mut Tx) + 'static,
-) -> El {
-    let key = key.into();
-    let control = controls::action::<Studio>(&key, tip, size, size, run)
-        .radius(radius::ELEMENT)
-        .fill(c(if active { RAIL_ACTIVE } else { PANEL }))
-        .border(space::HAIR, c(EDGE))
-        .hover_fill(c(ROW.hover))
-        .press_fill(c(ROW.pressed))
-        .center()
-        .child(glyph(ic, 15., if active { INK } else { LESS }));
-    paida_ui::hint::<Studio>(control, &key, tip)
 }
 
 /// Subtle neutral button (`+ 添加模型`, `保存` variants).
@@ -213,22 +170,6 @@ pub(super) fn soft_btn(
             act(s, tx);
             tx.instant();
         })
-}
-
-/// Airy full-width input styled with Paida monochrome hairline tokens and optional inline error.
-pub(super) fn settings_input<G>(
-    key: String,
-    value: &TextEdit,
-    caption_text: &str,
-    hint: &str,
-    w: f32,
-    input_h: f32,
-    getter: G,
-) -> El
-where
-    G: Fn(&mut Studio) -> Option<&mut TextEdit> + 'static,
-{
-    settings_input_with_error(key, value, caption_text, hint, w, input_h, None, getter)
 }
 
 /// Settings text input supporting inline `DANGER` validation errors and Enter-key autosave.

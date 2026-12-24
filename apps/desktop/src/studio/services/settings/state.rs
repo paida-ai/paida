@@ -2,8 +2,8 @@
 //! mapping, fingerprinting, and model-level connectivity probes for Model Settings.
 use super::super::{Auth, Field, Form, discovery};
 use paida_feature_settings::{
-    format_csv_strings, format_csv_u32, parse_csv_durations, parse_csv_strings, parse_csv_voices,
-    parse_opt_u32, parse_opt_u64, parse_opt_usize,
+    VideoProfileDraft, format_csv_strings, format_csv_u32, parse_csv_durations, parse_csv_strings,
+    parse_csv_voices, parse_opt_u32, parse_opt_u64, parse_opt_usize,
 };
 use paida_generation::{
     AudioControl, Capability, CatalogModel, Credential, CredentialStatus, Driver, ModelEntry,
@@ -131,6 +131,9 @@ pub(in crate::studio::services) struct ModelModalState {
     pub max_videos_edit: TextEdit,
     pub audio_control: AudioControl,
     pub video_profiles: Vec<VideoProfile>,
+    pub vp_seconds_edit: TextEdit,
+    pub vp_resolution_edit: TextEdit,
+    pub vp_ratios_edit: TextEdit,
     pub make_default: bool,
     pub show_advanced: bool,
     pub error: Option<String>,
@@ -191,6 +194,9 @@ impl ModelModalState {
             max_videos_edit: TextEdit::new(""),
             audio_control: AudioControl::Unknown,
             video_profiles: Vec::new(),
+            vp_seconds_edit: TextEdit::new(""),
+            vp_resolution_edit: TextEdit::new(""),
+            vp_ratios_edit: TextEdit::new(""),
             make_default: false,
             show_advanced: false,
             error: None,
@@ -239,6 +245,9 @@ impl ModelModalState {
             ),
             audio_control: m.audio_control,
             video_profiles: m.video_profiles.clone(),
+            vp_seconds_edit: TextEdit::new(""),
+            vp_resolution_edit: TextEdit::new(""),
+            vp_ratios_edit: TextEdit::new(""),
             make_default: !profile.model.trim().is_empty() && profile.model.trim() == m.id,
             show_advanced: false,
             error: None,
@@ -283,7 +292,45 @@ impl ModelModalState {
         self.max_videos_edit = TextEdit::new("");
         self.audio_control = AudioControl::Unknown;
         self.video_profiles.clear();
+        self.vp_seconds_edit = TextEdit::new("");
+        self.vp_resolution_edit = TextEdit::new("");
+        self.vp_ratios_edit = TextEdit::new("");
         self.error = None;
+    }
+
+    pub fn add_video_profile(&mut self) -> Result<(), String> {
+        let draft = VideoProfileDraft {
+            seconds: self.vp_seconds_edit.text.clone(),
+            resolution: self.vp_resolution_edit.text.clone(),
+            aspect_ratios: self.vp_ratios_edit.text.clone(),
+        };
+        let (seconds, resolution, aspect_ratios) = draft.parse()?;
+        let vp = VideoProfile {
+            seconds,
+            resolution,
+            aspect_ratios,
+        };
+        vp.validate()?;
+        if let Some(existing) = self
+            .video_profiles
+            .iter_mut()
+            .find(|row| row.seconds == vp.seconds && row.resolution == vp.resolution)
+        {
+            existing.aspect_ratios = vp.aspect_ratios;
+        } else {
+            self.video_profiles.push(vp);
+        }
+        self.vp_seconds_edit = TextEdit::new("");
+        self.vp_resolution_edit = TextEdit::new("");
+        self.vp_ratios_edit = TextEdit::new("");
+        self.error = None;
+        Ok(())
+    }
+
+    pub fn remove_video_profile(&mut self, idx: usize) {
+        if idx < self.video_profiles.len() {
+            self.video_profiles.remove(idx);
+        }
     }
 
     pub fn build_entry(&self) -> Result<ModelEntry, String> {
@@ -722,6 +769,9 @@ impl Form {
     }
 
     pub fn poll_blur(&mut self) -> bool {
+        if self.catalog_modal.is_some() || self.model_modal.is_some() {
+            return false;
+        }
         let prev_field = self.last_focused_field;
         let prev_pw = self.password_was_focused;
         let prev_rename = self.rename_was_focused;

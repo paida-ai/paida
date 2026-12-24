@@ -64,8 +64,6 @@ pub(super) struct Services {
     pub(in crate::studio::services) needs_resave: bool,
     pub top: usize,
     pub(super) last_result: Option<crate::canvas::Id>,
-    pub provider_search: TextEdit,
-    pub preset_menu: bool,
     pub picking_template: bool,
     pub(in crate::studio::services) toasts: ToastQueue,
     pub(in crate::studio) settings_search: TextEdit,
@@ -86,8 +84,6 @@ impl Default for Services {
             needs_resave: false,
             top: 0,
             last_result: None,
-            provider_search: TextEdit::new(""),
-            preset_menu: false,
             picking_template: false,
             toasts: ToastQueue::default(),
             settings_search: TextEdit::new(""),
@@ -97,23 +93,6 @@ impl Default for Services {
 }
 
 impl Services {
-    pub(in crate::studio::services) fn push_toast(
-        &mut self,
-        kind: ToastKind,
-        message: impl Into<String>,
-        retry: Option<ToastRetry>,
-    ) -> u64 {
-        self.toasts.push_now(kind, message, retry)
-    }
-    pub(in crate::studio::services) fn clear_pending_toasts(&mut self) {
-        self.toasts.clear_pending();
-    }
-    pub(in crate::studio::services) fn dismiss_toast(&mut self, id: u64) -> bool {
-        self.toasts.dismiss(id)
-    }
-    pub(in crate::studio::services) fn prune_expired(&mut self, now: Instant) -> Option<Duration> {
-        self.toasts.prune_expired(now)
-    }
     pub fn page(&self) -> Option<CreateMode> {
         self.page
     }
@@ -225,7 +204,6 @@ impl Studio {
 
     fn seed_provider_editor(&mut self) {
         self.gen_ui.top = 0;
-        self.gen_ui.preset_menu = false;
         self.gen_ui.picking_template = false;
         if let Some(p) = self.session.services.profiles().first() {
             self.edit_service(p.id.clone());
@@ -263,7 +241,6 @@ impl Studio {
         if self.gen_ui.saving.is_some() {
             return;
         }
-        self.gen_ui.preset_menu = false;
         self.gen_ui.picking_template = false;
         self.gen_ui.pending_after_save = None;
         self.gen_ui.needs_resave = false;
@@ -386,7 +363,6 @@ impl Studio {
                     );
                 match parsed {
                     Ok((imported, preview)) => {
-                        s.gen_ui.preset_menu = false;
                         if reimport
                             && let Some(edit) = s.gen_ui.editor.as_mut()
                             && edit.profile.id == target_id

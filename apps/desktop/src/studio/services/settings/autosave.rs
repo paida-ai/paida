@@ -44,7 +44,6 @@ impl SavingMeta {
 impl Studio {
     pub(in crate::studio::services) fn select_template(&mut self, kind: TemplateChoice, tx: &mut Tx) {
         self.gen_ui.picking_template = false;
-        self.gen_ui.preset_menu = false;
         if self.gen_ui.saving.is_some() {
             self.gen_ui.pending_after_save = Some(PendingAfterSave::SelectTemplate(kind));
             tx.instant();

@@ -146,7 +146,6 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32, compact: bool, managed: boo
             .child(el().grow(1.))
             .child(icon(if f.driver_menu { "up" } else { "drop" }, 14., MUTED))
             .on_press(|s: &mut Studio, tx: &mut Tx| {
-                s.gen_ui.preset_menu = false;
                 if let Some(edit) = s.gen_ui.editor.as_mut() {
                     edit.driver_menu = !edit.driver_menu;
                     edit.overflow_menu = false;

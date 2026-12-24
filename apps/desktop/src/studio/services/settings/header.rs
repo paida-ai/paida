@@ -304,7 +304,6 @@ pub(super) fn editor_header(f: &Form, inner: f32, managed: bool) -> El {
         ))
         .child(paida_ui::hint::<Studio>(
             controls::action("cfg-more", "更多操作", 24., 24., |s: &mut Studio, tx: &mut Tx| {
-                s.gen_ui.preset_menu = false;
                 if let Some(edit) = s.gen_ui.editor.as_mut() {
                     edit.overflow_menu = !edit.overflow_menu;
                     edit.driver_menu = false;

@@ -445,7 +445,11 @@ fn render_row(
             false,
             true,
             move |s, _| {
-                change(s).open_model_drawer(idx);
+                let edit = change(s);
+                edit.driver_menu = false;
+                edit.overflow_menu = false;
+                edit.deleting = false;
+                edit.open_model_modal_edit(idx);
             },
         ))
         .child(ghost_icon(
@@ -514,7 +518,13 @@ pub(super) fn render(f: &Form, w: f32, managed: bool, has_issue: bool) -> El {
             CARD,
             managed,
             "手动添加模型",
-            |s, _| change(s).open_add_model_drawer(),
+            |s, _| {
+                let edit = change(s);
+                edit.driver_menu = false;
+                edit.overflow_menu = false;
+                edit.deleting = false;
+                edit.open_model_modal_new();
+            },
         ));
 
     let body = if f.profile.models.is_empty() {

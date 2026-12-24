@@ -255,22 +255,30 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
     assert!(rt.find("provider-template-picker").is_none());
     assert!(rt.find("settings-view").is_some());
 
-    // Add a model, open inline drawer, toggle default, remove it.
+    // Add a model via modal dialog, edit modality & default, remove it.
     click(&mut rt, "cfg-add-model-open");
-    click(&mut rt, "cfg-add-model");
+    visible(&rt, "cfg-model-dialog", size);
+    click(&mut rt, "cfg-model-id");
     rt.ime(rune::Ime::Commit("demo-video-v1".into()));
     rt.frame(0.02);
-    click(&mut rt, "cfg-add-model-btn");
+    click(&mut rt, "cfg-model-save");
+    assert!(rt.find("cfg-model-dialog").is_none());
     visible(&rt, "cfg-model-row-0", size);
     click(&mut rt, "model-edit-0");
-    visible(&rt, "model-drawer-0", size);
-    visible(&rt, "model-mod-1", size);
-    click(&mut rt, "model-mod-1");
-    visible(&rt, "model-audio-3", size);
-    click(&mut rt, "model-default-0");
-    // Escape closes model drawer before closing Settings.
+    visible(&rt, "cfg-model-dialog", size);
+    visible(&rt, "cfg-model-mod-2", size);
+    click(&mut rt, "cfg-model-mod-2");
+    click(&mut rt, "cfg-model-adv-toggle");
+    assert!(rt.find("cfg-model-adv-body").is_some());
+    let (sx, sy) = rt.find("cfg-model-dialog-scroll").unwrap();
+    rt.wheel(sx, sy, -320.);
+    rt.frame(0.05);
+    visible(&rt, "cfg-model-ratios", size);
+    visible(&rt, "cfg-model-audio-0", size);
+    click(&mut rt, "cfg-model-make-default");
+    // Escape closes model modal before closing Settings.
     press_esc(&mut rt);
-    assert!(rt.find("model-drawer-0").is_none());
+    assert!(rt.find("cfg-model-dialog").is_none());
     assert!(rt.find("settings-view").is_some());
     click(&mut rt, "model-remove-0");
     assert!(rt.find("cfg-model-row-0").is_none());

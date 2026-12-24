@@ -2,6 +2,7 @@
 //! Reused by both the full-window Settings switch (`shell/preferences.rs`)
 //! and the standalone fallback (`settings_view`, used by `Studio::demo()` / review return).
 pub(super) mod autosave;
+mod catalog_dialog;
 mod editor_advanced;
 mod editor_basic;
 mod editor_models;
@@ -9,9 +10,8 @@ mod editor_protocol;
 mod header;
 mod hints;
 mod list_col;
-mod model_add_drawer;
-mod model_drafts;
-mod model_drawer;
+mod model_dialog;
+mod model_dialog_media;
 mod presets;
 pub(super) mod state;
 pub(super) mod toast;
@@ -26,10 +26,6 @@ impl Studio {
     pub(in crate::studio) fn close_settings_transient(&mut self) -> bool {
         if self.gen_ui.picking_template {
             self.gen_ui.picking_template = false;
-            return true;
-        }
-        if self.gen_ui.preset_menu {
-            self.gen_ui.preset_menu = false;
             return true;
         }
         if let Some(edit) = self.gen_ui.editor.as_mut() {
@@ -72,7 +68,6 @@ fn add_provider_btn() -> El {
         .on_press(|s: &mut Studio, tx: &mut Tx| {
             let next = !s.gen_ui.picking_template;
             s.gen_ui.picking_template = next;
-            s.gen_ui.preset_menu = false;
             if let Some(edit) = s.gen_ui.editor.as_mut() {
                 edit.driver_menu = false;
                 edit.overflow_menu = false;
@@ -94,7 +89,7 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
     let body_top = pad + 32. + if compact { 10. } else { 18. };
     let scroll_h = (h - body_top).max(120.);
     let scroll_gap = if compact { 10. } else { 18. };
-    let drawer_open = f.adding_model || f.editing_model.is_some();
+    let modal_open = f.catalog_modal.is_some() || f.model_modal.is_some();
 
     let mut content = col()
         .key("cfg-card-scroll")
@@ -166,30 +161,16 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
         ))
         .child(el().size(inner, 88.).shrink_by(0.));
 
-    let mut card = el()
+    let card = el()
         .key("provider-editor-card")
         .size(w, h)
         .fill(c(PANEL))
         .child(header::editor_header(f, inner, managed).absolute(pad, pad))
-        .child(if drawer_open {
+        .child(if modal_open {
             content.inert()
         } else {
             content
         });
-
-    let drawer_h = (h - body_top - 4.).max(160.);
-    if let Some(idx) = f.editing_model
-        && let Some(model) = f.profile.models.get(idx)
-    {
-        card = card.child(
-            model_drawer::render_edit_drawer(f, model, idx, w, drawer_h, pad, managed)
-                .absolute(0., body_top),
-        );
-    } else if f.adding_model && !managed {
-        card = card.child(
-            model_add_drawer::render_add_drawer(f, w, drawer_h, pad).absolute(0., body_top),
-        );
-    }
 
     let driver_y_in_card = body_top
         + if managed { 30. + scroll_gap } else { 0. }
@@ -302,6 +283,14 @@ fn render_overlays(
     let mut layer = el().size(w, h).absolute(0., 0.);
     let mut any = false;
     if let Some(f) = s.gen_ui.editor.as_ref() {
+        if f.catalog_modal.is_some() {
+            layer = layer.child(catalog_dialog::render(f, w, h));
+            return Some(layer);
+        }
+        if f.model_modal.is_some() {
+            layer = layer.child(model_dialog::render(f, w, h, managed));
+            return Some(layer);
+        }
         if f.driver_menu {
             layer = layer.child(editor_basic::driver_menu_overlay(
                 f,
@@ -329,12 +318,12 @@ fn render_overlays(
 }
 
 fn mount_toasts(page: El, s: &Studio, layout: &SplitAnchors) -> El {
-    let drawer_open = !s.gen_ui.picking_template
+    let modal_open = !s.gen_ui.picking_template
         && s.gen_ui
             .editor
             .as_ref()
-            .is_some_and(|e| e.adding_model || e.editing_model.is_some());
-    if drawer_open {
+            .is_some_and(|e| e.catalog_modal.is_some() || e.model_modal.is_some());
+    if modal_open {
         return page;
     }
     let toast_w = (layout.detail_w - 32.).clamp(200., 420.);
@@ -474,6 +463,8 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
     page
 }
 
+#[cfg(test)]
+mod dialogs_tests;
 #[cfg(test)]
 mod fields_tests;
 #[cfg(test)]

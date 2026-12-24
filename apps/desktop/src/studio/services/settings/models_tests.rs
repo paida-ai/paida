@@ -470,7 +470,7 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
     assert!(rt.state.gen_ui.saving.is_none());
     assert!(rt.state.gen_ui.toasts.items().is_empty());
     click(&mut rt, "cfg-add-model-open");
-    assert!(rt.find("cfg-add-model-bar").is_none());
+    assert!(rt.find("cfg-model-dialog").is_none());
     click(&mut rt, "model-remove-0");
     assert_eq!(rt.state.gen_ui.editor.as_ref().unwrap().profile.models.len(), 5);
     click(&mut rt, "model-toggle-0");
@@ -478,7 +478,7 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
     assert!(rt.state.gen_ui.saving.is_none());
     // Inspect still works in managed mode
     click(&mut rt, "model-edit-0");
-    assert!(rt.find("model-drawer-0").is_some());
+    assert!(rt.find("cfg-model-dialog").is_some());
 
     // Invalid config (`services.issue.is_some()`) disables model-test and rejects test_model()
     let mut issue_cat = mixed_cat("http://127.0.0.1:9/v1", true);
