@@ -468,7 +468,7 @@ impl Form {
             self.profile.models = merged;
             self.profile.sync_capabilities_from_models();
             if self.profile.model.trim().is_empty()
-                && let Some(first) = self.profile.models.first()
+                && let Some(first) = self.profile.models.iter().find(|m| m.enabled)
             {
                 self.profile.model = first.id.clone();
                 self.fields[Field::Model as usize] = text(first.id.clone());

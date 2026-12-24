@@ -67,7 +67,6 @@ fn add_provider_btn() -> El {
         .child(caption("添加供应商", font::CAPTION, font::MEDIUM, ON_PRIMARY))
         .on_press(|s: &mut Studio, tx: &mut Tx| {
             let next = !s.gen_ui.picking_template;
-            s.gen_ui.picking_template = next;
             if let Some(edit) = s.gen_ui.editor.as_mut() {
                 edit.driver_menu = false;
                 edit.overflow_menu = false;
@@ -76,6 +75,10 @@ fn add_provider_btn() -> El {
                     edit.cancel_rename();
                 }
             }
+            if next {
+                let _ = s.maybe_autosave(tx);
+            }
+            s.gen_ui.picking_template = next;
             tx.instant();
         })
 }

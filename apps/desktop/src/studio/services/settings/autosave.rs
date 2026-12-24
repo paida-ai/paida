@@ -44,10 +44,39 @@ impl SavingMeta {
 impl Studio {
     pub(in crate::studio::services) fn select_template(&mut self, kind: TemplateChoice, tx: &mut Tx) {
         self.gen_ui.picking_template = false;
+        let managed = self.session.services.managed || self.session.services.issue.is_some();
+        let should_flush = !managed
+            && self.gen_ui.editor.as_ref().is_some_and(|ed| {
+                ed.is_dirty()
+                    && !(ed.profile.driver == Driver::Plugin
+                        && ed.settings_state.staged_plugin.is_some())
+                    && (ed.existing
+                        || !ed.value(Field::Address).is_empty()
+                        || !ed.value(Field::Name).is_empty())
+            });
         if self.gen_ui.saving.is_some() {
+            if should_flush {
+                self.gen_ui.needs_resave = true;
+            }
             self.gen_ui.pending_after_save = Some(PendingAfterSave::SelectTemplate(kind));
             tx.instant();
             return;
+        }
+        if should_flush {
+            self.gen_ui.pending_after_save = Some(PendingAfterSave::SelectTemplate(kind));
+            if self.maybe_autosave(tx) && self.gen_ui.saving.is_some() {
+                return;
+            }
+            self.gen_ui.pending_after_save = None;
+            if self
+                .gen_ui
+                .editor
+                .as_ref()
+                .is_some_and(|ed| !ed.field_errors.is_empty())
+            {
+                tx.instant();
+                return;
+            }
         }
         self.gen_ui.needs_resave = false;
         self.gen_ui.needs_resave_message = None;

@@ -521,6 +521,44 @@ fn review_edge_cases_rename_switch_errors_resave_and_empty_editor() {
         rt.state.gen_ui.editor.as_ref().unwrap().profile.id,
         "custom-one"
     );
+
+    // 10. Editing a field then clicking + 添加供应商 and picking a template flushes dirty edits first.
+    rt.state.gen_ui.editor.as_mut().unwrap().fields[Field::Address as usize] =
+        TextEdit::new("https://saved-before-template.example/v1");
+    click(&mut rt, "cfg-preset-open");
+    assert_fully_visible(&rt, "provider-template-picker", (1110., 680.));
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert_eq!(
+        rt.state.session.services.profiles()[1].base_url,
+        "https://saved-before-template.example/v1"
+    );
+    // Programmatic/direct select_template on a dirty editor also flushes before switching to the new draft.
+    click(&mut rt, "template-back");
+    rt.state.gen_ui.editor.as_mut().unwrap().fields[Field::Address as usize] =
+        TextEdit::new("https://saved-in-select-template.example/v1");
+    rt.state.gen_ui.picking_template = true;
+    rt.invalidate();
+    rt.frame(0.05);
+    let scroll_r = rect_of(&rt, "template-picker-scroll");
+    let sx = scroll_r[0] + scroll_r[2] * 0.5;
+    let sy = scroll_r[1] + scroll_r[3] * 0.5;
+    for _ in 0..8 {
+        if rt
+            .find("cfg-add-blank")
+            .is_some_and(|(_, cy)| cy < scroll_r[1] + scroll_r[3] - 12.)
+        {
+            break;
+        }
+        rt.wheel(sx, sy, -180.);
+        rt.frame(0.02);
+    }
+    click(&mut rt, "cfg-add-blank");
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert_eq!(
+        rt.state.session.services.profiles()[1].base_url,
+        "https://saved-in-select-template.example/v1"
+    );
+    assert!(!rt.state.gen_ui.editor.as_ref().unwrap().existing);
 }
 
 #[test]
