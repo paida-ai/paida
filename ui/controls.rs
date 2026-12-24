@@ -102,6 +102,10 @@ pub fn switch<S: Window>(
     run: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let [w, h] = size;
+    let tw = w.min(38.).max(16.);
+    let th = h.min(22.).max(12.);
+    let pad = 2.;
+    let knob = (th - pad * 2.).max(8.);
     let row = if enabled {
         action(key, name, w, h, run)
     } else {
@@ -116,19 +120,19 @@ pub fn switch<S: Window>(
         .radius(radius::ELEMENT)
         .child(
             rect(
-                w - 38.,
-                (h - 22.) * 0.5,
-                38.,
-                22.,
-                11.,
+                w - tw,
+                (h - th) * 0.5,
+                tw,
+                th,
+                th * 0.5,
                 if on { ACTION.normal } else { EDGE_STRONG },
             )
             .child(rect(
-                if on { 18. } else { 2. },
-                2.,
-                18.,
-                18.,
-                9.,
+                if on { tw - knob - pad } else { pad },
+                pad,
+                knob,
+                knob,
+                knob * 0.5,
                 if on { ON_PRIMARY } else { PANEL },
             )),
         )

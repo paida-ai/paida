@@ -4,8 +4,8 @@ use crate::{
     tokens::{Swatch, artwork},
 };
 use rune::{El, LineCap, Shape, canvas, el};
-pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
-    let name = match name {
+fn icon_name(name: &str) -> &str {
+    match name {
         "pointer" => "select",
         "plus" => "add",
         "down" => "drop",
@@ -13,8 +13,11 @@ pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
         "star" => "sparkle",
         "help" => "question",
         name => name,
-    };
-    let d = match name {
+    }
+}
+/// Returns the authored 24×24 SVG path data for a known icon name or alias.
+pub fn icon_path(name: &str) -> Option<&'static str> {
+    let d = match icon_name(name) {
         "favorite" | "favorite-solid" => {
             "M11.1 3.5Q12 1.8 12.9 3.5L15.3 8.05L20.15 8.85Q22 9.15 20.7 10.5L17.3 14.1L18 19.1Q18.2 21 16.55 20.15L12 18L7.45 20.15Q5.8 21 6 19.1L6.7 14.1L3.3 10.5Q2 9.15 3.85 8.85L8.7 8.05Z"
         }
@@ -105,6 +108,11 @@ pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
         "close" => "M6 6l12 12M6 18 18 6",
         "more" => "M5 12h.2M12 12h.2M19 12h.2",
         "eye" => "M2 12q10-15 20 0Q12 27 2 12ZM12 9a3 3 0 1 0 .1 0",
+        "eye-off" => {
+            "M9.6 4.9Q15.8 2.7 22 12Q20.8 13.8 19.6 15.2M14.4 19.1Q8.2 21.3 2 12Q3.2 10.2 4.4 8.8M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3L21 21"
+        }
+        "plug" => "M9 3V7M15 3V7M6 7H18M7.2 7V11.2A4.8 4.8 0 0 0 16.8 11.2V7M12 16V21",
+        "info" => "M12 3a9 9 0 1 0 .1 0M12 11v5M12 8h.01",
         "list" => {
             "M3.4 4.35Q3.4 3.1 4.7 3.1H6.2Q7.5 3.1 7.5 4.35V5.8Q7.5 7.1 6.2 7.1H4.7Q3.4 7.1 3.4 5.8ZM3.4 11.2Q3.4 10 4.7 10H6.2Q7.5 10 7.5 11.2V12.8Q7.5 14 6.2 14H4.7Q3.4 14 3.4 12.8ZM3.4 18.2Q3.4 16.9 4.7 16.9H6.2Q7.5 16.9 7.5 18.2V19.7Q7.5 20.9 6.2 20.9H4.7Q3.4 20.9 3.4 19.7ZM11.6 5.1H21M11.6 12H21M11.6 18.9H21"
         }
@@ -272,8 +280,13 @@ pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
         "template" => {
             "M4.2 4.5H8.8Q9.8 4.5 9.8 5.5V9Q9.8 10 8.8 10H4.2Q3.2 10 3.2 9V5.5Q3.2 4.5 4.2 4.5ZM4.2 14H8.8Q9.8 14 9.8 15V18.5Q9.8 19.5 8.8 19.5H4.2Q3.2 19.5 3.2 18.5V15Q3.2 14 4.2 14ZM15.2 8.5H19.8Q20.8 8.5 20.8 9.5V14.5Q20.8 15.5 19.8 15.5H15.2Q14.2 15.5 14.2 14.5V9.5Q14.2 8.5 15.2 8.5ZM10 7.2H12V16.8H10M12 12H14"
         }
-        _ => "M5 12h.2M12 12h.2M19 12h.2",
+        _ => return None,
     };
+    Some(d)
+}
+pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
+    let name = icon_name(name);
+    let d = icon_path(name).unwrap_or("M5 12h.2M12 12h.2M19 12h.2");
     let weight = match name {
         "more" | "pause" => 3.3,
         "sound" | "audio" | "wave" => 2.25,
