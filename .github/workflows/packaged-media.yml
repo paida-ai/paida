@@ -98,6 +98,7 @@ jobs:
             tools
             samples
             tests/fixtures/studio11
+            crates/paida-runtime/src/director_step
       - name: Require a successful same-branch Mac build and a pinned image digest
         if: inputs.macos_package_run != ''
         shell: bash
@@ -251,6 +252,7 @@ jobs:
             tools
             samples
             tests/fixtures/studio11
+            crates/paida-runtime/src/director_step
       - name: Check origin before reusing an installation package
         shell: bash
         if: inputs.windows_package_run != ''
@@ -258,6 +260,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.windows_package_run }}
         run: |
+          set -eo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e '
             .head_repository.full_name == env.GITHUB_REPOSITORY and
@@ -337,12 +340,14 @@ jobs:
             tools
             samples
             tests/fixtures/studio11
+            crates/paida-runtime/src/director_step
       - name: Check origin before reusing an installation package
         if: inputs.linux_package_run != ''
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.linux_package_run }}
         run: |
+          set -eo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e '
             .head_repository.full_name == env.GITHUB_REPOSITORY and

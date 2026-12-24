@@ -416,3 +416,67 @@ fn tab_switch_cover_and_home_stop_audio_and_close_editor() {
     assert!(!t.ui.state.audio.engine.is_any_playing());
     t.dispose();
 }
+
+#[test]
+fn plan_summary_formats_quotes_limits_and_unknown_states_naturally() {
+    let req = AudioRequest {
+        node_id: 7,
+        prompt: "雨夜电车铃声".into(),
+        service: Some("svc".into()),
+        model: Some("sfx-1".into()),
+        capability: AudioCapabilityKind::SoundEffect,
+        voice: None,
+        seconds: Some(10),
+        request_id: Some("r1".into()),
+        confirm: false,
+    };
+
+    let quoted = parse_plan_summary(
+        &req,
+        json!({
+            "service_name": "测试音效服务",
+            "model": "sfx-1",
+            "sends_media": false,
+            "limits": {
+                "seconds_allowed": true,
+                "durations": [10, 30],
+                "min_seconds": 1,
+                "max_seconds": 600
+            },
+            "voices": ["清泉", "霜晨"],
+            "estimate": {
+                "amount": 0.12,
+                "unit": "积分",
+                "detail": "按秒估算"
+            },
+            "charge": "仅发送所选文本提示词与参数，不发送参考文件。"
+        }),
+    );
+    assert_eq!(quoted.cost_label, "预估费用：0.12 积分（按秒估算）");
+    let limits = quoted.limits_note.unwrap();
+    assert!(limits.contains("可选时长：10、30 秒"));
+    assert!(limits.contains("不附带素材文件"));
+    assert!(!limits.contains('{') && !limits.contains('}'));
+    assert_eq!(quoted.voices_note.as_deref(), Some("可选音色：清泉、霜晨"));
+
+    let unknown = parse_plan_summary(
+        &req,
+        json!({
+            "service_name": "测试音效服务",
+            "model": "sfx-1",
+            "sends_media": false,
+            "limits": { "seconds_allowed": false },
+            "estimate": null,
+            "charge": "由外部服务计费，拍嗒不自动重试。"
+        }),
+    );
+    assert_eq!(unknown.cost_label, "费用暂未提供报价，以服务实际计费为准");
+    assert!(!unknown.cost_label.contains("audio_plan"));
+    assert!(!unknown.cost_label.contains("宿主"));
+    assert!(
+        unknown
+            .limits_note
+            .as_deref()
+            .is_some_and(|l| l.contains("时长由服务自动决定"))
+    );
+}

@@ -10,11 +10,15 @@ use paida_feature_mentions::{MentionsEvent, MentionsState};
 use rune::{Phase, TextEdit};
 mod chat;
 mod composer;
+mod context;
 mod floating;
 mod history;
+mod outcome;
 mod overlays;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_proposals;
 mod timeline;
 pub(super) use floating::Float;
 use history::notes;
@@ -147,6 +151,17 @@ impl Studio {
                 return Some(true);
             }
             return Some(false);
+        }
+        if tx.focused() == Some("director-input")
+            && e.key == Key::Enter
+            && (e.mods.ctrl || e.mods.cmd)
+            && self.director_chat_active()
+            && !self.director_mentions_open()
+            && !self.shell.work.floating.history
+        {
+            self.submit_director_chat(tx);
+            tx.instant();
+            return Some(true);
         }
         if self.director_mentions_open() {
             let chat_mode = self.director_chat_active();
@@ -357,7 +372,7 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
         .fill(c(PANEL))
         .border(space::HAIR, c(EDGE_SOFT))
         .child(super::panel_backing(w, h))
-        .child(history::title_button(s));
+        .child(history::title_button(s, w));
     let can_return = s
         .shell
         .work
@@ -389,8 +404,8 @@ fn sidebar(s: &Studio, w: f32, h: f32) -> El {
     };
     for (i, (key, glyph, name, enabled)) in [
         ("agent-new", "newchat", new_label, can_return || can_start),
-        ("agent-width", "reset", "恢复浮窗位置和大小", true),
-        ("agent-close", "float-hide", "收起对话", true),
+        ("agent-width", "reset", "恢复默认位置和大小", true),
+        ("agent-close", "float-hide", "收起对话面板", true),
     ]
     .into_iter()
     .enumerate()
@@ -469,75 +484,92 @@ fn mode_bar(s: &Studio, w: f32) -> El {
     let picker_w = (w - 122.).clamp(112., 232.);
     el().size(w, 28.)
         .child(
-            controls::select(
+            paida_ui::hint::<Studio>(
+                controls::select(
+                    "director-mode-chat",
+                    "对话",
+                    52.,
+                    24.,
+                    chat_mode,
+                    |s: &mut Studio, tx| {
+                        s.director_dispatch_composer(
+                            ComposerEvent::SetMode(ComposerMode::Chat),
+                            tx,
+                        );
+                    },
+                ),
                 "director-mode-chat",
-                "对话",
-                52.,
-                24.,
-                chat_mode,
-                |s: &mut Studio, tx| {
-                    s.director_dispatch_composer(ComposerEvent::SetMode(ComposerMode::Chat), tx);
-                },
+                "切换到 AI 对话",
             )
             .absolute(0., 2.),
         )
         .child(
-            controls::select(
+            paida_ui::hint::<Studio>(
+                controls::select(
+                    "director-mode-notes",
+                    "手记",
+                    52.,
+                    24.,
+                    !chat_mode,
+                    |s: &mut Studio, tx| {
+                        s.director_dispatch_composer(
+                            ComposerEvent::SetMode(ComposerMode::Notes),
+                            tx,
+                        );
+                    },
+                ),
                 "director-mode-notes",
-                "手记",
-                52.,
-                24.,
-                !chat_mode,
-                |s: &mut Studio, tx| {
-                    s.director_dispatch_composer(ComposerEvent::SetMode(ComposerMode::Notes), tx);
-                },
+                "切换到本地手记",
             )
             .absolute(56., 2.),
         )
         .child(
-            controls::action(
+            paida_ui::hint::<Studio>(
+                controls::action(
+                    "director-model-picker",
+                    format!("切换模型（当前：{model_name}）"),
+                    picker_w,
+                    24.,
+                    |s: &mut Studio, tx| {
+                        s.director_dispatch_composer(ComposerEvent::TogglePicker, tx);
+                    },
+                )
+                .radius(radius::ELEMENT)
+                .fill(c(CARD))
+                .hover(c(ROW.hover))
+                .press(c(ROW.pressed))
+                .child(
+                    caption(trim(model_name, 16), font::DETAIL, font::MEDIUM, INK)
+                        .max_w(picker_w - 28.)
+                        .single_line()
+                        .truncate_fade()
+                        .absolute(space::XS, 5.),
+                )
+                .child(icon("drop", 12., LESS).absolute(picker_w - 18., 6.)),
                 "director-model-picker",
-                format!("选择对话模型：{model_name}"),
-                picker_w,
-                24.,
-                |s: &mut Studio, tx| {
-                    s.director_dispatch_composer(ComposerEvent::TogglePicker, tx);
-                },
+                &format!("切换模型（当前：{model_name}）"),
             )
-            .radius(radius::ELEMENT)
-            .fill(c(CARD))
-            .hover(c(ROW.hover))
-            .press(c(ROW.pressed))
-            .child(
-                caption(trim(model_name, 16), font::DETAIL, font::MEDIUM, INK)
-                    .max_w(picker_w - 28.)
-                    .single_line()
-                    .truncate_fade()
-                    .absolute(space::XS, 5.),
-            )
-            .child(icon("drop", 12., LESS).absolute(picker_w - 18., 6.))
             .absolute(w - picker_w, 2.),
         )
 }
 
 fn footer(s: &Studio, w: f32, h: f32, configured: bool, chat_mode: bool) -> El {
     if !configured {
-        return el()
+        return rune::row()
             .size(w, 22.)
+            .center()
+            .gap(space::XS)
             .absolute(0., h - 24.)
-            .child(
-                caption(
-                    "手记仅保存到画布，未连接对话模型",
-                    font::DETAIL,
-                    font::NORMAL,
-                    LESS,
-                )
-                .absolute((w * 0.5 - 114.).max(10.), 4.),
-            )
-            .child(
+            .child(caption(
+                "手记仅保存到画布，未连接对话模型",
+                font::DETAIL,
+                font::NORMAL,
+                LESS,
+            ))
+            .child(paida_ui::hint::<Studio>(
                 controls::action(
                     "director-open-settings",
-                    "配置对话模型",
+                    "前往服务设置配置对话模型",
                     64.,
                     18.,
                     |s: &mut Studio, _| s.open_settings(SettingsSection::Providers),
@@ -546,9 +578,10 @@ fn footer(s: &Studio, w: f32, h: f32, configured: bool, chat_mode: bool) -> El {
                 .hover(c(ROW.hover))
                 .press(c(ROW.pressed))
                 .center()
-                .child(caption("配置模型", font::DETAIL, font::MEDIUM, BLUE))
-                .absolute((w * 0.5 + 56.).min(w - 72.), 2.),
-            );
+                .child(caption("配置模型", font::DETAIL, font::MEDIUM, BLUE)),
+                "director-open-settings",
+                "前往服务设置配置对话模型",
+            ));
     }
     let text = if chat_mode {
         let svc = s
@@ -558,11 +591,19 @@ fn footer(s: &Studio, w: f32, h: f32, configured: bool, chat_mode: bool) -> El {
             .get(&chat::DIRECTOR_COMPOSER)
             .and_then(|c| c.active_model())
             .map_or("外部服务", |m| m.display_service());
-        format!("发送至 {}（外部服务），首次需确认", trim(svc, 14))
+        format!("发送至 {}（含本对话历史），默认每次需确认", trim(svc, 14))
     } else {
-        "本地手记模式 · 仅保存到画布".into()
+        "本地手记 · 仅保存在当前画布".into()
     };
-    center(text, font::DETAIL, LESS, w, 19.).absolute(0., h - 23.)
+    el().size(w, 19.)
+        .center()
+        .child(
+            label(text, font::DETAIL, LESS)
+                .max_w((w - space::MD).max(80.))
+                .single_line()
+                .truncate_fade(),
+        )
+        .absolute(0., h - 23.)
 }
 
 fn content(s: &Studio, w: f32, h: f32) -> El {

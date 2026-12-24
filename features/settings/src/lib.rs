@@ -13,17 +13,18 @@ pub mod validation;
 pub use model_draft::{
     AudioModeChoice, ModalityChoice, ModelDraft, VideoProfileDraft, format_csv_strings,
     format_csv_u32, parse_csv_durations, parse_csv_strings, parse_csv_voices, parse_opt_u32,
-    parse_opt_u64, parse_opt_usize,
+    parse_opt_u64, parse_opt_usize, validate_new_model_input,
 };
 pub use paida_kit::chat::ChatProtocol;
 pub use state::{
     AUTH_HEADER_PRESETS, AuthHeaderChoice, AuthMode, CHAT_PRESETS, ChatPresetSpec, DriverChoice,
-    PendingAction, PluginPreview, SettingsFeatureState, TransientOverlay, short_sha256,
+    PLUGIN_SANDBOX_PERMISSIONS, PendingAction, PluginPreview, SettingsFeatureState,
+    TransientOverlay, chat_protocol_hint, chat_protocol_short_label, short_sha256,
 };
 pub use validation::{
     OnboardingChecklist, ValidationIssue, ValidationSeverity, build_onboarding_checklist,
-    endpoint_protocol_hint, normalize_auth_header, safe_provider_summary, validate_auth_header,
-    validate_endpoint_prefix,
+    endpoint_protocol_hint, normalize_auth_header, resolved_discovery_path, safe_provider_summary,
+    validate_auth_header, validate_endpoint_prefix,
 };
 
 use paida_kernel::{HostEvent, HostFeedback};

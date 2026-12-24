@@ -342,7 +342,7 @@ impl Studio {
     pub(super) fn submit_picture_via(
         &mut self,
         export: bool,
-        approval: Option<(&str, u64)>,
+        approval: Option<(&str, u64, Option<u32>)>,
     ) -> Result<(), String> {
         self.commit_camera();
         let sheet = self.lab.sheet.as_ref().ok_or("请重新打开原图")?;
@@ -359,9 +359,10 @@ impl Studio {
             operations::{Capture, Retouch, Scene},
         };
         let node_id = sheet.id;
-        let service_id = approval.map(|(id, _)| id.to_owned());
+        let service_id = approval.map(|(id, _, _)| id.to_owned());
         let prompt = Some(sheet.prompt.text.clone());
         let confirm = approval.is_some();
+        let seed = approval.and_then(|(_, _, s)| s);
         let command = match sheet.work(export) {
             Work::Retouch {
                 mode,
@@ -379,7 +380,7 @@ impl Studio {
                 service_id,
                 prompt,
                 confirm,
-                seed: None,
+                seed,
             }),
             Work::Retouch { base: Some(_), .. } => return Err("请通过项目节点引用蒙版".into()),
             Work::Scene { placement, method } => Command::Scene(Scene {
@@ -389,7 +390,7 @@ impl Studio {
                 service_id,
                 prompt,
                 confirm,
-                seed: None,
+                seed,
             }),
             Work::Photo { camera, aspect } => Command::Capture(Capture {
                 node_id,
@@ -397,7 +398,7 @@ impl Studio {
                 aspect: Some(aspect),
             }),
         };
-        let task = self.enqueue(command, approval.map(|(_, rev)| rev))?;
+        let task = self.enqueue(command, approval.map(|(_, rev, _)| rev))?;
         let mut sheet = self.lab.sheet.take().unwrap();
         sheet.prompt.focused = false;
         self.lab.task = Some((task, sheet));

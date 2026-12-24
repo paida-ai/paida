@@ -121,6 +121,55 @@ fn request_json(req: &AudioRequest, include_confirm: bool) -> Value {
     Value::Object(map)
 }
 
+fn format_quote_amount(amount: f64) -> String {
+    if amount.fract().abs() < 1e-9 {
+        format!("{amount:.0}")
+    } else {
+        let s = format!("{amount:.4}");
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
+
+fn format_plan_limits(req: &AudioRequest, val: &Value) -> Option<String> {
+    let mut notes = Vec::new();
+    if let Some(limits) = val.get("limits").and_then(Value::as_object) {
+        let seconds_allowed = limits
+            .get("seconds_allowed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let durations: Vec<String> = limits
+            .get("durations")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_u64)
+                    .map(|s| s.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if seconds_allowed {
+            if !durations.is_empty() {
+                notes.push(format!("可选时长：{} 秒", durations.join("、")));
+            } else if let (Some(min), Some(max)) = (
+                limits.get("min_seconds").and_then(Value::as_u64),
+                limits.get("max_seconds").and_then(Value::as_u64),
+            ) {
+                notes.push(format!("可选时长：{min}～{max} 秒"));
+            }
+        } else if req.capability.uses_duration() {
+            notes.push("时长由服务自动决定".into());
+        }
+    }
+    if val
+        .get("sends_media")
+        .and_then(Value::as_bool)
+        .is_some_and(|sends| !sends)
+    {
+        notes.push("仅发送文本与参数，不附带素材文件".into());
+    }
+    (!notes.is_empty()).then(|| notes.join(" · "))
+}
+
 fn parse_plan_summary(req: &AudioRequest, val: Value) -> AudioPlanSummary {
     let service_label = val
         .get("service_name")
@@ -135,37 +184,55 @@ fn parse_plan_summary(req: &AudioRequest, val: Value) -> AudioPlanSummary {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .or_else(|| req.model.clone())
-        .unwrap_or_else(|| "服务默认模型".into());
+        .unwrap_or_else(|| "默认模型".into());
     let cost_label = val
         .get("estimate")
-        .or_else(|| val.get("charge"))
-        .or_else(|| val.get("cost"))
         .and_then(|v| match v {
-            Value::String(s) if !s.trim().is_empty() => Some(format!("费用：{s}")),
-            Value::Number(n) => Some(format!("预估费用：{n}")),
-            Value::Object(o) => o
-                .get("label")
-                .or_else(|| o.get("charge"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| format!("费用：{s}")),
+            Value::Null => None,
+            Value::String(s) if !s.trim().is_empty() => Some(format!("预估费用：{}", s.trim())),
+            Value::Number(n) => n
+                .as_f64()
+                .map(|amt| format!("预估费用：{}", format_quote_amount(amt))),
+            Value::Object(o) => {
+                if let (Some(amount), Some(unit)) = (
+                    o.get("amount").and_then(Value::as_f64),
+                    o.get("unit")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty()),
+                ) {
+                    let amt = format_quote_amount(amount);
+                    let unit = unit.trim();
+                    let detail = o
+                        .get("detail")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    Some(match detail {
+                        Some(d) => format!("预估费用：{amt} {unit}（{d}）"),
+                        None => format!("预估费用：{amt} {unit}"),
+                    })
+                } else {
+                    o.get("label")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| format!("预估费用：{}", s.trim()))
+                }
+            }
             _ => None,
         })
-        .unwrap_or_else(|| "费用：未知（服务未提供报价）".into());
-    let limits_note = val.get("limits").map(|v| {
-        if let Some(s) = v.as_str() {
-            format!("限制：{s}")
-        } else {
-            format!("限制：{v}")
-        }
-    });
+        .unwrap_or_else(|| "费用暂未提供报价，以服务实际计费为准".into());
+    let limits_note = format_plan_limits(req, &val);
     let voices_note = val
         .get("voices")
         .and_then(Value::as_array)
         .filter(|arr| !arr.is_empty())
         .map(|arr| {
             let names: Vec<&str> = arr.iter().filter_map(Value::as_str).take(6).collect();
-            format!("可用音色：{}", names.join("、"))
+            if arr.len() > 6 {
+                format!("可选音色：{} 等 {} 种", names.join("、"), arr.len())
+            } else {
+                format!("可选音色：{}", names.join("、"))
+            }
         });
     AudioPlanSummary {
         service_label,

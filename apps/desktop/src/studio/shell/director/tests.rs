@@ -31,14 +31,14 @@ fn env_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-struct TrialEnv {
+pub(super) struct TrialEnv {
     base: PathBuf,
     prev_db: Option<std::ffi::OsString>,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 
 impl TrialEnv {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let guard = env_lock();
         let base = std::env::temp_dir().join(format!("paida-director-ui-{label}-{}", uid()));
         fs::create_dir_all(&base).unwrap();
@@ -55,7 +55,7 @@ impl TrialEnv {
         }
     }
 
-    fn project(&self, name: &str) -> PathBuf {
+    pub(super) fn project(&self, name: &str) -> PathBuf {
         let dir = self.base.join(name);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -308,7 +308,7 @@ fn configured_chat_mode_models_mentions_confirm_gate_and_layout() {
             click(&mut ui, "director-mode-chat");
             assert!(ui.find("director-send").is_some());
 
-            // Inline @ mention excludes audio nodes in Chat mode and dedupes.
+            // Inline @ mention includes audio nodes as text-only metadata and dedupes.
             click(&mut ui, "director-input");
             ui.ime(Ime::Commit("请优化 @剧本".into()));
             step(&mut ui);
@@ -319,8 +319,41 @@ fn configured_chat_mode_models_mentions_confirm_gate_and_layout() {
             assert_eq!(ui.state.shell.work.refs, vec![1]);
             assert!(!ui.state.shell.work.message.text.contains("@剧本"));
 
-            // Confirm dialog gates external sends; cancel preserves draft and refs.
-            click(&mut ui, "director-send");
+            // Inline @ mention with empty/audio query shows audio node in Chat mode.
+            click(&mut ui, "director-input");
+            ui.ime(Ime::Commit(" @雨声".into()));
+            step(&mut ui);
+            assert!(ui.find("director-mentions").is_some());
+            assert!(ui.find("mention-2").is_some());
+            click(&mut ui, "mention-2");
+            assert_eq!(ui.state.shell.work.refs, vec![1, 2]);
+            let scope = super::chat::ref_scope(&ui.state);
+            assert_eq!(scope.audio_count, 1);
+            assert_eq!(scope.visual_asset_count, 0);
+            assert!(scope.describe(false).contains("仅文字信息"));
+
+            // Chat @ picker dialog also includes audio node cleanly.
+            click(&mut ui, "agent-mention");
+            assert!(ui.find("intake-dialog").is_some());
+            assert!(ui.find("mention-2").is_some());
+            press_key(&mut ui, Key::Escape);
+            assert!(ui.find("intake-dialog").is_none());
+
+            // Ctrl/Cmd+Enter in Chat mode opens confirm dialog instead of saving a note.
+            let nodes_before = ui.state.board.nodes.len();
+            click(&mut ui, "director-input");
+            ui.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods {
+                    ctrl: true,
+                    ..Mods::default()
+                },
+            });
+            step(&mut ui);
+            assert_eq!(ui.state.board.nodes.len(), nodes_before);
+            assert!(ui.find("director-confirm-card").is_some());
+
+            // Confirm card fits tightly inside assistant panel with no blank bottom gap.
             within(
                 &ui,
                 &[
@@ -330,7 +363,47 @@ fn configured_chat_mode_models_mentions_confirm_gate_and_layout() {
                 ],
                 size,
             );
+            let [px, py, pw, ph] = rect(&ui, "assistant");
+            let [cx, cy, cw, ch] = rect(&ui, "director-confirm-card");
+            let [bx, by, bw, bh] = rect(&ui, "director-confirm-send");
+            assert!(
+                cx >= px - 0.5
+                    && cy >= py - 0.5
+                    && cx + cw <= px + pw + 0.5
+                    && cy + ch <= py + ph + 0.5,
+                "confirm card escaped panel: card=[{cx},{cy},{cw},{ch}] panel=[{px},{py},{pw},{ph}]"
+            );
+            assert!(
+                bx >= cx - 0.5
+                    && by >= cy - 0.5
+                    && bx + bw <= cx + cw + 0.5
+                    && by + bh <= cy + ch + 0.5,
+                "confirm button clipped: btn=[{bx},{by},{bw},{bh}] card=[{cx},{cy},{cw},{ch}]"
+            );
+            let bottom_slack = (cy + ch) - (by + bh);
+            assert!(
+                bottom_slack <= 24.5,
+                "confirm card has excessive blank bottom space: {bottom_slack}"
+            );
+
+            // Confirm dialog gates external sends; Escape cancels and preserves draft and refs.
             assert!(ui.state.session.director_current().is_none());
+            press_key(&mut ui, Key::Escape);
+            assert!(ui.find("director-confirm-card").is_none());
+            assert_eq!(ui.state.shell.work.refs, vec![1, 2]);
+
+            // Removing audio ref via chip works cleanly.
+            click(&mut ui, "drop-ref-2");
+            assert_eq!(ui.state.shell.work.refs, vec![1]);
+
+            // Re-open confirm via send button and cancel via button.
+            click(&mut ui, "director-send");
+            assert!(ui.find("director-confirm-card").is_some());
+            let before_confirm_view = ui.state.board.view;
+            ui.wheel_event(WheelEvent::new(0., -120.).at(cx + cw * 0.5, cy + ch * 0.5));
+            ui.magnify_event(MagnifyEvent::new(0.25).at(cx + cw * 0.5, cy + ch * 0.5));
+            step(&mut ui);
+            assert_eq!(ui.state.board.view, before_confirm_view);
             click(&mut ui, "director-cancel-send");
             assert!(ui.find("director-confirm-card").is_none());
             assert_eq!(ui.state.shell.work.refs, vec![1]);
@@ -388,6 +461,7 @@ fn relaunch_restores_long_unicode_thread_history_search_and_continue_prefill() {
         ui.state.session.director_current().map(|t| t.id),
         Some(latest_id)
     );
+    assert_eq!(super::history::header_label(&ui.state), "雨夜分镜长对话");
     assert!(ui.find("director-timeline").is_some());
     assert!(ui.find("timeline-load-older").is_some());
     assert!(ui.find("director-continue").is_some());

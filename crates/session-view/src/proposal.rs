@@ -42,13 +42,13 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
                 font::BOLD,
                 INK,
             )
-            .max_w((inner_w - 94.).max(40.))
+            .max_w((inner_w - 98.).max(40.))
             .single_line()
             .truncate_fade()
             .absolute(0., 5.),
         )
         .child(
-            el().size(52., 20.)
+            el().size(56., 20.)
                 .radius(radius::CHIP)
                 .fill(c(badge_bg))
                 .center()
@@ -58,7 +58,7 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
                     font::MEDIUM,
                     badge_ink,
                 ))
-                .absolute((inner_w - 86.).max(0.), 3.),
+                .absolute((inner_w - 90.).max(0.), 3.),
         )
         .child(
             controls::tool(
@@ -97,39 +97,23 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
         .child(header);
 
     if let Some(issue) = &card.issue {
-        let mut notice = label(issue.clone(), font::CAPTION, DANGER)
-            .max_w(inner_w - space::SM)
-            .wrap()
-            .shrink_by(0.);
-        if !card.stale_refs.is_empty() {
-            let ids = card
-                .stale_refs
+        let stale_names = if !card.stale_labels.is_empty() {
+            card.stale_labels.join("、")
+        } else {
+            card.stale_refs
                 .iter()
-                .map(|id| format!("#{id}"))
+                .map(|id| format!("节点 {id}"))
                 .collect::<Vec<_>>()
-                .join("、");
-            notice = label(format!("{issue}（关联节点：{ids}）"), font::CAPTION, DANGER)
-                .max_w(inner_w - space::SM)
-                .wrap()
-                .shrink_by(0.);
-        }
-        body = body.child(
-            rune::row()
-                .w(inner_w)
-                .radius(radius::SMALL)
-                .fill(c(DANGER_BG))
-                .shrink_by(0.)
-                .child(el().size(space::XS, 1.).shrink_by(0.))
-                .child(
-                    rune::col()
-                        .w((inner_w - space::SM).max(80.))
-                        .shrink_by(0.)
-                        .child(el().size(1., space::XXS).shrink_by(0.))
-                        .child(notice)
-                        .child(el().size(1., space::XXS).shrink_by(0.)),
-                )
-                .child(el().size(space::XS, 1.).shrink_by(0.)),
-        );
+                .join("、")
+        };
+        let text = if stale_names.is_empty() {
+            issue.clone()
+        } else {
+            format!("{issue}（关联内容：{stale_names}）")
+        };
+        body = body.child(render_banner(inner_w, text, DANGER_BG, DANGER));
+    } else if let Some(note) = &card.notice {
+        body = body.child(render_banner(inner_w, note.clone(), WARNING_BG, WARNING));
     }
 
     if card.is_pending_decision {
@@ -193,10 +177,55 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
     }
 
     for target in &card.targets {
-        body = body.child(render_target(target, inner_w, card.expanded));
+        body = body.child(render_target(
+            target,
+            inner_w,
+            card.expanded,
+            card.show_diff,
+            card.status,
+        ));
     }
     for draft in &card.drafts {
         body = body.child(render_draft(draft, inner_w, card.expanded));
+    }
+
+    if let Some(locate) = &card.locate {
+        let btn_key = format!("proposal-locate-{}", card.call_id);
+        let locate_id = card.call_id.clone();
+        let btn_w = inner_w.min(108.);
+        let accessible_name = if locate.enabled {
+            locate.label.clone()
+        } else {
+            format!("{}（{}）", locate.label, locate.tooltip)
+        };
+        let btn = controls::button(
+            btn_key.clone(),
+            &locate.label,
+            btn_w,
+            metrics::HIT,
+            false,
+            locate.enabled,
+            move |host: &mut H, tx| {
+                let out = crate::dispatch_action(
+                    host,
+                    TimelineAction::LocateProposalNodes {
+                        thread_id,
+                        message_id,
+                        call_id: locate_id.clone(),
+                    },
+                );
+                if out.redraw {
+                    tx.instant();
+                }
+            },
+        )
+        .label(accessible_name);
+        body = body.child(
+            el().size(inner_w, metrics::HIT).shrink_by(0.).child(
+                paida_ui::hint::<H>(btn, &btn_key, &locate.tooltip)
+                    .absolute((inner_w - btn_w).max(0.), 0.),
+            ),
+        );
     }
 
     body = body.child(el().size(inner_w, space::XS).shrink_by(0.));
@@ -221,21 +250,49 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
         .child(el().size(space::MD, 1.).shrink_by(0.))
 }
 
-fn render_target(target: &crate::ProposalTargetVm, w: f32, expanded: bool) -> El {
+fn render_banner(w: f32, text: String, bg: Swatch, tone: Swatch) -> El {
+    let content = label(text, font::CAPTION, tone)
+        .max_w((w - space::SM).max(80.))
+        .wrap()
+        .shrink_by(0.);
+    rune::row()
+        .w(w)
+        .radius(radius::SMALL)
+        .fill(c(bg))
+        .shrink_by(0.)
+        .child(el().size(space::XS, 1.).shrink_by(0.))
+        .child(
+            rune::col()
+                .w((w - space::SM).max(80.))
+                .shrink_by(0.)
+                .child(el().size(1., space::XXS).shrink_by(0.))
+                .child(content)
+                .child(el().size(1., space::XXS).shrink_by(0.)),
+        )
+        .child(el().size(space::XS, 1.).shrink_by(0.))
+}
+
+fn render_target(
+    target: &crate::ProposalTargetVm,
+    w: f32,
+    expanded: bool,
+    show_diff: bool,
+    status: ProposalStatus,
+) -> El {
     let inner = (w - space::SM).max(80.);
     let mut box_el = rune::col()
         .w(inner)
         .gap(space::XXS)
         .shrink_by(0.)
         .child(el().size(inner, space::XXS).shrink_by(0.));
-    let heading = if target.old_title == target.new_title {
-        format!("修订节点 #{} · {}", target.node_id, target.old_title)
-    } else {
-        format!(
-            "修订节点 #{} · {} → {}",
-            target.node_id, target.old_title, target.new_title
-        )
-    };
+    let heading =
+        if show_diff && target.old_title != target.new_title && !target.old_title.is_empty() {
+            format!("修订「{}」→「{}」", target.old_title, target.new_title)
+        } else if !target.new_title.is_empty() {
+            format!("修订「{}」", target.new_title)
+        } else {
+            format!("修订节点 {}", target.node_id)
+        };
     box_el = box_el.child(
         caption(heading, font::CAPTION, font::MEDIUM, INK)
             .max_w(inner)
@@ -243,10 +300,20 @@ fn render_target(target: &crate::ProposalTargetVm, w: f32, expanded: bool) -> El
             .shrink_by(0.),
     );
     if expanded {
-        box_el = box_el.child(label("原内容", font::DETAIL, MUTED).shrink_by(0.));
-        box_el = append_text_chunks(box_el, &target.old_prompt, inner, LESS);
-        box_el = box_el.child(label("新内容", font::DETAIL, BLUE).shrink_by(0.));
-        box_el = append_text_chunks(box_el, &target.new_prompt, inner, INK);
+        if show_diff {
+            box_el = box_el.child(label("原内容", font::DETAIL, MUTED).shrink_by(0.));
+            box_el = append_text_chunks(box_el, &target.old_prompt, inner, LESS);
+            box_el = box_el.child(label("新内容", font::DETAIL, BLUE).shrink_by(0.));
+            box_el = append_text_chunks(box_el, &target.new_prompt, inner, INK);
+        } else {
+            let section_label = if status == ProposalStatus::Executed {
+                "修订内容"
+            } else {
+                "建议内容"
+            };
+            box_el = box_el.child(label(section_label, font::DETAIL, MUTED).shrink_by(0.));
+            box_el = append_text_chunks(box_el, &target.new_prompt, inner, SECONDARY);
+        }
     } else {
         box_el = box_el.child(
             label(truncate_chars(&target.new_prompt, 96), font::CAPTION, LESS)
@@ -284,15 +351,19 @@ fn render_draft(draft: &crate::ProposalDraftVm, w: f32, expanded: bool) -> El {
                 .wrap()
                 .shrink_by(0.),
         );
-    if !draft.inputs.is_empty() {
+    if !draft.input_labels.is_empty() {
+        let refs = draft.input_labels.join("、");
+        box_el =
+            box_el.child(label(format!("关联输入：{refs}"), font::DETAIL, MUTED).shrink_by(0.));
+    } else if !draft.inputs.is_empty() {
         let refs = draft
             .inputs
             .iter()
-            .map(|id| format!("#{id}"))
+            .map(|id| format!("节点 {id}"))
             .collect::<Vec<_>>()
             .join("、");
         box_el =
-            box_el.child(label(format!("连线输入：{refs}"), font::DETAIL, MUTED).shrink_by(0.));
+            box_el.child(label(format!("关联输入：{refs}"), font::DETAIL, MUTED).shrink_by(0.));
     }
     if expanded {
         box_el = append_text_chunks(box_el, &draft.prompt, inner, SECONDARY);

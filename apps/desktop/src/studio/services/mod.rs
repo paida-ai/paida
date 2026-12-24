@@ -14,15 +14,20 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 mod creation;
 mod discovery;
 mod form;
+mod media_limits;
+mod media_options;
+#[cfg(test)]
+mod media_tests;
 mod settings;
 mod submit;
+mod submit_view;
 mod widgets;
 
 pub(in crate::studio) use creation::HistoryStatus;
 use form::{Auth, Field, Form};
 pub(super) use settings::{providers_pane, settings_view};
 use submit::Review;
-pub(super) use submit::{confirmation_view, generate_control};
+pub(super) use submit_view::{confirmation_view, generate_control};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::studio) enum CreateMode {
@@ -629,8 +634,14 @@ impl Studio {
                     } else {
                         self.seed_provider_editor();
                     }
-                    if let Some(review) = &mut self.gen_ui.review {
-                        review.selected = None;
+                    let had_review = if let Some(review) = &mut self.gen_ui.review {
+                        review.on_services_changed(&self.session.services);
+                        true
+                    } else {
+                        false
+                    };
+                    if had_review {
+                        self.refresh_review_plan();
                     }
                 }
                 result.err().unwrap_or_else(|| "已更新本机连接".into())

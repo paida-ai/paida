@@ -150,7 +150,15 @@ pub fn endpoint_protocol_hint(
         }
     }
     if protocol == Some(ChatProtocol::AnthropicMessages) {
-        return Some("Anthropic Messages 会自动在前缀后追加 /v1/models 与 /v1/messages".into());
+        if lower.ends_with("/v1") {
+            return Some(
+                "已包含 /v1，Messages 协议将直接请求 /v1/models 与 /v1/messages（不会重复 /v1）"
+                    .into(),
+            );
+        }
+        return Some(
+            "Messages 协议将在前缀后追加 /v1/models 与 /v1/messages（已有 /v1 时不会重复）".into(),
+        );
     }
     if driver == DriverChoice::Plugin {
         return Some("插件将在此 Base URL 前缀下发起相对路径请求，脚本无法改写域名".into());
@@ -163,6 +171,32 @@ pub fn endpoint_protocol_hint(
         return Some("将保留自定义路径前缀并按所选协议追加 /models 或对应端点".into());
     }
     None
+}
+
+/// Computes the exact `/models` discovery URL path mirroring `paida_kit::chat::transport`,
+/// avoiding doubled `/v1/v1` segments when the operator's Base URL already ends with `/v1`.
+pub fn resolved_discovery_path(raw_url: &str, protocol: ChatProtocol) -> Option<String> {
+    let trimmed = raw_url.trim().trim_end_matches('/');
+    if validate_endpoint_prefix(trimmed).is_err() {
+        return None;
+    }
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let (authority, path_raw) = match rest.split_once('/') {
+        Some((a, p)) => (a, format!("/{}", p.trim_end_matches('/'))),
+        None => (rest, String::new()),
+    };
+    let path = path_raw.trim_end_matches('/');
+    let leaf = match protocol {
+        ChatProtocol::ChatCompletions | ChatProtocol::Responses => {
+            let root = if path.is_empty() { "/v1" } else { path };
+            format!("{root}/models")
+        }
+        ChatProtocol::AnthropicMessages => {
+            let root = path.strip_suffix("/v1").unwrap_or(path);
+            format!("{root}/v1/models")
+        }
+    };
+    Some(format!("{scheme}://{authority}{leaf}"))
 }
 
 /// Computes live onboarding readiness without inspecting secret contents.

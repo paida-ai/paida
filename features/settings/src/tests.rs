@@ -175,3 +175,90 @@ fn close_transient_dismisses_overlay_before_staged_preview() {
     assert!(state.staged_plugin.is_none());
     assert!(!state.close_transient());
 }
+
+#[test]
+fn driver_and_protocol_labels_are_clean_and_v1_suffix_never_doubles() {
+    for d in DriverChoice::ALL {
+        assert!(!d.label().contains("/chat"));
+        assert!(!d.label().contains("/images"));
+        assert!(!d.label().contains("/videos"));
+        assert!(!d.hint().is_empty());
+    }
+    assert_eq!(
+        chat_protocol_short_label(ChatProtocol::ChatCompletions),
+        "Chat"
+    );
+    assert_eq!(
+        chat_protocol_short_label(ChatProtocol::Responses),
+        "Responses"
+    );
+    assert_eq!(
+        chat_protocol_short_label(ChatProtocol::AnthropicMessages),
+        "Messages"
+    );
+
+    assert_eq!(
+        resolved_discovery_path("http://127.0.0.1:8080/v1", ChatProtocol::ChatCompletions)
+            .as_deref(),
+        Some("http://127.0.0.1:8080/v1/models")
+    );
+    assert_eq!(
+        resolved_discovery_path("http://127.0.0.1:8080/v1/", ChatProtocol::Responses).as_deref(),
+        Some("http://127.0.0.1:8080/v1/models")
+    );
+    assert_eq!(
+        resolved_discovery_path("http://127.0.0.1:8080/v1", ChatProtocol::AnthropicMessages)
+            .as_deref(),
+        Some("http://127.0.0.1:8080/v1/models")
+    );
+    assert_eq!(
+        resolved_discovery_path(
+            "https://proxy.example/team",
+            ChatProtocol::AnthropicMessages
+        )
+        .as_deref(),
+        Some("https://proxy.example/team/v1/models")
+    );
+    assert_eq!(
+        resolved_discovery_path(
+            "https://proxy.example/team/v1",
+            ChatProtocol::ChatCompletions
+        )
+        .as_deref(),
+        Some("https://proxy.example/team/v1/models")
+    );
+    assert_eq!(
+        resolved_discovery_path("http://remote.example/v1", ChatProtocol::ChatCompletions),
+        None
+    );
+
+    let anth_v1_hint = endpoint_protocol_hint(
+        DriverChoice::Openai,
+        "https://gateway.example/v1",
+        Some(ChatProtocol::AnthropicMessages),
+    )
+    .unwrap();
+    assert!(anth_v1_hint.contains("不会重复 /v1"));
+
+    let preview = PluginPreview {
+        profile_id: "p1".into(),
+        name: "Sample".into(),
+        sha256: "b".repeat(64),
+        model_count: 1,
+        previous_sha256: None,
+        is_reimport: false,
+    };
+    assert!(preview.sandbox_permissions().len() >= 3);
+    assert!(preview.network_policy().contains("不联网"));
+}
+
+#[test]
+fn validate_new_model_input_rejects_empty_duplicate_and_overlong_labels() {
+    assert!(validate_new_model_input("  ", "", &[]).is_err());
+    assert!(validate_new_model_input("dup-id", "", &["dup-id"]).is_err());
+    assert!(validate_new_model_input("bad\nid", "", &[]).is_err());
+    assert!(validate_new_model_input("ok-id", &"字".repeat(81), &[]).is_err());
+    let (id, lbl) = validate_new_model_input(" ok-id ", " 导演助手 ", &["other"]).unwrap();
+    assert_eq!(id, "ok-id");
+    assert_eq!(lbl, "导演助手");
+}

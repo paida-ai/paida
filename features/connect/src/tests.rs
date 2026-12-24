@@ -282,3 +282,19 @@ fn dispatch_via_object_safe_host_selects_and_refreshes_quote() {
         ]
     );
 }
+
+#[test]
+fn discovery_source_labels_use_concise_protocol_names() {
+    assert_eq!(
+        DiscoverySource::ChatModels(ChatProtocol::ChatCompletions).label(),
+        "Chat 目录"
+    );
+    assert_eq!(
+        DiscoverySource::ChatModels(ChatProtocol::Responses).label(),
+        "Responses 目录"
+    );
+    assert_eq!(
+        DiscoverySource::ChatModels(ChatProtocol::AnthropicMessages).label(),
+        "Messages 目录"
+    );
+}

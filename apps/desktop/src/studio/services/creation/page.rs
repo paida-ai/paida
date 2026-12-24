@@ -1,5 +1,6 @@
 //! Main layout for the standalone Image/Video generation page.
 //! 1:1 restoration of the 05 prototype with real `paida-generation` preflight and handoff.
+use super::super::media_options::format_quote_for_count;
 use super::super::{CreateMode, SettingsSection, widgets};
 use super::{CreatePopover, HistoryEntry, HistoryStatus, history, input, resolve_selection};
 use crate::studio::Studio;
@@ -690,6 +691,7 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
                 .cloned()
             {
                 s.gen_ui.creation.restore_entry(&item);
+                s.refresh_creation_quote();
             }
         },
     );
@@ -722,25 +724,51 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
 
 fn confirm_modal(s: &Studio, w: f32, h: f32) -> El {
     let cs = &s.gen_ui.creation;
-    let (svc_name, model_id) = resolve_selection(s)
-        .map(|(p, m)| (p.name.clone(), m.id))
-        .unwrap_or_else(|| ("未配置".into(), "未知".into()));
+    let frozen = cs.frozen_review.as_ref();
+    let (svc_name, model_id) = if let Some(fr) = frozen {
+        (fr.service_name.clone(), fr.model_id.clone())
+    } else {
+        resolve_selection(s)
+            .map(|(p, m)| (p.name.clone(), m.id))
+            .unwrap_or_else(|| ("未配置".into(), "未知".into()))
+    };
+    let params = frozen.map(|fr| &fr.params).unwrap_or(&cs.params);
+    let quote = frozen.map(|fr| &fr.quote).unwrap_or(&cs.quote);
+    let prompt_text = frozen
+        .map(|fr| fr.prompt.as_str())
+        .unwrap_or(cs.prompt.text.as_str());
+    let ref_count = frozen.map(|fr| fr.ref_count).unwrap_or(cs.refs.len());
+    let has_last_frame = frozen
+        .map(|fr| fr.has_last_frame)
+        .unwrap_or(cs.last_frame.is_some());
     let mw = 480_f32.min(w - 40.);
     let mh = 342_f32.min(h - 40.);
     let output_summary = if cs.mode == CreateMode::Video {
-        format!(
-            "{} · {} · {} 秒",
-            cs.params.aspect_ratio.as_deref().unwrap_or("默认"),
-            cs.params.resolution.as_deref().unwrap_or("默认清晰度"),
-            cs.params.seconds.unwrap_or(5),
-        )
+        let mut parts = vec![
+            params.aspect_ratio.as_deref().unwrap_or("默认").to_owned(),
+            params
+                .resolution
+                .as_deref()
+                .unwrap_or("默认清晰度")
+                .to_owned(),
+            format!("{} 秒", params.seconds.unwrap_or(5)),
+        ];
+        if let Some(on) = params.generate_audio {
+            parts.push(if on { "有声" } else { "静音" }.to_owned());
+        }
+        parts.join(" · ")
     } else {
         format!(
             "{} · {} · {} 张",
-            cs.params.aspect_ratio.as_deref().unwrap_or("默认"),
-            cs.params.resolution.as_deref().unwrap_or("默认清晰度"),
-            cs.params.count,
+            params.aspect_ratio.as_deref().unwrap_or("默认"),
+            params.resolution.as_deref().unwrap_or("默认清晰度"),
+            params.count,
         )
+    };
+    let ref_summary = if has_last_frame {
+        format!("{ref_count} 张参考图 + 尾帧")
+    } else {
+        format!("{ref_count} 张图片")
     };
     let mut dialog = el()
         .key("create-confirm-dialog")
@@ -760,12 +788,15 @@ fn confirm_modal(s: &Studio, w: f32, h: f32) -> El {
                 metrics::HIT,
                 metrics::HIT,
                 controls::Style::Plain,
-                |s: &mut Studio, _| s.gen_ui.creation.confirm_open = false,
+                |s: &mut Studio, _| {
+                    s.gen_ui.creation.confirm_open = false;
+                    s.gen_ui.creation.frozen_review = None;
+                },
             )
             .absolute(mw - 48., 16.),
         )
         .child(
-            label(&cs.prompt.text, font::CONTROL, INK)
+            label(prompt_text, font::CONTROL, INK)
                 .w(mw - 48.)
                 .wrap()
                 .single_line()
@@ -773,16 +804,14 @@ fn confirm_modal(s: &Studio, w: f32, h: f32) -> El {
                 .absolute(24., 62.),
         );
 
-    let quote_text = match &cs.quote {
-        paida_feature_connect::QuoteState::NotApplicable => {
-            "由外部服务商计费；异常不会自动重发".to_owned()
-        }
-        other => format!("{}；异常不会自动重发", other.display_label()),
-    };
+    let quote_text = format!(
+        "{}；异常不会自动重发",
+        format_quote_for_count(quote, params.count, false)
+    );
     for (i, (k, v)) in [
         ("服务", format!("{svc_name} · {model_id}")),
         ("输出", output_summary),
-        ("参考", format!("{} 张图片", cs.refs.len())),
+        ("参考", ref_summary),
         ("费用", quote_text),
     ]
     .into_iter()
@@ -809,7 +838,10 @@ fn confirm_modal(s: &Studio, w: f32, h: f32) -> El {
                 metrics::ROW,
                 false,
                 true,
-                |s: &mut Studio, _| s.gen_ui.creation.confirm_open = false,
+                |s: &mut Studio, _| {
+                    s.gen_ui.creation.confirm_open = false;
+                    s.gen_ui.creation.frozen_review = None;
+                },
             )
             .absolute(24., mh - 56.),
         )

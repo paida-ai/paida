@@ -1,19 +1,17 @@
 //! Form state and conservative model/plugin draft helpers for provider Settings.
 use paida_feature_connect::{ConnectState, DirectoryEntry, DiscoverySource};
 use paida_feature_settings::{
-    AUTH_HEADER_PRESETS, AuthHeaderChoice, CHAT_PRESETS, PluginPreview, SettingsFeatureState,
-    VideoProfileDraft, format_csv_strings, format_csv_u32, normalize_auth_header,
-    parse_csv_durations, parse_csv_strings, parse_csv_voices, parse_opt_u32, parse_opt_u64,
-    parse_opt_usize, validate_auth_header,
+    AUTH_HEADER_PRESETS, AuthHeaderChoice, CHAT_PRESETS, ModelDraft, PluginPreview,
+    SettingsFeatureState, normalize_auth_header, validate_auth_header,
 };
 use paida_generation::{
-    AudioControl, Capability, CatalogModel, Credential, CredentialStatus, Dimensions, Driver,
-    HttpMapping, ModelEntry, ModelModality, ModelSource, Profile, TextModel, VideoProfile,
-    Workflow, apply_preset, chat::ChatProtocol,
+    Capability, CatalogModel, Credential, CredentialStatus, Dimensions, Driver, HttpMapping,
+    ModelEntry, ModelModality, ModelSource, Profile, TextModel, Workflow, apply_preset,
+    chat::ChatProtocol,
 };
 use rune::{SecretInput, TextEdit};
 use serde_json::Value;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 #[derive(Clone, Copy)]
 #[repr(usize)]
@@ -85,6 +83,9 @@ pub(super) struct Form {
     pub adding_model: bool,
     pub new_model_modality: ModelModality,
     pub editing_model: Option<usize>,
+    pub model_drawer_backup: Option<(usize, ModelEntry)>,
+    pub model_drafts: BTreeMap<String, (ModelEntry, ModelDraft)>,
+    pub drawer_error: Option<String>,
     pub editing_meta: bool,
     pub show_advanced: bool,
     pub discovery_query: TextEdit,
@@ -136,9 +137,13 @@ impl Form {
     }
 
     pub fn from_imported_plugin(imported: Profile, preview: PluginPreview) -> Self {
-        let mut form = Self::from(imported, false, false);
+        let mut shell = Profile::new(Driver::Plugin, imported.id.clone());
+        shell.auth_header = imported.auth_header.clone();
+        shell.capabilities = imported.capabilities.clone();
+        let mut form = Self::from(shell, false, false);
         form.auth = Auth::Password;
-        form.editing_meta = true;
+        form.editing_meta = false;
+        form.staged_plugin_profile = Some(imported);
         form.settings_state.staged_plugin = Some(preview);
         form
     }
@@ -192,6 +197,9 @@ impl Form {
             adding_model: false,
             new_model_modality: default_mod,
             editing_model: None,
+            model_drawer_backup: None,
+            model_drafts: BTreeMap::new(),
+            drawer_error: None,
             editing_meta: !existing,
             show_advanced: false,
             discovery_query: text(""),
@@ -352,7 +360,21 @@ impl Form {
     pub fn build(&mut self) -> std::result::Result<Profile, String> {
         use Field::*;
         if let Some(idx) = self.editing_model {
-            self.commit_model_draft(idx)?;
+            if let Err(err) = self.commit_model_draft(idx) {
+                self.drawer_error = Some(err.clone());
+                return Err(err);
+            }
+            if let Some(id) = self.profile.models.get(idx).map(|m| m.id.clone()) {
+                self.model_drafts.remove(&id);
+            }
+            self.model_drawer_backup = None;
+            self.drawer_error = None;
+        }
+        if self.profile.driver == Driver::Plugin
+            && self.staged_plugin_profile.is_some()
+            && self.profile.plugin.is_none()
+        {
+            return Err("请先在插件预览中核对权限与摘要，并点击「确认导入」后再保存".into());
         }
         let raw_hdr = self.value(AuthHeader);
         if !raw_hdr.is_empty() {
@@ -543,210 +565,6 @@ impl Form {
         self.selected_model = self.profile.models.len().saturating_sub(1);
     }
 
-    pub fn open_model_drawer(&mut self, idx: usize) {
-        if self.editing_model == Some(idx) {
-            let _ = self.commit_model_draft(idx);
-            self.editing_model = None;
-            return;
-        }
-        if let Some(prev) = self.editing_model {
-            let _ = self.commit_model_draft(prev);
-        }
-        if self.profile.models.get(idx).is_some() {
-            self.editing_model = Some(idx);
-            self.load_model_draft(idx);
-        }
-    }
-
-    pub fn load_model_draft(&mut self, idx: usize) {
-        use Field::*;
-        let Some(m) = self.profile.models.get(idx) else {
-            return;
-        };
-        self.fields[ModelLabel as usize] = text(m.label.clone());
-        let tm = m.text_model.as_ref();
-        self.fields[ModelContextWindow as usize] = text(
-            tm.and_then(|t| t.context_window)
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-        );
-        self.fields[ModelMaxOutput as usize] = text(
-            tm.and_then(|t| t.max_output_tokens)
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-        );
-        self.fields[ModelVoices as usize] = text(format_csv_strings(&m.voices));
-        self.fields[ModelDurations as usize] = text(format_csv_u32(&m.durations));
-        self.fields[ModelAspectRatios as usize] = text(format_csv_strings(&m.aspect_ratios));
-        self.fields[ModelResolutions as usize] = text(format_csv_strings(&m.resolutions));
-        self.fields[ModelMaxImages as usize] = text(
-            m.max_input_images
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-        );
-        self.fields[ModelMaxVideos as usize] = text(
-            m.max_input_videos
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-        );
-        self.fields[VideoProfSeconds as usize] = text("");
-        self.fields[VideoProfResolution as usize] = text("");
-        self.fields[VideoProfRatios as usize] = text("");
-    }
-
-    pub fn commit_model_draft(&mut self, idx: usize) -> std::result::Result<(), String> {
-        use Field::*;
-        let Some(m) = self.profile.models.get_mut(idx) else {
-            return Ok(());
-        };
-        let label = self.fields[ModelLabel as usize].text.trim();
-        if label.chars().count() > 80 {
-            return Err("模型显示名称不能超过 80 个字符".into());
-        }
-        m.label = label.to_owned();
-        match m.modality {
-            ModelModality::Text => {
-                let ctx =
-                    parse_opt_u64(&self.fields[ModelContextWindow as usize].text, "上下文窗口")?;
-                let max_out =
-                    parse_opt_u32(&self.fields[ModelMaxOutput as usize].text, "最大输出 token")?;
-                let tm = m.text_model.get_or_insert_with(TextModel::default);
-                tm.context_window = ctx;
-                tm.max_output_tokens = max_out;
-                tm.validate()?;
-            }
-            ModelModality::Audio => {
-                m.voices = parse_csv_voices(&self.fields[ModelVoices as usize].text)?;
-                let allows_dur = m
-                    .capabilities
-                    .iter()
-                    .any(|c| matches!(c, Capability::Music | Capability::SoundEffect));
-                m.durations = if allows_dur {
-                    parse_csv_durations(&self.fields[ModelDurations as usize].text)?
-                } else {
-                    vec![]
-                };
-            }
-            ModelModality::Image => {
-                m.aspect_ratios =
-                    parse_csv_strings(&self.fields[ModelAspectRatios as usize].text, 32, 32)?;
-                m.resolutions =
-                    parse_csv_strings(&self.fields[ModelResolutions as usize].text, 64, 32)?;
-                m.max_input_images =
-                    parse_opt_usize(&self.fields[ModelMaxImages as usize].text, "参考图上限", 16)?;
-            }
-            ModelModality::Video => {
-                m.aspect_ratios =
-                    parse_csv_strings(&self.fields[ModelAspectRatios as usize].text, 32, 32)?;
-                m.resolutions =
-                    parse_csv_strings(&self.fields[ModelResolutions as usize].text, 64, 32)?;
-                m.durations = parse_csv_durations(&self.fields[ModelDurations as usize].text)?;
-                m.max_input_images =
-                    parse_opt_usize(&self.fields[ModelMaxImages as usize].text, "参考图上限", 16)?;
-                m.max_input_videos = parse_opt_usize(
-                    &self.fields[ModelMaxVideos as usize].text,
-                    "参考视频上限",
-                    8,
-                )?;
-            }
-        }
-        m.validate()?;
-        self.profile.sync_capabilities_from_models();
-        Ok(())
-    }
-
-    pub fn set_model_modality(&mut self, idx: usize, modality: ModelModality) {
-        let Some(m) = self.profile.models.get_mut(idx) else {
-            return;
-        };
-        if m.modality == modality {
-            return;
-        }
-        m.modality = modality;
-        m.capabilities = match modality {
-            ModelModality::Text => vec![Capability::Chat],
-            ModelModality::Audio => vec![Capability::Speech],
-            ModelModality::Image => vec![Capability::Image],
-            ModelModality::Video => vec![Capability::Video],
-        };
-        match modality {
-            ModelModality::Text => {
-                m.text_model = Some(TextModel::default());
-                m.audio_control = AudioControl::Unknown;
-                m.aspect_ratios.clear();
-                m.resolutions.clear();
-                m.durations.clear();
-                m.voices.clear();
-                m.video_profiles.clear();
-                m.image_profiles.clear();
-                m.edit_profiles.clear();
-                m.max_input_images = None;
-                m.max_input_videos = None;
-            }
-            ModelModality::Audio => {
-                m.text_model = None;
-                m.audio_control = AudioControl::Unknown;
-                m.aspect_ratios.clear();
-                m.resolutions.clear();
-                m.durations.clear();
-                m.video_profiles.clear();
-                m.image_profiles.clear();
-                m.edit_profiles.clear();
-                m.max_input_images = None;
-                m.max_input_videos = None;
-            }
-            ModelModality::Image => {
-                m.text_model = None;
-                m.audio_control = AudioControl::Unknown;
-                m.voices.clear();
-                m.video_profiles.clear();
-                m.durations.clear();
-                m.max_input_videos = None;
-            }
-            ModelModality::Video => {
-                m.text_model = None;
-                m.voices.clear();
-                m.image_profiles.clear();
-                m.edit_profiles.clear();
-            }
-        }
-        self.profile.sync_capabilities_from_models();
-        self.load_model_draft(idx);
-    }
-
-    pub fn add_video_profile_row(&mut self, idx: usize) -> std::result::Result<(), String> {
-        let draft = VideoProfileDraft {
-            seconds: self.fields[Field::VideoProfSeconds as usize].text.clone(),
-            resolution: self.fields[Field::VideoProfResolution as usize]
-                .text
-                .clone(),
-            aspect_ratios: self.fields[Field::VideoProfRatios as usize].text.clone(),
-        };
-        let (seconds, resolution, aspect_ratios) = draft.parse()?;
-        let vp = VideoProfile {
-            seconds,
-            resolution,
-            aspect_ratios,
-        };
-        vp.validate()?;
-        let Some(m) = self.profile.models.get_mut(idx) else {
-            return Ok(());
-        };
-        if let Some(existing) = m
-            .video_profiles
-            .iter_mut()
-            .find(|row| row.seconds == vp.seconds && row.resolution == vp.resolution)
-        {
-            existing.aspect_ratios = vp.aspect_ratios;
-        } else {
-            m.video_profiles.push(vp);
-        }
-        self.fields[Field::VideoProfSeconds as usize] = text("");
-        self.fields[Field::VideoProfResolution as usize] = text("");
-        self.fields[Field::VideoProfRatios as usize] = text("");
-        Ok(())
-    }
-
     pub fn set_discovery_results(
         &mut self,
         source: DiscoverySource,
@@ -812,6 +630,12 @@ impl Form {
             return;
         }
         let removed_id = self.profile.models.remove(idx).id;
+        self.model_drafts.remove(&removed_id);
+        self.model_drawer_backup = match self.model_drawer_backup.take() {
+            Some((b_idx, _)) if b_idx == idx => None,
+            Some((b_idx, entry)) if b_idx > idx => Some((b_idx - 1, entry)),
+            other => other,
+        };
         if self.profile.model == removed_id {
             let next = self
                 .profile
@@ -852,10 +676,11 @@ impl Form {
         }
         if self.adding_model {
             self.adding_model = false;
+            self.drawer_error = None;
             return true;
         }
-        if let Some(idx) = self.editing_model.take() {
-            let _ = self.commit_model_draft(idx);
+        if self.editing_model.is_some() {
+            self.close_model_drawer_keep_draft();
             return true;
         }
         if self.settings_state.close_transient() {

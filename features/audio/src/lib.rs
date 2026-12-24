@@ -201,11 +201,8 @@ pub fn toggle_playback(host: &mut dyn AudioHost, node_id: u64, asset_id: u64, du
         host.stop_competing_media();
     }
     let Some(path) = host.resolve_audio_path(node_id, asset_id) else {
-        host.audio_engine_mut().record_error(
-            node_id,
-            asset_id,
-            "找不到安全的本地 WAV 音频文件，请重新导入",
-        );
+        host.audio_engine_mut()
+            .record_error(node_id, asset_id, "找不到该音频文件，请重新导入");
         host.emit(paida_kernel::HostEvent::RequestRedraw);
         return;
     };
@@ -238,11 +235,8 @@ pub fn seek_ratio(
         host.audio_engine_mut()
             .seek_ratio(target, duration_ms, ratio, waker);
     } else {
-        host.audio_engine_mut().record_error(
-            node_id,
-            asset_id,
-            "找不到安全的本地 WAV 音频文件，无法定位",
-        );
+        host.audio_engine_mut()
+            .record_error(node_id, asset_id, "找不到该音频文件，无法定位进度");
     }
     host.emit(paida_kernel::HostEvent::RequestRedraw);
 }
@@ -267,7 +261,7 @@ pub fn poll_audio(host: &mut dyn AudioHost) -> (bool, bool) {
 pub fn request_audio_plan(host: &mut dyn AudioHost) {
     let Some(req) = host.audio_draft().and_then(|d| d.build_request(false)) else {
         if let Some(d) = host.audio_draft_mut() {
-            d.error = Some("请先填写描述并确认参数有效".into());
+            d.error = Some("请先填写内容并确认参数".into());
         }
         host.emit(paida_kernel::HostEvent::RequestRedraw);
         return;
@@ -289,7 +283,7 @@ pub fn confirm_audio_generate(host: &mut dyn AudioHost) {
             Some(req) => (req, d.revision, d.node_id),
             None => {
                 if let Some(draft) = host.audio_draft_mut() {
-                    draft.error = Some("请先选择兼容服务、模型并填写描述".into());
+                    draft.error = Some("请选择服务和模型，并填写内容".into());
                 }
                 host.emit(paida_kernel::HostEvent::RequestRedraw);
                 return;
@@ -299,7 +293,7 @@ pub fn confirm_audio_generate(host: &mut dyn AudioHost) {
     };
     if host.audio_catalog().is_empty() {
         if let Some(draft) = host.audio_draft_mut() {
-            draft.error = Some("尚未配置支持独立音频生成的服务".into());
+            draft.error = Some("尚未配置支持音频生成的服务".into());
         }
         host.emit(paida_kernel::HostEvent::RequestRedraw);
         return;

@@ -15,30 +15,13 @@ pub fn view<H: Window + TimelineHost + 'static>(vm: &TimelineVm, w: f32, h: f32)
         return render_empty::<H>(vm, safe_w, safe_h);
     }
 
-    let header_h = 28.;
     let mut root = el().size(safe_w, safe_h).key("director-timeline");
-    let mut header = el().size(safe_w, header_h);
-    header = header
-        .child(icon("assistant", 16., BRAND).absolute(0., 6.))
-        .child(
-            caption(
-                truncate_chars(&vm.heading, 18),
-                font::CONTROL,
-                font::BOLD,
-                INK,
-            )
-            .max_w((safe_w - 132.).max(60.))
-            .single_line()
-            .truncate_fade()
-            .absolute(24., 4.),
-        );
     let continue_focus = vm.input_focus_key.clone();
-    if let Some(tid) = vm.thread_id
-        && vm.busy
-    {
-        header =
-            header.child(stop_pill::<H>(tid, "director-stop-header").absolute(safe_w - 72., 2.));
-    } else {
+    let show_controls = !vm.stick_bottom || (vm.can_continue && vm.error.is_none());
+    let mut top_offset = 0.;
+    if show_controls {
+        let header_h = 28.;
+        let mut header = el().size(safe_w, header_h);
         let mut right_x = safe_w;
         if !vm.stick_bottom {
             right_x -= 48.;
@@ -85,11 +68,11 @@ pub fn view<H: Window + TimelineHost + 'static>(vm: &TimelineVm, w: f32, h: f32)
                 .absolute(right_x, 2.),
             );
         }
+        root = root.child(header.absolute(0., 0.));
+        top_offset = header_h + space::XXS;
     }
-    root = root.child(header.absolute(0., 0.));
 
     let (hidden, shown) = visible_window(&vm.messages, vm.visible_limit);
-    let mut top_offset = header_h + space::XXS;
     if hidden > 0 {
         let btn_h = 26.;
         root = root.child(
@@ -134,8 +117,13 @@ pub fn view<H: Window + TimelineHost + 'static>(vm: &TimelineVm, w: f32, h: f32)
         list = list.child(render_message::<H>(thread_id, msg, safe_w));
     }
 
-    if vm.busy {
-        list = list.child(render_busy::<H>(thread_id, safe_w));
+    let last_is_empty_streaming = shown
+        .iter()
+        .rev()
+        .find(|m| m.role != TimelineRole::Tool)
+        .is_some_and(|m| m.delivery == TimelineDelivery::Streaming && m.text.is_empty());
+    if vm.busy && (vm.show_stop_control || !last_is_empty_streaming) {
+        list = list.child(render_busy::<H>(thread_id, vm.show_stop_control, safe_w));
     }
 
     if let Some(err) = &vm.error {
@@ -264,11 +252,16 @@ fn render_message<H: Window + TimelineHost + 'static>(
         for r in &msg.refs {
             let node_id = r.node_id;
             let text_label = format!("@{}", truncate_chars(&r.title, 10));
+            let ref_aria = if r.kind_label == "音频" {
+                format!("定位音频引用 {}（仅文字信息）", r.title)
+            } else {
+                format!("定位引用 {}", r.title)
+            };
             let chip_w = (text_label.chars().count() as f32 * font::DETAIL + 20.).clamp(48., 136.);
             let chip = if r.alive {
                 controls::action(
                     format!("msg-ref-{}-{node_id}", msg.id),
-                    format!("定位引用 {}", r.title),
+                    ref_aria,
                     chip_w,
                     22.,
                     move |host: &mut H, tx| {
@@ -341,8 +334,9 @@ fn render_message<H: Window + TimelineHost + 'static>(
         .child(el().size(pad, 1.).shrink_by(0.))
 }
 
-fn render_busy<H: Window + TimelineHost + 'static>(thread_id: u64, w: f32) -> El {
-    el().size(w, 32.)
+fn render_busy<H: Window + TimelineHost + 'static>(thread_id: u64, show_stop: bool, w: f32) -> El {
+    let mut bar = el()
+        .size(w, 32.)
         .radius(radius::ELEMENT)
         .fill(c(ACCENT_SOFT))
         .shrink_by(0.)
@@ -352,12 +346,18 @@ fn render_busy<H: Window + TimelineHost + 'static>(thread_id: u64, w: f32) -> El
                 .fill(c(BLUE))
                 .absolute(space::SM, 12.),
         )
-        .child(caption("正在流式接收回复…", font::CAPTION, font::MEDIUM, BLUE).absolute(26., 8.))
-        .child(stop_pill::<H>(thread_id, "director-stop-inline").absolute((w - 76.).max(80.), 4.))
+        .child(caption("正在回复…", font::CAPTION, font::MEDIUM, BLUE).absolute(26., 8.));
+    if show_stop {
+        bar = bar.child(
+            stop_pill::<H>(thread_id, "director-stop-inline").absolute((w - 76.).max(80.), 4.),
+        );
+    }
+    bar
 }
 
 fn stop_pill<H: Window + TimelineHost + 'static>(thread_id: u64, key: &'static str) -> El {
-    controls::action(key, "停止回复", 68., 24., move |host: &mut H, tx| {
+    let tip = "停止当前回复";
+    let btn = controls::action(key, tip, 68., 24., move |host: &mut H, tx| {
         let out = crate::dispatch_action(host, TimelineAction::Stop(thread_id));
         if out.redraw {
             tx.instant();
@@ -373,7 +373,8 @@ fn stop_pill<H: Window + TimelineHost + 'static>(thread_id: u64, key: &'static s
             .fill(c(DANGER))
             .absolute(space::XS, 8.),
     )
-    .child(caption("停止", font::CAPTION, font::MEDIUM, DANGER).absolute(22., 4.))
+    .child(caption("停止", font::CAPTION, font::MEDIUM, DANGER).absolute(22., 4.));
+    paida_ui::hint::<H>(btn, key, tip)
 }
 
 fn render_error<H: Window + TimelineHost + 'static>(

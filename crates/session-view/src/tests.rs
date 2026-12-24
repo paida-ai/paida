@@ -78,7 +78,9 @@ fn timeline_renders_long_history_and_dispatches_via_object_safe_host() {
                     status: ProposalStatus::Pending,
                     valid: true,
                     issue: None,
+                    notice: None,
                     stale_refs: Vec::new(),
+                    stale_labels: Vec::new(),
                     targets: vec![ProposalTargetVm {
                         node_id: 9,
                         old_title: "角色林岚".into(),
@@ -90,6 +92,8 @@ fn timeline_renders_long_history_and_dispatches_via_object_safe_host() {
                     expanded: true,
                     can_decide: true,
                     is_pending_decision: true,
+                    show_diff: true,
+                    locate: None,
                 }]
             } else {
                 Vec::new()
@@ -105,6 +109,7 @@ fn timeline_renders_long_history_and_dispatches_via_object_safe_host() {
         visible_limit: 12,
         stick_bottom: true,
         busy: false,
+        show_stop_control: true,
         error: Some("上次请求中断".into()),
         can_continue: true,
         show_settings_cta: false,
@@ -146,6 +151,217 @@ fn timeline_renders_long_history_and_dispatches_via_object_safe_host() {
                     approve: true,
                 })
             );
+        }
+    }
+}
+
+#[test]
+fn completed_timeline_omits_duplicate_heading_strip() {
+    let vm = TimelineVm {
+        thread_id: Some(7),
+        heading: "把车站等车这场戏拆成两个镜头。".into(),
+        stage_name: "画布创作".into(),
+        empty_suggestions: Vec::new(),
+        messages: vec![
+            TimelineMessageVm {
+                id: 1,
+                role: TimelineRole::User,
+                text: "把车站等车这场戏拆成两个镜头。".into(),
+                delivery: TimelineDelivery::Complete,
+                refs: vec![TimelineRefVm {
+                    node_id: 3,
+                    title: "远处铃声".into(),
+                    kind_label: "音频".into(),
+                    alive: true,
+                }],
+                proposals: Vec::new(),
+            },
+            TimelineMessageVm {
+                id: 2,
+                role: TimelineRole::Assistant,
+                text: "先用声音引入，再切人物表情。".into(),
+                delivery: TimelineDelivery::Complete,
+                refs: Vec::new(),
+                proposals: Vec::new(),
+            },
+        ],
+        visible_limit: DEFAULT_WINDOW_LIMIT,
+        stick_bottom: true,
+        busy: false,
+        show_stop_control: true,
+        error: None,
+        can_continue: false,
+        show_settings_cta: false,
+        input_focus_key: "director-input".into(),
+        model_badge: Some("demo".into()),
+    };
+    let app = TestApp {
+        vm,
+        actions: Vec::new(),
+        hints: paida_ui::Hints::default(),
+    };
+    let mut ui = Runtime::new(app, draw, (400., 360.), Env::new(false, 1.));
+    ui.frame(0.);
+    assert!(ui.find("director-timeline").is_some());
+    assert!(ui.find("director-continue").is_none());
+    assert!(ui.find("timeline-jump-latest").is_none());
+    assert!(ui.find("msg-ref-1-3").is_some());
+    let [_, list_y, _, _] = ui.presented("timeline-messages").unwrap().0;
+    assert!(
+        list_y <= 0.5,
+        "expected message list to start at top without duplicate heading bar, got y={list_y}"
+    );
+}
+
+#[test]
+fn busy_timeline_renders_at_most_one_stop_control() {
+    let base = TimelineVm {
+        thread_id: Some(9),
+        heading: "流式回复".into(),
+        stage_name: "画布创作".into(),
+        empty_suggestions: Vec::new(),
+        messages: vec![TimelineMessageVm {
+            id: 1,
+            role: TimelineRole::Assistant,
+            text: "正在思考".into(),
+            delivery: TimelineDelivery::Streaming,
+            refs: Vec::new(),
+            proposals: Vec::new(),
+        }],
+        visible_limit: DEFAULT_WINDOW_LIMIT,
+        stick_bottom: true,
+        busy: true,
+        show_stop_control: true,
+        error: None,
+        can_continue: false,
+        show_settings_cta: false,
+        input_focus_key: "director-input".into(),
+        model_badge: None,
+    };
+    let mut ui = Runtime::new(
+        TestApp {
+            vm: base.clone(),
+            actions: Vec::new(),
+            hints: paida_ui::Hints::default(),
+        },
+        draw,
+        (360., 360.),
+        Env::new(false, 1.),
+    );
+    ui.frame(0.);
+    assert!(ui.find("director-stop-header").is_none());
+    assert!(ui.find("director-stop-inline").is_some());
+    let (x, y) = ui.find("director-stop-inline").unwrap();
+    ui.pointer_down(x, y);
+    ui.pointer_up(x, y);
+    ui.frame(0.);
+    assert_eq!(ui.state.actions.last(), Some(&TimelineAction::Stop(9)));
+
+    // When host composer owns the single stop button, timeline renders zero stop controls.
+    let mut owned = base;
+    owned.show_stop_control = false;
+    let mut ui2 = Runtime::new(
+        TestApp {
+            vm: owned,
+            actions: Vec::new(),
+            hints: paida_ui::Hints::default(),
+        },
+        draw,
+        (360., 360.),
+        Env::new(true, 1.),
+    );
+    ui2.frame(0.);
+    assert!(ui2.find("director-stop-header").is_none());
+    assert!(ui2.find("director-stop-inline").is_none());
+}
+
+#[test]
+fn executed_locate_button_respects_enabled_state_across_themes_and_sizes() {
+    for (enabled, expected_click) in [(true, true), (false, false)] {
+        let vm = TimelineVm {
+            thread_id: Some(5),
+            heading: "提案结果".into(),
+            stage_name: "画布创作".into(),
+            empty_suggestions: Vec::new(),
+            messages: vec![TimelineMessageVm {
+                id: 2,
+                role: TimelineRole::Assistant,
+                text: "已生成草稿".into(),
+                delivery: TimelineDelivery::Complete,
+                refs: Vec::new(),
+                proposals: vec![ProposalCardVm {
+                    call_id: "call_done".into(),
+                    title: "新建草稿节点".into(),
+                    status: ProposalStatus::Executed,
+                    valid: false,
+                    issue: None,
+                    notice: None,
+                    stale_refs: Vec::new(),
+                    stale_labels: Vec::new(),
+                    targets: Vec::new(),
+                    drafts: vec![ProposalDraftVm {
+                        kind_label: "文本".into(),
+                        role_label: Some("分镜".into()),
+                        title: "镜头 1".into(),
+                        prompt: "雨夜车灯".into(),
+                        inputs: vec![1],
+                        input_labels: vec!["剧本·车站".into()],
+                    }],
+                    expanded: true,
+                    can_decide: false,
+                    is_pending_decision: false,
+                    show_diff: false,
+                    locate: Some(ProposalLocateVm {
+                        label: "定位草稿".into(),
+                        enabled,
+                        tooltip: if enabled {
+                            "在画布中居中查看已创建的草稿".into()
+                        } else {
+                            "对应草稿已删除或已撤销".into()
+                        },
+                    }),
+                }],
+            }],
+            visible_limit: DEFAULT_WINDOW_LIMIT,
+            stick_bottom: true,
+            busy: false,
+            show_stop_control: false,
+            error: None,
+            can_continue: false,
+            show_settings_cta: false,
+            input_focus_key: "director-input".into(),
+            model_badge: None,
+        };
+        for dark in [true, false] {
+            for size in [(1370., 932.), (840., 560.)] {
+                let mut ui = Runtime::new(
+                    TestApp {
+                        vm: vm.clone(),
+                        actions: Vec::new(),
+                        hints: paida_ui::Hints::default(),
+                    },
+                    draw,
+                    size,
+                    Env::new(!dark, 1.),
+                );
+                ui.frame(0.);
+                let (x, y) = ui.find("proposal-locate-call_done").unwrap();
+                ui.pointer_down(x, y);
+                ui.pointer_up(x, y);
+                ui.frame(0.);
+                if expected_click {
+                    assert_eq!(
+                        ui.state.actions.last(),
+                        Some(&TimelineAction::LocateProposalNodes {
+                            thread_id: 5,
+                            message_id: 2,
+                            call_id: "call_done".into(),
+                        })
+                    );
+                } else {
+                    assert!(ui.state.actions.is_empty());
+                }
+            }
         }
     }
 }

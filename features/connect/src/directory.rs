@@ -20,9 +20,9 @@ impl DiscoverySource {
     pub fn label(self) -> &'static str {
         match self {
             Self::MediaCatalog => "媒体目录",
-            Self::ChatModels(ChatProtocol::ChatCompletions) => "Chat Completions 目录",
+            Self::ChatModels(ChatProtocol::ChatCompletions) => "Chat 目录",
             Self::ChatModels(ChatProtocol::Responses) => "Responses 目录",
-            Self::ChatModels(ChatProtocol::AnthropicMessages) => "Anthropic Messages 目录",
+            Self::ChatModels(ChatProtocol::AnthropicMessages) => "Messages 目录",
             Self::PluginModels => "插件模型目录",
         }
     }

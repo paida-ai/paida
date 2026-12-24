@@ -1,8 +1,9 @@
 //! Bottom floating creation dock restoring the 05 prototype with 09 capabilities.
 use super::super::CreateMode;
+use super::super::media_options::{MediaConstraints, format_quote_badge};
 use super::{CreatePopover, popovers, resolve_selection};
 use crate::studio::Studio;
-use paida_generation::{AudioControl, Capability};
+use paida_generation::{AudioControl, Capability, Driver};
 use paida_ui::{appearance::Elevation, controls, glyph::icon, paint::*, tokens::*};
 use rune::{Color, El, Key, TextStyle, Tx, el, row, text_input};
 
@@ -37,9 +38,23 @@ pub(super) fn dock(
         .map(|(_, m)| m.display_name().to_owned())
         .unwrap_or_else(|| "未配置模型".into());
     let model_short = trim(&model_full, 10);
-    let supports_audio_toggle = selected
+    let active_constraints = selected.as_ref().map(|(prof, m)| {
+        let cap = if m.capabilities.contains(&cs.active_capability()) {
+            cs.active_capability()
+        } else {
+            m.capabilities[0]
+        };
+        let dyn_lim = cs.dynamic_cache.get(prof, &m.id, cap);
+        MediaConstraints::build(prof, m, cap, dyn_lim)
+    });
+    let supports_audio_toggle = active_constraints
         .as_ref()
-        .is_some_and(|(_, m)| m.audio_control == AudioControl::Toggle);
+        .map(|c| c.supports_audio_toggle)
+        .unwrap_or_else(|| {
+            selected
+                .as_ref()
+                .is_some_and(|(_, m)| m.audio_control == AudioControl::Toggle)
+        });
     let supports_first_last = selected
         .as_ref()
         .is_some_and(|(_, m)| m.capabilities.contains(&Capability::FirstLastFrame));
@@ -97,6 +112,7 @@ pub(super) fn dock(
                 |s: &mut Studio, _| {
                     s.gen_ui.creation.refs.clear();
                     s.gen_ui.creation.last_frame = None;
+                    s.on_creation_refs_changed();
                 },
             )
             .radius(radius::SMALL)
@@ -149,6 +165,7 @@ pub(super) fn dock(
             move |s: &mut Studio, _| {
                 if i < s.gen_ui.creation.refs.len() {
                     s.gen_ui.creation.refs.remove(i);
+                    s.on_creation_refs_changed();
                 }
             },
         )
@@ -194,7 +211,8 @@ pub(super) fn dock(
 
     if cs.mode == CreateMode::Video && supports_first_last {
         let has_last = cs.last_frame.is_some();
-        let last_slot = controls::action(
+        let can_toggle_last = has_last || !cs.refs.is_empty();
+        let mut last_slot = controls::action(
             "create-last-frame",
             "尾帧参考",
             48.,
@@ -202,21 +220,38 @@ pub(super) fn dock(
             |s: &mut Studio, _| {
                 if s.gen_ui.creation.last_frame.is_some() {
                     s.gen_ui.creation.last_frame = None;
+                    s.on_creation_refs_changed();
                 } else if let Some(first) = s.gen_ui.creation.refs.first().cloned() {
                     s.gen_ui.creation.last_frame = Some(first);
+                    s.on_creation_refs_changed();
                 }
             },
         )
         .radius(radius::CHIP)
         .center()
         .fill(c(if has_last { ACCENT_SOFT } else { LAYER }))
-        .hover_fill(c(if has_last { ACCENT_ACTIVE } else { ROW.hover }))
+        .hover_fill(c(if !can_toggle_last {
+            LAYER
+        } else if has_last {
+            ACCENT_ACTIVE
+        } else {
+            ROW.hover
+        }))
         .border(1., c(if has_last { BLUE } else { EDGE }))
         .child(label(
             if has_last { "尾帧✓" } else { "+ 尾帧" },
             font::DETAIL,
-            if has_last { BLUE } else { MUTED },
+            if !can_toggle_last {
+                DISABLED
+            } else if has_last {
+                BLUE
+            } else {
+                MUTED
+            },
         ));
+        if !can_toggle_last {
+            last_slot = last_slot.disabled(true);
+        }
         shell = shell.child(last_slot.absolute(left, content_top));
         left += 58.;
     }
@@ -241,7 +276,10 @@ pub(super) fn dock(
             },
             c(PLACEHOLDER),
         )
-        .on_edit(|s: &mut Studio| &mut s.gen_ui.creation.prompt)
+        .on_edit(|s: &mut Studio| {
+            s.gen_ui.creation.frozen_review = None;
+            &mut s.gen_ui.creation.prompt
+        })
         .on_key_preview(|s: &mut Studio, k, tx| {
             if s.gen_ui.creation.prompt.is_composing() {
                 return false;
@@ -367,22 +405,34 @@ pub(super) fn dock(
 
     let dur_x = bx;
     if cs.mode == CreateMode::Video {
-        let secs = cs.params.seconds.unwrap_or(5);
-        let dur_w = if wide { 60. } else { 52. };
-        shell = shell.child(
-            toolbar_item(
-                "create-duration-btn",
-                "clock",
-                &format!("{secs}s"),
-                dur_w,
-                INK,
-                cs.popover == Some(CreatePopover::Duration),
-                false,
-                |s| toggle_popover(s, CreatePopover::Duration),
-            )
-            .absolute(bx, bar_y),
-        );
-        bx += dur_w + space::XXS;
+        let hide_dur = selected.as_ref().is_some_and(|(prof, _)| {
+            prof.driver == Driver::Plugin
+                && active_constraints
+                    .as_ref()
+                    .is_some_and(|c| c.legal_durations().is_empty())
+        });
+        if !hide_dur {
+            let secs = cs
+                .params
+                .seconds
+                .or_else(|| selected.as_ref().and_then(|(p, _)| p.seconds))
+                .unwrap_or(5);
+            let dur_w = if wide { 60. } else { 52. };
+            shell = shell.child(
+                toolbar_item(
+                    "create-duration-btn",
+                    "clock",
+                    &format!("{secs}s"),
+                    dur_w,
+                    INK,
+                    cs.popover == Some(CreatePopover::Duration),
+                    false,
+                    |s| toggle_popover(s, CreatePopover::Duration),
+                )
+                .absolute(bx, bar_y),
+            );
+            bx += dur_w + space::XXS;
+        }
 
         if supports_audio_toggle {
             let on = cs.params.generate_audio.unwrap_or(false);
@@ -396,10 +446,7 @@ pub(super) fn dock(
                     if on { BLUE } else { INK },
                     on,
                     false,
-                    |s| {
-                        let cur = s.gen_ui.creation.params.generate_audio.unwrap_or(false);
-                        s.gen_ui.creation.params.generate_audio = Some(!cur);
-                    },
+                    |s| s.toggle_creation_audio(),
                 )
                 .absolute(bx, bar_y),
             );
@@ -409,31 +456,16 @@ pub(super) fn dock(
 
     if dock_w - bx > 125. {
         let footer_tag = if let Some((prof, ref m)) = selected
-            && prof.driver == paida_generation::Driver::Plugin
+            && prof.driver == Driver::Plugin
         {
-            let q = super::super::discovery::evaluate_quote(
-                prof,
-                &m.id,
-                cs.active_capability(),
-                cs.params.aspect_ratio.as_deref(),
-                cs.params.resolution.as_deref(),
-                cs.params.seconds,
-                if supports_audio_toggle {
-                    cs.params.generate_audio
-                } else {
-                    None
-                },
-                cs.refs.len() + usize::from(cs.last_frame.is_some()),
-            );
-            match q {
-                paida_feature_connect::QuoteState::Free { .. } => "估算免费".to_owned(),
-                paida_feature_connect::QuoteState::Priced { amount, unit, .. } => {
-                    format!("{amount:.3} {unit}")
-                }
-                paida_feature_connect::QuoteState::Unknown => "费用未知".to_owned(),
-                paida_feature_connect::QuoteState::Error(_) => "报价异常".to_owned(),
-                paida_feature_connect::QuoteState::NotApplicable => "本机预检".to_owned(),
-            }
+            let cap = if m.capabilities.contains(&cs.active_capability()) {
+                cs.active_capability()
+            } else {
+                m.capabilities[0]
+            };
+            let img_count = cs.refs.len() + usize::from(cs.last_frame.is_some());
+            let cached = cs.cached_quote_for(prof, &m.id, cap, img_count);
+            format_quote_badge(cached, cs.params.count, false)
         } else {
             "本机预检".to_owned()
         };

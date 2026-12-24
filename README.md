@@ -1,29 +1,38 @@
-# 拍嗒 Paida · 桌面工作台 11
+# 拍嗒 Paida · 桌面工作台 12
 
 拍嗒是面向 AI 导演的单人桌面工作台。这个分支验证可替换的 Rune 界面、局部修改、全景场景、原生视频和独立项目服务。完整产品约定见[工作仓库](https://github.com/paida-ai/wrokspace)，首版发布要求见[视频节点 V1–V5](https://github.com/paida-ai/wrokspace/blob/main/docs/video-node.md)。
 
-**11 工作台集成版** 运行 `python3 tools/paida-cargo.py run --locked --release`。从首页新建空白项目，或打开一份已有拍嗒目录。项目操作经过[命令入口](crates/paida-service/src/host.rs)，窗口使用[共享组件与外观](ui/README.md)。新项目默认空白，最近项目只显示本机工程。
+**12 导演助手与模型接入** 运行 `python3 tools/paida-cargo.py run --locked --release`。从首页新建空白项目，或打开一份已有拍嗒目录。项目操作经过[命令入口](crates/paida-service/src/host.rs)，窗口使用[共享组件与外观](ui/README.md)。新项目默认空白，最近项目只显示本机工程。
 
 [桌面外壳评审样板 05](examples/studio/README.md)使用独立的 Rune 窗口，可从空画布双击创建节点、拉线添加视频、配置试拍、切换标签和比较回片，再进入短剧、分镜和剪辑。支持独立的图片和视频生成页、资产侧栏和[日夜主题](ui/tokens/README.md)。样板只保存外观选择，其他演示操作只在本次运行期间保留。
 
-11 是桌面工作台的迭代编号，内部包版本仍为 0.1.4。已有 06 至 10 的项目可以打开。老客户端可能忽略新字段，请保留副本。
+12 为工作台迭代编号，包版本沿用 0.1.4。建议先用副本打开旧项目。独立音频节点需要本版客户端，旧客户端可能拒绝打开或丢弃新增字段。
+
+## 先试一次分镜改稿
+
+1. 打开「生成服务 → 模型设置 → 添加供应商」，选择文本协议，配置外部服务。可拉取目录或手动填写模型 ID。根据实际服务选用 Chat Completions、Responses 或 Anthropic Messages，分别声明识图和工具能力。参见[供应商设置](examples/generation/README.md)和[拍嗒插件接口](plugins/README.md)。
+2. 在画布右键剧本节点，选择「添加到对话」。也可以在浮窗输入 `@` 搜索节点。打开「修改建议」后，请支持工具的模型“把剧本拆成一远一近两个草稿，保留原对白”。
+3. 确认发送给哪个模型、是否附图。续聊会带上当前会话的历史文字、引用摘要和已处理的提案信息。原始音频不随聊天发送。只想记录创作要求时切到「手记」，保存为可撤销的本地文字节点。
+4. 查看提案、展开详情、应用或拒绝。应用草稿和改写提示词均经过项目服务校验。一次撤销可回退整份已应用的提案。图片、视频或独立音频另走生成确认，助手不能替用户直接计费或选片。
+
+[OpenCode Rune 分层对照](ARCHITECTURE.md) · [验收操作](https://github.com/paida-ai/wrokspace/blob/codex/studio-12-director/docs/studio/studio-12.md) · [命令与授权](https://github.com/paida-ai/wrokspace/blob/codex/studio-12-director/docs/project-service.md)
 
 ## 两种画布
 
 - **普通创作**　首页「新建画布」保留 05 的工具列和「资产管理」，可以浏览已打开项目和手工选择的本地文件夹。
 - **短剧创作**　从「短剧工作室」直接进入画布，或从剧本左栏点「制作资产库」。顶部可以切换「列表」和「画布」，左栏常驻剧本、制作资产库、分镜和剪辑。点「主画布」下拉里的「普通创作画布」可回到普通界面。两种界面读写同一份项目，切换不会复制节点。上次使用的资产视图记在本机。
 - **找素材**　先按角色、场景、道具等类型筛选，再点卡片定位原节点。卡片的「…」菜单可以修改分类。展开短剧画布左上角的「资产库」可搜当前项目、按编组筛选、切换列表和宫格。「未播放」筛选本次打开项目后尚未正式播放的主视频，悬停预览不算播放。
-- **导演助手**　「与 AI 对话」打开浮窗。拖标题空白处移动，拖四边调大小，点复位图标回到右下角。空白时显示「新会话」，有本地手记后点「手记记录」可原位查阅。打开和收起浮窗不会改变画布缩放、节点位置或选区。未保存文字在当前标签内保留，关闭项目前请先保存。
+- **导演助手**　「与 AI 对话」打开浮窗。拖标题空白处移动，拖四边调大小，点复位图标回到右下角。通过标题或历史按钮原位切换对话和本地手记。打开和收起浮窗不会改变画布缩放、节点位置或选区。未保存文字在当前标签内保留，关闭项目前请先保存。
 
 ## 从剧本到选片
 
 - 在首页写想法、插入技能或引用素材，然后创建画布。也可在「短剧工作室」直接粘贴，或追加 UTF-8 编码的 TXT、Markdown、Fountain 剧本。单个文字节点最多 32 KiB，超限保留原稿。
 - 剧本和画布上的文字节点共享内容。创建角色、场景设定或示例草稿只写入本地节点。选择素材才会导入，模型请求仍需单独确认。
-- 右键节点「添加到对话」或使用助手的 @ 按钮。保存会创建可撤回的本地文字节点并连好引用。未接入导演对话模型。生成图片、视频使用单独页面或项目里的生成操作，按服务预检和确认。
+- 右键或双击新建音频节点。可以导入 WAV 并试听、拖动波形、导出。生成音频时按供应商能力选择配音、音乐或音效，先核对参数和报价。预检不发出生成请求。
 - 从画布进入短剧工作室，选择左边的分镜或剪辑。可预览采用的镜头、导入素材、逐帧查看、放大、比较候选和手动选片。此阶段按视频节点顺序展示，尚未实现多轨剪辑、拖动重排、剪映工程导出或 3D 白模。
 - [11 使用指南与验证边界](https://github.com/paida-ai/wrokspace/blob/codex/studio-11/docs/studio/studio-11.md) · [两版实拍素材与离线回归](tests/fixtures/studio11/README.md)
 
-默认构建命令保持不变。macOS 可用 `PAIDA_DIST_DIR="$PWD/dist/Paida-Studio-11" bash tools/package-mac.sh` 指定产物目录。
+默认构建命令保持不变。macOS 可用 `PAIDA_DIST_DIR="$PWD/dist/Paida-Studio-12" bash tools/package-mac.sh` 指定产物目录。
 
 ## 找回和整理项目
 
@@ -50,8 +59,8 @@
 
 ## 第一次接入生成服务
 
-1. 打开画布右上角「生成服务」，选择「新建服务」。可接入 OpenAI 兼容的图片或视频接口、自定义 HTTP、ComfyUI 和 Tela。输入服务名、基础地址和对应的模型 ID。只勾选该接口实际支持的能力。
-2. 按需选择系统凭据、环境变量、密钥文件或无鉴权。配置保存在当前设备。使用自定义 HTTP 可在「接口映射」填写请求与返回字段，ComfyUI 请导入 API 格式工作流。先「测试连接」，再「保存服务」。连接测试不会提交生成。
+1. 打开画布右上角「生成服务」，选择「添加供应商」。可接入 OpenAI 兼容的图片或视频接口、自定义 HTTP、ComfyUI 和 Tela。输入服务名、基础地址和对应的模型 ID。只勾选该接口实际支持的能力。
+2. 按需选择系统凭据、环境变量、密钥文件或无鉴权。配置保存在当前设备。使用自定义 HTTP 可在「接口映射」填写请求与返回字段，ComfyUI 请导入 API 格式工作流。先「测试连接」，再「保存」。连接测试不会提交生成。
 3. 新建图片或视频节点，写提示词，按需连入图片。打开生成确认页，查看所用服务和发送的图片，点缩略图取消或重新加入参考。全部取消即可改用纯文字。确认可能产生的费用后点「确认发送」。
 4. 空白图片节点直接接收图片。在已有图上点「生成新图」会得到独立节点。视频回到原节点的候选区，保留已选版本。停止接收结果后应到原服务核对执行和计费状态。
 
@@ -73,8 +82,9 @@
 
 - `--mcp --project <目录>` 启动无窗口标准输入输出服务。`--mcp-window` 使用同一个桌面窗口接收命令。
 - 默认只读。可单独开启 `--write` 与 `--read-media`，允许生成时使用 `--write --allow-generation`，每次发起生成需再传 `confirm: true`。桌面 MCP 开关可直接连接已经打开的项目，不要在另一个进程重复打开同一个目录。
+- 只有附加 `--write --allow-generation --allow-director` 后，MCP 和 HTTP 才允许读对话、发送、停止和审批。`director_send` 每次都需要 `confirm: true`。发送引用图片同时要求 `--read-media` 和 `include_images: true`。对话与模型凭据分开存放，设置与连接测试仅由操作者执行。
 - `canvas_state.project_title` 是保存的显示名。旧工程没有该字段时返回 null。只有写连接可用 `project_rename`，参数是 `title` 和可选的 `if_revision`。复制还需允许读素材，并由宿主预先指定目标库，例如 `--write --read-media --copy-to /absolute/library`。随后可调用 `project_duplicate`，传入可选的 `title`，用 `task_get` 轮询任务。工具不能传入目录、切换工程或枚举本机最近项目。
-- [共享 Rust 工作区](crates)中的 `paida-core` 管理画布、文件、任务和编辑，`paida-generation` 负责接入外部生成服务，`paida-service` 提供操作清单、MCP 和 HTTP。三个模块都不依赖 Rune。独立部署见[服务仓库](https://github.com/paida-ai/server/tree/codex/studio-11-canvas)和[接口用法](https://github.com/paida-ai/wrokspace/blob/main/docs/project-service.md)。
+- [共享 Rust 工作区](crates)中的 `paida-core` 管理画布、文件、任务和编辑，`paida-generation` 负责接入外部生成服务，`paida-service` 提供操作清单、MCP 和 HTTP。这三个模块与协议、会话、存储、插件契约和插件执行模块组成八个无界面库。独立部署见[服务仓库](https://github.com/paida-ai/server/tree/codex/studio-12-director)和[接口用法](https://github.com/paida-ai/wrokspace/blob/codex/studio-12-director/docs/project-service.md)。
 
 开发时可单独编译无窗口服务并在临时项目中验证操作。以下验证视频导入的命令在开发环境寻找 FFmpeg 和 FFprobe。客户端和服务镜像自带对应工具。
 
@@ -114,7 +124,7 @@ python3 tools/check-http.py --binary crates/target/release/paida-service
 | 画布内导入、保存、撤销、重做 | ⌘ 或 Ctrl 加 `O`、`S`、`Z`、`Shift+Z` |
 | 新建、打开项目、设置 | ⌘ 或 Ctrl 加 `N`、`Shift+O`、`,`。在首页也可用 ⌘ 或 Ctrl 加 `O` 打开项目。 |
 
-文字输入时编辑器优先处理按键。删除节点保留原片。每个项目当前有一张主画布，可同时打开多个项目。完整分镜编排、3D 片场、对话模型和剪辑交付仍在后续计划内。
+文字输入时编辑器优先处理按键。删除节点保留原片。每个项目当前有一张主画布，可同时打开多个项目。完整分镜编排、3D 白模片场和剪辑交付仍在后续计划内。
 
 ## 资产类别和验证
 
@@ -131,7 +141,7 @@ python3 tools/check-http.py --binary crates/target/release/paida-service
 - 剧集画布在 `episodes/ep01/canvases/main.canvas.json`，本机导入和生成文件在 `episodes/ep01/assets`。旧工程有 `samples` 时也需保留该文件夹。
 - 每条原片都有自己的封面。含 B 帧或需要兼容处理的文件会另建短 GOP 的 H.264 预览，导出只取原片。磁盘不足或解码失败时保留已有候选。
 - 项目记录创作提示词、参考连线、来源服务 ID 和选用版本。提交生成会向指定服务发送确认的内容。模型地址、工作流和凭据留在运行服务的设备上。请勿将私人项目或密钥加入仓库。
-- 换机无需配置服务即可重播已有片段。重新生成需要在新设备接入服务。执行中的任务保存在进程内，退出后不会重发。不要在多个实例中同时编辑服务设置。
+- 设备 SQLite 按项目保存对话历史。换机可以播放已有片段，继续生成需在新设备接入服务。任务账本保留可核对的外部任务信息，重启不会重发。不要在多个实例中同时编辑服务设置。
 
 ## 构建与运行
 
@@ -151,7 +161,20 @@ python3 tools/paida-cargo.py run --locked --release
 
 ## 复现验证
 
-要在 500 节点的正式工作区做持续测试，加上 `PAIDA_SOAK_WORKSPACE=1` 和 `PAIDA_SOAK_COMMANDS=1`。前者创建临时工作目录、调用保存、结束后重开并核对工程，后者在拖动中穿插与 MCP 使用同一入口的命令。输入和松手耗时在 Rune 应用模型内测量，不代表显示器延迟。
+12 的界面和操作回放仅用仓库素材与回环测试服务。运行以下命令可以核对架构、独立服务、真实渲染和日夜切换。
+
+```sh
+cargo fetch --locked
+cargo fetch --manifest-path crates/Cargo.toml --locked
+python3 tools/compare-rune.py
+python3 tools/check-boundaries.py
+cargo test --release --locked --workspace --manifest-path crates/Cargo.toml
+python3 tools/paida-cargo.py test --workspace --locked --release --features verify
+python3 tools/paida-cargo.py build --locked --release --features record
+python3 tools/record-studio12.py target/release/paida target/studio-12 --film
+```
+
+Windows 运行回放时给可执行文件加上 `.exe`。性能专项单独执行。要在 500 节点的正式工作区做持续测试，加上 `PAIDA_SOAK_WORKSPACE=1` 和 `PAIDA_SOAK_COMMANDS=1`。前者创建临时工作目录、调用保存、结束后重开并核对工程，后者在拖动中穿插与 MCP 使用同一入口的命令。输入和松手耗时在 Rune 应用模型内测量，不代表显示器延迟。
 
 正式窗口与 05 样板由不同入口启动。两者共用的组件测试、项目交接回放、日夜主题与候选验证步骤见[组件库说明](ui/README.md)。
 

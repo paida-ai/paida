@@ -220,7 +220,7 @@ impl AudioGenDraft {
             return Err("请输入音频描述或台词".into());
         }
         if self.prompt.text.len() > MAX_PROMPT_BYTES {
-            return Err("音频描述超过 32 KiB 限制".into());
+            return Err("音频描述过长，请精简后再试".into());
         }
         let Some(provider) = catalog.iter().find(|p| {
             self.service_id.as_deref() == Some(p.id.as_str()) && p.supports(self.capability)
@@ -235,7 +235,7 @@ impl AudioGenDraft {
             .into_iter()
             .find(|m| self.model_id.as_deref() == Some(m.id.as_str()))
         else {
-            return Err("所选服务没有兼容当前能力的音频模型".into());
+            return Err("当前服务没有可用于此功能的模型".into());
         };
         if let Some(voice) = self.effective_voice(Some(model)) {
             if voice.len() > 128
@@ -243,17 +243,17 @@ impl AudioGenDraft {
                 || voice.contains("..")
                 || voice.contains("://")
             {
-                return Err("音色编号无效，需为 1 至 128 字节且不含控制字符".into());
+                return Err("音色名称格式不正确，请检查后重试".into());
             }
             if !model.voices.is_empty() && !model.voices.iter().any(|k| k == &voice) {
-                return Err(format!("模型不支持音色 {voice}"));
+                return Err(format!("当前模型不支持音色「{voice}」"));
             }
         }
         if let Some(sec) = self.seconds
             && !model.durations.is_empty()
             && !model.durations.contains(&sec)
         {
-            return Err(format!("模型不支持 {sec} 秒时长"));
+            return Err(format!("当前模型不支持 {sec} 秒时长"));
         }
         Ok(())
     }
@@ -365,7 +365,7 @@ mod tests {
             model_label: "语音模型".into(),
             limits_note: None,
             voices_note: None,
-            cost_label: "费用：未知（服务未提供报价）".into(),
+            cost_label: "费用暂未提供报价".into(),
             raw_preview: "{}".into(),
         });
         assert!(!draft.preview_dirty);

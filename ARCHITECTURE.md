@@ -62,14 +62,16 @@ cargo fetch --manifest-path crates/Cargo.toml --locked
 python3 tools/compare-rune.py
 python3 tools/check-boundaries.py
 python3 tools/test_check_boundaries.py
+python3 tools/test_compare_rune.py
 python3 tools/check-lines.py
 ```
 
-已有 OpenCode 源码时，把下面的路径换成检出目录。默认比较指定仓库的 HEAD，也可以用 `--ref` 指定已取得的提交。脚本只读 Git 树，不联网、不改源码、不自动更新清单。自动检查可加 `--fail-on-change`。
+已有 OpenCode 源码时，把下面的路径换成检出目录。默认比较指定仓库的 HEAD，也可以用 `--ref` 指定已取得的提交。脚本只读 Git 树，不联网、不改源码、不自动更新清单。自动检查可加 `--fail-on-change`。需要留档时加 `--json`，记录每个本地目录、对应来源、基线树对象和实际树对象。新增拍嗒专有模块时，在清单和 `tools/compare-rune.py` 中分别登记。
 
 ```sh
 python3 tools/compare-rune.py --checkout ../opencode
 python3 tools/compare-rune.py --archive --checkout ../opencode-rune
+python3 tools/compare-rune.py --checkout ../opencode --ref HEAD --json --fail-on-change
 ```
 
 先按输出的上游目录查看变更，再核对拍嗒的同名模块和测试。重点检查事件顺序、对话中断、工具确认、目录变动和权限。确认需要吸收的变化后，单独更新相应实现、来源记录与树对象。升级 Rune 渲染器时还要验证桌面组件与三端媒体后端。

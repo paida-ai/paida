@@ -9,10 +9,11 @@ mod popovers;
 mod runner;
 
 use super::discovery;
+use super::media_options::{DynamicLimitsCache, MediaConstraints, MediaTuple, QuoteKey};
 use super::{CreateMode, Studio};
-use paida_feature_connect::{PickerModality, PickerState, QuoteState, VideoSelection};
+use paida_feature_connect::{PickerModality, PickerState, QuoteState};
 use paida_generation::{
-    AudioControl, Capability, Dimensions, ErrorKind, GenParams, ModelEntry, ModelModality, Profile,
+    Capability, Dimensions, Driver, ErrorKind, GenParams, ModelEntry, ModelModality, Profile,
     ReconcileIntent, reconcile_params,
 };
 use rune::TextEdit;
@@ -94,6 +95,20 @@ pub(in crate::studio) struct StandaloneRecoverable {
     pub message: String,
 }
 
+#[derive(Clone)]
+pub(in crate::studio) struct FrozenCreationReview {
+    pub service_id: String,
+    pub service_name: String,
+    pub model_id: String,
+    pub capability: Capability,
+    pub params: GenParams,
+    pub seed: Option<u32>,
+    pub quote: QuoteState,
+    pub prompt: String,
+    pub ref_count: usize,
+    pub has_last_frame: bool,
+}
+
 pub(in crate::studio) struct CreationState {
     pub mode: CreateMode,
     pub prompt: TextEdit,
@@ -120,6 +135,10 @@ pub(in crate::studio) struct CreationState {
     pub standalone_loaded: bool,
     pub confirm_open: bool,
     pub quote: QuoteState,
+    pub(super) quote_key: Option<QuoteKey>,
+    pub(super) dynamic_cache: DynamicLimitsCache,
+    pub(super) frozen_review: Option<FrozenCreationReview>,
+    pub quote_evals: u64,
     pub status: String,
     pub error: Option<String>,
     pub error_kind: Option<ErrorKind>,
@@ -160,6 +179,10 @@ impl Default for CreationState {
             standalone_loaded: false,
             confirm_open: false,
             quote: QuoteState::NotApplicable,
+            quote_key: None,
+            dynamic_cache: DynamicLimitsCache::default(),
+            frozen_review: None,
+            quote_evals: 0,
             status: String::new(),
             error: None,
             error_kind: None,
@@ -213,7 +236,7 @@ impl CreationState {
             self.last_frame = None;
         }
         self.selected_model_id = None;
-        self.quote = QuoteState::NotApplicable;
+        self.invalidate_quote();
     }
 
     pub fn fresh_draft(&mut self) {
@@ -225,11 +248,59 @@ impl CreationState {
         self.error_kind = None;
         self.handoff_note = None;
         self.selected_history = None;
-        self.quote = QuoteState::NotApplicable;
+        self.invalidate_quote();
         self.params = match self.mode {
             CreateMode::Image => GenParams::image_default(),
             CreateMode::Video => GenParams::video_default(),
         };
+    }
+
+    pub(super) fn invalidate_quote(&mut self) {
+        self.quote = QuoteState::NotApplicable;
+        self.quote_key = None;
+        self.frozen_review = None;
+    }
+
+    pub(super) fn tuple(&self) -> MediaTuple {
+        MediaTuple {
+            seconds: self.params.seconds,
+            resolution: self.params.resolution.clone(),
+            aspect_ratio: self.params.aspect_ratio.clone(),
+            generate_audio: self.params.generate_audio,
+        }
+    }
+
+    fn apply_tuple(&mut self, tuple: MediaTuple, constraints: &MediaConstraints) {
+        self.params.seconds = tuple.seconds;
+        self.params.resolution = tuple.resolution;
+        self.params.aspect_ratio = tuple.aspect_ratio;
+        self.params.generate_audio = if constraints.supports_audio_toggle {
+            tuple.generate_audio
+        } else {
+            None
+        };
+        if !constraints.is_video
+            && let (Some(r), Some(res)) = (
+                self.params.aspect_ratio.as_deref(),
+                self.params.resolution.as_deref(),
+            )
+            && let Some(d) = constraints.dimensions_for(r, res)
+        {
+            self.params.dimensions = Some(d);
+            self.custom_w = TextEdit::new(d.width.to_string());
+            self.custom_h = TextEdit::new(d.height.to_string());
+        }
+    }
+
+    pub(super) fn cached_quote_for(
+        &self,
+        profile: &Profile,
+        model_id: &str,
+        cap: Capability,
+        image_count: usize,
+    ) -> Option<&QuoteState> {
+        let key = QuoteKey::new(profile, model_id, cap, &self.tuple(), image_count, false);
+        (self.quote_key.as_ref() == Some(&key)).then_some(&self.quote)
     }
 
     pub fn active_capability(&self) -> Capability {
@@ -265,11 +336,14 @@ impl CreationState {
         }
     }
 
-    pub fn select_model(&mut self, service_id: String, model: &ModelEntry) {
+    pub fn select_model(&mut self, service_id: String, model: &ModelEntry, profile: &Profile) {
         self.selected_service_id = Some(service_id);
         self.selected_model_id = Some(model.id.clone());
         let mut next = reconcile_params(&self.params, model, ReconcileIntent::Select);
-        if self.mode == CreateMode::Image && !next.capability.video() {
+        let desired_cap = self.active_capability();
+        if model.capabilities.contains(&desired_cap) {
+            next.capability = desired_cap;
+        } else if self.mode == CreateMode::Image && !next.capability.video() {
             next.capability =
                 if !self.refs.is_empty() && model.capabilities.contains(&Capability::Edit) {
                     Capability::Edit
@@ -279,70 +353,21 @@ impl CreationState {
                     next.capability
                 };
         }
-        if next.capability.video() {
-            let cascade = discovery::project_video_cascade(model);
-            let mut vs = VideoSelection {
-                seconds: next.seconds,
-                resolution: next.resolution.clone(),
-                aspect_ratio: next.aspect_ratio.clone(),
-                generate_audio: next.generate_audio,
-            };
-            vs.reconcile(&cascade);
-            next.seconds = vs.seconds;
-            next.resolution = vs.resolution;
-            next.aspect_ratio = vs.aspect_ratio;
-            next.generate_audio = vs.generate_audio;
-        }
+        let dyn_limits = self
+            .dynamic_cache
+            .ensure(profile, &model.id, next.capability);
+        let constraints =
+            MediaConstraints::build(profile, model, next.capability, Some(dyn_limits));
         self.params = next;
+        let tuple = constraints.reconcile_tuple(self.tuple(), profile.seconds, false);
+        self.apply_tuple(tuple, &constraints);
         if let Some(d) = self.params.dimensions {
             self.custom_w = TextEdit::new(d.width.to_string());
             self.custom_h = TextEdit::new(d.height.to_string());
         }
         self.popover = None;
         self.error = None;
-    }
-
-    pub fn apply_video_duration(&mut self, seconds: u32, model: &ModelEntry) {
-        let cascade = discovery::project_video_cascade(model);
-        let mut vs = VideoSelection {
-            seconds: self.params.seconds,
-            resolution: self.params.resolution.clone(),
-            aspect_ratio: self.params.aspect_ratio.clone(),
-            generate_audio: self.params.generate_audio,
-        };
-        vs.apply_duration(Some(seconds), &cascade);
-        self.params.seconds = vs.seconds;
-        self.params.resolution = vs.resolution;
-        self.params.aspect_ratio = vs.aspect_ratio;
-        self.params.generate_audio = vs.generate_audio;
-        self.popover = None;
-    }
-
-    pub fn apply_video_resolution(&mut self, resolution: Option<String>, model: &ModelEntry) {
-        let cascade = discovery::project_video_cascade(model);
-        let mut vs = VideoSelection {
-            seconds: self.params.seconds,
-            resolution: self.params.resolution.clone(),
-            aspect_ratio: self.params.aspect_ratio.clone(),
-            generate_audio: self.params.generate_audio,
-        };
-        vs.apply_resolution(resolution, &cascade);
-        self.params.seconds = vs.seconds;
-        self.params.resolution = vs.resolution;
-        self.params.aspect_ratio = vs.aspect_ratio;
-        self.params.generate_audio = vs.generate_audio;
-    }
-
-    pub fn apply_video_ratio(&mut self, ratio: Option<String>, model: &ModelEntry) {
-        let cascade = discovery::project_video_cascade(model);
-        let mut vs = VideoSelection {
-            seconds: self.params.seconds,
-            resolution: self.params.resolution.clone(),
-            aspect_ratio: self.params.aspect_ratio.clone(),
-            generate_audio: self.params.generate_audio,
-        };
-        vs.apply_ratio(ratio, &cascade);
-        self.params.aspect_ratio = vs.aspect_ratio;
+        self.invalidate_quote();
     }
 
     pub fn restore_entry(&mut self, entry: &HistoryEntry) {
@@ -366,6 +391,7 @@ impl CreationState {
             self.custom_h = TextEdit::new(d.height.to_string());
         }
         self.error = None;
+        self.invalidate_quote();
         self.status = "已按历史原参数恢复，未发起请求".into();
     }
 }
@@ -458,6 +484,231 @@ impl Studio {
         self.gen_ui.creation.sidebar_open = !self.shell.history_collapsed;
         self.gen_ui.creation.set_mode(mode);
         self.gen_ui.open_page(mode);
+        self.reconcile_creation_selection();
+        self.refresh_creation_quote();
+    }
+
+    pub(super) fn reconcile_creation_selection(&mut self) {
+        let Some((profile, model)) = resolve_selection(self).map(|(p, m)| (p.clone(), m)) else {
+            self.gen_ui.creation.invalidate_quote();
+            return;
+        };
+        let desired_cap = self.gen_ui.creation.active_capability();
+        let cap = if model.capabilities.contains(&desired_cap) {
+            desired_cap
+        } else {
+            model.capabilities[0]
+        };
+        let cs = &mut self.gen_ui.creation;
+        cs.params.capability = cap;
+        let dyn_limits = cs.dynamic_cache.ensure(&profile, &model.id, cap);
+        let constraints = MediaConstraints::build(&profile, &model, cap, Some(dyn_limits));
+        if constraints.dynamic_error.is_none() {
+            let preserve_auto = cs.params.aspect_ratio.is_none();
+            let tuple = constraints.reconcile_tuple(cs.tuple(), profile.seconds, preserve_auto);
+            cs.apply_tuple(tuple, &constraints);
+        }
+    }
+
+    pub(super) fn select_creation_model(&mut self, service_id: String, model_id: String) {
+        let found = self
+            .session
+            .services
+            .profiles()
+            .iter()
+            .find(|p| p.id == service_id && p.enabled)
+            .and_then(|p| p.find_model(&model_id).map(|m| (p.clone(), m)));
+        if let Some((profile, model)) = found {
+            self.gen_ui
+                .creation
+                .select_model(service_id, &model, &profile);
+            self.refresh_creation_quote();
+        }
+    }
+
+    pub(super) fn apply_creation_duration(&mut self, seconds: u32) {
+        let Some((profile, model)) = resolve_selection(self).map(|(p, m)| (p.clone(), m)) else {
+            self.gen_ui.creation.params.seconds = Some(seconds);
+            self.gen_ui.creation.popover = None;
+            return;
+        };
+        let cap = if model
+            .capabilities
+            .contains(&self.gen_ui.creation.active_capability())
+        {
+            self.gen_ui.creation.active_capability()
+        } else {
+            model.capabilities[0]
+        };
+        let cs = &mut self.gen_ui.creation;
+        let dyn_limits = cs.dynamic_cache.ensure(&profile, &model.id, cap);
+        let constraints = MediaConstraints::build(&profile, &model, cap, Some(dyn_limits));
+        let preserve_auto = cs.params.aspect_ratio.is_none();
+        let next = constraints.apply_duration(cs.tuple(), seconds, preserve_auto);
+        cs.apply_tuple(next, &constraints);
+        cs.popover = None;
+        cs.error = None;
+        cs.invalidate_quote();
+        self.refresh_creation_quote();
+    }
+
+    pub(super) fn apply_creation_resolution(&mut self, resolution: Option<String>) {
+        let Some((profile, model)) = resolve_selection(self).map(|(p, m)| (p.clone(), m)) else {
+            self.gen_ui.creation.params.resolution = resolution;
+            return;
+        };
+        let cap = if model
+            .capabilities
+            .contains(&self.gen_ui.creation.active_capability())
+        {
+            self.gen_ui.creation.active_capability()
+        } else {
+            model.capabilities[0]
+        };
+        let cs = &mut self.gen_ui.creation;
+        let dyn_limits = cs.dynamic_cache.ensure(&profile, &model.id, cap);
+        let constraints = MediaConstraints::build(&profile, &model, cap, Some(dyn_limits));
+        let preserve_auto = cs.params.aspect_ratio.is_none();
+        let next = constraints.apply_resolution(cs.tuple(), resolution, preserve_auto);
+        cs.apply_tuple(next, &constraints);
+        cs.error = None;
+        cs.invalidate_quote();
+        self.refresh_creation_quote();
+    }
+
+    pub(super) fn apply_creation_ratio(&mut self, ratio: Option<String>) {
+        let Some((profile, model)) = resolve_selection(self).map(|(p, m)| (p.clone(), m)) else {
+            self.gen_ui.creation.params.aspect_ratio = ratio;
+            return;
+        };
+        let cap = if model
+            .capabilities
+            .contains(&self.gen_ui.creation.active_capability())
+        {
+            self.gen_ui.creation.active_capability()
+        } else {
+            model.capabilities[0]
+        };
+        let cs = &mut self.gen_ui.creation;
+        let dyn_limits = cs.dynamic_cache.ensure(&profile, &model.id, cap);
+        let constraints = MediaConstraints::build(&profile, &model, cap, Some(dyn_limits));
+        let preserve_auto = ratio.is_none();
+        let next = constraints.apply_ratio(cs.tuple(), ratio, preserve_auto);
+        cs.apply_tuple(next, &constraints);
+        cs.error = None;
+        cs.invalidate_quote();
+        self.refresh_creation_quote();
+    }
+
+    pub(super) fn toggle_creation_audio(&mut self) {
+        let Some((profile, model)) = resolve_selection(self).map(|(p, m)| (p.clone(), m)) else {
+            return;
+        };
+        let cap = if model
+            .capabilities
+            .contains(&self.gen_ui.creation.active_capability())
+        {
+            self.gen_ui.creation.active_capability()
+        } else {
+            model.capabilities[0]
+        };
+        let cs = &mut self.gen_ui.creation;
+        let dyn_limits = cs.dynamic_cache.ensure(&profile, &model.id, cap);
+        let constraints = MediaConstraints::build(&profile, &model, cap, Some(dyn_limits));
+        if constraints.supports_audio_toggle {
+            let cur = cs.params.generate_audio.unwrap_or(false);
+            cs.params.generate_audio = Some(!cur);
+            cs.error = None;
+            cs.invalidate_quote();
+            self.refresh_creation_quote();
+        }
+    }
+
+    pub(super) fn on_creation_refs_changed(&mut self) {
+        if self.gen_ui.creation.refs.is_empty() {
+            self.gen_ui.creation.last_frame = None;
+        }
+        let new_cap = self.gen_ui.creation.active_capability();
+        // If current explicit model cannot serve the new capability, switch cleanly.
+        let keep_model = self
+            .gen_ui
+            .creation
+            .selected_service_id
+            .as_deref()
+            .zip(self.gen_ui.creation.selected_model_id.as_deref())
+            .is_some_and(|(sid, mid)| {
+                self.session
+                    .services
+                    .profiles()
+                    .iter()
+                    .find(|p| p.id == sid && p.enabled && p.supports(new_cap))
+                    .and_then(|p| p.find_model_for(mid, new_cap))
+                    .is_some()
+            });
+        if !keep_model {
+            self.gen_ui.creation.selected_model_id = None;
+            let keep_svc = self
+                .gen_ui
+                .creation
+                .selected_service_id
+                .as_deref()
+                .is_some_and(|sid| {
+                    self.session
+                        .services
+                        .profiles()
+                        .iter()
+                        .any(|p| p.id == sid && p.enabled && p.supports(new_cap))
+                });
+            if !keep_svc {
+                self.gen_ui.creation.selected_service_id = None;
+            }
+        }
+        self.gen_ui.creation.invalidate_quote();
+        self.reconcile_creation_selection();
+        self.refresh_creation_quote();
+    }
+
+    pub(super) fn refresh_creation_quote(&mut self) {
+        let Some((profile, model)) = resolve_selection(self).map(|(p, m)| (p.clone(), m)) else {
+            self.gen_ui.creation.invalidate_quote();
+            return;
+        };
+        let desired_cap = self.gen_ui.creation.active_capability();
+        let cap = if model.capabilities.contains(&desired_cap) {
+            desired_cap
+        } else {
+            model.capabilities[0]
+        };
+        let cs = &mut self.gen_ui.creation;
+        let image_count = cs.refs.len() + usize::from(cs.last_frame.is_some());
+        let key = QuoteKey::new(&profile, &model.id, cap, &cs.tuple(), image_count, false);
+        if cs.quote_key.as_ref() == Some(&key) {
+            return;
+        }
+        let dyn_limits = cs.dynamic_cache.ensure(&profile, &model.id, cap);
+        let constraints = MediaConstraints::build(&profile, &model, cap, Some(dyn_limits));
+        if profile.driver == Driver::Plugin {
+            cs.quote_evals = cs.quote_evals.saturating_add(1);
+        }
+        cs.quote = discovery::evaluate_quote(
+            &profile,
+            &model.id,
+            cap,
+            cs.params.aspect_ratio.as_deref(),
+            cs.params.resolution.as_deref(),
+            if cap.video() {
+                cs.params.seconds.or(profile.seconds)
+            } else {
+                None
+            },
+            if constraints.supports_audio_toggle {
+                cs.params.generate_audio
+            } else {
+                None
+            },
+            image_count,
+        );
+        cs.quote_key = Some(key);
     }
 
     pub(in crate::studio) fn ensure_standalone_journal_loaded(&mut self) {
@@ -481,6 +732,7 @@ impl Studio {
         cs.popover = None;
         cs.error = None;
         cs.error_kind = None;
+        cs.frozen_review = None;
         if cs.active_job.is_some() {
             return;
         }
@@ -489,29 +741,46 @@ impl Studio {
             cs.error = Some("请先输入创作提示词".into());
             return;
         }
-        let Some((profile, model)) = resolve_selection(self) else {
+        let Some((profile, model)) = resolve_selection(self).map(|(p, m)| (p.clone(), m)) else {
             self.gen_ui.creation.error = Some("尚未配置可用的外部生成服务，请前往设置添加".into());
             return;
         };
-        let profile = profile.clone();
-        let model_id = model.id.clone();
-        let cap = if model
-            .capabilities
-            .contains(&self.gen_ui.creation.active_capability())
-        {
-            self.gen_ui.creation.active_capability()
+        let desired_cap = self.gen_ui.creation.active_capability();
+        let cap = if model.capabilities.contains(&desired_cap) {
+            desired_cap
         } else {
             model.capabilities[0]
         };
+        let model_id = model.id.clone();
+        let dyn_limits = self
+            .gen_ui
+            .creation
+            .dynamic_cache
+            .ensure(&profile, &model_id, cap)
+            .clone();
+        let constraints = MediaConstraints::build(&profile, &model, cap, Some(&dyn_limits));
+        if let Some(err) = constraints.dynamic_error.clone() {
+            self.gen_ui.creation.error = Some(err);
+            self.gen_ui.creation.error_kind = Some(ErrorKind::Rejected);
+            return;
+        }
+        let tuple = self.gen_ui.creation.tuple();
+        if !constraints.is_valid_tuple(&tuple) {
+            self.gen_ui.creation.error = Some("所选参数组合不受当前模型支持，请调整后重试".into());
+            self.gen_ui.creation.error_kind = Some(ErrorKind::Rejected);
+            return;
+        }
+        let generate_audio = if constraints.supports_audio_toggle {
+            tuple.generate_audio
+        } else {
+            None
+        };
+        let model_override = super::submit::explicit_model_id(&profile, &model_id);
         let extras = paida_generation::RequestExtras {
-            model_override: (!profile.models.is_empty()).then_some(model_id),
-            aspect_ratio: self.gen_ui.creation.params.aspect_ratio.clone(),
-            resolution: self.gen_ui.creation.params.resolution.clone(),
-            generate_audio: if model.audio_control == AudioControl::Toggle {
-                self.gen_ui.creation.params.generate_audio
-            } else {
-                None
-            },
+            model_override,
+            aspect_ratio: tuple.aspect_ratio.clone(),
+            resolution: tuple.resolution.clone(),
+            generate_audio,
             last_frame: self
                 .gen_ui
                 .creation
@@ -520,13 +789,25 @@ impl Studio {
                 .map(|r| r.bytes.clone()),
             idempotency_key: None,
         };
+        let ref_count = self.gen_ui.creation.refs.len();
+        let has_last_frame = self.gen_ui.creation.last_frame.is_some();
+        let max_allowed =
+            constraints.max_inputs_for(tuple.aspect_ratio.as_deref(), tuple.resolution.as_deref());
+        let total_refs = ref_count + usize::from(has_last_frame);
+        if total_refs > max_allowed {
+            self.gen_ui.creation.error = Some(format!(
+                "当前模型或规格最多支持 {max_allowed} 张参考图，已选择 {total_refs} 张"
+            ));
+            self.gen_ui.creation.error_kind = Some(ErrorKind::Rejected);
+            return;
+        }
         if let Err(err) = paida_generation::validate_inputs_with(
             &profile,
             cap,
             &prompt,
-            self.gen_ui.creation.refs.len(),
+            ref_count,
             self.gen_ui.creation.params.dimensions,
-            self.gen_ui.creation.params.seconds,
+            if cap.video() { tuple.seconds } else { None },
             Some(&extras),
         ) {
             self.gen_ui.creation.error = Some(err);
@@ -534,22 +815,24 @@ impl Studio {
             return;
         }
         self.gen_ui.creation.params.capability = cap;
-        self.gen_ui.creation.quote = discovery::evaluate_quote(
-            &profile,
-            &model.id,
-            cap,
-            self.gen_ui.creation.params.aspect_ratio.as_deref(),
-            self.gen_ui.creation.params.resolution.as_deref(),
-            self.gen_ui.creation.params.seconds,
-            if model.audio_control == AudioControl::Toggle {
-                self.gen_ui.creation.params.generate_audio
-            } else {
-                None
-            },
-            self.gen_ui.creation.refs.len()
-                + usize::from(self.gen_ui.creation.last_frame.is_some()),
-        );
-        self.gen_ui.creation.confirm_open = true;
+        self.gen_ui.creation.params.generate_audio = generate_audio;
+        self.refresh_creation_quote();
+        let seed = (profile.driver != Driver::Openai)
+            .then_some((paida_core::project::uid() % 2_147_483_647) as u32);
+        let cs = &mut self.gen_ui.creation;
+        cs.frozen_review = Some(FrozenCreationReview {
+            service_id: profile.id.clone(),
+            service_name: profile.name.clone(),
+            model_id,
+            capability: cap,
+            params: cs.params.clone(),
+            seed,
+            quote: cs.quote.clone(),
+            prompt,
+            ref_count,
+            has_last_frame,
+        });
+        cs.confirm_open = true;
     }
 
     pub(super) fn confirm_creation_submit(&mut self, tx: &mut rune::Tx) {

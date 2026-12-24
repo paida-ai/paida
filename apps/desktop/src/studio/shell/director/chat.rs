@@ -1,15 +1,15 @@
 //! Thin shell adapter connecting `paida_core::Session::director_*` APIs and
 //! the decoupled `paida_feature_*` crates via `StateSlots`.
+use super::context::{
+    chat_models, current_thread_context, services_signature, sync_director_context,
+};
 use super::timeline::{PreviewCacheKey, refresh_preview_cache};
 use super::*;
 use crate::canvas::{AssetRole, Kind};
-use paida_core::{
-    director::{ProposalPreview, SendTurn},
-    generation::{Capability, ModelModality},
-};
+use paida_core::director::{ProposalPreview, SendTurn};
 use paida_feature_composer_input::{
     self as composer_feat, ComposerEffect, ComposerEvent, ComposerHost, ComposerMode,
-    ComposerState, DraftSnapshot, ModelChoice, SendAvailability,
+    ComposerState, DraftSnapshot, SendAvailability,
 };
 use paida_feature_history::{
     self as history_feat, HistoryEffect, HistoryEvent, HistoryHost, HistoryState, HistoryTab,
@@ -22,12 +22,7 @@ use paida_feature_mentions::{
 use paida_feature_timeline_extras::ExtrasState;
 use paida_kernel::{HostEvent, HostFeedback, Slot};
 use rune::TextEdit;
-use std::{
-    collections::{BTreeMap, hash_map::DefaultHasher},
-    hash::{Hash, Hasher},
-    path::PathBuf,
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 pub(super) static DIRECTOR_RT: Slot<DirectorRuntime> = Slot::new();
 pub(super) static DIRECTOR_COMPOSER: Slot<ComposerState> = Slot::new();
@@ -161,58 +156,6 @@ impl HistoryHost for HistoryAdapter<'_> {
     }
 }
 
-/// Sanitized chat model catalog derived from operator-configured `session.services`.
-pub(super) fn chat_models(s: &Studio) -> (Vec<ModelChoice>, Option<String>) {
-    let mut out = Vec::new();
-    for profile in s.session.services.profiles() {
-        if !profile.enabled || !profile.supports(Capability::Chat) {
-            continue;
-        }
-        for model in profile.models_for(Capability::Chat) {
-            if model.modality != ModelModality::Text
-                || model.text_model.is_none()
-                || model.id.trim().is_empty()
-            {
-                continue;
-            }
-            let meta = model.text_model.as_ref();
-            out.push(ModelChoice {
-                service_id: profile.id.clone(),
-                service_name: if profile.name.trim().is_empty() {
-                    profile.id.clone()
-                } else {
-                    profile.name.clone()
-                },
-                model_id: model.id.clone(),
-                model_label: model.display_name().to_owned(),
-                supports_vision: meta.is_some_and(|m| m.supports_vision),
-                supports_tools: meta.is_some_and(|m| m.supports_tools),
-            });
-        }
-    }
-    let default_sid = s
-        .session
-        .services
-        .default_ids()
-        .get(&Capability::Chat)
-        .cloned();
-    (out, default_sid)
-}
-
-fn services_signature(models: &[ModelChoice], default_sid: Option<&str>) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    default_sid.hash(&mut hasher);
-    for m in models {
-        m.service_id.hash(&mut hasher);
-        m.service_name.hash(&mut hasher);
-        m.model_id.hash(&mut hasher);
-        m.model_label.hash(&mut hasher);
-        m.supports_vision.hash(&mut hasher);
-        m.supports_tools.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
 pub(super) fn mention_candidates(s: &Studio) -> Vec<MentionCandidate> {
     s.board
         .nodes
@@ -310,13 +253,13 @@ pub(super) fn history_tab(s: &Studio) -> HistoryTab {
 
 pub(super) fn sync_director_state(s: &mut Studio) {
     let (models, default_sid) = chat_models(s);
-    let sig = services_signature(&models, default_sid.as_deref());
+    let sig = services_signature(s);
     let has_models = !models.is_empty();
     let project_open = s.session.storage.project.is_some();
     let root = project_open.then(|| s.session.root.clone());
 
     let composer_missing = s.shell.work.slots.get(&DIRECTOR_COMPOSER).is_none();
-    let (need_catalog, need_history, first_load_for_root) = {
+    let (need_catalog, need_history, first_load_for_root, root_changed) = {
         let rt = s.shell.work.slots.get_or_default(&DIRECTOR_RT);
         let root_changed = rt.initialized_root != root;
         if root_changed {
@@ -334,15 +277,22 @@ pub(super) fn sync_director_state(s: &mut Studio) {
             need_cat,
             project_open && rt.history_dirty,
             project_open && !rt.history_loaded_at_root,
+            root_changed,
         )
     };
+
+    if root_changed {
+        let composer = s.shell.work.slots.get_or_default(&DIRECTOR_COMPOSER);
+        composer.clear_consent();
+        composer.suspend_overlays();
+    }
 
     if need_catalog {
         s.shell
             .work
             .slots
             .get_or_default(&DIRECTOR_COMPOSER)
-            .sync_catalog(models, default_sid);
+            .sync_catalog_rev(models, default_sid, sig);
     }
 
     if need_history {
@@ -395,6 +345,14 @@ pub(super) fn sync_director_state(s: &mut Studio) {
         }
     }
 
+    sync_director_context(s);
+    if !s.shell.work.refs.is_empty() {
+        s.shell
+            .work
+            .slots
+            .get_or_default(&DIRECTOR_COMPOSER)
+            .clear_consent();
+    }
     refresh_preview_cache(s);
 }
 
@@ -565,11 +523,15 @@ impl Studio {
         });
         match result {
             Ok(_tid) => {
+                let bound_ctx = current_thread_context(self);
                 let work = &mut self.shell.work;
                 work.message = TextEdit::new("").with_return_inserts_newline(true);
                 work.refs.clear();
                 work.floating.reading = None;
                 work.floating.fresh = false;
+                work.slots
+                    .get_or_default(&DIRECTOR_COMPOSER)
+                    .bind_sent_thread(bound_ctx);
                 let rt = work.slots.get_or_default(&DIRECTOR_RT);
                 rt.user_started_fresh = false;
                 rt.history_dirty = true;
@@ -581,6 +543,11 @@ impl Studio {
                 tx.wake_after(Duration::from_millis(25));
             }
             Err(err) => {
+                self.shell
+                    .work
+                    .slots
+                    .get_or_default(&DIRECTOR_COMPOSER)
+                    .clear_consent();
                 self.shell.work.slots.get_or_default(&DIRECTOR_RT).notice = Some(err.clone());
                 self.session.jobs.note(err);
             }
@@ -588,6 +555,10 @@ impl Studio {
     }
 
     pub(super) fn director_dispatch_mention(&mut self, event: MentionsEvent, tx: &mut Tx) {
+        let mutates_refs = matches!(
+            event,
+            MentionsEvent::Add(_) | MentionsEvent::Remove(_) | MentionsEvent::ClearAll
+        );
         let effects = {
             let mut adapter = MentionsAdapter {
                 studio: self,
@@ -595,6 +566,13 @@ impl Studio {
             };
             mentions_feat::step(&mut adapter, event)
         };
+        if mutates_refs {
+            self.shell
+                .work
+                .slots
+                .get_or_default(&DIRECTOR_COMPOSER)
+                .clear_consent();
+        }
         for effect in effects {
             match effect {
                 MentionsEffect::Notify(msg) => {
@@ -655,6 +633,7 @@ impl Studio {
                                 .get_or_default(&DIRECTOR_COMPOSER)
                                 .set_mode(ComposerMode::Chat);
                         }
+                        sync_director_context(self);
                         refresh_preview_cache(self);
                     }
                     Err(err) => {
@@ -702,6 +681,7 @@ impl Studio {
         work.slots
             .get_or_default(&DIRECTOR_COMPOSER)
             .suspend_overlays();
+        sync_director_context(self);
         tx.focus("director-input", false);
         tx.instant();
     }
@@ -716,3 +696,7 @@ impl Studio {
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "consent_tests.rs"]
+mod consent_tests;

@@ -218,6 +218,28 @@ pub fn parse_csv_durations(raw: &str) -> Result<Vec<u32>, String> {
     Ok(out)
 }
 
+pub fn validate_new_model_input(
+    raw_id: &str,
+    raw_label: &str,
+    existing_ids: &[&str],
+) -> Result<(String, String), String> {
+    let id = raw_id.trim();
+    if id.is_empty() {
+        return Err("请输入模型 ID".into());
+    }
+    if id.len() > 256 || id.chars().any(char::is_control) {
+        return Err("模型 ID 无效或超过 256 字节".into());
+    }
+    if existing_ids.iter().any(|existing| *existing == id) {
+        return Err(format!("模型 \"{id}\" 已存在，请直接编辑现有条目"));
+    }
+    let label = raw_label.trim();
+    if label.chars().count() > 80 || label.chars().any(char::is_control) {
+        return Err("模型显示名称不能超过 80 个字符".into());
+    }
+    Ok((id.to_owned(), label.to_owned()))
+}
+
 pub fn format_csv_strings(items: &[String]) -> String {
     items.join(", ")
 }

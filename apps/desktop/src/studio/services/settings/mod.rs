@@ -6,6 +6,8 @@ mod editor_models;
 mod editor_protocol;
 mod hints;
 mod list_col;
+mod model_add_drawer;
+mod model_drafts;
 mod model_drawer;
 mod presets;
 
@@ -50,6 +52,7 @@ fn overflow_menu_overlay(
         .key("cfg-overflow-menu")
         .role("menu")
         .label("供应商更多操作")
+        .hit()
         .size(mw, mh)
         .absolute(mx, my)
         .padding(6.)
@@ -120,8 +123,8 @@ fn overflow_menu_overlay(
             },
             f.default_for,
             false,
-            Box::new(|s, _| {
-                if let Some(edit) = s.gen_ui.editor.as_mut() {
+            Box::new(move |s, _| {
+                if !managed && let Some(edit) = s.gen_ui.editor.as_mut() {
                     edit.default_for = !edit.default_for;
                     edit.changed_default = true;
                     edit.overflow_menu = false;
@@ -169,6 +172,7 @@ fn overflow_menu_overlay(
         .child(
             el().size(win_w, win_h)
                 .absolute(0., 0.)
+                .hit()
                 .fill(c(SCRIM).alpha(0.01))
                 .on_press(|s: &mut Studio, tx: &mut Tx| {
                     if let Some(edit) = s.gen_ui.editor.as_mut() {
@@ -184,8 +188,8 @@ fn overflow_menu_overlay(
 fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El, f32, f32, f32) {
     let f = s.gen_ui.editor.as_ref().unwrap();
     let reg = &s.session.services;
-    let pad = if compact { 16. } else { 24. };
-    let input_h = if compact { 34. } else { 38. };
+    let pad = if compact { 14. } else { 24. };
+    let input_h = if compact { 32. } else { 38. };
     let inner = (w - pad * 2.).max(180.);
     let title_text = if f.value(super::Field::Name).is_empty() {
         "新供应商"
@@ -193,19 +197,33 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
         f.value(super::Field::Name)
     };
 
+    let show_ready_tag = !managed && (!f.existing || f.profile.driver == Driver::Plugin);
+    let title_reserve = if managed {
+        112.
+    } else if show_ready_tag && inner >= 360. {
+        286.
+    } else {
+        220.
+    };
     let mut header = row()
         .w(inner)
         .h(32.)
         .shrink_by(0.)
         .items_center()
         .gap(8.)
-        .child(icon(list_col::provider_icon(&f.profile), 18., INK))
+        .child(icon(
+            list_col::provider_icon(&f.profile),
+            18.,
+            if managed { MUTED } else { INK },
+        ))
         .child(
             caption(title_text, font::SECTION, font::BOLD, INK)
-                .size((inner - if managed { 96. } else { 224. }).max(60.), 22.)
+                .size((inner - title_reserve).max(56.), 22.)
                 .truncate(),
         );
-    if !f.existing || f.profile.driver == Driver::Plugin {
+    if managed {
+        header = header.child(hints::read_only_badge("cfg-card-readonly"));
+    } else if show_ready_tag && inner >= 360. {
         let check = paida_feature_settings::build_onboarding_checklist(
             discovery::to_driver_choice(f.profile.driver),
             f.value(super::Field::Address),
@@ -215,13 +233,11 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
             !f.profile.models.is_empty() || !f.profile.model.trim().is_empty(),
             f.profile.plugin.is_some(),
         );
-        if inner >= 360. {
-            header = header.child(widgets::muted_tag(
-                &format!("就绪 {}/4", check.done_count()),
-                if check.complete() { SUCCESS } else { MUTED },
-                if check.complete() { SUCCESS_BG } else { CARD },
-            ));
-        }
+        header = header.child(widgets::muted_tag(
+            &format!("就绪 {}/4", check.done_count()),
+            if check.complete() { SUCCESS } else { MUTED },
+            if check.complete() { SUCCESS_BG } else { CARD },
+        ));
     }
     header = header.child(el().grow(1.));
 
@@ -236,16 +252,28 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
         ));
     }
     header = header
-        .child(controls::switch(
+        .child(paida_ui::hint::<Studio>(
+            controls::switch(
+                "cfg-enabled",
+                if managed {
+                    "启用状态（部署配置只读）"
+                } else {
+                    "启用供应商"
+                },
+                [42., 24.],
+                f.profile.enabled,
+                !managed,
+                |s: &mut Studio, _| {
+                    if let Some(edit) = s.gen_ui.editor.as_mut() {
+                        edit.profile.enabled = !edit.profile.enabled;
+                    }
+                },
+            ),
             "cfg-enabled",
-            "启用供应商",
-            [42., 24.],
-            f.profile.enabled,
-            !managed,
-            |s: &mut Studio, _| {
-                if let Some(edit) = s.gen_ui.editor.as_mut() {
-                    edit.profile.enabled = !edit.profile.enabled;
-                }
+            if managed {
+                "部署配置为只读，无法切换启用状态"
+            } else {
+                "启用或停用此供应商"
             },
         ))
         .child(paida_ui::hint::<Studio>(
@@ -275,8 +303,9 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
             "更多操作",
         ));
 
-    let body_top = pad + 32. + if compact { 12. } else { 18. };
+    let body_top = pad + 32. + if compact { 8. } else { 18. };
     let scroll_h = (h - body_top - pad).max(120.);
+    let drawer_open = f.adding_model || f.editing_model.is_some();
     let mut content = col()
         .key("cfg-card-scroll")
         .size(inner, scroll_h)
@@ -285,21 +314,20 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
             stick_bottom: false,
         })
         .clip_rounded(0.)
-        .gap(if compact { 14. } else { 18. });
+        .gap(if compact { 10. } else { 18. });
 
-    let basic = editor_basic::render(f, inner, input_h, compact);
-    content = content.child(
-        el().key("cfg-slot-basic")
-            .w(inner)
-            .shrink_by(0.)
-            .child(if managed { basic.inert() } else { basic }),
-    );
+    if managed {
+        content = content.child(hints::read_only_banner(inner));
+    }
 
-    if matches!(
+    let show_protocol = matches!(
         f.profile.driver,
         Driver::Custom | Driver::Comfyui | Driver::Plugin
-    ) || f.show_advanced
-    {
+    ) || f.show_advanced;
+    let prioritize_plugin_preview =
+        f.profile.driver == Driver::Plugin && f.settings_state.staged_plugin.is_some();
+
+    if prioritize_plugin_preview && show_protocol {
         content = content.child(
             el().key("cfg-slot-protocol")
                 .w(inner)
@@ -308,20 +336,37 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
         );
     }
 
-    let models = editor_models::render(f, inner);
+    let basic = editor_basic::render(f, inner, input_h, compact, managed);
+    content = content.child(
+        el().key("cfg-slot-basic")
+            .w(inner)
+            .shrink_by(0.)
+            .child(basic),
+    );
+
+    if show_protocol && !prioritize_plugin_preview {
+        content = content.child(
+            el().key("cfg-slot-protocol")
+                .w(inner)
+                .shrink_by(0.)
+                .child(editor_protocol::render(f, inner, managed)),
+        );
+    }
+
+    let models = editor_models::render(f, inner, managed, drawer_open);
     content = content.child(
         el().key("cfg-slot-models")
             .w(inner)
             .shrink_by(0.)
-            .child(if managed { models.inert() } else { models }),
+            .child(models),
     );
 
-    // Quiet credential-free status / summary footer
+    // Quiet credential-free status / summary footer (avoid repeating managed banner text)
     let status = reg.issue.as_deref().unwrap_or(&f.status);
     let note = if !status.is_empty() {
         status.to_owned()
-    } else if reg.managed {
-        "由部署配置文件管理，只读。修改后重启拍嗒。".into()
+    } else if managed {
+        format!("服务 ID {} · 仅可在部署配置文件中变更", f.profile.id)
     } else if f.existing || f.profile.plugin.is_some() {
         safe_provider_summary(
             &f.profile.id,
@@ -344,17 +389,46 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> (El,
         .truncate(),
     );
 
-    let card = el()
+    let mut card = el()
         .key("provider-editor-card")
         .size(w, h)
         .radius(radius::PANEL)
         .fill(c(PANEL))
         .border(space::HAIR, c(EDGE_SOFT))
+        .clip_rounded(radius::PANEL)
         .child(header.absolute(pad, pad))
-        .child(content);
+        .child(if drawer_open {
+            content.inert()
+        } else {
+            content
+        });
 
-    let driver_y_in_card =
-        body_top + (22. + input_h) + if compact { 10. } else { 14. } + (22. + input_h) + 4.;
+    // Docked Add/Edit model drawer overlays the card body slot so key actions
+    // (Save/Apply, Cancel, Close) are immediately visible above the fold at 840x560.
+    let drawer_h = (h - body_top - 4.).max(160.);
+    if let Some(idx) = f.editing_model
+        && let Some(model) = f.profile.models.get(idx)
+    {
+        card = card.child(
+            model_drawer::render_edit_drawer(f, model, idx, w - 2., drawer_h, pad, managed)
+                .absolute(1., body_top),
+        );
+    } else if f.adding_model && !managed {
+        card = card.child(
+            model_add_drawer::render_add_drawer(f, w - 2., drawer_h, pad).absolute(1., body_top),
+        );
+    }
+
+    let driver_y_in_card = body_top
+        + if managed {
+            30. + if compact { 10. } else { 18. }
+        } else {
+            0.
+        }
+        + (if compact { 19. } else { 22. } + input_h)
+        + if compact { 8. } else { 14. }
+        + (if compact { 19. } else { 22. } + input_h)
+        + 4.;
     (card, pad, driver_y_in_card, body_top)
 }
 
@@ -420,20 +494,32 @@ pub(in crate::studio) fn providers_pane(s: &Studio, w: f32, h: f32) -> El {
     let reg = &s.session.services;
     let managed = reg.managed || reg.issue.is_some();
     let top_y = if cfg!(target_os = "macos") { 50. } else { 22. };
-    let cw = (w - 72.).clamp(480., 920.).min((w - 24.).max(320.));
+    let side_pad = if w < 720. { 20. } else { 36. };
+    let cw = (w - side_pad * 2.)
+        .clamp(480., 920.)
+        .min((w - 24.).max(320.));
     let cx = (w - cw) * 0.5;
     let list_w = (cw * 0.27).clamp(184., 236.);
-    let gap = 20.;
+    let gap = if cw < 620. { 14. } else { 20. };
     let card_w = (cw - list_w - gap).max(260.);
     let header_btn_y = top_y + 34.;
     let divider_y = top_y + 78.;
     let body_y = divider_y + 18.;
-    let body_h = (h - body_y - 20.).max(260.);
+    let body_h = (h - body_y - if h < 620. { 14. } else { 20. }).max(260.);
+
+    let mut heading_row =
+        row()
+            .items_center()
+            .gap(10.)
+            .child(caption("模型设置", 26., font::BOLD, INK));
+    if managed {
+        heading_row = heading_row.child(hints::read_only_badge("cfg-page-readonly"));
+    }
 
     let mut pane = el()
         .key("providers-settings-pane")
         .size(w, h)
-        .child(caption("模型设置", 26., font::BOLD, INK).absolute(cx, top_y))
+        .child(heading_row.absolute(cx, top_y))
         .child(
             label(
                 if managed {
@@ -453,12 +539,12 @@ pub(in crate::studio) fn providers_pane(s: &Studio, w: f32, h: f32) -> El {
     let test_btn = widgets::square_icon_btn(
         "cfg-test",
         "refresh",
-        "测试连接",
+        "测试连接（只读检查，不发起生成）",
         34.,
         false,
         |s, tx| s.apply_connection(SettingsAction::Test, tx),
     );
-    pane = pane.child(test_btn.absolute(cx + cw - 156., header_btn_y));
+    pane = pane.child(test_btn.absolute(cx + cw - if managed { 34. } else { 156. }, header_btn_y));
     if !managed {
         pane = pane.child(
             widgets::solid_action(
@@ -557,12 +643,12 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
             widgets::square_icon_btn(
                 "cfg-test",
                 "refresh",
-                "测试连接",
+                "测试连接（只读检查，不发起生成）",
                 32.,
                 false,
                 |s, tx| s.apply_connection(SettingsAction::Test, tx),
             )
-            .absolute(w - pad_x - 152., 12.),
+            .absolute(w - pad_x - if managed { 32. } else { 152. }, 12.),
         );
     if !managed {
         page = page.child(
@@ -611,3 +697,6 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
     }
     page
 }
+
+#[cfg(test)]
+mod tests;

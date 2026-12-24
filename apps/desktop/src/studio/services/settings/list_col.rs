@@ -171,9 +171,11 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
             } else {
                 service.name.as_str()
             };
+            let key = format!("service-entry-{idx}");
+            let tip = format!("{display} · {}", service.driver.label());
             let mut item = row()
-                .key(format!("service-entry-{idx}"))
-                .label(display.to_owned())
+                .key(key.clone())
+                .label(tip.clone())
                 .button_role()
                 .a11y_selected(selected)
                 .size(w, 38.)
@@ -212,7 +214,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
                     .border(space::HAIR, c(EDGE_SOFT))
                     .elevation(BUTTON_SHADOW);
             }
-            scroll = scroll.child(item);
+            scroll = scroll.child(paida_ui::hint::<Studio>(item, &key, &tip));
         }
     }
 

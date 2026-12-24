@@ -203,6 +203,7 @@ jobs:
         run: |
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
             choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           rustup update stable --no-self-update
           python tools/prepare-media-qa.py --windows-software
@@ -215,6 +216,8 @@ jobs:
       - name: Compare the same two clips using the two presentation paths
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          WS: ${{ github.workspace }}
         run: |
           set -o pipefail
           status=0
@@ -222,14 +225,16 @@ jobs:
             export PAIDA_CPU_PREVIEW="$mode"
             if [[ "$mode" == 1 ]]; then export RUNE_VIDEO_DECODE=software; else unset RUNE_VIDEO_DECODE; fi
             for clip in short hd; do
-              export PAIDA_EVIDENCE="evidence/compositor-$mode/$clip"
-              mkdir -p "$PAIDA_EVIDENCE"
+              log_dir="evidence/compositor-$mode/$clip"
+              mkdir -p "$log_dir"
+              export PAIDA_EVIDENCE="$WS/$log_dir"
               if [[ "$clip" == hd ]]; then export PAIDA_HD_TEST=1; else unset PAIDA_HD_TEST; fi
-              cargo test --release --locked --features software-preview --test run-demo -- --ignored --nocapture 2>&1 | tee "$PAIDA_EVIDENCE/window.log" || status=1
+              cargo test --release --locked --features software-preview --test run-demo -- --ignored --nocapture 2>&1 | tee "$log_dir/window.log" || status=1
             done
             unset PAIDA_HD_TEST
-            export PAIDA_EVIDENCE="evidence/compositor-$mode"
-            cargo test --release --locked --features software-preview --test color -- --ignored --nocapture 2>&1 | tee "$PAIDA_EVIDENCE/color.log" || status=1
+            log_dir="evidence/compositor-$mode"
+            export PAIDA_EVIDENCE="$WS/$log_dir"
+            cargo test --release --locked --features software-preview --test color -- --ignored --nocapture 2>&1 | tee "$log_dir/color.log" || status=1
           done
           exit "$status"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -294,7 +299,7 @@ jobs:
     needs: source-limit
     if: contains(fromJSON('["windows-capture","windows-studio","windows-color","windows-auto"]'), inputs.platform)
     runs-on: windows-2025
-    timeout-minutes: 65
+    timeout-minutes: 85
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
       RUNE_GPU_LOG: '1'
@@ -343,6 +348,7 @@ jobs:
         if: inputs.platform == 'windows-auto'
         shell: bash
         env:
+          WS: ${{ github.workspace }}
           PAIDA_TEST_REQUIRE_CPU: '1'
           TRIALS: ${{ inputs.repeat_color && '10' || '0' }}
         run: |
@@ -350,7 +356,7 @@ jobs:
           # No PAIDA_CPU_PREVIEW, RUNE_VIDEO_DECODE or adapter override.
           # The test-only flag above checks the child report, it cannot select a backend.
           mkdir -p evidence
-          export PAIDA_EVIDENCE=evidence
+          export PAIDA_EVIDENCE="$WS/evidence"
           run_check() {
             cargo test --locked --release --features verify,software-preview --test "$1" -- --ignored --nocapture
           }
@@ -359,9 +365,10 @@ jobs:
           PAIDA_HD_TEST=1 run_check run-demo 2>&1 | tee evidence/hd.log || status=1
           run_check color 2>&1 | tee evidence/color.log || status=1
           for ((trial=1; trial<=TRIALS; trial++)); do
-            export PAIDA_EVIDENCE="evidence/repeat-$trial"
-            mkdir -p "$PAIDA_EVIDENCE"
-            PAIDA_COLOR_CASES=hover,tram-a,tram-b run_check color 2>&1 | tee "$PAIDA_EVIDENCE/color.log" || status=1
+            log_dir="evidence/repeat-$trial"
+            mkdir -p "$log_dir"
+            export PAIDA_EVIDENCE="$WS/$log_dir"
+            PAIDA_COLOR_CASES=hover,tram-a,tram-b run_check color 2>&1 | tee "$log_dir/color.log" || status=1
           done
           exit "$status"
       - name: Time an unpinned software-only Windows canvas
@@ -385,12 +392,25 @@ jobs:
       - name: Capture the project library for the same comparison
         if: "!cancelled() && (inputs.platform == 'windows-studio' || inputs.platform == 'windows-auto') && steps.harness.outcome == 'success'"
         run: python -X utf8 tools/record-projects.py target/release/paida.exe evidence/projects
+      - name: Capture production and Studio 12 on shipped software-preview fallback
+        if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          set -eo pipefail
+          python -X utf8 tools/record-production.py target/release/paida.exe evidence/production
+          python -X utf8 tools/test_record_studio12.py -v
+          python -X utf8 tools/record-studio12.py target/release/paida.exe evidence/studio-12
+          python -X utf8 tools/test_director_flow.py -v
+          python -X utf8 tools/check-director-flow.py target/release/paida.exe evidence/director-flow
       - name: Check all 14 Windows swatches independently
         if: inputs.platform == 'windows-color'
         shell: bash
+        env:
+          WS: ${{ github.workspace }}
         run: |
           set -eo pipefail
-          export PAIDA_EVIDENCE="$PWD/evidence"
+          export PAIDA_EVIDENCE="$WS/evidence"
           mkdir -p evidence
           cargo test --locked --release --features verify --test color -- --ignored --nocapture 2>&1 | tee evidence/windows-color.log
       - name: Compare default and serialized DX12 pipeline startup
@@ -424,7 +444,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-24.04"]' || inputs.platform == 'windows' && '["windows-2025"]' || '["ubuntu-24.04","windows-2025"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 105
+    timeout-minutes: 120
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       RUNE_GPU_LOG: "1"
@@ -443,9 +463,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-release-v2
+          key: ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock', 'crates/Cargo.lock') }}-release-v3
           restore-keys: |
-            ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-release-
+            ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock', 'crates/Cargo.lock') }}-release-
             ${{ runner.os }}-paida-
       - name: Install Linux desktop and media runtime
         if: runner.os == 'Linux'
@@ -456,14 +476,28 @@ jobs:
         run: |
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
             choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           ffprobe -version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-CimInstance Win32_VideoController | Format-Table Name, DriverVersion
           Get-CimInstance Win32_SoundDevice | Format-Table Name,Status
       - name: Verify toolchain
+        shell: bash
         run: |
+          set -eo pipefail
           rustup update stable --no-self-update
           rustc -Vv
+      - name: Fetch dependencies for both Cargo workspaces
+        id: fetched
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -eo pipefail
+          # Fetch all target dependencies (including wasm-only sqlite-wasm-rs)
+          # so offline cargo metadata and subsequent offline builds stay self-contained.
+          cargo fetch --locked
+          cargo fetch --manifest-path crates/Cargo.toml --locked
       - name: Discard old application test executables on the temporary Linux host
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
@@ -499,12 +533,12 @@ jobs:
           mkdir -p .cargo
           test ! -f .cargo/config.toml
           cp target/linux-qa/paths.toml .cargo/config.toml
-          cargo tree --locked --depth 0 -p rune-media-av
+          cargo tree --locked --offline --depth 0 -p rune-media-av
       - name: Compile runtime and render checks
         id: built
         run: cargo test --no-run --release --workspace --features verify --locked
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: steps.cache.outputs.cache-matched-key == ''
+        if: steps.cache.outputs.cache-hit != 'true' && steps.fetched.outcome == 'success'
         with:
           path: |
             ~/.cargo/registry
@@ -514,6 +548,25 @@ jobs:
       - name: Exercise playback and interaction
         timeout-minutes: 5
         run: cargo test --release --workspace --features verify --locked --no-fail-fast -- --nocapture
+      - name: Verify upstream map and boundary tests
+        if: "!cancelled() && steps.fetched.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -eo pipefail
+          py=python
+          if [[ "$RUNNER_OS" == Linux ]]; then py=python3; fi
+          "$py" -X utf8 tools/compare-rune.py
+          "$py" -X utf8 tools/test_compare_rune.py -v
+          "$py" -X utf8 tools/check-boundaries.py
+          "$py" -X utf8 tools/test_check_boundaries.py -v
+      - name: Test the 8 headless crates offline
+        if: "!cancelled() && steps.fetched.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -eo pipefail
+          cargo test --release --workspace --locked --offline --manifest-path crates/Cargo.toml --no-fail-fast
       - name: Fixed visible work set (CPU layout)
         if: "!cancelled() && !inputs.skip_performance && steps.built.outcome == 'success'"
         shell: bash
@@ -525,14 +578,22 @@ jobs:
       - name: Save the four rendered states separately
         timeout-minutes: 12
         if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
         run: |
+          set -eo pipefail
+          py=python
+          if [[ "$RUNNER_OS" == Linux ]]; then py=python3; fi
           cargo build --release --locked --features verify
-          python tools/capture-states.py
+          "$py" tools/capture-states.py
       - name: Verify real desktop, component boundaries and MCP handoff
         if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
         run: |
-          python -X utf8 tools/check-boundaries.py
-          python -X utf8 tools/check-workbench.py
+          set -eo pipefail
+          py=python
+          if [[ "$RUNNER_OS" == Linux ]]; then py=python3; fi
+          "$py" -X utf8 tools/check-boundaries.py
+          "$py" -X utf8 tools/check-workbench.py
       - name: Verify project library, restore and multi-tab interactions in both appearances
         if: "!cancelled() && steps.built.outcome == 'success'"
         shell: bash
@@ -546,7 +607,7 @@ jobs:
           python -X utf8 tools/record-studio10.py "target/release/paida$suffix" evidence/studio-10
           python -X utf8 tools/check-service.py "$PAIDA_TEST_EXE" --desktop --media --evidence evidence/project-mcp.json
           python -X utf8 tools/check-recovery.py "$PAIDA_TEST_EXE" --desktop --evidence evidence/recovery-mcp.json
-          cargo build --release --locked --manifest-path crates/Cargo.toml --bin paida-service
+          cargo build --release --locked --offline --manifest-path crates/Cargo.toml --bin paida-service
           python -X utf8 tools/check-http.py --binary "crates/target/release/paida-service$suffix"
       - name: Offline pilot guardrails
         if: "!cancelled() && steps.built.outcome == 'success'"
@@ -563,53 +624,91 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
           python -X utf8 tools/record-studio11.py "target/release/paida$suffix" evidence/studio-11
           python -X utf8 tools/record-production.py "target/release/paida$suffix" evidence/production
+      - name: Studio 12 offline tests and both-theme captures
+        id: studio12
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 25
+        run: |
+          set -eo pipefail
+          py=python
+          suffix=
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            py=python3
+          else
+            suffix=.exe
+          fi
+          "$py" -X utf8 tools/test_record_studio12.py -v
+          "$py" -X utf8 tools/record-studio12.py "target/release/paida$suffix" evidence/studio-12
+      - name: Check two explicit picture references, consent, location, undo and redo
+        id: director_flow
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -eo pipefail
+          py=python
+          suffix=
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            py=python3
+          else
+            suffix=.exe
+          fi
+          "$py" -X utf8 tools/test_director_flow.py -v
+          "$py" -X utf8 tools/check-director-flow.py "target/release/paida$suffix" evidence/director-flow
       - name: Windows native playback of both external candidates
         if: "!cancelled() && runner.os == 'Windows' && steps.desktop.outcome == 'success'"
         shell: bash
         run: python -X utf8 tools/studio11_fixture.py "$PAIDA_TEST_EXE" --evidence evidence/live-windows.json
       - name: Check all rendered gray frames from cover through playback
         if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
         run: |
-          python tools/check-playback-color.py
-          python tools/check-playback-color.py --theme dark
-          python tools/check-playback-color.py --theme light
+          set -eo pipefail
+          py=python
+          if [[ "$RUNNER_OS" == Linux ]]; then py=python3; fi
+          "$py" tools/check-playback-color.py
+          "$py" tools/check-playback-color.py --theme dark
+          "$py" tools/check-playback-color.py --theme light
       - name: Check rendered swatches in the Windows desktop build
         if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
         timeout-minutes: 15
         env:
-          PAIDA_EVIDENCE: evidence
+          PAIDA_EVIDENCE: ${{ github.workspace }}/evidence
         shell: bash
         run: |
-          set -o pipefail
+          set -eo pipefail
           cargo test --release --features verify --locked --test color -- --ignored --nocapture 2>&1 | tee evidence/windows-color.log
       - name: Repeat Windows proxy swatch readback 30 times
         if: "!cancelled() && inputs.repeat_color && runner.os == 'Windows' && steps.built.outcome == 'success'"
         timeout-minutes: 25
         shell: bash
         env:
+          WS: ${{ github.workspace }}
           PAIDA_COLOR_CASES: proxy
           RUNE_MARKS: '1'
         run: |
-          set -o pipefail
+          set -eo pipefail
           status=0
           mkdir -p evidence/repeat-color
           for ((trial=1; trial<=30; trial++)); do
-            export PAIDA_EVIDENCE="evidence/repeat-color/trial-$trial"
-            mkdir -p "$PAIDA_EVIDENCE"
+            log_dir="evidence/repeat-color/trial-$trial"
+            mkdir -p "$log_dir"
+            export PAIDA_EVIDENCE="$WS/$log_dir"
             echo "=== repeat_color trial $trial/30 ==="
-            cargo test --release --features verify --locked --test color -- --ignored --nocapture 2>&1 | tee "$PAIDA_EVIDENCE/proxy.log" || status=1
+            cargo test --release --features verify --locked --test color -- --ignored --nocapture 2>&1 | tee "$log_dir/proxy.log" || status=1
           done
           exit "$status"
       - name: Windows media playback
         if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
         env:
-          PAIDA_EVIDENCE: evidence
+          PAIDA_EVIDENCE: ${{ github.workspace }}/evidence
         run: cargo test --release --features verify --locked --test run-demo -- --ignored --nocapture
       - name: Windows 1080p pause, seek, frame advance and resume
         if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
         shell: bash
         env:
-          PAIDA_EVIDENCE: evidence
+          PAIDA_EVIDENCE: ${{ github.workspace }}/evidence
           PAIDA_HD_TEST: '1'
           TRIALS: ${{ inputs.repeat_hd && '3' || '1' }}
         run: |
@@ -662,11 +761,27 @@ jobs:
             evidence/*.log
             evidence/*.jsonl
           retention-days: 1
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always() && steps.studio12.outcome != 'skipped'
+        with:
+          name: studio-12-${{ runner.os }}
+          path: |
+            evidence/studio-12/*.png
+            evidence/studio-12/frames.json
+          retention-days: 5
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always() && steps.director_flow.outcome != 'skipped'
+        with:
+          name: director-flow-${{ runner.os }}
+          path: |
+            evidence/director-flow/*.png
+            evidence/director-flow/director-flow.json
+          retention-days: 5
       - name: Repeated 500-node interaction and playback
         if: "!cancelled() && !inputs.skip_performance && steps.built.outcome == 'success'"
         timeout-minutes: 37
         env:
-          PAIDA_EVIDENCE: evidence
+          PAIDA_EVIDENCE: ${{ github.workspace }}/evidence
           PAIDA_SOAK_SECONDS: ${{ inputs.soak && '1860' || '9' }}
         shell: bash
         run: |

@@ -15,6 +15,7 @@ mkdir "$scratch/Applications"
 ditto "$mount/Paida.app" "$target"
 hdiutil detach "$mount" -quiet
 codesign --verify --deep --strict --verbose=2 "$target"
+python3 tools/media/check-notices.py --platform macos --app "$target" --source-root "$PWD" --evidence "$(dirname "$evidence")/notices-mac.json"
 plutil -extract LSMinimumSystemVersion raw -o - "$target/Contents/Info.plist"
 if plutil -extract LSEnvironment json -o - "$target/Contents/Info.plist" >/dev/null 2>&1; then
     echo "Local environment embedded in application" >&2

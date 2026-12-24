@@ -243,8 +243,8 @@ pub fn card_view<H: AudioHost + Window + 'static>(
 
 fn empty_waveform(node_id: u64, status: &AudioStatus, prompt: &str, w: f32, h: f32) -> El {
     let hint_text = match status {
-        AudioStatus::Importing => "正在导入并规范化音频…",
-        AudioStatus::Generating { .. } => "正在等待音频生成结果…",
+        AudioStatus::Importing => "正在导入音频…",
+        AudioStatus::Generating { .. } => "正在生成音频…",
         AudioStatus::NeedsReconcile { .. } => "存在待核对任务，请打开任务中心",
         _ if !prompt.trim().is_empty() => prompt.trim(),
         _ => "拖入音频文件或点击生成",
@@ -406,11 +406,8 @@ fn interactive_waveform<H: AudioHost + Window + 'static>(
         .on_drag(move |h: &mut H, d, tx| {
             let ratio = ((d.x - 4.) / (d.w - 8.).max(1.)).clamp(0., 1.);
             let Some(path) = h.resolve_audio_path(node_id, asset_id) else {
-                h.audio_engine_mut().record_error(
-                    node_id,
-                    asset_id,
-                    "找不到安全的本地 WAV 音频文件",
-                );
+                h.audio_engine_mut()
+                    .record_error(node_id, asset_id, "找不到该音频文件");
                 tx.instant();
                 return;
             };

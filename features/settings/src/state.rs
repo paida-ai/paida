@@ -71,14 +71,53 @@ impl DriverChoice {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Openai => "OpenAI 兼容 (/images & /videos & /chat)",
-            Self::Custom => "自定义 HTTP 映射",
-            Self::Comfyui => "ComfyUI API 工作流",
+            Self::Openai => "OpenAI 兼容",
+            Self::Custom => "自定义 HTTP",
+            Self::Comfyui => "ComfyUI 工作流",
             Self::Tela => "Tela 服务",
-            Self::Plugin => "脚本插件 (受限 JS)",
+            Self::Plugin => "受限 JS 插件",
+        }
+    }
+
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::Openai => "支持对话、图片、视频与语音兼容接口",
+            Self::Custom => "自定义提交路径、轮询与 JSON 映射",
+            Self::Comfyui => "导入 API 格式工作流 JSON 并绑定节点",
+            Self::Tela => "连接外部 Tela 媒体服务",
+            Self::Plugin => "QuickJS 沙箱纯数据脚本，无系统权限",
         }
     }
 }
+
+/// Concise truthful protocol chip label shared across settings & discovery.
+pub const fn chat_protocol_short_label(protocol: ChatProtocol) -> &'static str {
+    match protocol {
+        ChatProtocol::ChatCompletions => "Chat",
+        ChatProtocol::Responses => "Responses",
+        ChatProtocol::AnthropicMessages => "Messages",
+    }
+}
+
+/// Human-readable protocol tooltip explaining endpoint suffixes without doubling `/v1`.
+pub const fn chat_protocol_hint(protocol: ChatProtocol) -> &'static str {
+    match protocol {
+        ChatProtocol::ChatCompletions => {
+            "OpenAI Chat Completions · /chat/completions 与 /models（已有 /v1 不重复）"
+        }
+        ChatProtocol::Responses => "OpenAI Responses · /responses 与 /models（已有 /v1 不重复）",
+        ChatProtocol::AnthropicMessages => {
+            "Anthropic Messages · /v1/messages 与 /v1/models（已有 /v1 不重复）"
+        }
+    }
+}
+
+/// Static permission boundary summary for restricted QuickJS provider plugins.
+pub const PLUGIN_SANDBOX_PERMISSIONS: &[&str] = &[
+    "仅向所配 Base URL 发起相对路径请求",
+    "无法读取密钥、环境变量或本机文件",
+    "无定时器、动态求值或子进程权限",
+];
 
 /// Static chat provider presets (no credentials, no network calls).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +137,7 @@ pub const CHAT_PRESETS: &[ChatPresetSpec] = &[
         base_url: "https://api.openai.com/v1",
         auth_header: "Authorization",
         protocol: ChatProtocol::Responses,
-        note: "支持 Responses 与 Chat Completions 协议",
+        note: "默认 Responses 协议，也可切换 Chat（已有 /v1 不重复）",
     },
     ChatPresetSpec {
         id: "anthropic-chat",
@@ -106,7 +145,7 @@ pub const CHAT_PRESETS: &[ChatPresetSpec] = &[
         base_url: "https://api.anthropic.com",
         auth_header: "x-api-key",
         protocol: ChatProtocol::AnthropicMessages,
-        note: "默认 x-api-key 与 Anthropic Messages 协议",
+        note: "默认 x-api-key 与 Messages 协议（已有 /v1 不重复）",
     },
     ChatPresetSpec {
         id: "deepseek-chat",
@@ -114,7 +153,7 @@ pub const CHAT_PRESETS: &[ChatPresetSpec] = &[
         base_url: "https://api.deepseek.com/v1",
         auth_header: "Authorization",
         protocol: ChatProtocol::ChatCompletions,
-        note: "Chat Completions 兼容网关",
+        note: "Chat 协议兼容网关（已有 /v1 不重复）",
     },
     ChatPresetSpec {
         id: "gemini-chat",
@@ -130,7 +169,7 @@ pub const CHAT_PRESETS: &[ChatPresetSpec] = &[
         base_url: "https://openrouter.ai/api/v1",
         auth_header: "Authorization",
         protocol: ChatProtocol::ChatCompletions,
-        note: "聚合网关，支持自定义模型发现",
+        note: "聚合网关，支持按协议发现对话模型",
     },
     ChatPresetSpec {
         id: "custom-chat",
@@ -138,7 +177,7 @@ pub const CHAT_PRESETS: &[ChatPresetSpec] = &[
         base_url: "",
         auth_header: "Authorization",
         protocol: ChatProtocol::ChatCompletions,
-        note: "支持自定义 host 前缀与协议选择",
+        note: "支持自定义 host 前缀与 Chat / Responses / Messages 协议",
     },
 ];
 
@@ -163,6 +202,14 @@ impl PluginPreview {
         self.previous_sha256
             .as_deref()
             .is_some_and(|prev| prev != self.sha256)
+    }
+
+    pub const fn sandbox_permissions(&self) -> &'static [&'static str] {
+        PLUGIN_SANDBOX_PERMISSIONS
+    }
+
+    pub const fn network_policy(&self) -> &'static str {
+        "导入与预览不联网；仅在点击「刷新插件模型」或发起生成时由宿主请求"
     }
 }
 

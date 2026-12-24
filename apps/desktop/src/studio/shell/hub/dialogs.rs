@@ -284,15 +284,19 @@ fn node_rows(s: &Studio, w: f32, h: f32, tool: Option<Tool>) -> El {
             Kind::Audio => "wave",
         };
         let linked = s.shell.work.refs.contains(&id) && tool.is_none();
-        body = body.child(option(
-            format!("mention-{id}"),
-            &n.title,
-            if linked { "check" } else { ic },
-            w,
-            move |s, tx| {
-                if let Some(tool) = tool {
-                    s.edit_image(id, tool);
-                } else {
+        let is_audio_pick = tool.is_none() && n.kind == Kind::Audio;
+        let row_label = if is_audio_pick {
+            format!("{}（音频 · 仅文字信息）", n.title)
+        } else {
+            n.title.clone()
+        };
+        let mut row = if is_audio_pick {
+            controls::action(
+                format!("mention-{id}"),
+                row_label,
+                w,
+                43.,
+                move |s: &mut Studio, tx| {
                     if linked {
                         s.shell.work.refs.retain(|v| *v != id);
                     } else {
@@ -300,9 +304,59 @@ fn node_rows(s: &Studio, w: f32, h: f32, tool: Option<Tool>) -> El {
                     }
                     s.dismiss_hub();
                     tx.focus("director-input", false);
-                }
-            },
-        ));
+                },
+            )
+            .fill(c(CARD))
+            .radius(radius::CONTROL)
+            .hover(c(ROW.hover))
+            .press(c(ROW.pressed))
+            .child(
+                icon(if linked { "check" } else { ic }, metrics::TOOL_ICON, LESS)
+                    .absolute(14., 12.),
+            )
+            .child(txt(
+                trim(&n.title, ((w - 186.) / font::BODY).max(8.) as usize),
+                font::BODY,
+                INK,
+                46.,
+                12.,
+            ))
+            .child(
+                caption("音频 · 仅文字信息", font::DETAIL, font::NORMAL, MUTED)
+                    .max_w(104.)
+                    .single_line()
+                    .absolute(w - 134., 14.),
+            )
+            .child(icon("right", 15., MUTED).absolute(w - 30., 14.))
+        } else {
+            option(
+                format!("mention-{id}"),
+                &n.title,
+                if linked { "check" } else { ic },
+                w,
+                move |s, tx| {
+                    if let Some(tool) = tool {
+                        s.edit_image(id, tool);
+                    } else {
+                        if linked {
+                            s.shell.work.refs.retain(|v| *v != id);
+                        } else {
+                            s.add_reference(id);
+                        }
+                        s.dismiss_hub();
+                        tx.focus("director-input", false);
+                    }
+                },
+            )
+        };
+        if is_audio_pick {
+            row = paida_ui::hint::<Studio>(
+                row,
+                &format!("mention-{id}"),
+                "仅发送文字信息，不附带音频文件或路径",
+            );
+        }
+        body = body.child(row);
         count += 1;
     }
     if count == 0 {

@@ -760,8 +760,10 @@ fn concurrent_video_tasks_with_distinct_extras_do_not_collide() {
         .as_u64()
         .unwrap();
     assert_ne!(t1, t2);
-    assert_eq!(wait_task(&mut s, t1)["status"], "completed");
-    assert_eq!(wait_task(&mut s, t2)["status"], "completed");
+    let first = wait_task(&mut s, t1);
+    let second = wait_task(&mut s, t2);
+    assert_eq!(first["status"], "completed", "720p: {first}, 1080p: {second}");
+    assert_eq!(second["status"], "completed", "720p: {first}, 1080p: {second}");
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
 

@@ -1,10 +1,12 @@
 //! Popovers for standalone Creation dock: mode, searchable 2-row models,
 //! 3-section ratio/res/WxH, horizontal count bar, duration, and canvas refs.
 //! Uses neutral `SLOT`/`LAYER` fills and reserves `ACCENT_SOFT`+`BLUE` for active states.
+use super::super::media_options::MediaConstraints;
 use super::super::{CreateMode, discovery, widgets};
 use super::{CreatePopover, RefItem, input::Anchors, resolve_selection};
 use crate::studio::Studio;
 use paida_feature_connect::{PickerModality, PickerState};
+use paida_generation::Driver;
 use paida_ui::{appearance::Elevation, controls, glyph::icon, paint::*, tokens::*};
 use rune::{El, TextStyle, Tx, el, row, text_input};
 
@@ -83,6 +85,7 @@ fn add_demo_png_ref(s: &mut Studio, node_id: u64, title: String) {
         bytes,
     });
     cs.popover = None;
+    s.on_creation_refs_changed();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -236,16 +239,7 @@ pub(super) fn popover_layer(
                         pw - 20.,
                         46.,
                         move |s: &mut Studio, _| {
-                            if let Some(real_entry) = s
-                                .session
-                                .services
-                                .profiles()
-                                .iter()
-                                .find(|pr| pr.id == sid)
-                                .and_then(|pr| pr.find_model(&mid))
-                            {
-                                s.gen_ui.creation.select_model(sid.clone(), &real_entry);
-                            }
+                            s.select_creation_model(sid.clone(), mid.clone());
                         },
                     )
                     .radius(radius::ELEMENT)
@@ -329,117 +323,69 @@ pub(super) fn popover_layer(
                 206.,
             );
             let selected_pair = resolve_selection(s);
-            let selected_model = selected_pair.as_ref().map(|(_, m)| m.clone());
-            let video_cascade = selected_model
+            let constraints = selected_pair.as_ref().map(|(prof, m)| {
+                let cap = if m.capabilities.contains(&cs.active_capability()) {
+                    cs.active_capability()
+                } else {
+                    m.capabilities[0]
+                };
+                let dyn_lim = cs.dynamic_cache.get(prof, &m.id, cap);
+                MediaConstraints::build(prof, m, cap, dyn_lim)
+            });
+            let (allowed_ratios, ratios_constrained) = constraints
                 .as_ref()
-                .filter(|_| cs.mode == CreateMode::Video)
-                .map(discovery::project_video_cascade);
-            let allowed_ratios: Option<Vec<String>> = video_cascade
-                .as_ref()
-                .map(|c| {
-                    let (list, matched, unconstrained) =
-                        c.legal_ratios_meta(cs.params.seconds, cs.params.resolution.as_deref());
-                    if matched && !unconstrained && !list.is_empty() {
-                        list
-                    } else {
-                        vec![]
-                    }
+                .map(|c| c.legal_ratios(cs.params.seconds, cs.params.resolution.as_deref()))
+                .unwrap_or_default();
+            let shown_ratios: Vec<(&str, f32, f32)> = RATIOS
+                .iter()
+                .copied()
+                .filter(|(ratio_name, _, _)| {
+                    *ratio_name == "智能"
+                        || !ratios_constrained
+                        || allowed_ratios.iter().any(|r| r == ratio_name)
                 })
-                .filter(|v| !v.is_empty())
-                .or_else(|| {
-                    selected_model
-                        .as_ref()
-                        .filter(|m| !m.aspect_ratios.is_empty())
-                        .map(|m| m.aspect_ratios.clone())
-                });
+                .collect();
             p = p.child(label("画面比例", font::DETAIL, LESS).absolute(14., 10.));
-            let cell_w = (pw - 28.) / RATIOS.len() as f32;
-            for (i, (ratio_name, rw, rh)) in RATIOS.iter().enumerate() {
-                let active = cs.params.aspect_ratio.as_deref() == Some(*ratio_name);
-                let legal = *ratio_name == "智能"
-                    || allowed_ratios
-                        .as_ref()
-                        .is_none_or(|list| list.iter().any(|r| r == ratio_name));
-                let name = (*ratio_name).to_owned();
-                let model_opt = selected_model.clone();
-                let mut btn = controls::action(
+            let cell_w = (pw - 28.) / shown_ratios.len().max(1) as f32;
+            for (i, (ratio_name, rw, rh)) in shown_ratios.iter().enumerate() {
+                let active = (*ratio_name == "智能" && cs.params.aspect_ratio.is_none())
+                    || cs.params.aspect_ratio.as_deref() == Some(*ratio_name);
+                let next_ratio = (*ratio_name != "智能").then(|| (*ratio_name).to_owned());
+                let btn = controls::action(
                     format!("create-ratio-{i}"),
-                    name.clone(),
+                    (*ratio_name).to_owned(),
                     cell_w - 2.,
                     48.,
                     move |s: &mut Studio, _| {
-                        if !legal {
-                            return;
-                        }
-                        if s.gen_ui.creation.mode == CreateMode::Video
-                            && let Some(ref m) = model_opt
-                        {
-                            s.gen_ui.creation.apply_video_ratio(Some(name.clone()), m);
-                        } else {
-                            s.gen_ui.creation.params.aspect_ratio = Some(name.clone());
-                        }
+                        s.apply_creation_ratio(next_ratio.clone());
                     },
                 )
                 .radius(radius::SMALL)
                 .fill(c(if active { ACCENT_SOFT } else { SLOT }))
-                .hover_fill(c(if !legal {
-                    SLOT
-                } else if active {
-                    ACCENT_ACTIVE
-                } else {
-                    ROW.hover
-                }))
+                .hover_fill(c(if active { ACCENT_ACTIVE } else { ROW.hover }))
                 .child(
                     el().size(*rw, *rh)
                         .absolute((cell_w - 2. - rw) * 0.5, (24. - rh) * 0.5 + 4.)
                         .radius(2.)
-                        .border(
-                            1.2,
-                            c(if !legal {
-                                DISABLED
-                            } else if active {
-                                BLUE
-                            } else {
-                                SECONDARY
-                            }),
-                        ),
+                        .border(1.2, c(if active { BLUE } else { SECONDARY })),
                 )
                 .child(
                     center(
                         *ratio_name,
                         font::DETAIL,
-                        if !legal {
-                            DISABLED
-                        } else if active {
-                            BLUE
-                        } else {
-                            SECONDARY
-                        },
+                        if active { BLUE } else { SECONDARY },
                         cell_w - 2.,
                         18.,
                     )
                     .absolute(0., 28.),
                 );
-                if !legal {
-                    btn = btn.disabled(true);
-                }
                 p = p.child(btn.absolute(14. + i as f32 * cell_w, 28.));
             }
             p = p.child(label("清晰度档位", font::DETAIL, LESS).absolute(14., 86.));
-            let res_opts: Vec<String> = if let Some(ref cascade) = video_cascade {
-                let legal = cascade.legal_resolutions(cs.params.seconds);
-                if !legal.is_empty() {
-                    legal
-                } else {
-                    vec!["1.5K".into(), "2K".into(), "3K".into()]
-                }
-            } else {
-                selected_model
-                    .as_ref()
-                    .map(|m| m.resolutions.clone())
-                    .filter(|r| !r.is_empty())
-                    .unwrap_or_else(|| vec!["1.5K".into(), "2K".into(), "3K".into()])
-            };
+            let res_opts: Vec<String> = constraints
+                .as_ref()
+                .map(|c| c.legal_resolutions(cs.params.seconds))
+                .unwrap_or_default();
             let seg_n = res_opts.len() + 1;
             let sw = (pw - 28.) / seg_n as f32;
             for (i, res_name) in res_opts
@@ -449,8 +395,7 @@ pub(super) fn popover_layer(
             {
                 let active = cs.params.resolution.as_deref() == Some(res_name.as_str())
                     || (res_name == "自定义" && cs.params.resolution.is_none());
-                let val = res_name.clone();
-                let model_opt = selected_model.clone();
+                let next_res = (res_name != "自定义").then(|| res_name.clone());
                 p = p.child(
                     soft_chip(
                         &format!("create-res-{i}"),
@@ -459,18 +404,7 @@ pub(super) fn popover_layer(
                         28.,
                         active,
                         move |s| {
-                            let next = if val == "自定义" {
-                                None
-                            } else {
-                                Some(val.clone())
-                            };
-                            if s.gen_ui.creation.mode == CreateMode::Video
-                                && let Some(ref m) = model_opt
-                            {
-                                s.gen_ui.creation.apply_video_resolution(next, m);
-                            } else {
-                                s.gen_ui.creation.params.resolution = next;
-                            }
+                            s.apply_creation_resolution(next_res.clone());
                         },
                     )
                     .absolute(14. + i as f32 * sw, 104.),
@@ -517,7 +451,9 @@ pub(super) fn popover_layer(
                 .child(
                     soft_chip("create-dim-apply", "应用", 64., 30., false, |s| {
                         s.gen_ui.creation.sync_custom_dims();
+                        s.gen_ui.creation.invalidate_quote();
                         s.gen_ui.creation.popover = None;
+                        s.refresh_creation_quote();
                     })
                     .absolute(pw - 78., 161.),
                 );
@@ -553,13 +489,28 @@ pub(super) fn popover_layer(
             p
         }
         CreatePopover::Duration => {
-            let selected_model = resolve_selection(s).map(|(_, m)| m);
-            let durs: Vec<u32> = selected_model
+            let selected_pair = resolve_selection(s);
+            let durs: Vec<u32> = selected_pair
                 .as_ref()
-                .map(|m| discovery::project_video_cascade(m).legal_durations())
-                .filter(|d| !d.is_empty())
+                .map(|(prof, m)| {
+                    let cap = if m.capabilities.contains(&cs.active_capability()) {
+                        cs.active_capability()
+                    } else {
+                        m.capabilities[0]
+                    };
+                    let dyn_lim = cs.dynamic_cache.get(prof, &m.id, cap);
+                    let constraints = MediaConstraints::build(prof, m, cap, dyn_lim);
+                    let legal = constraints.legal_durations();
+                    if !legal.is_empty() {
+                        legal
+                    } else if prof.driver != Driver::Plugin {
+                        vec![4, 5, 8, 10]
+                    } else {
+                        vec![]
+                    }
+                })
                 .unwrap_or_else(|| vec![4, 5, 8, 10]);
-            let pw = (durs.len() as f32 * 56. + 16.).clamp(140., 360.);
+            let pw = (durs.len().max(1) as f32 * 56. + 16.).clamp(140., 360.);
             let mut p = pop_box(
                 "create-popover-duration",
                 clamp_x(dx + anchors.duration, pw),
@@ -567,9 +518,8 @@ pub(super) fn popover_layer(
                 pw,
                 48.,
             );
-            let bw = (pw - 16.) / durs.len() as f32;
+            let bw = (pw - 16.) / durs.len().max(1) as f32;
             for (i, secs) in durs.into_iter().enumerate() {
-                let model_opt = selected_model.clone();
                 p = p.child(
                     soft_chip(
                         &format!("create-dur-{secs}"),
@@ -578,12 +528,7 @@ pub(super) fn popover_layer(
                         32.,
                         cs.params.seconds == Some(secs),
                         move |s| {
-                            if let Some(ref m) = model_opt {
-                                s.gen_ui.creation.apply_video_duration(secs, m);
-                            } else {
-                                s.gen_ui.creation.params.seconds = Some(secs);
-                                s.gen_ui.creation.popover = None;
-                            }
+                            s.apply_creation_duration(secs);
                         },
                     )
                     .absolute(8. + i as f32 * bw, 8.),
@@ -646,6 +591,7 @@ pub(super) fn popover_layer(
                             },
                             |s: &mut Studio, reply, tx| {
                                 if let Ok(Some(files)) = reply {
+                                    let mut added = false;
                                     for file in files.into_iter().take(4) {
                                         if let Ok(bytes) = std::fs::read(&file) {
                                             let id = s.gen_ui.creation.next_id;
@@ -660,7 +606,11 @@ pub(super) fn popover_layer(
                                                 label: name,
                                                 bytes,
                                             });
+                                            added = true;
                                         }
+                                    }
+                                    if added {
+                                        s.on_creation_refs_changed();
                                     }
                                     tx.instant();
                                 }

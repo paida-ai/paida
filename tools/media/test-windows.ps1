@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $package = Get-ChildItem "$PSScriptRoot/../../dist/Paida-Setup-*-x64.exe" | Select-Object -First 1
 if (-not $package) { throw "Missing setup executable" }
 if ($env:RUNNER_ENVIRONMENT -ne "github-hosted") { throw "For disposable GitHub-hosted Windows runners only" }
@@ -17,6 +17,10 @@ if (Get-Command ffmpeg.exe,ffprobe.exe -ErrorAction SilentlyContinue) { throw "M
 $install = Start-Process -FilePath $package.FullName -ArgumentList '/S' -Wait -PassThru
 if ($install.ExitCode -ne 0 -or !(Test-Path $exe)) { throw "Installer failed $($install.ExitCode)" }
 $dir = Split-Path $exe
+$repoRoot = (Resolve-Path "$PSScriptRoot/../..").Path
+$noticeCheck = Join-Path $PSScriptRoot 'check-notices.py'
+& $python -X utf8 $noticeCheck --platform windows --root $dir --source-root $repoRoot --evidence "$evidence/notices-windows.json"
+if ($LASTEXITCODE) { throw 'Installed notices or controls verification failed' }
 $client = Join-Path $PSScriptRoot '../check-service.py'
 & $python $client $exe --desktop --media --evidence "$evidence/mcp-windows.json"
 if ($LASTEXITCODE) { throw 'Packaged MCP process failed' }
@@ -67,8 +71,13 @@ for ($attempt = 0; ($attempt -lt 40) -and (Test-Path $exe); $attempt++) { Start-
 if ($uninstall.ExitCode -ne 0 -or (Test-Path $exe)) { throw 'Uninstall failed' }
 if ((Get-Content -LiteralPath $userFile) -ne 'keep me') { throw 'Uninstall removed user data' }
 if (Test-Path "$dir\media\bin\ffmpeg.exe") { throw 'Helper left behind' }
+foreach ($removed in @("$dir\Rune-LICENSE.txt", "$dir\notices", "$dir\Software-preview.cmd", "$dir\README.md")) {
+    if (Test-Path -LiteralPath $removed) { throw "Package file left behind after uninstall: $removed" }
+}
 $portable = Join-Path $env:RUNNER_TEMP "拍嗒 portable"
 Expand-Archive -LiteralPath "$PSScriptRoot/../../dist/Paida-win-x64.zip" -DestinationPath $portable
+& $python -X utf8 $noticeCheck --platform windows --root $portable --source-root $repoRoot --evidence "$evidence/notices-windows-portable.json"
+if ($LASTEXITCODE) { throw 'Portable notices or controls verification failed' }
 & $python $check "$portable\Paida.exe" "$evidence\windows-portable.json"
 if ($LASTEXITCODE) { throw 'Portable media test failed' }
 @{

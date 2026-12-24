@@ -1,6 +1,10 @@
 //! Read-only proposal preview caching, `TimelineHost` adapter, and `session_view`
 //! view-model assembly for the Director floating panel.
 use super::chat::{DIRECTOR_COMPOSER, DIRECTOR_EXTRAS, DIRECTOR_RT, has_chat_models};
+use super::outcome::{
+    live_outcome_ids, locate_proposal_nodes, node_display_label, project_scope_matches,
+    resolve_proposal_outcome, revise_fallback_target,
+};
 use super::*;
 use paida_core::{
     conversations::{Delivery, Message, Proposal, Reference, Role},
@@ -8,14 +12,15 @@ use paida_core::{
 };
 use paida_feature_composer_input::ComposerState;
 use paida_feature_timeline_extras::{
-    self as extras_feat, ExtrasEffect, ExtrasEvent, ExtrasState, ProposalKey, TimelineExtrasHost,
+    self as extras_feat, CardBadge, ExtrasEffect, ExtrasEvent, ExtrasState, ProposalKey,
+    TimelineExtrasHost,
 };
 use paida_kernel::{HostEvent, HostFeedback};
 use rune::TextEdit;
 use session_view::{
-    ProposalCardVm, ProposalDraftVm, ProposalStatus, ProposalTargetVm, SuggestionVm,
-    TimelineAction, TimelineDelivery, TimelineHost, TimelineMessageVm, TimelineOutcome,
-    TimelineRefVm, TimelineVm,
+    ProposalCardVm, ProposalDraftVm, ProposalLocateVm, ProposalStatus, ProposalTargetVm,
+    SuggestionVm, TimelineAction, TimelineDelivery, TimelineHost, TimelineMessageVm,
+    TimelineOutcome, TimelineRefVm, TimelineVm,
 };
 use std::collections::BTreeMap;
 
@@ -256,6 +261,14 @@ impl TimelineHost for Studio {
                 let _ = extras_feat::step(&mut adapter, ExtrasEvent::ToggleDetails(key));
                 TimelineOutcome::REDRAW
             }
+            TimelineAction::LocateProposalNodes {
+                thread_id,
+                message_id,
+                call_id,
+            } => {
+                locate_proposal_nodes(self, thread_id, message_id, &call_id);
+                TimelineOutcome::REDRAW
+            }
             TimelineAction::DecideProposal {
                 thread_id,
                 message_id,
@@ -400,16 +413,18 @@ pub(super) fn timeline_view(s: &Studio, w: f32, h: f32) -> El {
     session_view::view::<Studio>(&vm, w, h)
 }
 
-fn build_timeline_vm(s: &Studio) -> TimelineVm {
+pub(super) fn build_timeline_vm(s: &Studio) -> TimelineVm {
     let (stage_name, suggestions) = stage_meta(s.shell.work.stage);
     let extras = s.shell.work.slots.get(&DIRECTOR_EXTRAS);
     let rt = s.shell.work.slots.get(&DIRECTOR_RT);
     let composer = s.shell.work.slots.get(&DIRECTOR_COMPOSER);
     let busy = s.session.director_busy();
+    let project_matches = project_scope_matches(s);
 
     let Some(thread) = s.session.director_current() else {
         let mut vm = TimelineVm::empty(stage_name, suggestions.to_vec());
         vm.busy = busy;
+        vm.show_stop_control = false;
         vm.error = rt
             .and_then(|r| r.notice.clone())
             .or_else(|| s.session.director_error().map(str::to_owned));
@@ -443,6 +458,7 @@ fn build_timeline_vm(s: &Studio) -> TimelineVm {
                 kind_label: match r.kind.as_str() {
                     "image" => "图片",
                     "video" => "视频",
+                    "audio" => "音频",
                     _ => "文本",
                 }
                 .into(),
@@ -456,60 +472,115 @@ fn build_timeline_vm(s: &Studio) -> TimelineVm {
             .map(|p| {
                 let preview = s.cached_preview(thread.id, thread.version, msg.id, user_refs, p);
                 let key = ProposalKey::new(thread.id, msg.id, p.call_id.clone());
-                let status = match p.status.as_str() {
-                    "pending" if !preview.valid => ProposalStatus::Stale,
-                    "pending" => ProposalStatus::Pending,
-                    "approved" => ProposalStatus::Approved,
-                    "executed" => ProposalStatus::Executed,
-                    "rejected" => ProposalStatus::Rejected,
-                    "failed" => ProposalStatus::Failed,
-                    _ => ProposalStatus::Stale,
+                let resolved = resolve_proposal_outcome(project_matches, thread.id, thread, idx, p);
+                let live_ids = resolved
+                    .as_ref()
+                    .map(|(out, kinds)| live_outcome_ids(&s.board, out, kinds))
+                    .unwrap_or_default();
+                let pres = extras_feat::build_card_presentation(
+                    &p.name,
+                    &p.status,
+                    preview.valid,
+                    preview.issue,
+                    resolved.as_ref().map(|(out, _)| out),
+                    live_ids,
+                );
+                let status = match pres.badge {
+                    CardBadge::Pending => ProposalStatus::Pending,
+                    CardBadge::Approved => ProposalStatus::Approved,
+                    CardBadge::Executed => ProposalStatus::Executed,
+                    CardBadge::Rejected => ProposalStatus::Rejected,
+                    CardBadge::Failed => ProposalStatus::Failed,
+                    CardBadge::Stale => ProposalStatus::Stale,
                 };
-                let title = if p.name == "draft_nodes" {
-                    "新建草稿节点"
+                let title = match p.name.as_str() {
+                    "draft_nodes" => "新建草稿节点",
+                    "revise_prompt" => "修订提示词",
+                    _ => "画布修改建议",
+                };
+                let stale_refs = if pres.show_stale_refs {
+                    preview.stale_refs
                 } else {
-                    "修订提示词"
+                    Vec::new()
                 };
+                let stale_labels = stale_refs
+                    .iter()
+                    .map(|&id| node_display_label(&s.board, user_refs, id))
+                    .collect();
+                let mut targets: Vec<ProposalTargetVm> = preview
+                    .targets
+                    .into_iter()
+                    .map(|t| ProposalTargetVm {
+                        node_id: t.node_id,
+                        old_title: t.old_title,
+                        new_title: t.new_title,
+                        old_prompt: if pres.show_diff {
+                            t.old_prompt
+                        } else {
+                            String::new()
+                        },
+                        new_prompt: t.new_prompt,
+                    })
+                    .collect();
+                if targets.is_empty()
+                    && p.status != "pending"
+                    && let Some(fallback) = revise_fallback_target(&s.board, user_refs, p)
+                {
+                    targets.push(fallback);
+                }
+                let drafts = preview
+                    .drafts
+                    .into_iter()
+                    .map(|d| {
+                        let input_labels = d
+                            .inputs
+                            .iter()
+                            .map(|&id| node_display_label(&s.board, user_refs, id))
+                            .collect();
+                        ProposalDraftVm {
+                            kind_label: match d.kind.as_str() {
+                                "image" => "图片",
+                                "video" => "视频",
+                                "audio" => "音频",
+                                _ => "文本",
+                            }
+                            .into(),
+                            role_label: d
+                                .role
+                                .as_deref()
+                                .and_then(extras_feat::role_display_label)
+                                .map(str::to_owned),
+                            title: d.title,
+                            prompt: d.prompt,
+                            inputs: d.inputs,
+                            input_labels,
+                        }
+                    })
+                    .collect();
+                let locate = pres.locate.map(|loc| ProposalLocateVm {
+                    label: loc.label.into(),
+                    enabled: loc.enabled,
+                    tooltip: loc.tooltip,
+                });
                 ProposalCardVm {
                     call_id: p.call_id.clone(),
                     title: title.into(),
                     status,
                     valid: preview.valid,
-                    issue: preview.issue,
-                    stale_refs: preview.stale_refs,
-                    targets: preview
-                        .targets
-                        .into_iter()
-                        .map(|t| ProposalTargetVm {
-                            node_id: t.node_id,
-                            old_title: t.old_title,
-                            new_title: t.new_title,
-                            old_prompt: t.old_prompt,
-                            new_prompt: t.new_prompt,
-                        })
-                        .collect(),
-                    drafts: preview
-                        .drafts
-                        .into_iter()
-                        .map(|d| ProposalDraftVm {
-                            kind_label: match d.kind.as_str() {
-                                "image" => "图片",
-                                "video" => "视频",
-                                _ => "文本",
-                            }
-                            .into(),
-                            role_label: d.role,
-                            title: d.title,
-                            prompt: d.prompt,
-                            inputs: d.inputs,
-                        })
-                        .collect(),
+                    issue: pres.issue,
+                    notice: pres.note,
+                    stale_refs,
+                    stale_labels,
+                    targets,
+                    drafts,
                     expanded: extras.is_some_and(|e| e.is_expanded(&key)),
                     can_decide: !busy
                         && msg.state == Delivery::Complete
                         && p.status == "pending"
                         && !extras.is_some_and(|e| e.is_handled(&key)),
                     is_pending_decision: p.status == "pending",
+                    show_diff: pres.show_diff,
+                    locate,
                 }
             })
             .collect();
@@ -553,8 +624,9 @@ fn build_timeline_vm(s: &Studio) -> TimelineVm {
         ),
         stick_bottom: extras.is_none_or(ExtrasState::stick_bottom),
         busy,
+        show_stop_control: false,
         error: err,
-        can_continue: !busy && (last_problem || !thread.messages.is_empty()),
+        can_continue: !busy && last_problem,
         show_settings_cta,
         input_focus_key: "director-input".into(),
         model_badge: composer

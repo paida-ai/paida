@@ -102,6 +102,18 @@ fn edge_meta(handle: Handle) -> (&'static str, &'static str) {
     }
 }
 
+pub(super) fn panel_rect(s: &Studio, w: f32, h: f32) -> Rect {
+    let viewport = Size::new(w, h);
+    let limits = constraints();
+    let fallback = FloatingPanel::default();
+    s.shell
+        .work
+        .slots
+        .get(&DIRECTOR_PANEL)
+        .unwrap_or(&fallback)
+        .rect(viewport, limits)
+}
+
 pub(super) fn attach(s: &Studio, root: El, w: f32, h: f32, t: f32) -> El {
     let work = &s.shell.work;
     let has_history = super::history::has_any_history(s);
@@ -131,7 +143,11 @@ pub(super) fn attach(s: &Studio, root: El, w: f32, h: f32, t: f32) -> El {
     let mut panel = sidebar(s, width, height);
     // A row of title buttons and a separate grab surface share the header.
     // Keep the toolbar accessible even at minimum width.
-    let start = if has_history { 134. } else { space::XS };
+    let start = if has_history {
+        super::history::title_button_width(s, width) + space::SM
+    } else {
+        space::XS
+    };
     let title = "拖动对话面板";
     let bar_rect = FloatingPanel::title_handle_rect(
         width,

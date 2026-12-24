@@ -55,14 +55,6 @@ pub fn editor_view<H: AudioHost + Window + 'static>(host: &H, w: f32, h: f32) ->
         .child(icon("wave", 18., tone::BLUE).absolute(space::XL, 17.))
         .child(caption("生成音频", font::TITLE, font::BOLD, tone::INK).absolute(48., 13.))
         .child(
-            label(
-                format!("节点 #{}", draft.node_id),
-                font::CAPTION,
-                tone::MUTED,
-            )
-            .absolute(132., 18.),
-        )
-        .child(
             kit::tool::<H>(
                 "audio-gen-close",
                 "close",
@@ -222,7 +214,7 @@ pub fn editor_view<H: AudioHost + Window + 'static>(host: &H, w: f32, h: f32) ->
         .as_ref()
         .filter(|_| !draft.preview_dirty)
         .map(|p| p.cost_label.as_str())
-        .unwrap_or("费用：未知（服务未提供报价）");
+        .unwrap_or("费用暂未提供报价");
 
     let footer = box_at(0., dialog.height - footer_h, dialog.width, footer_h)
         .child(rect(0., 0., dialog.width, 1., 0., tone::EDGE))
@@ -325,7 +317,7 @@ fn provider_section<H: AudioHost + Window + 'static>(
                         tone::INK,
                     ))
                     .child(label(
-                        "请在设置中接入声明音频能力的模型服务。",
+                        "请在服务设置中添加支持音频生成的服务。",
                         font::MICRO,
                         tone::MUTED,
                     )),
@@ -437,7 +429,7 @@ fn model_section<H: AudioHost + Window + 'static>(
 ) -> El {
     let Some(model) = active else {
         return row().size(w, 34.).shrink_by(0.).items_center().child(label(
-            "当前服务未声明兼容该能力的音频模型",
+            "当前服务没有可用于此功能的模型",
             font::CAPTION,
             tone::WARNING,
         ));
@@ -574,7 +566,7 @@ fn voice_section<H: AudioHost + Window + 'static>(
             })
         })
         .color(c(tone::INK))
-        .placeholder("可选 · 模型未声明预设音色列表", c(tone::PLACEHOLDER))
+        .placeholder("留空使用默认音色，或输入音色名称", c(tone::PLACEHOLDER))
         .caret(c(tone::BLUE), c(tone::SELECTION))
         .size(w - 20., 22.);
         wrap = wrap.child(
@@ -602,15 +594,23 @@ fn duration_section<H: AudioHost + Window + 'static>(
     if let Some(m) = model
         && !m.durations.is_empty()
     {
-        for &sec in m.durations.iter().take(6) {
+        let mut chips = row()
+            .w((w - 36.).max(80.))
+            .gap(6.)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .on_wheel_any(|_, _| true);
+        for &sec in &m.durations {
             let chosen = draft.seconds == Some(sec);
-            r = r.child(
+            chips = chips.child(
                 el().key(format!("audio-dur-{sec}"))
                     .button_role()
                     .a11y_selected(chosen)
                     .label(format!("{sec} 秒"))
                     .h(26.)
                     .px(10.)
+                    .shrink_by(0.)
                     .radius(radius::SMALL)
                     .center()
                     .fill(c(if chosen {
@@ -626,7 +626,7 @@ fn duration_section<H: AudioHost + Window + 'static>(
                     }))
                     .cursor(Cursor::Pointer)
                     .child(label(
-                        format!("{sec}s"),
+                        format!("{sec} 秒"),
                         font::CAPTION,
                         if chosen { tone::BLUE } else { tone::SECONDARY },
                     ))
@@ -639,6 +639,7 @@ fn duration_section<H: AudioHost + Window + 'static>(
                     }),
             );
         }
+        r = r.child(chips);
     } else {
         let label_sec = draft
             .seconds
@@ -717,17 +718,12 @@ fn preview_section<H: AudioHost + Window + 'static>(
         .size(w - 20., 28.)
         .items_center()
         .child(
-            caption(
-                "请求预览（本地离线，不发送网络）",
-                font::CAPTION,
-                font::MEDIUM,
-                tone::LESS,
-            )
-            .w((w - 116.).max(80.)),
+            caption("参数与费用预览", font::CAPTION, font::MEDIUM, tone::LESS)
+                .w((w - 116.).max(80.)),
         )
         .child(kit::button::<H>(
             "audio-gen-plan",
-            "预览请求",
+            "查看预估",
             86.,
             26.,
             false,
@@ -740,13 +736,13 @@ fn preview_section<H: AudioHost + Window + 'static>(
     box_el = box_el.child(header);
     if let Some(p) = &draft.preview {
         let stale = if draft.preview_dirty {
-            "（参数已变更，请重新预览）"
+            "（参数已调整，请重新查看预估）"
         } else {
             ""
         };
         box_el = box_el
             .child(label(
-                format!("{} / {} {stale}", p.service_label, p.model_label),
+                format!("{} · {} {stale}", p.service_label, p.model_label),
                 font::MICRO,
                 if draft.preview_dirty {
                     tone::WARNING
@@ -771,10 +767,10 @@ fn preview_section<H: AudioHost + Window + 'static>(
         }
     } else {
         let summary = format!(
-            "能力：{} · 服务：{} · 模型：{}",
+            "{} · {} · {}",
             draft.capability.label(),
-            provider.map_or("未选择", |p| p.name.as_str()),
-            model.map_or("未选择", |m| m.display_name()),
+            provider.map_or("未选择服务", |p| p.name.as_str()),
+            model.map_or("未选择模型", |m| m.display_name()),
         );
         box_el = box_el
             .child(
@@ -783,7 +779,7 @@ fn preview_section<H: AudioHost + Window + 'static>(
                     .wrap(),
             )
             .child(label(
-                "点击「预览请求」向宿主调用 audio_plan 校验参数与报价。",
+                "点击「查看预估」，核对参数和费用说明；此步骤不会发送内容。",
                 font::MICRO,
                 tone::SUBTLE,
             ));

@@ -2,10 +2,11 @@
 //! alongside canvas local notes. Browsing never navigates away, selects a node,
 //! writes a note, or replaces the unfinished composer.
 use super::chat::{
-    DIRECTOR_HISTORY, DIRECTOR_RT, has_thread_history, history_tab, show_history_tabs,
+    DIRECTOR_HISTORY, DIRECTOR_RT, active_mode, has_thread_history, history_tab, show_history_tabs,
 };
 use super::*;
 use crate::canvas::Node;
+use paida_feature_composer_input::ComposerMode;
 use paida_feature_history::{HistoryEvent, HistoryTab};
 use paida_ui::appearance::Elevation;
 
@@ -28,27 +29,56 @@ fn preview(node: &Node, count: usize) -> String {
     )
 }
 
-pub(super) fn title_button(s: &Studio) -> El {
+pub(super) fn header_label(s: &Studio) -> String {
+    if s.shell.work.floating.fresh {
+        "新会话".into()
+    } else if let Some(id) = s.shell.work.floating.reading {
+        s.board
+            .get(id)
+            .map(|n| trim(&n.title, 10))
+            .unwrap_or_else(|| "手记详情".into())
+    } else if show_history_tabs(s)
+        && active_mode(s) == ComposerMode::Chat
+        && let Some(thread) = s.session.director_current()
+    {
+        trim(&thread.title, 12)
+    } else if show_history_tabs(s) {
+        "历史记录".into()
+    } else {
+        "手记记录".into()
+    }
+}
+
+pub(super) fn title_button_width(s: &Studio, panel_w: f32) -> f32 {
+    let max_w = (panel_w - 134.).clamp(96., 196.);
+    let text = header_label(s);
+    let est = text.chars().fold(0_f32, |acc, ch| {
+        acc + if ch.is_ascii() {
+            font::CONTROL * 0.62
+        } else {
+            font::CONTROL * 1.05
+        }
+    });
+    (est + 34.).clamp(82., max_w)
+}
+
+pub(super) fn title_button(s: &Studio, panel_w: f32) -> El {
     if !has_any_history(s) {
         return caption("新会话", font::CONTROL, font::MEDIUM, INK)
             .key("director-empty")
             .absolute(space::MD, 18.);
     }
-    let label_text = if s.shell.work.floating.fresh {
-        "新会话"
-    } else if s.shell.work.floating.reading.is_some() {
-        "手记详情"
-    } else if show_history_tabs(s) && s.session.director_current().is_some() {
-        "历史对话"
-    } else if show_history_tabs(s) {
-        "历史记录"
+    let label_text = header_label(s);
+    let btn_w = title_button_width(s, panel_w);
+    let tip = if show_history_tabs(s) {
+        "切换对话或查看本地手记"
     } else {
-        "手记记录"
+        "查看当前画布的手记"
     };
     let btn = controls::action(
         "list-conversations",
-        "本项目的历史记录",
-        116.,
+        tip,
+        btn_w,
         metrics::ROW,
         |s: &mut Studio, tx| {
             let float = &mut s.shell.work.floating;
@@ -68,13 +98,21 @@ pub(super) fn title_button(s: &Studio) -> El {
     .hover(c(ROW.hover))
     .press(c(ROW.pressed))
     .a11y_selected(s.shell.work.floating.history)
-    .child(txt(label_text, font::CONTROL, INK, space::XS, space::XS))
     .child(
-        icon("drop", font::CONTROL, LESS)
-            .absolute(18. + label_text.chars().count() as f32 * font::CONTROL, 11.),
+        rune::row()
+            .size(btn_w, metrics::ROW)
+            .px(space::XS)
+            .gap(space::XXS)
+            .items_center()
+            .child(
+                caption(label_text, font::CONTROL, font::MEDIUM, INK)
+                    .max_w((btn_w - 34.).max(32.))
+                    .single_line()
+                    .truncate_fade(),
+            )
+            .child(icon("drop", font::CONTROL, LESS)),
     );
-    paida_ui::hint::<Studio>(btn, "list-conversations", "查看当前项目的对话和手记")
-        .absolute(space::XS, 10.)
+    paida_ui::hint::<Studio>(btn, "list-conversations", tip).absolute(space::XS, 10.)
 }
 
 pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
@@ -129,7 +167,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
     if tab == HistoryTab::Threads {
         if filtered_threads.is_empty() {
             log = log.child(center(
-                "暂无本地对话记录",
+                "暂无对话记录",
                 font::BODY,
                 MUTED,
                 width - space::MD,
@@ -238,6 +276,8 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
         "本画布手记"
     })
     .elevation(POPOVER_SHADOW)
+    .on_wheel_any(|_, _| true)
+    .on_magnify(|_: &mut Studio, _, _| true)
     .child(super::super::panel_backing(width, height))
     .child(title(
         if dual {
@@ -298,7 +338,14 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
             )
             .key("director-history-search")
             .label("搜索历史记录")
-            .placeholder("搜索对话或模型…", c(PLACEHOLDER))
+            .placeholder(
+                if tab == HistoryTab::Threads {
+                    "搜索对话或模型…"
+                } else {
+                    "搜索手记…"
+                },
+                c(PLACEHOLDER),
+            )
             .color(c(INK))
             .caret(c(BLUE), c(SELECTION))
             .size(width - space::MD * 2., 26.)

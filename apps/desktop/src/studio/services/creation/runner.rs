@@ -6,7 +6,7 @@ use crate::studio::{Studio, tasks::sanitize_text};
 use paida_core::jobs::{JournalEntry, TaskJournal, TaskScope, task_journal_path};
 use paida_generation::{
     AudioControl, ErrorKind, GenParams, Input, ReceiptStatus, ReceiptStore, RequestExtras,
-    generate_with, idempotency_key, receipts_path, recover_receipt,
+    generate_with, idempotency_key_with_extras, receipts_path, recover_receipt,
 };
 use rune::Tx;
 use std::{
@@ -110,42 +110,80 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
     if s.gen_ui.creation.active_job.is_some() {
         return;
     }
-    let Some((profile, model)) = resolve_selection(s) else {
-        s.gen_ui.creation.confirm_open = false;
-        s.gen_ui.creation.error = Some("没有可用的生成服务".into());
-        return;
+    let frozen = s.gen_ui.creation.frozen_review.take();
+    let (profile, model, prompt, cap, params, frozen_seed) = if let Some(fr) = frozen {
+        let Some(profile) = s
+            .session
+            .services
+            .profiles()
+            .iter()
+            .find(|p| p.id == fr.service_id && p.enabled)
+            .cloned()
+        else {
+            s.gen_ui.creation.confirm_open = false;
+            s.gen_ui.creation.error = Some("所选服务已变更或停用，请重新确认".into());
+            return;
+        };
+        let Ok(model) = profile.select_model(fr.capability, Some(&fr.model_id)) else {
+            s.gen_ui.creation.confirm_open = false;
+            s.gen_ui.creation.error = Some("所选模型已变更或不可用，请重新确认".into());
+            return;
+        };
+        (profile, model, fr.prompt, fr.capability, fr.params, fr.seed)
+    } else {
+        let Some((profile, model)) = resolve_selection(s) else {
+            s.gen_ui.creation.confirm_open = false;
+            s.gen_ui.creation.error = Some("没有可用的生成服务".into());
+            return;
+        };
+        let cs = &s.gen_ui.creation;
+        (
+            profile.clone(),
+            model,
+            cs.prompt.text.trim().to_owned(),
+            cs.params.capability,
+            cs.params.clone(),
+            None,
+        )
     };
-    let profile = profile.clone();
     let cs = &mut s.gen_ui.creation;
-    let prompt = cs.prompt.text.trim().to_owned();
-    let cap = cs.params.capability;
-    let params = cs.params.clone();
     let mode = cs.mode;
     let images: Vec<Vec<u8>> = cs.refs.iter().map(|r| r.bytes.clone()).collect();
     let last_frame = cs.last_frame.as_ref().map(|r| r.bytes.clone());
-    let generate_audio = if model.audio_control == AudioControl::Toggle {
+    let generate_audio = if cap.video() && model.audio_control == AudioControl::Toggle {
         params.generate_audio
     } else {
         None
     };
     let model_id = model.id.clone();
     let journal_id = paida_core::project::uid();
-    // Match canvas submissions. Bind the seed once after explicit confirmation
-    // and reuse it in the workflow, idempotency key and recovery journal.
-    let seed = (profile.driver != paida_generation::Driver::Openai)
-        .then_some((journal_id % 2_147_483_647) as u32);
-    let idem = idempotency_key(
+    // Match canvas submissions. Bind the seed once at confirmation and reuse it
+    // across the request, idempotency key, and recovery journal.
+    let seed = frozen_seed.or_else(|| {
+        (profile.driver != paida_generation::Driver::Openai)
+            .then_some((journal_id % 2_147_483_647) as u32)
+    });
+    let effective_seconds = if cap.video() {
+        params.seconds.or(profile.seconds)
+    } else {
+        None
+    };
+    let idem = idempotency_key_with_extras(
         &profile.id,
         &model_id,
         cap,
         &prompt,
         params.dimensions.or(profile.size),
-        params.seconds.or(profile.seconds),
+        effective_seconds,
         seed,
         &images,
+        params.aspect_ratio.as_deref(),
+        params.resolution.as_deref(),
+        generate_audio,
     );
+    let model_override = super::super::submit::explicit_model_id(&profile, &model_id);
     let extras = RequestExtras {
-        model_override: (!profile.models.is_empty()).then(|| model_id.clone()),
+        model_override,
         aspect_ratio: params.aspect_ratio.clone(),
         resolution: params.resolution.clone(),
         generate_audio,

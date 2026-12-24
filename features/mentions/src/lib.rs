@@ -24,8 +24,9 @@ impl MentionKind {
         }
     }
 
+    /// All node kinds may be referenced in director chat; audio shares safe text metadata only.
     pub const fn supports_director_chat(self) -> bool {
-        !matches!(self, Self::Audio)
+        true
     }
 
     pub const fn has_visual_frame(self) -> bool {
@@ -40,6 +41,16 @@ pub struct MentionCandidate {
     pub kind: MentionKind,
     pub role_label: String,
     pub has_image_bytes: bool,
+}
+
+impl MentionCandidate {
+    pub fn picker_role_label(&self) -> &str {
+        if self.kind == MentionKind::Audio {
+            "音频 · 仅文字信息"
+        } else {
+            &self.role_label
+        }
+    }
 }
 
 /// Summary of what the currently attached references would send externally.
@@ -62,15 +73,21 @@ impl RefScope {
         let mut parts = Vec::new();
         let active = self.total.saturating_sub(self.deleted_count);
         if active > 0 {
-            parts.push(format!("{active} 个引用（文字描述）"));
+            if self.audio_count == active {
+                parts.push(format!("{active} 个音频引用（仅文字信息，不附带音频文件）"));
+            } else if self.audio_count > 0 {
+                parts.push(format!(
+                    "{active} 个引用（含 {} 个音频 · 仅文字信息，不附带音频文件）",
+                    self.audio_count
+                ));
+            } else {
+                parts.push(format!("{active} 个引用（文字信息）"));
+            }
         }
         if include_images && self.visual_asset_count > 0 {
             parts.push(format!("附带 {} 张图片/封面", self.visual_asset_count));
         } else if self.visual_asset_count > 0 {
             parts.push("不含图片像素".into());
-        }
-        if self.audio_count > 0 {
-            parts.push(format!("含 {} 个不支持的音频节点", self.audio_count));
         }
         if self.deleted_count > 0 {
             parts.push(format!("含 {} 个已删除节点", self.deleted_count));
@@ -380,17 +397,27 @@ mod tests {
     }
 
     #[test]
-    fn dedupes_filters_audio_and_summarizes_scope() {
+    fn dedupes_includes_audio_metadata_only_and_rejects_missing_refs() {
         let mut host = MockHost {
             state: MentionsState::default(),
             refs: Vec::new(),
             candidates: sample_candidates(),
             events: Vec::new(),
         };
+        assert!(MentionKind::Audio.supports_director_chat());
+        assert!(!MentionKind::Audio.has_visual_frame());
+        assert_eq!(host.candidates[2].picker_role_label(), "音频 · 仅文字信息");
+
         step(&mut host, MentionsEvent::Add(1));
         step(&mut host, MentionsEvent::Add(1));
+        step(&mut host, MentionsEvent::Add(3));
         step(&mut host, MentionsEvent::Add(4));
-        assert_eq!(host.refs, vec![1, 4]);
+        assert_eq!(host.refs, vec![1, 3, 4]);
+
+        // Missing/stale IDs cannot be attached.
+        let fx = step(&mut host, MentionsEvent::Add(999));
+        assert!(matches!(fx.first(), Some(MentionsEffect::Notify(_))));
+        assert_eq!(host.refs, vec![1, 3, 4]);
 
         host.state.open_with("林");
         let filtered = host.state.filter(&host.candidates, true);
@@ -398,15 +425,27 @@ mod tests {
         assert_eq!(filtered[0].id, 1);
 
         host.state.open_with("");
-        assert_eq!(host.state.filter(&host.candidates, true).len(), 3);
+        assert_eq!(host.state.filter(&host.candidates, true).len(), 4);
         assert_eq!(host.state.filter(&host.candidates, false).len(), 4);
 
         let scope = MentionsState::summarize_refs(&host.refs, &host.candidates);
+        assert_eq!(scope.audio_count, 1);
+        assert_eq!(scope.visual_asset_count, 1);
         assert!(scope.describe(false).contains("不含图片像素"));
+        assert!(scope.describe(false).contains("仅文字信息"));
         assert!(scope.describe(true).contains("附带 1 张图片/封面"));
+        assert!(scope.describe(true).contains("不附带音频文件"));
+
+        let audio_only = MentionsState::summarize_refs(&[3], &host.candidates);
+        assert_eq!(audio_only.visual_asset_count, 0);
+        assert!(audio_only.describe(true).contains("仅文字信息"));
+
+        let deleted_scope = MentionsState::summarize_refs(&[3, 999], &host.candidates);
+        assert_eq!(deleted_scope.deleted_count, 1);
+        assert!(deleted_scope.describe(false).contains("已删除"));
 
         step(&mut host, MentionsEvent::Remove(1));
-        assert_eq!(host.refs, vec![4]);
+        assert_eq!(host.refs, vec![3, 4]);
     }
 
     #[test]

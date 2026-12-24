@@ -85,6 +85,14 @@ pub struct ProposalDraftVm {
     pub title: String,
     pub prompt: String,
     pub inputs: Vec<u64>,
+    pub input_labels: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProposalLocateVm {
+    pub label: String,
+    pub enabled: bool,
+    pub tooltip: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,12 +102,16 @@ pub struct ProposalCardVm {
     pub status: ProposalStatus,
     pub valid: bool,
     pub issue: Option<String>,
+    pub notice: Option<String>,
     pub stale_refs: Vec<u64>,
+    pub stale_labels: Vec<String>,
     pub targets: Vec<ProposalTargetVm>,
     pub drafts: Vec<ProposalDraftVm>,
     pub expanded: bool,
     pub can_decide: bool,
     pub is_pending_decision: bool,
+    pub show_diff: bool,
+    pub locate: Option<ProposalLocateVm>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +141,9 @@ pub struct TimelineVm {
     pub visible_limit: usize,
     pub stick_bottom: bool,
     pub busy: bool,
+    /// When `false`, the host composer renders the single stop button and this
+    /// timeline omits duplicate stop controls.
+    pub show_stop_control: bool,
     pub error: Option<String>,
     pub can_continue: bool,
     pub show_settings_cta: bool,
@@ -147,6 +162,7 @@ impl TimelineVm {
             visible_limit: DEFAULT_WINDOW_LIMIT,
             stick_bottom: true,
             busy: false,
+            show_stop_control: true,
             error: None,
             can_continue: false,
             show_settings_cta: false,

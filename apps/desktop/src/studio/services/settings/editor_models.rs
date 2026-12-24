@@ -1,12 +1,17 @@
 //! Stacked model list with operator-triggered discovery (`probe_catalog`,
-//! `chat::models`, `plugin_models`), conservative preview selection, inline
-//! add bar with modality picker, and mixed-catalog row drawer (`model_drawer.rs`).
+//! `chat::models`, `plugin_models`), responsive non-clipping protocol bar,
+//! truthful Chat / Responses / Messages labeling, and clear read-only states.
 use super::super::{Field, Form, SettingsAction, Studio, discovery, widgets};
-use super::{hints, model_drawer};
+use super::hints;
 use paida_feature_connect::{ConnectEvent, PickerModality};
+use paida_feature_settings::{
+    chat_protocol_hint, chat_protocol_short_label, resolved_discovery_path,
+};
 use paida_generation::{Driver, ModelEntry, ModelModality, ModelSource, chat::ChatProtocol};
 use paida_ui::{controls, controls::ButtonExt, glyph::icon, paint::*, tokens::*};
-use rune::{Cursor, El, TextEdit, TextStyle, Tx, col, el, row, text_input};
+use rune::{Cursor, El, TextStyle, Tx, col, el, row, text_input};
+
+const READONLY_TIP: &str = "部署配置为只读，请在配置文件中修改后重启拍嗒";
 
 fn change(s: &mut Studio) -> &mut Form {
     s.gen_ui.editor.as_mut().expect("service editor open")
@@ -18,29 +23,65 @@ fn mini_icon(
     tip: &str,
     tone: Swatch,
     danger_hover: bool,
+    enabled: bool,
     run: impl Fn(&mut Studio, &mut Tx) + 'static,
 ) -> El {
-    let btn = el()
-        .key(key.clone())
-        .label(tip.to_owned())
-        .button_role()
-        .size(26., 26.)
-        .shrink_by(0.)
-        .radius(radius::SMALL)
-        .hover(c(if danger_hover { DANGER_BG } else { ROW.hover }))
-        .press(c(ROW.pressed))
-        .cursor(Cursor::Pointer)
-        .center()
-        .child(icon(ic, 14., tone))
-        .on_press(move |s: &mut Studio, tx: &mut Tx| {
-            run(s, tx);
-            tx.instant();
-        });
+    let btn = if enabled {
+        el().key(key.clone())
+            .label(tip.to_owned())
+            .button_role()
+            .size(26., 26.)
+            .shrink_by(0.)
+            .radius(radius::SMALL)
+            .hover(c(if danger_hover { DANGER_BG } else { ROW.hover }))
+            .press(c(ROW.pressed))
+            .cursor(Cursor::Pointer)
+            .center()
+            .child(icon(ic, 14., tone))
+            .on_press(move |s: &mut Studio, tx: &mut Tx| {
+                run(s, tx);
+                tx.instant();
+            })
+    } else {
+        el().key(key.clone())
+            .label(tip.to_owned())
+            .disabled(true)
+            .size(26., 26.)
+            .shrink_by(0.)
+            .radius(radius::SMALL)
+            .center()
+            .child(icon(ic, 14., DISABLED))
+    };
     paida_ui::hint::<Studio>(btn, &key, tip)
 }
 
-fn model_chips(m: &ModelEntry, budget: f32) -> El {
-    let mut tags = row().gap(5.).items_center();
+fn disabled_soft_btn(key: &str, name: &str, ic: Option<&str>, w: f32, h: f32, tip: &str) -> El {
+    let mut btn = row()
+        .key(key.to_owned())
+        .label(format!("{name}（已禁用）"))
+        .disabled(true)
+        .gap(5.)
+        .center()
+        .size(w, h)
+        .shrink_by(0.)
+        .radius(radius::ELEMENT)
+        .fill(c(INPUT))
+        .border(space::HAIR, c(EDGE_SOFT));
+    if let Some(ic_name) = ic {
+        btn = btn.child(icon(ic_name, 13., DISABLED));
+    }
+    btn = btn.child(caption(name, font::CAPTION, font::MEDIUM, LABEL.disabled).truncate());
+    paida_ui::hint::<Studio>(btn, key, tip)
+}
+
+fn approx_text_w(text: &str) -> f32 {
+    text.chars().fold(0.0_f32, |acc, ch| {
+        acc + if ch.is_ascii() { 6.6 } else { 11.4 }
+    })
+}
+
+fn model_chips(m: &ModelEntry, has_draft: bool, budget: f32) -> El {
+    let mut tags = row().gap(4.).items_center().shrink_by(0.);
     let mut used = 0.0_f32;
     let mod_tag = match m.modality {
         ModelModality::Text => "对话",
@@ -50,12 +91,10 @@ fn model_chips(m: &ModelEntry, budget: f32) -> El {
     };
     let mut items: Vec<(String, Swatch, Swatch)> = vec![(mod_tag.into(), LESS, PAPER)];
     if let Some(ref tm) = m.text_model {
-        let short_proto = match tm.protocol {
-            ChatProtocol::ChatCompletions => "Completions",
-            ChatProtocol::Responses => "Responses",
-            ChatProtocol::AnthropicMessages => "Anthropic",
-        };
-        items.push((short_proto.into(), LESS, PAPER));
+        items.push((chat_protocol_short_label(tm.protocol).into(), LESS, PAPER));
+    }
+    if has_draft {
+        items.push(("草稿".into(), WARNING, WARNING_BG));
     }
     for extra in m.chip_tags() {
         if extra == "不在目录" {
@@ -67,14 +106,12 @@ fn model_chips(m: &ModelEntry, budget: f32) -> El {
         }
     }
     for (txt_val, fg, bg) in items {
-        let approx_w = txt_val
-            .chars()
-            .fold(12.0_f32, |a, ch| a + if ch.is_ascii() { 6.2 } else { 10.6 });
+        let approx_w = approx_text_w(&txt_val) + 12.;
         if used + approx_w > budget {
             break;
         }
         tags = tags.child(widgets::muted_tag(&txt_val, fg, bg));
-        used += approx_w + 5.;
+        used += approx_w + 4.;
     }
     tags
 }
@@ -86,6 +123,7 @@ fn discovery_preview_panel(f: &Form, w: f32) -> Option<El> {
     }
     let filtered = dir.filtered();
     let selected_n = dir.selected.len();
+    let inner = (w - 20.).max(80.);
     let mut panel = col()
         .key("cfg-discovery-panel")
         .w(w)
@@ -96,71 +134,91 @@ fn discovery_preview_panel(f: &Form, w: f32) -> Option<El> {
         .padding(10.)
         .gap(6.);
 
-    panel = panel.child(
-        row()
-            .w((w - 20.).max(80.))
-            .shrink_by(0.)
-            .gap(6.)
-            .items_center()
-            .child(
-                caption(
-                    format!("{} · {} 条", dir.source.label(), filtered.len()),
-                    font::DETAIL,
-                    font::MEDIUM,
-                    INK,
-                )
-                .truncate(),
-            )
-            .child(el().grow(1.))
-            .child(widgets::soft_btn(
-                "cfg-disc-all",
-                "全选可导入",
-                None,
-                74.,
-                24.,
-                |s, _| {
-                    let edit = change(s);
-                    let _ = discovery::apply_connect_event(
-                        &mut edit.connect_state,
-                        &[],
-                        ConnectEvent::SelectAllEligibleDirectory,
-                    );
-                },
-            ))
-            .child(widgets::solid_action(
-                "cfg-disc-import",
-                &format!("导入所选 ({selected_n})"),
-                None,
-                96.,
-                24.,
-                |s, _| {
-                    let edit = change(s);
-                    let added = edit.import_selected_discovered();
-                    edit.status = if added > 0 {
-                        format!("已加入 {added} 个模型（保留手动覆盖），点击「保存」生效")
-                    } else {
-                        "请先勾选可导入且非手动覆盖的模型".into()
-                    };
-                },
-            ))
-            .child(mini_icon(
-                "cfg-disc-close".into(),
-                "close",
-                "关闭发现预览",
-                MUTED,
-                false,
-                |s, _| {
-                    let edit = change(s);
-                    let _ = discovery::apply_connect_event(
-                        &mut edit.connect_state,
-                        &[],
-                        ConnectEvent::ClearDirectory,
-                    );
-                },
-            )),
+    let title_lbl = caption(
+        format!("{} · {} 条", dir.source.label(), filtered.len()),
+        font::DETAIL,
+        font::MEDIUM,
+        INK,
+    )
+    .truncate();
+    let select_all_btn =
+        widgets::soft_btn("cfg-disc-all", "全选可导入", None, 76., 24., |s, _| {
+            let edit = change(s);
+            let _ = discovery::apply_connect_event(
+                &mut edit.connect_state,
+                &[],
+                ConnectEvent::SelectAllEligibleDirectory,
+            );
+        });
+    let import_btn = widgets::solid_action(
+        "cfg-disc-import",
+        &format!("导入所选 ({selected_n})"),
+        None,
+        96.,
+        24.,
+        |s, _| {
+            let edit = change(s);
+            let added = edit.import_selected_discovered();
+            edit.status = if added > 0 {
+                format!("已加入 {added} 个模型（保留手动覆盖），点击「保存」生效")
+            } else {
+                "请先勾选可导入且非手动覆盖的模型".into()
+            };
+        },
+    );
+    let close_btn = mini_icon(
+        "cfg-disc-close".into(),
+        "close",
+        "关闭发现预览",
+        MUTED,
+        false,
+        true,
+        |s, _| {
+            let edit = change(s);
+            let _ = discovery::apply_connect_event(
+                &mut edit.connect_state,
+                &[],
+                ConnectEvent::ClearDirectory,
+            );
+        },
     );
 
-    let inner = (w - 20.).max(80.);
+    if inner >= 360. {
+        panel = panel.child(
+            row()
+                .w(inner)
+                .shrink_by(0.)
+                .gap(6.)
+                .items_center()
+                .child(title_lbl)
+                .child(el().grow(1.))
+                .child(select_all_btn)
+                .child(import_btn)
+                .child(close_btn),
+        );
+    } else {
+        panel = panel
+            .child(
+                row()
+                    .w(inner)
+                    .shrink_by(0.)
+                    .gap(6.)
+                    .items_center()
+                    .child(title_lbl)
+                    .child(el().grow(1.))
+                    .child(close_btn),
+            )
+            .child(
+                row()
+                    .w(inner)
+                    .shrink_by(0.)
+                    .gap(6.)
+                    .items_center()
+                    .child(select_all_btn)
+                    .child(import_btn),
+            );
+    }
+
     panel = panel.child(
         row()
             .size(inner, 28.)
@@ -197,12 +255,21 @@ fn discovery_preview_panel(f: &Form, w: f32) -> Option<El> {
         let checked = dir.is_selected(&entry.id);
         let eid = entry.id.clone();
         let can_pick = entry.can_auto_import();
-        let badge = if entry.manual_override {
-            ("手动覆盖", WARNING, WARNING_BG)
+        let (badge, row_tip) = if entry.manual_override {
+            (
+                ("手动覆盖", WARNING, WARNING_BG),
+                format!("{} · 已手动覆盖，跳过自动导入", entry.id),
+            )
         } else if !entry.has_explicit_capabilities {
-            ("需手动声明", WARNING, WARNING_BG)
+            (
+                ("需手动声明", WARNING, WARNING_BG),
+                format!("{} · 缺少明确能力声明，请手动添加", entry.id),
+            )
         } else if entry.already_configured {
-            ("已配置", LESS, CARD)
+            (
+                ("已配置", LESS, CARD),
+                format!("{} · 已在模型列表中", entry.id),
+            )
         } else if let Some(mod_v) = entry.modality {
             let txt_lbl = match mod_v {
                 PickerModality::Text => "对话",
@@ -210,12 +277,16 @@ fn discovery_preview_panel(f: &Form, w: f32) -> Option<El> {
                 PickerModality::Image => "生图",
                 PickerModality::Video => "生视频",
             };
-            (txt_lbl, BLUE, ACCENT_SOFT)
+            ((txt_lbl, BLUE, ACCENT_SOFT), entry.id.clone())
         } else {
-            ("未知类型", MUTED, CARD)
+            (
+                ("未知类型", MUTED, CARD),
+                format!("{} · 未知模型类型", entry.id),
+            )
         };
+        let key = format!("cfg-disc-row-{di}");
         let row_el = row()
-            .key(format!("cfg-disc-row-{di}"))
+            .key(key.clone())
             .label(entry.display_name().to_owned())
             .button_role()
             .disabled(!can_pick)
@@ -244,8 +315,9 @@ fn discovery_preview_panel(f: &Form, w: f32) -> Option<El> {
                     entry.display_name(),
                     font::DETAIL,
                     if checked { font::MEDIUM } else { font::NORMAL },
-                    INK,
+                    if can_pick { INK } else { MUTED },
                 )
+                .size((inner - 120.).max(40.), 15.)
                 .truncate(),
             )
             .child(el().grow(1.))
@@ -259,12 +331,12 @@ fn discovery_preview_panel(f: &Form, w: f32) -> Option<El> {
                 );
                 tx.instant();
             });
-        panel = panel.child(row_el);
+        panel = panel.child(paida_ui::hint::<Studio>(row_el, &key, &row_tip));
     }
     Some(panel)
 }
 
-pub(super) fn render(f: &Form, w: f32) -> El {
+pub(super) fn render(f: &Form, w: f32, managed: bool, overlay_open: bool) -> El {
     let mut section = col().key("cfg-models-section").w(w).shrink_by(0.).gap(10.);
 
     let fetch_label = if f.profile.driver == Driver::Plugin {
@@ -277,95 +349,169 @@ pub(super) fn render(f: &Form, w: f32) -> El {
     } else {
         76.
     };
-    let fetch_btn = row()
-        .key("cfg-fetch-models")
-        .label(fetch_label)
-        .button_role()
-        .size(fetch_w, 28.)
-        .shrink_by(0.)
-        .gap(4.)
-        .center()
-        .radius(radius::ELEMENT)
-        .hover(c(ROW.hover))
-        .press(c(ROW.pressed))
-        .cursor(Cursor::Pointer)
-        .child(icon("refresh", 13., LESS))
-        .child(label(fetch_label, font::CAPTION, LESS))
-        .on_press(|s: &mut Studio, tx: &mut Tx| {
-            s.apply_connection(SettingsAction::Catalog, tx);
-        });
-    let add_btn = widgets::soft_btn(
-        "cfg-add-model-open",
-        "添加模型",
-        Some("add"),
-        88.,
-        28.,
-        |s, _| {
-            let edit = change(s);
-            edit.adding_model = !edit.adding_model;
-        },
-    );
+    let fetch_btn = if managed {
+        disabled_soft_btn(
+            "cfg-fetch-models",
+            fetch_label,
+            Some("refresh"),
+            fetch_w,
+            26.,
+            READONLY_TIP,
+        )
+    } else {
+        let btn = row()
+            .key("cfg-fetch-models")
+            .label(fetch_label)
+            .button_role()
+            .size(fetch_w, 26.)
+            .shrink_by(0.)
+            .gap(4.)
+            .center()
+            .radius(radius::ELEMENT)
+            .hover(c(ROW.hover))
+            .press(c(ROW.pressed))
+            .cursor(Cursor::Pointer)
+            .child(icon("refresh", 13., LESS))
+            .child(label(fetch_label, font::CAPTION, LESS))
+            .on_press(|s: &mut Studio, tx: &mut Tx| {
+                s.apply_connection(SettingsAction::Catalog, tx);
+            });
+        paida_ui::hint::<Studio>(
+            btn,
+            "cfg-fetch-models",
+            if f.profile.driver == Driver::Plugin {
+                "点击后向插件声明的相对路径发起元数据 GET 请求"
+            } else {
+                "点击后拉取服务模型目录（不触发生成）"
+            },
+        )
+    };
+    let add_btn = if managed {
+        disabled_soft_btn(
+            "cfg-add-model-open",
+            "添加模型",
+            Some("add"),
+            84.,
+            26.,
+            READONLY_TIP,
+        )
+    } else {
+        paida_ui::hint::<Studio>(
+            widgets::soft_btn(
+                "cfg-add-model-open",
+                "添加模型",
+                Some("add"),
+                84.,
+                26.,
+                |s, _| change(s).open_add_model_drawer(),
+            ),
+            "cfg-add-model-open",
+            "手动声明模型 ID、类型、协议与能力",
+        )
+    };
+
     let mut header = row()
         .key("cfg-models-header")
         .w(w)
         .h(28.)
         .shrink_by(0.)
+        .gap(6.)
         .items_center()
-        .child(caption("模型列表", font::BODY, font::MEDIUM, INK))
-        .child(el().grow(1.));
-    if f.profile.driver == Driver::Openai && w >= 380. {
-        let proto = f
-            .settings_state
-            .discovery_protocol
-            .unwrap_or(ChatProtocol::ChatCompletions);
-        header = header
-            .child(widgets::soft_btn(
-                "cfg-discover-chat",
-                "发现对话",
-                Some("search"),
-                82.,
-                26.,
-                move |s, tx| {
-                    s.apply_connection(SettingsAction::DiscoverChat(proto), tx);
-                },
-            ))
-            .child(el().size(6., 1.));
+        .child(caption("模型列表", font::BODY, font::MEDIUM, INK));
+    if managed {
+        header = header.child(hints::read_only_badge("cfg-models-readonly"));
     }
-    header = header
-        .child(fetch_btn)
-        .child(el().size(6., 1.))
-        .child(add_btn);
+    header = header.child(el().grow(1.)).child(fetch_btn).child(add_btn);
     section = section.child(header);
 
-    // Compact discovery protocol selector for OpenAI-compatible gateways
+    // Truthful responsive discovery protocol selector for OpenAI-compatible gateways
     if f.profile.driver == Driver::Openai {
         let active_proto = f
             .settings_state
             .discovery_protocol
             .unwrap_or(ChatProtocol::ChatCompletions);
-        let mut proto_bar = row()
-            .key("cfg-disc-proto-bar")
-            .w(w)
-            .h(24.)
-            .shrink_by(0.)
-            .gap(6.)
-            .items_center();
-        proto_bar = proto_bar.child(label("发现协议", font::DETAIL, MUTED));
-        for (pi, (proto, name)) in [
-            (ChatProtocol::ChatCompletions, "Completions"),
-            (ChatProtocol::Responses, "Responses"),
-            (ChatProtocol::AnthropicMessages, "Anthropic"),
+        let discover_btn_w = if w >= 320. { 150. } else { w };
+        let discover_tip = match resolved_discovery_path(f.value(Field::Address), active_proto) {
+            Some(url) => {
+                format!("点击后请求 GET {url}（仅拉取元数据，不自动开启生图/视频/音频能力）")
+            }
+            None => "按当前协议获取对话模型（仅拉取元数据，不自动开启生图/视频/音频能力）".into(),
+        };
+        let discover_btn = if managed {
+            disabled_soft_btn(
+                "cfg-discover-chat",
+                "按协议获取对话模型",
+                Some("search"),
+                discover_btn_w,
+                26.,
+                READONLY_TIP,
+            )
+        } else {
+            paida_ui::hint::<Studio>(
+                widgets::soft_btn(
+                    "cfg-discover-chat",
+                    "按协议获取对话模型",
+                    Some("search"),
+                    discover_btn_w,
+                    26.,
+                    move |s, tx| {
+                        s.apply_connection(SettingsAction::DiscoverChat(active_proto), tx);
+                    },
+                ),
+                "cfg-discover-chat",
+                &discover_tip,
+            )
+        };
+
+        let mut chips = row().gap(5.).items_center().shrink_by(0.);
+        chips = chips.child(label("发现协议", font::DETAIL, MUTED).shrink_by(0.));
+        let chip_budget = ((w - 58. - 10.) / 3.).max(44.);
+        for (pi, (proto, target_w)) in [
+            (ChatProtocol::ChatCompletions, 48.0_f32),
+            (ChatProtocol::Responses, 74.0_f32),
+            (ChatProtocol::AnthropicMessages, 70.0_f32),
         ]
         .into_iter()
         .enumerate()
         {
+            let name = chat_protocol_short_label(proto);
             let on = active_proto == proto;
-            proto_bar = proto_bar.child(
-                el().key(format!("cfg-disc-proto-{pi}"))
-                    .label(name)
+            let cw = target_w.min(chip_budget);
+            let key = format!("cfg-disc-proto-{pi}");
+            let tip = if managed {
+                READONLY_TIP.to_owned()
+            } else {
+                match resolved_discovery_path(f.value(Field::Address), proto) {
+                    Some(url) => format!("{} · 发现请求：{url}", chat_protocol_hint(proto)),
+                    None => chat_protocol_hint(proto).to_owned(),
+                }
+            };
+            let chip = if managed {
+                el().key(key.clone())
+                    .label(format!("{name}（只读）"))
+                    .disabled(true)
+                    .a11y_selected(on)
+                    .size(cw, 24.)
+                    .shrink_by(0.)
+                    .radius(radius::SMALL)
+                    .fill(c(if on { CARD } else { PANEL }))
+                    .border(space::HAIR, c(EDGE_SOFT))
+                    .center()
+                    .child(
+                        caption(
+                            name,
+                            font::DETAIL,
+                            if on { font::MEDIUM } else { font::NORMAL },
+                            if on { MUTED } else { DISABLED },
+                        )
+                        .truncate(),
+                    )
+            } else {
+                el().key(key.clone())
+                    .label(format!("{name} 协议"))
                     .button_role()
                     .a11y_selected(on)
-                    .size(78., 22.)
+                    .size(cw, 24.)
                     .shrink_by(0.)
                     .radius(radius::SMALL)
                     .fill(c(if on { RAIL_ACTIVE } else { CARD }))
@@ -373,30 +519,59 @@ pub(super) fn render(f: &Form, w: f32) -> El {
                     .hover(c(ROW.hover))
                     .cursor(Cursor::Pointer)
                     .center()
-                    .child(caption(
-                        name,
-                        font::DETAIL,
-                        if on { font::MEDIUM } else { font::NORMAL },
-                        if on { INK } else { LESS },
-                    ))
+                    .child(
+                        caption(
+                            name,
+                            font::DETAIL,
+                            if on { font::MEDIUM } else { font::NORMAL },
+                            if on { INK } else { LESS },
+                        )
+                        .truncate(),
+                    )
                     .on_press(move |s: &mut Studio, tx: &mut Tx| {
                         change(s).settings_state.discovery_protocol = Some(proto);
                         tx.instant();
-                    }),
-            );
+                    })
+            };
+            chips = chips.child(paida_ui::hint::<Studio>(chip, &key, &tip));
         }
-        if w < 380. {
-            proto_bar = proto_bar.child(el().grow(1.)).child(widgets::soft_btn(
-                "cfg-discover-chat",
-                "发现",
-                Some("search"),
-                56.,
-                22.,
-                move |s, tx| {
-                    s.apply_connection(SettingsAction::DiscoverChat(active_proto), tx);
-                },
-            ));
-        }
+
+        // Single clean bar on wide cards; wraps cleanly to 2 compact rows at 840x560 / 932x620
+        let proto_bar = if w >= 456. {
+            row()
+                .key("cfg-disc-proto-bar")
+                .w(w)
+                .h(26.)
+                .shrink_by(0.)
+                .gap(8.)
+                .items_center()
+                .child(chips)
+                .child(el().grow(1.))
+                .child(discover_btn)
+        } else {
+            let mut action_row = row()
+                .key("cfg-disc-action-row")
+                .w(w)
+                .h(26.)
+                .shrink_by(0.)
+                .gap(8.)
+                .items_center()
+                .child(discover_btn);
+            if w >= 290. {
+                action_row = action_row.child(
+                    label("仅拉取元数据", font::DETAIL, MUTED)
+                        .size((w - discover_btn_w - 8.).max(40.), 14.)
+                        .truncate(),
+                );
+            }
+            col()
+                .key("cfg-disc-proto-bar")
+                .w(w)
+                .shrink_by(0.)
+                .gap(6.)
+                .child(chips.w(w).h(24.))
+                .child(action_row)
+        };
         section = section.child(proto_bar);
     }
 
@@ -404,178 +579,39 @@ pub(super) fn render(f: &Form, w: f32) -> El {
         section = section.child(banner.key("cfg-catalog-banner"));
     }
 
-    if let Some(disc_panel) = discovery_preview_panel(f, w) {
+    if !managed && let Some(disc_panel) = discovery_preview_panel(f, w) {
         section = section.child(disc_panel);
     }
 
-    // Inline add bar when `+ 添加模型` is open (ID + optional display name + modality)
-    if f.adding_model {
-        let input_w = (w - 102.).max(100.);
-        let mut mod_pick = row().w(w).h(24.).shrink_by(0.).gap(6.).items_center();
-        mod_pick = mod_pick.child(label("类型", font::DETAIL, LESS));
-        for (mi, mod_v) in [
-            ModelModality::Image,
-            ModelModality::Video,
-            ModelModality::Text,
-            ModelModality::Audio,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let on = f.new_model_modality == mod_v;
-            mod_pick = mod_pick.child(
-                el().key(format!("cfg-new-mod-{mi}"))
-                    .label(mod_v.label())
-                    .button_role()
-                    .a11y_selected(on)
-                    .size(48., 22.)
-                    .shrink_by(0.)
-                    .radius(radius::SMALL)
-                    .fill(c(if on { RAIL_ACTIVE } else { CARD }))
-                    .border(space::HAIR, c(if on { EDGE_STRONG } else { EDGE_SOFT }))
-                    .hover(c(ROW.hover))
-                    .cursor(Cursor::Pointer)
-                    .center()
-                    .child(caption(
-                        mod_v.label(),
-                        font::DETAIL,
-                        if on { font::MEDIUM } else { font::NORMAL },
-                        if on { INK } else { LESS },
-                    ))
-                    .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                        change(s).new_model_modality = mod_v;
-                        tx.instant();
-                    }),
-            );
-        }
-        section = section.child(
-            col()
-                .key("cfg-add-model-bar")
-                .w(w)
-                .shrink_by(0.)
-                .gap(6.)
-                .child(mod_pick)
-                .child(
-                    row()
-                        .w(w)
-                        .h(34.)
-                        .shrink_by(0.)
-                        .gap(6.)
-                        .items_center()
-                        .child(
-                            row()
-                                .size(input_w, 32.)
-                                .px(10.)
-                                .items_center()
-                                .radius(radius::ELEMENT)
-                                .fill(c(PANEL))
-                                .border(
-                                    space::HAIR,
-                                    c(if f.fields[Field::NewModel as usize].focused {
-                                        FIELD.focus
-                                    } else {
-                                        EDGE
-                                    }),
-                                )
-                                .child(
-                                    text_input(
-                                        &f.fields[Field::NewModel as usize],
-                                        TextStyle::new(font::BODY, font::NORMAL),
-                                    )
-                                    .key("cfg-add-model")
-                                    .label("手动添加模型 ID")
-                                    .on_edit_opt(|s: &mut Studio| {
-                                        s.gen_ui
-                                            .editor
-                                            .as_mut()
-                                            .map(|v| &mut v.fields[Field::NewModel as usize])
-                                    })
-                                    .single_line()
-                                    .color(c(INK))
-                                    .placeholder("输入模型 ID，如 gpt-image-1", c(PLACEHOLDER))
-                                    .caret(c(BLUE), c(SELECTION))
-                                    .size((input_w - 20.).max(40.), 16.),
-                                ),
-                        )
-                        .child(widgets::solid_action(
-                            "cfg-add-model-btn",
-                            "添加",
-                            None,
-                            58.,
-                            32.,
-                            |s, _| {
-                                let edit = change(s);
-                                let id = edit.value(Field::NewModel).to_owned();
-                                let lbl = edit.value(Field::NewModelLabel).to_owned();
-                                if !id.is_empty() {
-                                    edit.add_model_with(
-                                        id,
-                                        lbl,
-                                        edit.new_model_modality,
-                                        ModelSource::Manual,
-                                    );
-                                    edit.fields[Field::NewModel as usize] = TextEdit::new("");
-                                    edit.fields[Field::NewModelLabel as usize] = TextEdit::new("");
-                                    edit.adding_model = false;
-                                }
-                            },
-                        ))
-                        .child(mini_icon(
-                            "cfg-add-model-close".into(),
-                            "close",
-                            "收起",
-                            MUTED,
-                            false,
-                            |s, _| change(s).adding_model = false,
-                        )),
-                )
-                .child(widgets::settings_input(
-                    "cfg-add-model-label".into(),
-                    &f.fields[Field::NewModelLabel as usize],
-                    "显示名称（可选）",
-                    "留空则沿用模型 ID",
-                    w,
-                    30.,
-                    |s| {
-                        s.gen_ui
-                            .editor
-                            .as_mut()
-                            .map(|v| &mut v.fields[Field::NewModelLabel as usize])
-                    },
-                )),
-        );
-    }
-
     // Quick-add pills for un-added legacy catalog models returned by `probe_catalog`
-    let unadded: Vec<(usize, String)> = f
-        .catalog_models
-        .iter()
-        .enumerate()
-        .filter(|(_, cm)| !f.profile.models.iter().any(|m| m.id == cm.id))
-        .map(|(i, cm)| (i, cm.id.clone()))
-        .collect();
-    if !unadded.is_empty() {
-        let mut pills = col().key("cfg-catalog-pills").w(w).shrink_by(0.).gap(5.);
-        pills = pills.child(label(
-            format!("目录返回 {} 个未添加模型（点击快速加入）", unadded.len()),
-            font::DETAIL,
-            MUTED,
-        ));
-        let mut line = row().w(w).shrink_by(0.).gap(6.);
-        let mut used = 0.0_f32;
-        for (ci, id) in unadded.into_iter().take(12) {
-            let approx_w = (id
-                .chars()
-                .fold(24.0_f32, |a, ch| a + if ch.is_ascii() { 6.5 } else { 11. }))
-            .clamp(56., w);
-            if used > 0. && used + approx_w > w {
-                pills = pills.child(line);
-                line = row().w(w).shrink_by(0.).gap(6.);
-                used = 0.;
-            }
-            let cid = id.clone();
-            line = line.child(
-                el().key(format!("catalog-add-{ci}"))
+    if !managed {
+        let unadded: Vec<(usize, String)> = f
+            .catalog_models
+            .iter()
+            .enumerate()
+            .filter(|(_, cm)| !f.profile.models.iter().any(|m| m.id == cm.id))
+            .map(|(i, cm)| (i, cm.id.clone()))
+            .collect();
+        if !unadded.is_empty() {
+            let mut pills = col().key("cfg-catalog-pills").w(w).shrink_by(0.).gap(5.);
+            pills = pills.child(label(
+                format!("目录返回 {} 个未添加模型（点击快速加入）", unadded.len()),
+                font::DETAIL,
+                MUTED,
+            ));
+            let mut line = row().w(w).shrink_by(0.).gap(6.);
+            let mut used = 0.0_f32;
+            for (ci, id) in unadded.into_iter().take(12) {
+                let approx_w = (approx_text_w(&id) + 22.).clamp(56., w);
+                if used > 0. && used + approx_w > w {
+                    pills = pills.child(line);
+                    line = row().w(w).shrink_by(0.).gap(6.);
+                    used = 0.;
+                }
+                let cid = id.clone();
+                let key = format!("catalog-add-{ci}");
+                let pill = el()
+                    .key(key.clone())
                     .label(format!("添加目录模型 {id}"))
                     .button_role()
                     .size(approx_w, 24.)
@@ -591,12 +627,13 @@ pub(super) fn render(f: &Form, w: f32) -> El {
                     .on_press(move |s: &mut Studio, tx: &mut Tx| {
                         change(s).add_model(cid.clone(), ModelSource::Catalog);
                         tx.instant();
-                    }),
-            );
-            used += approx_w + 6.;
+                    });
+                line = line.child(paida_ui::hint::<Studio>(pill, &key, &id));
+                used += approx_w + 6.;
+            }
+            pills = pills.child(line);
+            section = section.child(pills);
         }
-        pills = pills.child(line);
-        section = section.child(pills);
     }
 
     // Stacked model rows container
@@ -605,7 +642,7 @@ pub(super) fn render(f: &Form, w: f32) -> El {
         .w(w)
         .shrink_by(0.)
         .radius(radius::CONTROL)
-        .fill(c(PANEL))
+        .fill(c(if managed { INPUT } else { PANEL }))
         .border(space::HAIR, c(EDGE_SOFT))
         .clip_rounded(radius::CONTROL);
 
@@ -624,7 +661,15 @@ pub(super) fn render(f: &Form, w: f32) -> El {
                 .items_center()
                 .child(label(note, font::BODY, LESS).truncate())
                 .child(el().grow(1.))
-                .child(label("可拉取目录或手动添加", font::DETAIL, MUTED)),
+                .child(label(
+                    if managed {
+                        "由部署配置声明"
+                    } else {
+                        "可拉取目录或手动添加"
+                    },
+                    font::DETAIL,
+                    MUTED,
+                )),
         );
     }
 
@@ -634,96 +679,146 @@ pub(super) fn render(f: &Form, w: f32) -> El {
         }
         let is_default = !f.profile.model.is_empty() && f.profile.model == m.id;
         let is_editing = f.editing_model == Some(idx);
-        let right_w = 128.;
-        let left_budget = (w - right_w - 40.).max(60.);
-        let name_budget = (left_budget * 0.56).max(52.);
-        let chip_budget = (left_budget - name_budget - 8.).max(0.);
-        let actions = row()
-            .gap(4.)
-            .items_center()
-            .shrink_by(0.)
-            .child(mini_icon(
-                format!("model-default-{idx}"),
-                "link",
-                if is_default {
-                    "当前默认模型"
+        let has_draft = f.has_model_draft(&m.id);
+        let right_w = if managed { 126. } else { 130. };
+        let left_budget = (w - right_w - 36.).max(60.);
+        let raw_name_w = m
+            .display_name()
+            .chars()
+            .fold(4.0_f32, |a, ch| a + if ch.is_ascii() { 7.6 } else { 13.4 });
+        let name_w = raw_name_w.min((left_budget * 0.52).max(52.));
+        let chip_budget = (left_budget - name_w - 8.).max(0.);
+        let default_key = if overlay_open && is_editing {
+            format!("model-default-bg-{idx}")
+        } else {
+            format!("model-default-{idx}")
+        };
+        let actions = if managed {
+            row()
+                .gap(4.)
+                .items_center()
+                .shrink_by(0.)
+                .child(if is_default {
+                    widgets::muted_tag("默认", LESS, CARD)
                 } else {
-                    "设为默认模型"
-                },
-                if is_default { BLUE } else { MUTED },
-                false,
-                move |s, _| change(s).toggle_default_model(idx, false),
-            ))
-            .child(mini_icon(
-                format!("model-edit-{idx}"),
-                "pencil",
-                "编辑能力、协议与音画参数",
-                if is_editing { BLUE } else { MUTED },
-                false,
-                move |s, _| change(s).open_model_drawer(idx),
-            ))
-            .child(mini_icon(
-                format!("model-remove-{idx}"),
-                "trash",
-                "移除模型",
-                MUTED,
-                true,
-                move |s, _| change(s).remove_model(idx),
-            ))
-            .child(controls::switch(
-                format!("model-toggle-{idx}"),
-                if is_default {
-                    "取消默认模型"
-                } else {
-                    "设为默认模型"
-                },
-                [38., 22.],
-                is_default,
-                true,
-                move |s: &mut Studio, _| change(s).toggle_default_model(idx, true),
-            ));
+                    el().size(26., 26.)
+                })
+                .child(mini_icon(
+                    format!("model-edit-{idx}"),
+                    "eye",
+                    "查看模型参数（只读）",
+                    MUTED,
+                    false,
+                    true,
+                    move |s, _| change(s).open_model_drawer(idx),
+                ))
+                .child(mini_icon(
+                    format!("model-remove-{idx}"),
+                    "trash",
+                    READONLY_TIP,
+                    DISABLED,
+                    false,
+                    false,
+                    |_: &mut Studio, _| {},
+                ))
+                .child(controls::switch(
+                    format!("model-toggle-{idx}"),
+                    if is_default {
+                        "默认模型（只读）"
+                    } else {
+                        "非默认模型（只读）"
+                    },
+                    [38., 22.],
+                    is_default,
+                    false,
+                    |_: &mut Studio, _| {},
+                ))
+        } else {
+            row()
+                .gap(4.)
+                .items_center()
+                .shrink_by(0.)
+                .child(mini_icon(
+                    default_key,
+                    "link",
+                    if is_default {
+                        "当前默认模型"
+                    } else {
+                        "设为默认模型"
+                    },
+                    if is_default { BLUE } else { MUTED },
+                    false,
+                    true,
+                    move |s, _| change(s).toggle_default_model(idx, false),
+                ))
+                .child(mini_icon(
+                    format!("model-edit-{idx}"),
+                    "pencil",
+                    "编辑能力、协议与音画参数",
+                    if is_editing { BLUE } else { MUTED },
+                    false,
+                    true,
+                    move |s, _| change(s).open_model_drawer(idx),
+                ))
+                .child(mini_icon(
+                    format!("model-remove-{idx}"),
+                    "trash",
+                    "移除模型",
+                    MUTED,
+                    true,
+                    true,
+                    move |s, _| change(s).remove_model(idx),
+                ))
+                .child(controls::switch(
+                    format!("model-toggle-{idx}"),
+                    if is_default {
+                        "取消默认模型"
+                    } else {
+                        "设为默认模型"
+                    },
+                    [38., 22.],
+                    is_default,
+                    true,
+                    move |s: &mut Studio, _| change(s).toggle_default_model(idx, true),
+                ))
+        };
+        let label_key = format!("model-label-{idx}");
+        let label_tip = if m.label.trim().is_empty() || m.label.trim() == m.id {
+            m.id.clone()
+        } else {
+            format!("{}（{}）", m.display_name(), m.id)
+        };
+        let name_el = caption(
+            m.display_name(),
+            font::BODY,
+            if is_default {
+                font::MEDIUM
+            } else {
+                font::NORMAL
+            },
+            if managed { SECONDARY } else { INK },
+        )
+        .key(label_key.clone())
+        .size(name_w, 18.)
+        .truncate();
         let row_el = row()
             .key(format!("model-row-{idx}"))
             .w(w)
             .h(46.)
             .shrink_by(0.)
-            .px(14.)
+            .px(12.)
             .gap(8.)
             .items_center()
-            .hover(c(HOVER_SOFT).alpha(0.35))
-            .child(
-                caption(
-                    m.display_name(),
-                    font::BODY,
-                    if is_default {
-                        font::MEDIUM
-                    } else {
-                        font::NORMAL
-                    },
-                    INK,
-                )
-                .size(
-                    (m.display_name()
-                        .chars()
-                        .fold(4.0_f32, |a, ch| a + if ch.is_ascii() { 7.6 } else { 13.4 }))
-                    .min(name_budget),
-                    18.,
-                )
-                .truncate(),
-            )
-            .child(if chip_budget >= 36. {
-                model_chips(m, chip_budget)
+            .hover(c(if managed { INPUT } else { HOVER_SOFT }).alpha(0.35))
+            .child(paida_ui::hint::<Studio>(name_el, &label_key, &label_tip))
+            .child(if chip_budget >= 34. {
+                model_chips(m, has_draft, chip_budget)
             } else {
                 el().size(0., 0.)
             })
             .child(el().grow(1.))
             .child(actions);
         table = table.child(row_el);
-        if is_editing {
-            table = table
-                .child(widgets::hairline(w, HAIRLINE))
-                .child(model_drawer::render(f, m, idx, w));
-        }
     }
 
     section.child(table)
