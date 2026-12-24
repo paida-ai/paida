@@ -26,6 +26,7 @@ if [[ "$mode" != --reader-only ]]; then set -- "$@" --window; fi
 python3 tools/media/verify.py "$@"
 
 python3 tools/check-service.py "$target/Contents/MacOS/Paida" --desktop --media --evidence "$(dirname "$evidence")/mcp-mac.json"
+python3 -B tools/check-installed-director.py "$target/Contents/MacOS/Paida" --evidence "$(dirname "$evidence")/director-mac.json"
 python3 tools/check-generation.py "$target/Contents/MacOS/Paida" --desktop --evidence "$(dirname "$evidence")/generation-mac.json"
 if [[ "$mode" != --reader-only ]]; then
     python3 tools/check-generation.py "$target/Contents/MacOS/Paida" --live --evidence "$(dirname "$evidence")/generation-live.json"

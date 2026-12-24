@@ -24,6 +24,9 @@ if ($LASTEXITCODE) { throw 'Installed notices or controls verification failed' }
 $client = Join-Path $PSScriptRoot '../check-service.py'
 & $python $client $exe --desktop --media --evidence "$evidence/mcp-windows.json"
 if ($LASTEXITCODE) { throw 'Packaged MCP process failed' }
+$directorCheck = Join-Path $PSScriptRoot '../check-installed-director.py'
+& $python -B -X utf8 $directorCheck $exe --evidence "$evidence/director-windows.json"
+if ($LASTEXITCODE) { throw 'Packaged audio and director checks failed' }
 & $python $client $exe --live --media --evidence "$evidence/mcp-windows-live.json"
 if ($LASTEXITCODE) { throw 'Live MCP commands failed' }
 $contract = Join-Path $PSScriptRoot '../check-generation.py'
@@ -80,6 +83,8 @@ Expand-Archive -LiteralPath "$PSScriptRoot/../../dist/Paida-win-x64.zip" -Destin
 if ($LASTEXITCODE) { throw 'Portable notices or controls verification failed' }
 & $python $check "$portable\Paida.exe" "$evidence\windows-portable.json"
 if ($LASTEXITCODE) { throw 'Portable media test failed' }
+& $python -B -X utf8 $directorCheck "$portable\Paida.exe" --evidence "$evidence/director-windows-portable.json"
+if ($LASTEXITCODE) { throw 'Portable audio and director checks failed' }
 @{
     firstInstall=$true
     hiddenHostTools=$hostTools.Count

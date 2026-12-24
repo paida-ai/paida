@@ -49,6 +49,7 @@ for backend in x11 wayland; do
     fi
     if [[ "$backend" = x11 ]]; then
         python3 tools/check-service.py "$app" --desktop --media --evidence "$out/mcp-linux.json"
+        python3 -B tools/check-installed-director.py "$app" --evidence "$out/director-linux.json"
         python3 tools/check-generation.py "$app" --desktop --evidence "$out/generation-linux.json"
     fi
     "${opts[@]}" python3 tools/check-service.py "$app" --live --media --evidence "$out/mcp-$backend.json"
