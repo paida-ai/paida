@@ -387,7 +387,7 @@ fn finish_change_when_untouched_false_syncs_credential_state_correctly() {
     // C: saved_cleared_key=true & password empty & name modified -> clears flag, sets Auth::None.
     let rt_c = dispatch_tx(
         guard.dir.clone(),
-        cat,
+        cat.clone(),
         |s| {
             s.gen_ui.editor.as_mut().unwrap().clear_api_key();
         },
@@ -420,6 +420,45 @@ fn finish_change_when_untouched_false_syncs_credential_state_correctly() {
     assert_eq!(ed_c.auth, Auth::None);
     assert!(ed_c.profile.credential.is_none());
     assert!(ed_c.is_dirty());
+
+    // D: saved_new_password=true & user called clear_api_key() in-flight -> preserves cleared state.
+    let rt_d = dispatch_tx(
+        guard.dir.clone(),
+        cat,
+        |s| {
+            let ed = s.gen_ui.editor.as_mut().unwrap();
+            ed.password.replace_str("sk-first");
+        },
+        |s, tx| {
+            let ed = s.gen_ui.editor.as_mut().unwrap();
+            let fp = ed.current_fingerprint();
+            ed.clear_api_key();
+            let mut p = s.session.services.profiles()[0].clone();
+            p.credential = Some(Credential::Keychain("synth-kc".into()));
+            let next_cat = Catalogue::new(Settings {
+                version: 1,
+                services: vec![p],
+                defaults: Default::default(),
+            })
+            .unwrap();
+            let meta = SavingMeta {
+                profile_id: "cred-1".into(),
+                is_save: true,
+                fingerprint: fp,
+                saved_new_password: true,
+                saved_password_snapshot: Some(SecretString::new("sk-first")),
+                saved_cleared_key: false,
+                success_message: None,
+            };
+            s.finish_change(Some(meta), next_cat, Ok(()), Some("cred-1".into()), tx);
+        },
+    );
+    let ed_d = rt_d.state.gen_ui.editor.as_ref().unwrap();
+    assert!(ed_d.api_key_cleared);
+    assert_eq!(ed_d.auth, Auth::None);
+    assert!(ed_d.profile.credential.is_none());
+    assert!(ed_d.password.is_empty());
+    assert!(ed_d.is_dirty());
 }
 
 #[test]
@@ -518,7 +557,7 @@ fn select_template_queues_behind_in_flight_save() {
 
     let mut rt = dispatch_tx(
         guard.dir.clone(),
-        cat,
+        cat.clone(),
         |s| {
             let (_tx, rx) = mpsc::channel();
             s.gen_ui.saving = Some(rx);
@@ -556,6 +595,38 @@ fn select_template_queues_behind_in_flight_save() {
             .profiles()
             .iter()
             .any(|p| p.driver == Driver::Tela)
+    );
+
+    // Also verify select_template queues behind a non-save task (e.g. Probe) and runs on finish.
+    let mut rt_non_save = dispatch_tx(
+        guard.dir.clone(),
+        cat,
+        |s| {
+            let (_tx, rx) = mpsc::channel();
+            s.gen_ui.saving = Some(rx);
+            s.gen_ui.saving_meta = Some(SavingMeta::non_save("old-1".into()));
+            s.gen_ui.picking_template = true;
+        },
+        |s, tx| {
+            s.select_template(TemplateChoice::MediaPreset("openai"), tx);
+            assert!(!s.gen_ui.picking_template);
+            assert_eq!(s.gen_ui.editor.as_ref().unwrap().profile.id, "old-1");
+            s.gen_ui.saving = None;
+            s.handle_settings_finish(Finish::Probe(Ok("ok".into())), tx);
+        },
+    );
+    wait_for_idle(&mut rt_non_save, Duration::from_secs(3));
+    assert_eq!(
+        rt_non_save
+            .state
+            .gen_ui
+            .editor
+            .as_ref()
+            .unwrap()
+            .profile
+            .preset_id
+            .as_deref(),
+        Some("openai")
     );
 }
 

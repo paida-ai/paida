@@ -45,9 +45,7 @@ impl Studio {
     pub(in crate::studio::services) fn select_template(&mut self, kind: TemplateChoice, tx: &mut Tx) {
         self.gen_ui.picking_template = false;
         self.gen_ui.preset_menu = false;
-        if self.gen_ui.saving.is_some()
-            && self.gen_ui.saving_meta.as_ref().is_some_and(|m| m.is_save)
-        {
+        if self.gen_ui.saving.is_some() {
             self.gen_ui.pending_after_save = Some(PendingAfterSave::SelectTemplate(kind));
             tx.instant();
             return;
@@ -323,8 +321,11 @@ impl Studio {
             return;
         }
         let meta = self.gen_ui.saving_meta.take();
-        // Never leave a stale pending_after_save behind after a non-save reply.
-        self.gen_ui.pending_after_save = None;
+        // Preserve a queued template selection while clearing stale SwitchTo/TestModel.
+        let queued_template = match self.gen_ui.pending_after_save.take() {
+            Some(PendingAfterSave::SelectTemplate(choice)) => Some(choice),
+            _ => None,
+        };
         let matches_editor = meta.as_ref().is_some_and(|m| {
             self.gen_ui
                 .editor
@@ -445,7 +446,7 @@ impl Studio {
                     self.gen_ui.toasts.push(
                         ToastKind::Error,
                         err.clone(),
-                        matches_editor.then_some(ToastRetry::Catalog),
+                        None,
                         now,
                     );
                     err
@@ -454,7 +455,8 @@ impl Studio {
             Finish::PluginModels(res) => match res {
                 Ok(models) => {
                     let count = models.len();
-                    let msg = if count == 0 {
+                    let is_empty = models.is_empty();
+                    let msg = if is_empty {
                         "插件目录未返回模型".into()
                     } else {
                         format!("插件目录返回 {count} 个模型，勾选后显式合并")
@@ -469,14 +471,14 @@ impl Studio {
                             msg.clone(),
                             None,
                         );
-                        if !models.is_empty() {
+                        if !is_empty {
                             form.catalog_modal = Some(CatalogModalState::from_plugin_models(
                                 &form.profile.models,
                                 models,
                             ));
                         }
                     }
-                    if models_was_empty_toast(&msg) || !matches_editor {
+                    if is_empty || !matches_editor {
                         self.gen_ui
                             .toasts
                             .push(ToastKind::Success, msg.clone(), None, now);
@@ -509,6 +511,9 @@ impl Studio {
             } else {
                 message
             };
+        }
+        if let Some(choice) = queued_template {
+            self.select_template(choice, tx);
         }
     }
 
@@ -575,23 +580,31 @@ impl Studio {
                         edit.mark_saved(p, clear_pw);
                     } else {
                         edit.existing = true;
-                        edit.profile.credential = p.credential.clone();
-                        edit.cred_status = edit
-                            .profile
-                            .credential
-                            .as_ref()
-                            .map_or(CredentialStatus::None, Credential::status);
-                        if meta.as_ref().is_some_and(|m| m.saved_new_password) {
-                            if pw_matches {
-                                edit.password.clear_and_hide();
-                            }
-                            edit.api_key_cleared = false;
-                            edit.auth = Auth::Password;
-                        } else if meta.as_ref().is_some_and(|m| m.saved_cleared_key)
-                            && edit.password.is_empty()
-                        {
-                            edit.api_key_cleared = false;
+                        let saved_new_pw = meta.as_ref().is_some_and(|m| m.saved_new_password);
+                        let saved_cleared = meta.as_ref().is_some_and(|m| m.saved_cleared_key);
+                        if saved_new_pw && !pw_matches && edit.api_key_cleared && edit.password.is_empty() {
+                            // User explicitly cleared the API key while the password save was in flight.
+                            edit.profile.credential = None;
+                            edit.cred_status = CredentialStatus::None;
+                            edit.api_key_cleared = true;
                             edit.auth = Auth::None;
+                        } else {
+                            edit.profile.credential = p.credential.clone();
+                            edit.cred_status = edit
+                                .profile
+                                .credential
+                                .as_ref()
+                                .map_or(CredentialStatus::None, Credential::status);
+                            if saved_new_pw {
+                                if pw_matches {
+                                    edit.password.clear_and_hide();
+                                }
+                                edit.api_key_cleared = false;
+                                edit.auth = Auth::Password;
+                            } else if saved_cleared && edit.password.is_empty() {
+                                edit.api_key_cleared = false;
+                                edit.auth = Auth::None;
+                            }
                         }
                         if edit.default_for == selected_default {
                             edit.changed_default = false;
@@ -653,8 +666,4 @@ impl Studio {
             );
         }
     }
-}
-
-fn models_was_empty_toast(msg: &str) -> bool {
-    msg == "插件目录未返回模型"
 }

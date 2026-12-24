@@ -380,6 +380,7 @@ impl Fnv64 {
 pub(in crate::studio::services) const WATCHED_BLUR_FIELDS: &[Field] = &[
     Field::Address,
     Field::Name,
+    Field::Model,
     Field::AuthHeader,
     Field::Url,
     Field::Body,
@@ -414,7 +415,6 @@ pub(in crate::studio::services) fn form_fingerprint(form: &Form) -> u64 {
     for &field in WATCHED_BLUR_FIELDS {
         h.str(form.fields[field as usize].text.trim());
     }
-    h.str(form.fields[Field::Model as usize].text.trim());
     h.str(form.fields[Field::Key as usize].text.trim());
     if let Ok(caps) = serde_json::to_string(&form.profile.capabilities) {
         h.str(&caps);

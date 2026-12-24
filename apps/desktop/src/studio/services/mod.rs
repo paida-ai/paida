@@ -504,7 +504,9 @@ impl Studio {
             };
             let default_for = editor.changed_default.then_some(editor.default_for);
             let password = editor.resolve_save_password();
-            let password_snapshot = editor.resolve_save_password();
+            let password_snapshot = (job == SettingsAction::Save)
+                .then(|| editor.resolve_save_password())
+                .flatten();
             if job == SettingsAction::Save && password.is_some() {
                 editor.api_key_cleared = false;
             }
