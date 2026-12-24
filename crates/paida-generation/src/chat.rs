@@ -81,12 +81,12 @@ impl ProviderEndpoint for ProbeEndpoint<'_> {
     }
 
     fn timeout_seconds(&self) -> u64 {
-        self.profile.timeout_seconds
+        self.profile.timeout_seconds.min(30)
     }
 
     fn read_secret(&self) -> Result<Option<Zeroizing<String>>, String> {
         if let Some(ref key) = self.temp_key {
-            return Ok(Some(Zeroizing::new(key.as_str().to_owned())));
+            return Ok(Some(key.clone()));
         }
         <Profile as ProviderEndpoint>::read_secret(self.profile)
     }

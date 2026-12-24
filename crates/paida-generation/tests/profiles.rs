@@ -241,20 +241,24 @@ fn disabled_model_is_hidden_from_effective_models_and_rejected_by_select() {
     let err = profile.select_model(Chat, Some("m-off")).unwrap_err();
     assert!(err.contains("已停用"), "unexpected error: {err}");
 
-    // Default pointing to a disabled model is also rejected instead of silently switching.
+    // Default pointing to a disabled model is also rejected instead of silently switching,
+    // and summary() clears it.
     profile.model = "m-off".into();
     let err = profile.select_model(Chat, None).unwrap_err();
     assert!(err.contains("已停用"), "unexpected error: {err}");
+    assert_eq!(profile.summary()["model"], json!(""));
 
     // Empty default falls back cleanly among enabled models only.
     profile.model.clear();
     assert_eq!(profile.select_model(Chat, None).unwrap().id, "m-on");
 
-    // Disabling all models marks supports(Chat) false and keeps sync_capabilities_from_models valid.
+    // Disabling all models marks supports(Chat) false, hides Chat from summary(),
+    // and keeps sync_capabilities_from_models valid.
     profile.models[0].enabled = false;
     profile.sync_capabilities_from_models();
     assert_eq!(profile.capabilities, vec![Chat]);
     assert!(!profile.supports(Chat));
+    assert_eq!(profile.summary()["capabilities"], json!([]));
     validate_profile(&profile).unwrap();
     assert!(profile.effective_models().is_empty());
 
@@ -286,6 +290,7 @@ fn openai_profile_without_models_passes_validation() {
 
     assert!(validate_profile(&profile).is_ok());
     assert!(!profile.supports(Chat));
+    assert_eq!(profile.summary()["capabilities"], json!([]));
     assert!(
         profile.effective_models().is_empty(),
         "0-model OpenAI profile must not synthesize a placeholder model"
@@ -314,38 +319,38 @@ fn openai_profile_without_models_passes_validation() {
 
 #[test]
 fn catalogue_save_make_default_only_inserts_supported_capabilities() {
-    struct EnvGuard {
-        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct EnvGuard<'a> {
+        _lock: std::sync::MutexGuard<'a, ()>,
+        prev: Option<std::ffi::OsString>,
         dir: std::path::PathBuf,
     }
-    impl Drop for EnvGuard {
+    impl Drop for EnvGuard<'_> {
         fn drop(&mut self) {
-            for (k, v) in &self.saved {
-                // Single test in this binary touches config_path()/env vars.
-                unsafe {
-                    match v {
-                        Some(val) => std::env::set_var(k, val),
-                        None => std::env::remove_var(k),
-                    }
+            unsafe {
+                match &self.prev {
+                    Some(val) => std::env::set_var("PAIDA_GENERATION_CONFIG", val),
+                    None => std::env::remove_var("PAIDA_GENERATION_CONFIG"),
                 }
             }
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
+    let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let dir = std::env::temp_dir().join(format!("paida-profiles-save-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let keys = ["PAIDA_GENERATION_CONFIG", "HOME", "XDG_CONFIG_HOME", "APPDATA"];
-    let saved = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
-    let _guard = EnvGuard { saved, dir: dir.clone() };
+    let prev = std::env::var_os("PAIDA_GENERATION_CONFIG");
+    let _guard = EnvGuard {
+        _lock: lock,
+        prev,
+        dir: dir.clone(),
+    };
     unsafe {
-        std::env::remove_var("PAIDA_GENERATION_CONFIG");
-        std::env::set_var("HOME", &dir);
-        std::env::set_var("XDG_CONFIG_HOME", &dir);
-        std::env::set_var("APPDATA", &dir);
+        std::env::set_var("PAIDA_GENERATION_CONFIG", dir.join("generation.json"));
     }
 
     let mut mixed = Profile::new(Driver::Openai, "svc-mixed".into());

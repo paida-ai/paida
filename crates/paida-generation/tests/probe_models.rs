@@ -358,6 +358,14 @@ fn probe_catalog_sends_anthropic_version_and_parses_display_name() {
                 ]
             }),
         ),
+        json_resp(
+            "200 OK",
+            json!({
+                "data": [
+                    { "id": "gpt-plain" }
+                ]
+            }),
+        ),
     ]);
 
     let mut p_key = Profile::new(Driver::Openai, "ant-key".into());
@@ -393,14 +401,32 @@ fn probe_catalog_sends_anthropic_version_and_parses_display_name() {
         Some("Via Model Protocol")
     );
 
+    // Disabled Anthropic model must not trigger the anthropic-version header.
+    let mut p_disabled_ant = Profile::new(Driver::Openai, "ant-disabled-model".into());
+    p_disabled_ant.name = "Disabled Anthropic Model".into();
+    p_disabled_ant.base_url = format!("{}/v1", server.addr);
+    p_disabled_ant.capabilities = vec![Capability::Chat];
+    p_disabled_ant.credential = Some(secret.credential());
+    let mut m_off = ModelEntry::new("claude-disabled".into(), ModelModality::Text);
+    m_off.enabled = false;
+    m_off.text_model = Some(TextModel {
+        protocol: ChatProtocol::AnthropicMessages,
+        ..Default::default()
+    });
+    p_disabled_ant.models = vec![m_off];
+    let probed_plain = probe_catalog(&p_disabled_ant, None).unwrap();
+    assert_eq!(probed_plain.models[0].id, "gpt-plain");
+
     let reqs = server.requests();
-    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs.len(), 3);
     assert_eq!(reqs[0].method, "GET");
     assert_eq!(reqs[0].target, "/v1/models");
     assert_eq!(reqs[0].header("x-api-key"), Some(FAKE_KEY));
     assert_eq!(reqs[0].header("anthropic-version"), Some("2023-06-01"));
     assert_eq!(reqs[1].target, "/v1/models");
     assert_eq!(reqs[1].header("anthropic-version"), Some("2023-06-01"));
+    assert_eq!(reqs[2].target, "/v1/models");
+    assert_eq!(reqs[2].header("anthropic-version"), None);
 }
 
 #[test]

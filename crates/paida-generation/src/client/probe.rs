@@ -178,9 +178,10 @@ pub fn probe_catalog(
             if matches!(profile.driver, Driver::Openai | Driver::Tela)
                 && (profile.auth_header.eq_ignore_ascii_case("x-api-key")
                     || profile.models.iter().any(|m| {
-                        m.text_model.as_ref().is_some_and(|t| {
-                            t.protocol == crate::chat::ChatProtocol::AnthropicMessages
-                        })
+                        m.enabled
+                            && m.text_model.as_ref().is_some_and(|t| {
+                                t.protocol == crate::chat::ChatProtocol::AnthropicMessages
+                            })
                     }))
             {
                 req = req.header("anthropic-version", "2023-06-01");

@@ -553,12 +553,25 @@ impl Profile {
     /// Safe allowlisted summary for MCP/snapshots; never includes credentials,
     /// endpoints, mappings, workflows, or `plugin` source/digest.
     pub fn summary(&self) -> Value {
+        let default_model = self.model.trim();
+        let default_model_disabled = !self.models.is_empty()
+            && !default_model.is_empty()
+            && self
+                .models
+                .iter()
+                .any(|m| m.id == default_model && !m.enabled);
+        let safe_capabilities: Vec<Capability> = self
+            .capabilities
+            .iter()
+            .copied()
+            .filter(|c| self.supports(*c))
+            .collect();
         let mut obj = json!({
             "service_id": self.id,
             "name": self.name,
             "driver": self.driver,
-            "model": self.model,
-            "capabilities": self.capabilities,
+            "model": if default_model_disabled { "" } else { self.model.as_str() },
+            "capabilities": safe_capabilities,
             "max_references": self.reference_limit(),
             "default_size": self.size,
             "default_seconds": self.seconds
