@@ -68,7 +68,10 @@ pub(super) fn overflow_menu_overlay(
     let show_delete = f.existing && !managed;
     let rows = if managed { 2 } else { 4 + usize::from(show_delete) };
     let divider_h = if show_delete { 9. } else { 0. };
-    let mh = rows as f32 * 34. + rows.saturating_sub(1) as f32 * 2. + divider_h + 12.;
+    let mh = rows as f32 * 34.
+        + (rows.saturating_sub(1) + usize::from(show_delete)) as f32 * 2.
+        + divider_h
+        + 12.;
     let mx = (anchor_right - mw).clamp(12., (win_w - mw - 12.).max(12.));
     let my = anchor_y.clamp(12., (win_h - mh - 12.).max(12.));
 

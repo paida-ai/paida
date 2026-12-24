@@ -672,6 +672,7 @@ impl Form {
         self.fields[Field::Name as usize] = TextEdit::new(trimmed);
         self.field_errors.remove(&Field::Name);
         self.renaming = false;
+        self.rename_was_focused = false;
         changed
     }
 

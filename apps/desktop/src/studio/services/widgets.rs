@@ -94,7 +94,10 @@ pub(super) fn secondary(
 }
 
 pub(super) fn status_dot(size: f32, tone: Swatch) -> El {
-    el().size(size, size).radius(size * 0.5).fill(c(tone))
+    el().size(size, size)
+        .shrink_by(0.)
+        .radius(size * 0.5)
+        .fill(c(tone))
 }
 
 pub(super) fn badge_chip(text: &str, fg: Swatch, bg: Swatch) -> El {

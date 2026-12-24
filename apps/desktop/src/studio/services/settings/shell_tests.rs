@@ -490,6 +490,35 @@ fn review_edge_cases_rename_switch_errors_resave_and_empty_editor() {
     rt.frame(0.05);
     click(&mut rt, "cfg-preset-open");
     assert_fully_visible(&rt, "provider-template-picker", (1110., 680.));
+
+    // 9. Switching provider with dirty edit during an in-flight non-save task saves before switch.
+    click(&mut rt, "service-entry-0");
+    let (_hold_tx2, hold_rx2) = mpsc::channel();
+    rt.state.gen_ui.saving = Some(hold_rx2);
+    rt.state.gen_ui.saving_meta = Some(super::autosave::SavingMeta::non_save("preset-one".into()));
+    rt.state.gen_ui.editor.as_mut().unwrap().fields[Field::Name as usize] =
+        TextEdit::new("探活期间修改");
+    click(&mut rt, "service-entry-1");
+    assert!(rt.state.gen_ui.needs_resave);
+    assert_eq!(
+        rt.state.gen_ui.editor.as_ref().unwrap().profile.id,
+        "preset-one"
+    );
+    let (done_tx2, done_rx2) = mpsc::channel();
+    done_tx2
+        .send(super::super::Finish::Probe(Ok("probe ok".into())))
+        .unwrap();
+    rt.state.gen_ui.saving = Some(done_rx2);
+    wait_for_idle(&mut rt, Duration::from_secs(3));
+    assert!(!rt.state.gen_ui.needs_resave);
+    assert_eq!(
+        rt.state.session.services.profiles()[0].name,
+        "探活期间修改"
+    );
+    assert_eq!(
+        rt.state.gen_ui.editor.as_ref().unwrap().profile.id,
+        "custom-one"
+    );
 }
 
 #[test]

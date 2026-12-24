@@ -50,6 +50,7 @@ impl Studio {
             tx.instant();
             return;
         }
+        self.gen_ui.needs_resave = false;
         let (mut form, is_complete_preset) = match kind {
             TemplateChoice::ChatPreset(id) => (
                 Form::from_chat_preset(id),
@@ -231,7 +232,12 @@ impl Studio {
                     || !ed.value(Field::Address).is_empty()
                     || !ed.value(Field::Name).is_empty())
         });
-        if should_flush && self.gen_ui.saving.is_none() {
+        if should_flush {
+            if self.gen_ui.saving.is_some() {
+                self.gen_ui.pending_after_save = Some(PendingAfterSave::SwitchTo(target_id));
+                self.gen_ui.needs_resave = true;
+                return;
+            }
             self.gen_ui.pending_after_save = Some(PendingAfterSave::SwitchTo(target_id.clone()));
             if !self.maybe_autosave(tx) {
                 self.gen_ui.pending_after_save = None;
@@ -339,9 +345,15 @@ impl Studio {
             return;
         }
         let meta = self.gen_ui.saving_meta.take();
-        // Preserve a queued template selection while clearing stale SwitchTo/TestModel.
-        let queued_template = match self.gen_ui.pending_after_save.take() {
-            Some(PendingAfterSave::SelectTemplate(choice)) => Some(choice),
+        let needs_resave = std::mem::take(&mut self.gen_ui.needs_resave);
+        // Preserve queued template selection, and preserve SwitchTo when flushing a pending resave.
+        let queued = match self.gen_ui.pending_after_save.take() {
+            Some(PendingAfterSave::SelectTemplate(choice)) => {
+                Some(PendingAfterSave::SelectTemplate(choice))
+            }
+            Some(PendingAfterSave::SwitchTo(target_id)) if needs_resave => {
+                Some(PendingAfterSave::SwitchTo(target_id))
+            }
             _ => None,
         };
         let matches_editor = meta.as_ref().is_some_and(|m| {
@@ -530,11 +542,26 @@ impl Studio {
                 message
             };
         }
-        if let Some(choice) = queued_template {
-            self.select_template(choice, tx);
-        }
-        if std::mem::take(&mut self.gen_ui.needs_resave) && self.gen_ui.saving.is_none() {
-            self.maybe_autosave(tx);
+        match queued {
+            Some(PendingAfterSave::SelectTemplate(choice)) => {
+                self.select_template(choice, tx);
+            }
+            Some(PendingAfterSave::SwitchTo(target_id)) => {
+                if needs_resave && self.gen_ui.saving.is_none() {
+                    self.gen_ui.pending_after_save =
+                        Some(PendingAfterSave::SwitchTo(target_id.clone()));
+                    if !self.maybe_autosave(tx) {
+                        self.gen_ui.pending_after_save = None;
+                        self.edit_service(target_id);
+                    }
+                } else {
+                    self.edit_service(target_id);
+                }
+            }
+            _ if needs_resave && self.gen_ui.saving.is_none() => {
+                self.maybe_autosave(tx);
+            }
+            _ => {}
         }
     }
 
