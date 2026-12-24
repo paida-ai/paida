@@ -312,23 +312,20 @@ pub(crate) fn execute_proposal(
 
     session.transaction(|s| match parsed {
         ParsedProposal::DraftNodes(nodes) => {
+            let items: Vec<(Option<Id>, [f32; 2])> = nodes
+                .iter()
+                .map(|spec| {
+                    let anchor = spec
+                        .inputs
+                        .first()
+                        .copied()
+                        .or_else(|| fallback_anchor.filter(|&aid| s.board.get(aid).is_some()));
+                    (anchor, spec.kind.default_size())
+                })
+                .collect();
+            let positions = super::placement::plan_draft_positions(&s.board, center, &items)?;
             let mut created = Vec::with_capacity(nodes.len());
-            for (idx, spec) in nodes.into_iter().enumerate() {
-                let size = spec.kind.default_size();
-                let anchor = spec.inputs.first().copied().or(fallback_anchor);
-                let pos = anchor
-                    .and_then(|aid| s.beside(aid, size).ok())
-                    .or_else(|| {
-                        if let Some(&prev) = created.last() {
-                            s.beside(prev, size).ok()
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or_else(|| {
-                        let base = s.centered_placement(spec.kind, center, &spec.title).0;
-                        [base[0] + (idx as f32) * 32., base[1] + (idx as f32) * 24.]
-                    });
+            for (spec, pos) in nodes.into_iter().zip(positions) {
                 let id =
                     s.create_with_role(spec.kind, pos, &spec.title, &spec.prompt, spec.role)?;
                 for input_id in spec.inputs {

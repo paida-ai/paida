@@ -1,0 +1,563 @@
+{
+  "version": 1,
+  "services": [
+    {
+      "id": "chat-completions-gateway",
+      "name": "对话网关（Chat Completions）",
+      "driver": "openai",
+      "base_url": "https://chat-gateway.example.invalid/v1",
+      "auth_header": "Authorization",
+      "credential": {
+        "env": "PAIDA_DEMO_CHAT_KEY"
+      },
+      "model": "demo-chat-v1",
+      "capabilities": [
+        "chat"
+      ],
+      "models": [
+        {
+          "id": "demo-chat-v1",
+          "label": "示例对话模型",
+          "modality": "text",
+          "source": "manual",
+          "capabilities": [
+            "chat"
+          ],
+          "text_model": {
+            "protocol": "chat_completions",
+            "supports_vision": true,
+            "supports_tools": true,
+            "context_window": 128000,
+            "max_output_tokens": 4096
+          }
+        },
+        {
+          "id": "demo-chat-minimal",
+          "label": "最小声明对话模型",
+          "modality": "text",
+          "source": "catalog",
+          "capabilities": [
+            "chat"
+          ],
+          "text_model": {
+            "protocol": "chat_completions"
+          }
+        }
+      ]
+    },
+    {
+      "id": "responses-gateway",
+      "name": "对话网关（Responses）",
+      "driver": "openai",
+      "base_url": "https://responses-gateway.example.invalid/v1",
+      "auth_header": "Authorization",
+      "credential": {
+        "env": "PAIDA_DEMO_RESPONSES_KEY"
+      },
+      "model": "demo-responses-v1",
+      "capabilities": [
+        "chat"
+      ],
+      "models": [
+        {
+          "id": "demo-responses-v1",
+          "label": "示例 Responses 模型",
+          "modality": "text",
+          "source": "manual",
+          "capabilities": [
+            "chat"
+          ],
+          "text_model": {
+            "protocol": "responses",
+            "supports_vision": true,
+            "supports_tools": true,
+            "context_window": 200000,
+            "max_output_tokens": 8192
+          }
+        }
+      ]
+    },
+    {
+      "id": "messages-gateway",
+      "name": "对话网关（Anthropic Messages）",
+      "driver": "openai",
+      "base_url": "https://messages-gateway.example.invalid",
+      "auth_header": "x-api-key",
+      "credential": {
+        "env": "PAIDA_DEMO_MESSAGES_KEY"
+      },
+      "model": "demo-messages-v1",
+      "capabilities": [
+        "chat"
+      ],
+      "models": [
+        {
+          "id": "demo-messages-v1",
+          "label": "示例 Messages 模型",
+          "modality": "text",
+          "source": "manual",
+          "capabilities": [
+            "chat"
+          ],
+          "text_model": {
+            "protocol": "anthropic_messages",
+            "supports_vision": true,
+            "supports_tools": true,
+            "context_window": 200000,
+            "max_output_tokens": 4096
+          }
+        }
+      ]
+    },
+    {
+      "id": "openai-image",
+      "name": "兼容图像服务",
+      "driver": "openai",
+      "base_url": "https://media-gateway.example.invalid/v1",
+      "auth_header": "Authorization",
+      "credential": {
+        "env": "PAIDA_DEMO_MEDIA_KEY"
+      },
+      "model": "demo-image-v1",
+      "capabilities": [
+        "image",
+        "edit",
+        "inpaint"
+      ],
+      "size": {
+        "width": 1024,
+        "height": 1024
+      },
+      "options": {
+        "quality": "standard"
+      },
+      "download_origins": [
+        "https://cdn.example.invalid"
+      ],
+      "models": [
+        {
+          "id": "demo-image-v1",
+          "label": "示例图像模型",
+          "modality": "image",
+          "source": "manual",
+          "capabilities": [
+            "image",
+            "edit",
+            "inpaint"
+          ],
+          "audio_control": "unsupported",
+          "aspect_ratios": [
+            "1:1",
+            "16:9",
+            "9:16"
+          ],
+          "resolutions": [
+            "1K",
+            "2K"
+          ],
+          "image_profiles": [
+            {
+              "ratio": "1:1",
+              "resolution": "1K",
+              "dimensions": {
+                "width": 1024,
+                "height": 1024
+              }
+            },
+            {
+              "ratio": "1:1",
+              "resolution": "2K",
+              "dimensions": {
+                "width": 2048,
+                "height": 2048
+              }
+            },
+            {
+              "ratio": "16:9",
+              "resolution": "1K",
+              "dimensions": {
+                "width": 1280,
+                "height": 720
+              }
+            },
+            {
+              "ratio": "16:9",
+              "resolution": "2K",
+              "dimensions": {
+                "width": 1920,
+                "height": 1080
+              }
+            },
+            {
+              "ratio": "9:16",
+              "resolution": "1K",
+              "dimensions": {
+                "width": 720,
+                "height": 1280
+              }
+            }
+          ],
+          "edit_profiles": [
+            {
+              "ratio": "1:1",
+              "resolution": "1K",
+              "dimensions": {
+                "width": 1024,
+                "height": 1024
+              },
+              "max_inputs": 4
+            },
+            {
+              "ratio": "16:9",
+              "resolution": "1K",
+              "dimensions": {
+                "width": 1280,
+                "height": 720
+              },
+              "max_inputs": 2
+            }
+          ],
+          "max_input_images": 4
+        }
+      ]
+    },
+    {
+      "id": "openai-video",
+      "name": "兼容视频服务",
+      "driver": "openai",
+      "base_url": "https://media-gateway.example.invalid/v1",
+      "auth_header": "Authorization",
+      "credential": {
+        "env": "PAIDA_DEMO_MEDIA_KEY"
+      },
+      "model": "demo-video-v1",
+      "capabilities": [
+        "video",
+        "image_to_video",
+        "first_last_frame",
+        "reference_to_video"
+      ],
+      "seconds": 5,
+      "download_origins": [
+        "https://cdn.example.invalid"
+      ],
+      "models": [
+        {
+          "id": "demo-video-v1",
+          "label": "示例视频模型",
+          "modality": "video",
+          "source": "manual",
+          "capabilities": [
+            "video",
+            "image_to_video",
+            "first_last_frame",
+            "reference_to_video"
+          ],
+          "audio_control": "toggle",
+          "aspect_ratios": [
+            "16:9",
+            "9:16",
+            "1:1"
+          ],
+          "resolutions": [
+            "720p",
+            "1080p"
+          ],
+          "durations": [
+            5,
+            10
+          ],
+          "max_input_images": 4,
+          "max_input_videos": 2,
+          "video_profiles": [
+            {
+              "seconds": 5,
+              "resolution": "720p",
+              "aspect_ratios": [
+                "16:9",
+                "9:16",
+                "1:1"
+              ]
+            },
+            {
+              "seconds": 5,
+              "resolution": "1080p",
+              "aspect_ratios": [
+                "16:9",
+                "9:16"
+              ]
+            },
+            {
+              "seconds": 10,
+              "resolution": "720p",
+              "aspect_ratios": [
+                "16:9"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "openai-speech",
+      "name": "兼容语音合成服务",
+      "driver": "openai",
+      "base_url": "https://speech-gateway.example.invalid/v1",
+      "auth_header": "Authorization",
+      "credential": {
+        "env": "PAIDA_DEMO_SPEECH_KEY"
+      },
+      "model": "demo-speech-v1",
+      "capabilities": [
+        "speech"
+      ],
+      "models": [
+        {
+          "id": "demo-speech-v1",
+          "label": "示例语音模型",
+          "modality": "audio",
+          "source": "manual",
+          "capabilities": [
+            "speech"
+          ],
+          "audio_control": "always_on",
+          "voices": [
+            "neutral_warm",
+            "calm_studio"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "custom-image",
+      "name": "自定义 JSON 图像服务",
+      "driver": "custom",
+      "base_url": "https://custom-gateway.example.invalid",
+      "auth_header": "X-API-Key",
+      "credential": {
+        "env": "PAIDA_DEMO_CUSTOM_KEY"
+      },
+      "model": "demo-custom-image",
+      "capabilities": [
+        "image",
+        "edit"
+      ],
+      "size": {
+        "width": 1024,
+        "height": 1024
+      },
+      "max_references": 4,
+      "download_origins": [
+        "https://cdn.example.invalid"
+      ],
+      "http": {
+        "submit_path": "/v1/create-image",
+        "check_path": "/health",
+        "body": {
+          "model": "{{model}}",
+          "input": {
+            "text": "{{prompt}}",
+            "references": "{{images}}",
+            "width": "{{width}}",
+            "height": "{{height}}",
+            "seed": "{{seed}}"
+          }
+        },
+        "result_base64": "/result/image_base64",
+        "result_url": "/result/url"
+      }
+    },
+    {
+      "id": "custom-video",
+      "name": "自定义表单异步视频服务",
+      "driver": "custom",
+      "base_url": "https://jobs-gateway.example.invalid",
+      "auth_header": "Authorization",
+      "credential": {
+        "env": "PAIDA_DEMO_CUSTOM_KEY"
+      },
+      "model": "demo-custom-video",
+      "capabilities": [
+        "image_to_video"
+      ],
+      "seconds": 5,
+      "download_origins": [
+        "https://cdn.example.invalid"
+      ],
+      "http": {
+        "submit_path": "/api/jobs",
+        "encoding": "multipart",
+        "body": {
+          "model_id": "{{model}}",
+          "description": "{{prompt}}",
+          "start_frame": "{{image}}",
+          "duration": "{{seconds}}"
+        },
+        "id": "/data/task_id",
+        "poll_path": "/api/jobs/{id}",
+        "status": "/data/state",
+        "progress": "/data/percent",
+        "completed": [
+          "ready"
+        ],
+        "failed": [
+          "failed",
+          "cancelled"
+        ],
+        "content_path": "/api/jobs/{id}/content",
+        "cancel_path": "/api/jobs/{id}",
+        "cancel_delete": true
+      }
+    },
+    {
+      "id": "tela-media",
+      "name": "Tela 图像全景与视频",
+      "driver": "tela",
+      "base_url": "https://tela-gateway.example.invalid",
+      "capabilities": [
+        "image",
+        "edit",
+        "inpaint",
+        "panorama",
+        "video",
+        "image_to_video"
+      ],
+      "size": {
+        "width": 2048,
+        "height": 1024
+      }
+    },
+    {
+      "id": "comfy-image",
+      "name": "ComfyUI 工作流图像",
+      "driver": "comfyui",
+      "base_url": "https://comfy-gateway.example.invalid/api",
+      "credential": {
+        "env": "PAIDA_DEMO_COMFY_KEY"
+      },
+      "model": "demo-checkpoint",
+      "capabilities": [
+        "image"
+      ],
+      "size": {
+        "width": 768,
+        "height": 512
+      },
+      "workflow": {
+        "graph": {
+          "3": {
+            "class_type": "KSampler",
+            "inputs": {
+              "seed": 1,
+              "steps": 20,
+              "cfg": 7,
+              "sampler_name": "euler",
+              "scheduler": "normal",
+              "denoise": 1,
+              "model": [
+                "4",
+                0
+              ],
+              "positive": [
+                "6",
+                0
+              ],
+              "negative": [
+                "7",
+                0
+              ],
+              "latent_image": [
+                "5",
+                0
+              ]
+            }
+          },
+          "4": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {
+              "ckpt_name": "{{model}}"
+            }
+          },
+          "5": {
+            "class_type": "EmptyLatentImage",
+            "inputs": {
+              "width": 768,
+              "height": 512,
+              "batch_size": 1
+            }
+          },
+          "6": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {
+              "text": "",
+              "clip": [
+                "4",
+                1
+              ]
+            }
+          },
+          "7": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {
+              "text": "",
+              "clip": [
+                "4",
+                1
+              ]
+            }
+          },
+          "8": {
+            "class_type": "VAEDecode",
+            "inputs": {
+              "samples": [
+                "3",
+                0
+              ],
+              "vae": [
+                "4",
+                2
+              ]
+            }
+          },
+          "9": {
+            "class_type": "SaveImage",
+            "inputs": {
+              "images": [
+                "8",
+                0
+              ],
+              "filename_prefix": "Paida"
+            }
+          }
+        },
+        "bindings": {
+          "prompt": [
+            "6.text"
+          ],
+          "width": [
+            "5.width"
+          ],
+          "height": [
+            "5.height"
+          ],
+          "seed": [
+            "3.seed"
+          ]
+        },
+        "output_node": "9"
+      }
+    }
+  ],
+  "defaults": {
+    "chat": "chat-completions-gateway",
+    "speech": "openai-speech",
+    "image": "openai-image",
+    "edit": "openai-image",
+    "inpaint": "openai-image",
+    "panorama": "tela-media",
+    "video": "openai-video",
+    "image_to_video": "openai-video",
+    "first_last_frame": "openai-video",
+    "reference_to_video": "openai-video"
+  }
+}

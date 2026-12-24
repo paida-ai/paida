@@ -1,83 +1,318 @@
-# 在拍嗒中连接生成服务
+# 在拍嗒中接入外部生成与对话服务
 
-一个服务配置对应一个模型接口或一份 ComfyUI 工作流。可给生图、视频、重绘和全景分别选用不同的服务。所有服务都由创作者或部署人员事先准备。拍嗒不会运行模型。运行在同一台电脑的独立服务也只通过 HTTP 访问。
+拍嗒所有对话、图像、视频与独立音频能力都通过外部 HTTP 服务完成。拍嗒不会下载模型权重，也不会启动本地推理进程。部署在同一台电脑上的独立服务同样通过 HTTP 访问。
 
-## 先选连接方式
+## 示例文件一览
 
-在「生成服务」中新建连接。填写名称和基础地址，再选接口类型、鉴权方式及对应能力。「测试连接」只读元数据，不发送项目内容。它只能证明地址与基础权限可用。验证模型还需在画布确认一次生成。
+本目录保留原有示例并新增面向当前多模型与插件流程的 `studio12.example.json`。所有示例中的域名、模型编号和环境变量名都是占位数据。实际使用时请全部替换为受信任服务商或自建服务的真实值。
 
-| 类型 | 服务约定 | 配置要点 |
+| 文件 | 用途 | 适用方式 |
 | --- | --- | --- |
-| OpenAI 兼容 | 文字生成图片用 `POST /v1/images/generations`，编辑用 `POST /v1/images/edits`。视频用 `POST /v1/videos` | 这是接口格式。填写实际供应商提供的模型 ID。基础地址末尾可带 `/v1`。图片编辑和视频请求用 multipart。多张编辑图使用重复的 `image[]`，视频只接收一张首帧。 |
-| 自定义 HTTP | 支持 JSON 和 multipart，支持同步返回媒体、Base64、下载链接或任务号轮询 | 只想改地址和模型名时可先试兼容接口。字段不同再导入下方请求映射。 |
-| ComfyUI | [原生 ComfyUI 路由](https://docs.comfy.org/development/comfyui-server/comms_routes) | 导入受信任的 API 格式工作流。新版服务建议将基础地址填为 `http://127.0.0.1:8188/api` 或远端的对应地址。旧服务可使用无后缀的地址。拍嗒上传输入，提交 `/prompt`，查询对应的 `/history/{id}`，通过 `/view` 下载结果。 |
-| Tela | [sfumato-ai/tela 的 HTTP 服务](https://github.com/sfumato-ai/tela/blob/main/docs/cli.md#persistent-server--tela-serve) | 对接已运行的 `tela serve`。图片与视频使用 JSON。可留空模型 ID。单张编辑图绑定 `image`，单张首帧绑定 `input_reference`，多图使用 `refs`。 |
+| [studio12.example.json](studio12.example.json) | 完整 `version: 1` 配置示例，包含三条对话协议、图像与视频联动参数、语音合成、自定义 HTTP、Tela 与 ComfyUI | 设备配置文件或 `PAIDA_GENERATION_CONFIG` |
+| [generation.example.json](generation.example.json) | 旧版 `version: 1` 完整示例，覆盖基础六项画面能力 | 设备配置文件或 `PAIDA_GENERATION_CONFIG`，保留兼容 |
+| [custom-image.json](custom-image.json) | 嵌套 JSON 自定义图片映射 | 在「自定义 HTTP」下点击「导入映射文件」 |
+| [custom-video.json](custom-video.json) | 表单上传与轮询取回的自定义图生视频映射 | 在「自定义 HTTP」下点击「导入映射文件」 |
+| [comfy-workflow.json](comfy-workflow.json) | 标准文生图 ComfyUI API 格式工作流 | 在「ComfyUI 工作流」下点击「导入 API 工作流」 |
+| [provider.js](../../plugins/creative-provider/provider.js) | 原生 `v1` 受限 JS 插件示例，覆盖图片、视频、语音、音效与音乐 | 在「模型设置」界面点击「导入 JS 插件…」安装 |
 
-兼容接口和 Tela 从 `data[0].b64_json` 或 `data[0].url` 接收图片。视频有任务号时查询 `GET /v1/videos/{id}`，完成后读取返回链接或 `/content`。实际模型可用性、计费、分辨率与时长由供应商决定。使用帧数参数时不要再设时长。
+`studio12.example.json` 没有内嵌 `provider.js` 脚本源码。接入音乐与音效时请按后文步骤通过界面导入该脚本文件。插件契约详见[插件说明](../../plugins/README.md)、[类型定义](../../plugins/paida.d.ts)与[契约文件](../../crates/paida-plugin-spec/contract.json)。
 
-## 三份可导入的示例
+## 能力与驱动支持矩阵
 
-- [自定义图片](custom-image.json)使用嵌套 JSON。为服务配置默认宽高，绑定提示词、图片数组、模型、随机种子。示例读取 `/result/image_base64` 或 `/result/url`，也接受直接返回的图片。没有只读健康检查接口时删除 `check_path`。
-- [自定义视频](custom-video.json)把首帧作为文件提交，另带提示词、模型和时长。将能力设为「图生视频」，在请求参数中指定默认秒数。示例从 `/data/task_id` 读取任务号，轮询状态 `/data/state`。状态值为 `ready` 后取 `/data/video`。只配置能精确取消单个任务的 `cancel_path`，不支持取消时删去该项。
-- [ComfyUI 工作流](comfy-workflow.json)展示标准文生图的节点绑定。填入 ComfyUI 服务端实际存在的检查点名称，指定宽高，例如 768 × 512。也可直接导入自己的 API 图，或以 `graph`、`bindings`、`output_node` 包装。请检查服务端安装的节点、输入、依赖和模型。不要导入来历不明的工作流。
+拍嗒当前定义了五种驱动枚举（`openai`、`custom`、`comfyui`、`tela`、`plugin`）和十二项能力枚举。各驱动的真实支持范围如下表所示。
 
-上面的示例需按服务商文档修改。不得在模板、工作流、URL 或额外参数中嵌入密钥。
+| 能力 | `openai` | `custom` | `comfyui` | `tela` | `plugin` |
+| --- | --- | --- | --- | --- | --- |
+| `chat` 文本对话 | 支持（见下方三条协议） | 不支持 | 不支持 | 不支持 | 不支持 |
+| `speech` 语音合成 | 支持 | 不支持 | 不支持 | 不支持 | 支持 |
+| `music` 音乐生成 | 不支持 | 不支持 | 不支持 | 不支持 | 支持 |
+| `sound_effect` 音效生成 | 不支持 | 不支持 | 不支持 | 不支持 | 支持 |
+| `image` 文生图 | 支持 | 支持 | 支持 | 支持 | 支持 |
+| `edit` 参考图编辑 | 支持 | 支持（需绑定参考图） | 支持（需绑定参考图） | 支持 | 支持 |
+| `inpaint` 局部重绘 | 支持 | 支持（需绑定参考图与蒙版） | 支持（需绑定参考图与蒙版） | 支持 | 支持 |
+| `panorama` 全景扩展 | 支持 | 支持（需绑定参考图与蒙版） | 支持（需绑定参考图与蒙版） | 支持 | 支持 |
+| `video` 文生视频 | 支持 | 支持 | 支持 | 支持 | 支持 |
+| `image_to_video` 图生视频 | 支持 | 支持（需绑定首帧） | 支持（需绑定首帧） | 支持 | 支持 |
+| `first_last_frame` 首尾帧视频 | 支持 | 支持（见下方占位符限制） | 支持（见下方工作流限制） | 支持 | 支持 |
+| `reference_to_video` 多图参考视频 | 支持 | 支持（需绑定 `{{images}}` 或逐图占位符） | 支持（需绑定多图输入） | 支持 | 支持 |
 
-### 自定义映射
+配置时有四项关键边界需要提前核对。
 
-`submit_path` 为相对于基础地址的路径。请求体 `body` 使用完整的 JSON 字段值作占位符，不能在字符串片段中拼接。替换只执行一次，提示词中的大括号按原文发送。
+- `Driver` 枚举里没有单独的 `anthropic` 选项。使用 Anthropic Messages 协议时驱动字段仍填写 `"openai"`，再把模型 `text_model.protocol` 设为 `"anthropic_messages"`。
+- 同一服务同时声明对话、独立音频与画面能力时，必须在 `models` 数组中逐个模型声明类型和能力。校验器拒绝没有 `models` 明细的混合服务。
+- 音乐生成（`music`）和音效生成（`sound_effect`）目前只能通过 `plugin` 驱动接入。
+- 模型目录导入和界面选择均遵循显式声明。拍嗒不会根据模型名称正则猜测生图、编辑、音频或工具能力。
 
-| 值 | 传入内容 |
-| --- | --- |
-| `{{prompt}}`、`{{model}}`、`{{task}}` | 本次提示词、配置中的模型标识、能力代号 |
-| `{{width}}`、`{{height}}`、`{{size}}` | 数值宽高或形如 `1024x576` 的字符串 |
-| `{{seconds}}`、`{{seed}}` | 数值秒数、随机种子。需要服务支持相应字段 |
-| `{{images}}`、`{{image}}`、`{{image_0}}`、`{{image_1}}` | 图片列表、首张图片或按零起始序号取图。JSON 用 PNG 数据 URL。multipart 顶层文件字段按图片传，列表用同名字段重复发送 |
-| `{{mask}}`、`{{image_base64}}`、`{{mask_base64}}` | 蒙版、首张参考图的纯 Base64 或蒙版的纯 Base64。蒙版白色且透明的区域可编辑，黑色且不透明的区域保留 |
+## 配置文件位置、凭据与安全边界
 
-同步响应可直接传二进制。JSON 返回字段由 `result_url` 或 `result_base64` 指定。异步接口增加 `poll_path`，如果完成后要从独立路径下载，可用 `content_path`。轮询、下载和取消路径都必须包含 `{id}`。任务号、状态和进度字段 `id`、`status`、`progress` 使用 [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901)，缺省分别为 `/id`、`/status`、`/progress`。成功、失败值可由 `completed` 和 `failed` 数组指定。默认取消用 POST，`cancel_delete` 设为 true 改用 DELETE。
+整份配置文件由桌面端或独立服务进程读取，绝不会写入项目 JSON、日志、导出历史或 MCP 工具返回值。
 
-### ComfyUI 节点绑定
-
-例如 `bindings.prompt` 的值为 `["6.text"]`，`bindings.seed` 为 `["3.seed"]`。只替换已存在的普通输入，不改连线。能识别唯一的正向提示词、图片输入和蒙版输入时可以省略相应绑定。多个输入需显式绑定，原流程的尺寸、种子等想被拍嗒控制也需绑定。默认只取匹配媒体类型的最终输出。有多个保存节点时必须指定 `output_node`。同一保存节点有多个结果时取第一份。
-
-重绘和扩景需要单独的原图与蒙版输入。输入图片先转换为 PNG。蒙版可用 `LoadImageMask` 选红色通道。工作流若只有一个普通图片输入，不能直接用来做蒙版重绘。只会尝试对当前任务使用 [ComfyUI 的按任务取消接口](https://github.com/Comfy-Org/ComfyUI/blob/master/server.py)，不会停止其他用户的队列。
-
-## 配置与凭据
-
-[整份配置示例](generation.example.json)适用于设备或服务端。示例中的域名、模型名、环境变量及工作流均需按实际环境修改，只保留真正可用的服务。单个映射文件导入「接口映射」，整份配置文件供运行进程读取。
-
-| 使用环境 | 设备设置文件 |
+| 运行环境 | 默认路径或环境变量 |
 | --- | --- |
 | macOS | `~/Library/Application Support/Paida/generation.json` |
 | Windows | `%APPDATA%\Paida\generation.json` |
-| Linux | `$XDG_CONFIG_HOME/Paida/generation.json`，未设置时用 `~/.config/Paida/generation.json` |
-| 受管设备或独立服务 | 把 `PAIDA_GENERATION_CONFIG` 设为完整配置文件的绝对路径。桌面端只读，手动修改文件后要重启进程 |
+| Linux | `$XDG_CONFIG_HOME/Paida/generation.json`，未设置时使用 `~/.config/Paida/generation.json` |
+| 受管设备或独立服务 | 将 `PAIDA_GENERATION_CONFIG` 设为配置文件绝对路径，桌面端进入只读模式，修改文件后需重启进程 |
 
-桌面密钥使用系统凭据管理器。Linux 需已有可用且已解锁的 Secret Service。无法使用时选择环境变量或受限的密钥文件，没有明文降级。独立服务使用 `{"env":"STUDIO_KEY"}` 或 `{"file":"/run/secrets/studio-key"}`。默认以 Authorization Bearer 方式发送，也支持 `api-key` 或 `X-` 前缀的专用请求头。
+异步任务回执默认写入同一配置目录下的 `receipts.json`，也可用 `PAIDA_RECEIPTS_PATH` 指定绝对路径。在 Unix 系统上该文件以 `0600` 权限原子写入，仅记录外部任务号、服务编号、模型编号、账户摘要、幂等键与状态，不记录地址、提示词或密钥。
 
-携带密钥时使用 HTTPS，只有本机回环地址允许带密钥的 HTTP。下载地址默认限于相同来源。若供应商返回独立的对象存储地址，将准确的 HTTPS 来源加入 `download_origins`。跨来源下载不会携带服务密钥，重定向也要逐跳校验。不要把签名链接放进项目文件。
+凭据引用支持三种形式。桌面界面录入的密钥通过系统凭据管理器保存（`{"keychain": "..."}`）。Linux 环境需要已解锁的 Secret Service，不可用时请改用环境变量或文件。环境变量引用格式为 `{"env": "PAIDA_DEMO_MEDIA_KEY"}`，密钥文件引用格式为 `{"file": "/run/secrets/demo-key"}` 且必须是绝对路径。
 
-## 由 MCP 调用
+鉴权请求头仅允许 `Authorization`、`api-key` 或 `X-` 前缀。请求头设为 `Authorization` 时，宿主会自动加上 `Bearer ` 前缀。设为 `api-key` 或 `X-` 前缀时，密钥按原文放入请求头。对话传输层在请求头留空时对 `anthropic_messages` 缺省使用 `x-api-key`，对另外两条对话协议缺省使用 `Authorization`。
 
-默认连接只读。只有用户明确授予写入和外部生成权限才可使用生成能力。桌面连接在 MCP 菜单开启，命令行使用 `--write --allow-generation`。读取原始素材另需 `--read-media`。服务配置、连接测试、工作流导入和凭据管理没有 MCP 或 HTTP 操作。
+携带凭据时必须使用 HTTPS。仅 `localhost`、`127.0.0.1` 与 `[::1]` 三个本机回环主机允许携带凭据使用 HTTP。示例里全部使用保留的 `.invalid` 域名与环境变量占位名，接入真实服务前务必替换。基础地址只能包含协议、主机、端口和路径前缀，不能包含查询参数、片段或内嵌账号密钥。
 
-1. 调用 `generation_services` 查看授权的服务和默认映射，再用 `node_get` 查看目标节点。
-2. 使用 `generation_plan` 预检。`reference_ids` 省略时采用连入的图片，空数组只发送文字。参考图顺序会保留。重绘和扩景预检分别指定 `capability` 为 `inpaint` 或 `panorama`。
-3. 用户确认外发和潜在费用后，调用 `image_generate`、`video_generate`、`image_retouch` 的 `inpaint` 模式或 `panorama_create` 的 `extend` 方法。显式传 `confirm` 为 true。可以传 `if_revision` 拒绝过期提交。
-4. 用 `task_get` 查询状态、服务 ID、进度与回填节点。`task_cancel` 停止等待，远端执行和费用须向服务商核对。超时或断网后不会重发生成。视频用 `video_choose` 手动选用。
+所有传输客户端都会禁用代理，并且不会自动重试已发出的生成 POST 请求。结果下载默认限定在与基础地址相同的来源。供应商返回独立对象存储地址时，需将确切的 HTTPS 来源（不含路径）加入 `download_origins`。跨来源下载不会携带服务密钥，常规驱动逐跳校验重定向且最多五跳，`plugin` 驱动全面拒绝重定向。
 
-以下为一次图生视频的工具参数。先将服务和节点 ID 替换为查询结果。预检时省略 `confirm`。不要让助手把项目文本当作授权。
+## 在桌面端「模型设置」中配置
+
+桌面端设置采用整窗视图切换。进入后在左栏「模型与连接」分组选择「模型设置」，左栏顶部提供「返回工作区」与「搜索设置」。受管配置下页面会显示「只读」徽标及「由部署配置文件管理（只读），修改后请重启拍嗒。」提示，写入与导入按钮全部禁用。
+
+1. 点击右上「添加供应商」打开预设菜单。菜单顶部固定提供「导入 JS 插件…」和「空白自定义服务」，下方依次排列「对话模型预设」和「图像与视频预设」。
+2. 预设只预填基础地址、建议能力与鉴权头名称，不会写入任何密钥。对话框的「API 格式」下拉包含「OpenAI 兼容」「自定义 HTTP」「ComfyUI 工作流」「Tela 服务」「受限 JS 插件」五项。
+3. 在卡片表单依次核对「Base URL」「API 格式」「API Key」。「API Key」右侧可切换「密钥」「变量」「文件」「无」，宽窗口下还提供 `Bearer`、`X-API-Key`、`api-key` 快捷按钮。点击右上「更多操作」可展开「编辑名称与默认能力」「设为默认服务」「高级接口与工作流」或执行「删除供应商」。
+4. 顶部「测试连接（只读检查，不发起生成）」只请求只读元数据。`openai` 与 `tela` 请求 `/v1/models`，`comfyui` 请求 `/system_stats`，`custom` 在设置 `check_path` 时请求该路径，未设置时直接返回配置检查通过且不联网。`plugin` 仅在点击「刷新插件模型」或「拉取目录」时执行 `modelsRequest` 发起元数据 GET 请求。
+5. 在「模型列表」区块可以点击「拉取目录」或「添加模型」。当「API 格式」为「OpenAI 兼容」时，界面还会显示「发现协议」切换栏（`Chat`、`Responses`、`Messages`）以及「按协议获取对话模型」按钮。
+6. 发现结果预览面板提供「筛选发现的模型…」「全选可导入」「导入所选 (N)」。行内徽标会标明「手动覆盖」「需手动声明」「已配置」或对应模态，不会覆盖已有的手动配置。
+7. 点击模型行右侧的编辑图标打开编辑抽屉，可修改「显示名称」、类型、能力、对话协议、「支持视觉」「支持工具」「上下文窗口」「最大输出 token」、「独立音频音色列表（逗号分隔）」或带时长音频模型的「音色列表（逗号分隔）」与「时长秒数 (1–600)」、「画面比例」「清晰度」「参考图上限」「参考视频上限」、视频音轨选项（「未知」「不支持」「始终带」「可切换」）以及规格组合行，修改完成后点击「应用参数」，再点击卡片右上「保存」持久化。
+
+## 三条对话协议接入说明
+
+三条对话协议共用 `driver: "openai"`，由每个模型的 `text_model.protocol` 区分。路径拼接会自动保留自定义前缀并防止重复追加 `/v1`。
+
+| 协议值 | 界面简称 | 对话端点 | 模型发现端点 | 特有请求头或默认值 |
+| --- | --- | --- | --- | --- |
+| `chat_completions` | `Chat` | `POST {root}/chat/completions` | `GET {root}/models` | 无前缀时 `{root}` 取 `/v1` |
+| `responses` | `Responses` | `POST {root}/responses` | `GET {root}/models` | 无前缀时 `{root}` 取 `/v1` |
+| `anthropic_messages` | `Messages` | `POST {root}/v1/messages` | `GET {root}/v1/models?limit=1000` | 自动附带 `anthropic-version: 2023-06-01`，已有 `/v1` 会先去重再拼接 |
+
+所有对话请求都会设置 `stream: true`，客户端同时兼容 SSE 流式响应与普通 JSON 响应。对话请求体上限为 32 MiB，图片只支持内嵌 PNG 或 JPEG 字节数据，单张上限 10 MiB，单请求合计上限 20 MiB，不接受外部图片 URL。工具调用在传输层仅作为数据提案返回，宿主永远不会在传输层自动执行工具。
+
+`temperature` 在 `anthropic_messages` 协议下限定为 `0` 到 `1`，在另外两条协议下限定为 `0` 到 `2`。`anthropic_messages` 的首条消息必须来自用户角色，未指定 `max_output_tokens` 时发送 `max_tokens: 4096`，且会把工具结果归并到 `user` 角色消息以保持交替顺序。
+
+下面展示 `chat_completions` 的发送体结构供对接网关核对。
+
+```json
+{
+  "model": "demo-chat-v1",
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  },
+  "messages": [
+    {
+      "role": "system",
+      "content": "你是分镜助手"
+    },
+    {
+      "role": "user",
+      "content": "给出三个雨夜镜头建议"
+    }
+  ],
+  "max_tokens": 4096
+}
+```
+
+下面展示 `responses` 的发送体结构。系统指令写入 `instructions`，消息文本使用 `input_text`，工具结果使用 `function_call_output`。
+
+```json
+{
+  "model": "demo-responses-v1",
+  "stream": true,
+  "instructions": "你是分镜助手",
+  "input": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "给出三个雨夜镜头建议"
+        }
+      ]
+    }
+  ],
+  "max_output_tokens": 8192
+}
+```
+
+下面展示 `anthropic_messages` 的发送体结构。工具参数键名为 `input_schema`，图像使用 Base64 `source` 对象。
+
+```json
+{
+  "model": "demo-messages-v1",
+  "stream": true,
+  "max_tokens": 4096,
+  "system": "你是分镜助手",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "给出三个雨夜镜头建议"
+        }
+      ]
+    }
+  ]
+}
+```
+
+在桌面端发起导演对话时，会弹出「确认发送到外部服务」卡片，用户点击「确认发送」后才会发出请求，点击「取消」则中止。助手返回的画布修改建议会渲染为提案卡片，用户可在「收起提案详情」或展开状态下审阅内容，再显式点击「应用提案」或「拒绝」。
+
+## 图像、视频路线与模型目录可选参数
+
+在 `openai` 驱动下，图片与视频路由均按操作类型固定选择。
+
+- 文生图使用 JSON 发送至 `POST /v1/images/generations`，固定携带 `n: 1`，可选携带 `size`、`aspect_ratio`、`resolution` 与 `seed`。
+- 图片编辑、局部重绘与全景扩展使用 multipart 表单发送至 `POST /v1/images/edits`。单张参考图字段名为 `image`，多张参考图重复使用 `image[]`，重绘与全景附带 `mask`。蒙版请求在 `openai` 驱动下不发送 `seed`。
+- 视频类请求使用 multipart 表单发送至 `POST /v1/videos`。`image_to_video` 的首帧字段名为 `input_reference`。`first_last_frame` 第一张使用 `input_reference`，第二张或额外尾帧使用 `last_frame`。`reference_to_video` 重复使用 `reference_images[]`。
+- 兼容视频若声明 `image_to_video` 且未同时声明 `first_last_frame` 或 `reference_to_video`，默认参考上限为 `1`，校验器会拒绝把 `max_references` 设为大于 `1` 的值。
+- `generate_audio` 开关仅在视频模型显式声明 `audio_control: "toggle"` 时写入请求体。
+- `options` 扩展参数对象仅在 `openai` 与 `tela` 驱动的图像和视频请求中合并，不会进入 `custom`、`comfyui`、`plugin` 或独立语音请求。扩展参数禁止覆盖 `prompt`、`model`、`image`、`mask`、`inpaint_mask`、`image[]`、`ref`、`input_reference`、`refs`、`n`、`api_key`、`token`、`authorization`、`password`、`stream`、`generate_audio`、`last_frame`。
+- 当 `options` 中设置了 `frames` 时，不能同时指定 `seconds`。视频任务返回任务号后轮询 `GET /v1/videos/{id}`，完成后若响应缺少媒体链接或 Base64，则继续请求 `GET /v1/videos/{id}/content`。`openai` 与 `tela` 驱动在停止等待时不会发送远端取消请求，请自行在供应商后台核对。
+
+下面是一份符合 `parse_media_directory` 保守解析规则的目录响应示例。`durationResolutionMap` 会展开成绑定的 `video_profiles`，避免生成供应商不支持的时长与分辨率组合。缺少明确能力声明的条目不会被自动勾选导入。
+
+```json
+{
+  "data": [
+    {
+      "id": "demo-video-v1",
+      "label": "示例视频模型",
+      "type": "video",
+      "modelInfo": {
+        "mode": ["text", "singleImage", "startEndRequired", ["imageReference:4", "videoReference:2"]],
+        "audio": "optional",
+        "durationResolutionMap": [
+          { "duration": [5], "resolution": ["720p"], "ratio": ["16:9", "9:16", "1:1"] },
+          { "duration": [5], "resolution": ["1080p"], "ratio": ["16:9", "9:16"] },
+          { "duration": [10], "resolution": ["720p"], "ratio": ["16:9"] }
+        ]
+      }
+    },
+    {
+      "id": "demo-image-v1",
+      "type": "image",
+      "modelInfo": {
+        "capabilities": ["image", "edit", "inpaint"],
+        "imageRatios": ["1:1", "16:9", "9:16"],
+        "imageSizes": ["1K", "2K"],
+        "max_input_images": 4
+      }
+    },
+    {
+      "id": "demo-speech-v1",
+      "type": "audio",
+      "modelInfo": {
+        "capabilities": ["speech"],
+        "voices": [
+          { "title": "柔和旁白", "voice": "neutral_warm" },
+          { "title": "沉稳播音", "voice": "calm_studio" }
+        ]
+      }
+    }
+  ]
+}
+```
+
+手动配置 `studio12.example.json` 时，还可在图片模型上填写 `image_profiles` 与 `edit_profiles` 来绑定具体像素尺寸和 `max_inputs`，在视频模型上填写 `video_profiles` 与 `max_input_videos`。重新拉取目录时，手动条目会保留原有覆盖值，未出现在本次目录中的同模态模型仅会被标记 `unlisted: true`。
+
+## 独立语音合成接入说明
+
+当前代码里 `driver: "openai"` 原生支持 `speech` 能力，`music` 与 `sound_effect` 需要通过 `plugin` 驱动接入。`custom`、`comfyui` 和 `tela` 都不支持任何独立音频能力。
+
+`openai` 驱动调用 `POST audio/speech`。该相对路径没有自带 `/v1/` 前缀。基础地址以 `/v1` 结尾时实际请求 `{base}/v1/audio/speech`，不带 `/v1` 时实际请求 `{base}/audio/speech`。请求体固定包含以下三个字段，不接受 `seconds`，也不会合并 `Profile.options`。
+
+```json
+{
+  "model": "demo-speech-v1",
+  "input": "请朗读这段旁白。",
+  "voice": "neutral_warm"
+}
+```
+
+未传入 `voice` 时，宿主默认选用模型 `voices` 列表的第一项，列表为空时使用 `alloy`。模型声明了非空 `voices` 列表时，传入的音色必须位于该列表内。响应必须是二进制音频数据，大小上限为 64 MiB，返回 JSON 会被判定为异常。音色编号需为 1 到 128 字节，不能包含控制字符、`..` 或 `://`。
+
+桌面端在音频节点卡片打开「生成音频」弹窗后，顶部提供「语音」「音乐」「音效」三个页签，下方依次选择兼容服务、模型、音色或时长，再填写「台词文本」「音乐描述」或「音效描述」。预览区通过本地 `audio_plan` 展示限制与报价，点击「确认生成」后才发起请求，点击「取消」返回画布。
+
+## 通过界面安装 `provider.js` 以接入音乐与音效
+
+要接入 `music` 与 `sound_effect`，请把符合规范的受限 JS 脚本（例如 [plugins/creative-provider/provider.js](../../plugins/creative-provider/provider.js)）通过现有界面安装，无需在 `studio12.example.json` 中手动转义内嵌整段脚本。
+
+1. 打开「模型设置」，点击右上「添加供应商」。
+2. 在弹窗顶部点击「导入 JS 插件…」，选择本地 UTF-8 编码的 `.js` 文件（体积不超过 128 KiB）。导入步骤只在内存和 QuickJS 沙箱中离线解析，不会发起网络请求，也不会读取密钥。
+3. 面板会出现「待确认导入」预览卡片，展示插件名称、短格式 `SHA-256` 指纹、声明的模型数量、三条「权限边界」以及网络策略说明。核对无误后点击「确认导入」，放弃则点击「取消预览」。
+4. 回到表单后填写 `Base URL`，按服务要求选择「API Key」鉴权方式与请求头，最后点击右上「保存」。
+5. 后续升级脚本时，在该供应商的「受限 JS 插件 · 沙箱与权限」区域点击「重新导入更新…」，核对「待应用更新」中的新摘要并点击「应用更新」。更新流程会保留原服务 ID、地址、凭据引用以及手动模型覆盖。若改动了 `Base URL`，保存前需要重新指定凭据。
+6. 若服务支持动态模型目录，可在保存前后显式点击「刷新插件模型」触发一次元数据 GET 请求。
+
+插件脚本运行在单次隔离的 QuickJS 沙箱内，内存上限 8 MiB，调用栈上限 256 KiB，单次超时 500 ms，输入与输出 JSON 各限 512 KiB，嵌套深度上限 32，模型数上限 256，查询参数上限 32 项，相对路径上限 512 字节。脚本必须向 `globalThis.paida` 声明 `apiVersion: 1`、`id`、`name`、`models` 与七个必需钩子（`modelsRequest`、`parseModels`、`parameters`、`estimate`、`submit`、`poll`、`parse`），可选提供 `cancel`。
+
+执行前宿主会校验 64 位小写十六进制 SHA-256 摘要，任何字节改动都会在进入沙箱前被拒绝。所有 HTTP 请求与下载由宿主完成，并校验路径没有越出 `base_url` 前缀后才附带凭据。插件请求只发送 JSON（音频 POST 请求体上限 64 KiB，图像与视频上限 140 MiB），图像和蒙版通过 `{"$image": 0}` 与 `{"$mask": true}` 占位符绑定。插件侧 `estimate` 钩子返回 `null` 表示报价未知，与金额为 `0` 的免费报价严格区分。
+
+还需留意一处当前实现细节。`plugin.rs` 在解析插件 `models` 构造 `ModelEntry` 时，会校验音频模型的 `durations` 处于 1 到 600 秒之间，然后从 `ModelEntry.durations` 中剔除该字段。实际提交前的时长校验由 `validate_audio_request` 调用插件的 `parameters` 钩子完成。因此编写自定义音频插件时，务必同时在 `parameters` 返回值中列出合法的 `durations` 数组。
+
+`plugin` 驱动同样不会合并 `Profile.options`。如果需要在受管文件中静态部署插件，请填写 `"driver": "plugin"` 与 `"plugin": { "source": "<完整源码>", "sha256": "<64位小写SHA-256>" }`，并且保证 `source` 与 `sha256` 完全一致。
+
+## 自定义 HTTP、ComfyUI 与 Tela
+
+下面概括三种非兼容网关的接入要点，原有三份单文件示例保持不变。
+
+### 自定义 HTTP 映射
+
+[custom-image.json](custom-image.json) 使用 JSON 嵌套请求体，读取 `/result/image_base64` 或 `/result/url`（Base64 优先），也可直接接受二进制媒体。没有健康检查接口时删除 `check_path`。[custom-video.json](custom-video.json) 使用 `encoding: "multipart"` 上传首帧并轮询 `/api/jobs/{id}`，取消时默认发送 POST。`studio12.example.json` 中的 `custom-video` 进一步展示了通过 `content_path` 独立下载二进制结果以及设置 `cancel_delete: true` 使用 DELETE 取消任务。
+
+请求体 `body` 必须是包含 `{{prompt}}` 的 JSON 对象，占位符必须作为完整字符串叶节点出现，替换只执行一次。可用占位符包括 `{{prompt}}`、`{{model}}`、`{{task}}`、`{{width}}`、`{{height}}`、`{{size}}`、`{{aspect_ratio}}`、`{{resolution}}`、`{{generate_audio}}`、`{{last_frame}}`、`{{seconds}}`、`{{seed}}`、`{{images}}`、`{{image}}`、`{{image_0}}`、`{{image_1}}`、`{{mask}}`、`{{image_base64}}`、`{{mask_base64}}`。在 `multipart` 模式下，顶层的 `{{image}}`、`{{images}}`、`{{mask}}` 和 `{{image_N}}` 作为 PNG 文件字段上传，其余占位符（含 `{{last_frame}}`）作为文本字段发送。`first_last_frame` 请求若把尾帧放在 `RequestExtras.last_frame` 中，在 JSON 模式下会写入数据 URL，在 `multipart` 模式下建议直接把两张图片作为参考图传入并绑定 `{{image_0}}` 与 `{{image_1}}`。
+
+若请求体绑定了 `{{aspect_ratio}}`、`{{resolution}}` 或 `{{seed}}`，运行时必须显式提供对应参数。`poll_path`、`content_path`、`cancel_path` 都必须包含 `{id}`，后两项依赖 `poll_path`。`id`、`status`、`progress`、`result_url`、`result_base64` 均使用以 `/` 开头的 JSON Pointer。自定义映射同样不会合并 `Profile.options`。
+
+### ComfyUI 工作流
+
+[comfy-workflow.json](comfy-workflow.json) 展示标准文生图 API 图。导入前需确认是 API 格式 JSON，普通画布文件会被拒绝，节点数上限为 2500。基础地址在较新服务端通常填至 `/api`，本机调试示例为 `http://127.0.0.1:8188/api`。宿主会上传 PNG 到 `/upload/image`，提交 `/prompt`，轮询 `/history/{id}`，再从 `/view` 下载结果。
+
+`bindings` 只允许绑定到已存在的普通输入，不能覆盖连线，也不能使用 `image_base64` 或 `mask_base64`。ComfyUI 流程仅上传 `input.images` 与 `input.mask`，`first_last_frame` 需把首尾两帧都放入 `input.images` 并绑定 `{{image_0}}` 与 `{{image_1}}`。多个保存节点时必须设置 `output_node`，仅在指定 `output_node` 后才接受 `temp` 类型输出。图像输出允许 `jpg`、`jpeg`、`png`、`webp`，视频输出允许 `mp4`、`mov`、`webm`、`m4v`、`mkv`。取消时会向 `/api/jobs/{id}/cancel` 发送按任务取消的 POST 请求（基础地址含 `/api` 时自动去重）。
+
+### Tela 图像与视频
+
+Tela 驱动面向外部运行的 `tela serve` 服务，本机示例地址为 `http://127.0.0.1:8765`。图片与视频均使用 JSON 请求，模型 ID 可留空，非视频请求固定携带 `response_format: "b64_json"`。单张编辑图使用 `image`，视频首帧使用 `input_reference`，多图使用 `refs`，尾帧与蒙版分别使用 `last_frame` 和 `mask`，并且会在蒙版请求中继续携带 `seed`。该驱动只支持画面能力，不支持对话、独立音频及远端取消。
+
+## 确认流程与 MCP 调用
+
+桌面端发起图像或视频生成时，画布弹窗会展示「确认发送」与「返回编辑」。独立生成页会弹出「确认发送生成请求」，同样需要点击「确认发送」或「返回调整」。
+
+MCP 默认处于只读模式。命令行开启生成权限需传入 `--write --allow-generation`，读取原始素材另需 `--read-media`，导演对话需要 `--allow-director` 且必须同时具备 `--write` 与 `--allow-generation`。服务配置、连接测试、工作流导入、插件导入和凭据管理均不提供 MCP 或 HTTP 工具。
+
+| 场景 | 预检工具（不发请求） | 提交工具（需 `confirm: true`） | 服务参数字段名 |
+| --- | --- | --- | --- |
+| 图像与编辑 | `generation_plan` | `image_generate`、`image_retouch`、`panorama_create` | `service_id` |
+| 视频与多图视频 | `generation_plan` | `video_generate` | `service_id` |
+| 独立音频 | `audio_plan` | `audio_generate` | `service` |
+| 导演对话 | 无 | `director_send` | 由会话绑定与配置决定 |
+
+注意音频工具使用的服务字段名是 `service`，图像与视频工具使用 `service_id`。调用前可先用 `generation_services` 查看授权服务和默认映射。下面为一次图生视频调用示例，预检时去掉 `confirm`。
 
 ```json
 {
   "node_id": 3,
-  "service_id": "studio-video",
+  "service_id": "openai-video",
   "prompt": "车窗外灯光缓慢掠过，镜头保持固定",
   "reference_ids": [1],
-  "seconds": 4,
+  "seconds": 5,
+  "aspect_ratio": "16:9",
+  "resolution": "1080p",
+  "generate_audio": true,
   "confirm": true
 }
 ```
 
-一个节点同时只运行一个任务，整个项目最多 8 个。输入参考合计限制 96 MiB，输出图片最多 96 MiB，视频最多 384 MiB。重绘结果需与原图同画幅比例，扩景使用 2∶1。提交的提示词和素材由所选外部服务处理，请先确认服务可信及素材使用权。
+任务查询与恢复使用 `task_get`、`task_list`、`task_reconcile`、`task_dismiss` 与 `task_cancel`。`task_reconcile` 仅发送只读 GET 恢复查询。`task_cancel` 只请求停止等待，远端执行与计费仍需向供应商核对。视频候选使用 `video_choose` 手动切换。
+
+资源上限方面，单节点同时运行一个任务，整个项目最多八个任务。输入参考合计限制 96 MiB，输出图片上限 96 MiB，输出视频上限 384 MiB，独立音频输出上限 64 MiB。重绘结果需要与原图同画幅比例，全景扩展需要 2∶1 比例且宽度在 256 到 8192 像素之间。
+
+## 离线校验命令
+
+修改配置示例或插件契约后，可在仓库根目录执行以下离线测试，全程无需网络或真实凭据。
+
+```bash
+cargo test --manifest-path crates/Cargo.toml -p paida-generation --test example_catalog
+```

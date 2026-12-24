@@ -3,6 +3,7 @@
 //! persists device-only conversation records via `conversations::Store`, and
 //! gates all canvas edits behind explicit human decisions.
 mod context;
+mod placement;
 mod proposals;
 mod worker;
 
