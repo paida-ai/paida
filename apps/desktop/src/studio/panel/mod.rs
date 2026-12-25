@@ -8,7 +8,7 @@ use rune::{FileDialogOptions, TextEdit, row};
 use std::collections::HashMap;
 
 mod actions;
-mod composer;
+pub(in crate::studio) mod composer;
 mod duration;
 mod media;
 mod media_tools;
@@ -27,6 +27,8 @@ pub(super) use writing::paper;
 pub(super) enum NodePopover {
     Model,
     Params,
+    VideoMode,
+    FrameSlot(bool),
     Duration,
     RefPicker,
     AddReference,
@@ -41,6 +43,8 @@ pub(in crate::studio) struct NodePrefs {
     pub service_id: Option<String>,
     pub model_id: Option<String>,
     pub reasoning_level: Option<String>,
+    pub video_mode: paida_core::render::VideoMode,
+    pub keyframes: Option<(Option<Id>, Option<Id>)>,
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
     pub seconds: Option<u32>,
@@ -402,11 +406,22 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
     let mut lower_edge = y + nh;
     let mut playback_height = 64.;
     let (bar_x, bar_y) = if media {
-        let overlays = if n.kind == Kind::Video && !n.roll.is_empty() {
+        let mut overlays = if n.kind == Kind::Video && !n.roll.is_empty() {
             super::movie::card_overlays(nw, nh, n.roll.len())
         } else {
             (None, 0.)
         };
+        if nw > 154.
+            && (s.session.jobs.waiting(n.id)
+                || s.session.jobs.latest_failed_generation(n.id).is_some()
+                || !s.session.jobs.recoverable_for(n.id).is_empty())
+        {
+            let bw = (nw - 20.).clamp(124., 188.);
+            overlays.0 = Some(match overlays.0 {
+                Some([dx, dy, ow, oh]) => [dx.min(10.), dy.min(10.), ow.max(bw), oh.max(28.)],
+                None => [10., 10., bw, 28.],
+            });
+        }
         playback_height = overlays.1;
         let pos = lane.media_tools([x, y, nw, nh], bar_left, tools_width, overlays);
         lower_edge = lower_edge.max(pos[1] + tone::metrics::COMMAND);

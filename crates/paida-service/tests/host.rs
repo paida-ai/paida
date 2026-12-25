@@ -91,6 +91,7 @@ fn native_and_wire_calls_require_a_grant_and_explicit_generation_consent() {
                     model: None,
                     reference_ids: None,
                     text_reference_ids: Vec::new(),
+                    video_mode: None,
                     size: None,
                     seconds: None,
                     aspect_ratio: None,

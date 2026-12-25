@@ -124,6 +124,7 @@ pub struct Jobs {
     pub(crate) audio_ambiguous_keys: BTreeSet<String>,
     pub(crate) writing: BTreeMap<Id, crate::writing::Run>,
     pub(crate) receipts: VecDeque<Receipt>,
+    dismissed_failures: BTreeSet<Id>,
     pub ready_projects: Vec<PathBuf>,
     pub ready_posters: Vec<PathBuf>,
     workers: BTreeMap<Id, thread::JoinHandle<()>>,
@@ -134,6 +135,16 @@ impl Jobs {
     pub fn generating(&self, id: Id) -> Option<Id> {
         self.waiting.iter().find_map(|(&task, (dest, _))| {
             matches!(dest, Destination::Generate(target) if *target == id).then_some(task)
+        })
+    }
+    /// First generating task for `id` that is not already in `"stopping"` state.
+    pub fn active_generating(&self, id: Id) -> Option<Id> {
+        self.waiting.iter().find_map(|(&task, (dest, _))| {
+            let matching = matches!(dest, Destination::Generate(target) if *target == id);
+            let still_running = self
+                .receipt(task)
+                .is_none_or(|r| r.status != "stopping");
+            (matching && still_running).then_some(task)
         })
     }
     pub fn generating_all(&self, id: Id) -> Vec<Id> {
@@ -155,6 +166,34 @@ impl Jobs {
             .iter()
             .filter(|r| r.node_id == Some(id) && r.recoverable)
             .collect()
+    }
+    /// Newest failed or cancelled media generation receipt for `id` when no
+    /// newer generation on `id` is running, completed, or awaiting reconciliation,
+    /// and it is not an ambiguous crashed-before-ID warning receipt.
+    pub fn latest_failed_generation(&self, id: Id) -> Option<&Receipt> {
+        for r in self.receipts.iter().rev() {
+            if r.node_id != Some(id) || !matches!(r.kind, Some("image" | "video")) {
+                continue;
+            }
+            if matches!(
+                r.status,
+                "running" | "stopping" | "completed" | "interrupted" | "needs_reconciliation"
+            ) {
+                return None;
+            }
+            if matches!(r.status, "failed" | "cancelled") {
+                if r.recoverable || r.message.contains("切勿盲目重发") {
+                    return None;
+                }
+                return (!self.dismissed_failures.contains(&r.task_id)).then_some(r);
+            }
+        }
+        None
+    }
+    pub fn dismiss_node_failure(&mut self, id: Id) {
+        if let Some(task_id) = self.latest_failed_generation(id).map(|r| r.task_id) {
+            self.dismissed_failures.insert(task_id);
+        }
     }
     pub(crate) fn milestones_sender(&self) -> Sender<Milestone> {
         self.milestones.0.clone()
@@ -222,6 +261,7 @@ impl Jobs {
             audio_ambiguous_keys: BTreeSet::new(),
             writing: BTreeMap::new(),
             receipts: VecDeque::new(),
+            dismissed_failures: BTreeSet::new(),
             ready_projects: Vec::new(),
             ready_posters: vec![],
             workers: BTreeMap::new(),
@@ -279,6 +319,7 @@ impl Jobs {
             };
             if let Some(old) = self.receipts.remove(pos) {
                 self.writing.remove(&old.task_id);
+                self.dismissed_failures.remove(&old.task_id);
             }
         }
         let now = current_epoch_s();

@@ -130,6 +130,10 @@ pub fn generate_with(
     let idem = extras
         .and_then(|e| e.idempotency_key.clone())
         .unwrap_or_else(|| {
+            let mut key_images = input.images.clone();
+            if let Some(last) = extras.and_then(|e| e.last_frame.as_ref()) {
+                key_images.push(last.clone());
+            }
             idempotency_key_with_extras(
                 &profile.id,
                 model_id,
@@ -138,7 +142,7 @@ pub fn generate_with(
                 input.dimensions.or(profile.size),
                 input.seconds.or(profile.seconds),
                 input.seed,
-                &input.images,
+                &key_images,
                 extras.and_then(|e| e.aspect_ratio.as_deref()),
                 extras.and_then(|e| e.resolution.as_deref()),
                 extras.and_then(|e| e.generate_audio),

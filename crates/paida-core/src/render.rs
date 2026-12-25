@@ -2,7 +2,9 @@
 //! Returned bytes pass through the same validation as imported media.
 pub(crate) mod mentions;
 mod texts;
+pub mod video_mode;
 pub use mentions::{has_image_mentions, image_mention, image_mentions, mentioned_images};
+pub use video_mode::{VideoMode, capability_for, capability_for_services};
 
 use crate::{
     Session,
@@ -31,6 +33,8 @@ pub struct Options {
     pub references: Option<Vec<Id>>,
     /// Explicit, ordered text references. Empty never implies all linked texts.
     pub text_reference_ids: Vec<Id>,
+    /// Video reference mode (`reference` or `first_last_frame`). Only valid for video nodes.
+    pub video_mode: Option<VideoMode>,
     pub size: Option<Dimensions>,
     pub seconds: Option<u32>,
     pub seed: Option<u32>,
@@ -214,7 +218,16 @@ impl Session {
             }
             originals.push((i, path.clone()));
         }
-        let cap = capability(kind, !originals.is_empty())?;
+        if options.video_mode == Some(VideoMode::FirstLastFrame) && has_image_mentions(prompt) {
+            return Err("首尾帧模式不使用 @图片 标记，请移除标记或切回全能参考".into());
+        }
+        let cap = capability_for_services(
+            &self.services,
+            options.service_id.as_deref(),
+            kind,
+            originals.len(),
+            options.video_mode,
+        )?;
         let norm_ratio = normalize_param(options.aspect_ratio.as_deref(), "画幅比例", 32)?;
         let norm_res = normalize_param(options.resolution.as_deref(), "分辨率档位", 64)?;
         let (profile, active_model) = resolve_media_model(
@@ -224,11 +237,13 @@ impl Session {
             options.model.as_deref(),
         )?;
         let model_override = (!active_model.is_empty()).then(|| active_model.clone());
+        let split_last = cap == Capability::FirstLastFrame && originals.len() == 2;
         let extras = RequestExtras {
             model_override,
             aspect_ratio: norm_ratio.clone(),
             resolution: norm_res.clone(),
             generate_audio: options.generate_audio,
+            last_frame: split_last.then(Vec::new),
             ..RequestExtras::default()
         };
         let text = self.media_prompt(
@@ -242,7 +257,7 @@ impl Session {
             profile,
             cap,
             &text.wire,
-            originals.len(),
+            if split_last { 1 } else { originals.len() },
             options.size,
             options.seconds,
             Some(&extras),
@@ -716,13 +731,18 @@ impl Plan {
         }
         let model_override =
             (!self.active_model.trim().is_empty()).then(|| self.active_model.clone());
+        let last_frame = if self.capability == Capability::FirstLastFrame && images.len() == 2 {
+            images.pop()
+        } else {
+            None
+        };
         let extras = RequestExtras {
             model_override: model_override.clone(),
             aspect_ratio: self.options.aspect_ratio.clone(),
             resolution: self.options.resolution.clone(),
             generate_audio: self.options.generate_audio,
+            last_frame,
             idempotency_key: Some(idem_key),
-            ..RequestExtras::default()
         };
         let input = Input {
             capability: self.capability,

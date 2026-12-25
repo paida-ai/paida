@@ -72,6 +72,13 @@ pub(super) fn plan_strip(pw: f32, side: f32, total_refs: usize) -> StripPlan {
 
 pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compact: bool) -> El {
     let id = n.id;
+    if n.kind == Kind::Video
+        && s.draft
+            .prefs_for(id)
+            .is_some_and(|p| p.video_mode == paida_core::render::VideoMode::FirstLastFrame)
+    {
+        return super::keyframes::strip(s, n, pw, side, large, compact);
+    }
     let y = if large {
         16.
     } else if compact {
@@ -182,6 +189,10 @@ fn add_button(id: Id, media_target: bool, side: f32, large: bool) -> El {
     .radius(tone::radius::ELEMENT)
     .fill(c(tone::HOVER_SOFT))
     .border(tone::space::HAIR, c(tone::SLOT))
+}
+
+pub(super) fn text_ref_thumb(s: &Studio, r: &Node, side: f32) -> El {
+    ref_thumb(s, r, side)
 }
 
 fn ref_thumb(s: &Studio, r: &Node, side: f32) -> El {

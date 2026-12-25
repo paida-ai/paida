@@ -105,14 +105,14 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
         .map_err(|m| GenError::rejected("invalid_path", m))?;
     let last_frame = w.extras.and_then(|e| e.last_frame.as_deref());
     let req = if tela || mode == Capability::Image {
-        if input.images.len() == 1 {
-            let field = if mode.video() {
-                "input_reference"
-            } else {
-                "image"
-            };
-            fields.insert(field.into(), json!(template::image_url(&input.images[0])));
-        } else if input.images.len() > 1 {
+        if tela && mode == Capability::FirstLastFrame {
+            if let Some(first) = input.images.first() {
+                fields.insert("first_frame".into(), json!(template::image_url(first)));
+            }
+            if let Some(last) = last_frame.or_else(|| input.images.get(1).map(Vec::as_slice)) {
+                fields.insert("last_frame".into(), json!(template::image_url(last)));
+            }
+        } else if tela && mode == Capability::ReferenceToVideo && !input.images.is_empty() {
             fields.insert(
                 "refs".into(),
                 json!(
@@ -123,9 +123,29 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
                         .collect::<Vec<_>>()
                 ),
             );
-        }
-        if let Some(last) = last_frame {
-            fields.insert("last_frame".into(), json!(template::image_url(last)));
+        } else {
+            if input.images.len() == 1 {
+                let field = if mode.video() {
+                    "input_reference"
+                } else {
+                    "image"
+                };
+                fields.insert(field.into(), json!(template::image_url(&input.images[0])));
+            } else if input.images.len() > 1 {
+                fields.insert(
+                    "refs".into(),
+                    json!(
+                        input
+                            .images
+                            .iter()
+                            .map(|x| template::image_url(x))
+                            .collect::<Vec<_>>()
+                    ),
+                );
+            }
+            if let Some(last) = last_frame {
+                fields.insert("last_frame".into(), json!(template::image_url(last)));
+            }
         }
         if let Some(mask) = &input.mask {
             fields.insert("mask".into(), json!(template::image_url(mask)));

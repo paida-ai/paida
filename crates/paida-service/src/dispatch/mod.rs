@@ -524,6 +524,7 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             {
                 if a.reference_ids.is_some()
                     || !a.text_reference_ids.is_empty()
+                    || a.video_mode.is_some()
                     || a.size.is_some()
                     || a.seconds.is_some()
                     || a.aspect_ratio.is_some()
@@ -540,11 +541,16 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                     a.model.as_deref(),
                 )?
             } else {
+                let video_mode = a.video_mode.or_else(|| {
+                    (a.capability == Some(paida_core::generation::Capability::FirstLastFrame))
+                        .then_some(paida_core::render::VideoMode::FirstLastFrame)
+                });
                 let opts = paida_core::render::Options {
                     service_id: a.service_id,
                     model: a.model,
                     references: a.reference_ids,
                     text_reference_ids: a.text_reference_ids,
+                    video_mode,
                     size: a.size,
                     seconds: a.seconds,
                     seed: a.seed,

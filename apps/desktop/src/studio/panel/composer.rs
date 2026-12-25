@@ -16,9 +16,12 @@ use paida_ui::{
 };
 use rune::{Cursor, TextStyle, row, text_input};
 
+pub(in crate::studio) mod keyframes;
 mod media;
 pub(super) mod ref_picker;
 mod references;
+#[cfg(test)]
+mod keyframes_tests;
 #[cfg(test)]
 mod references_tests;
 
@@ -56,6 +59,26 @@ pub(super) fn provider_mark(
 }
 
 pub(super) fn node_media_capability(s: &Studio, n: &Node) -> Capability {
+    if n.kind == Kind::Video {
+        let prefs = s.draft.prefs_for(n.id);
+        let mode = prefs.map(|p| p.video_mode).unwrap_or_default();
+        let sid = prefs.and_then(|p| p.service_id.as_deref());
+        let count = match mode {
+            render::VideoMode::FirstLastFrame => keyframes::keyframe_uploads(s, n.id).len(),
+            render::VideoMode::Reference => s.session.linked_images(n.id).len(),
+        };
+        if mode == render::VideoMode::FirstLastFrame && count == 0 {
+            return Capability::FirstLastFrame;
+        }
+        return render::capability_for_services(
+            &s.session.services,
+            sid,
+            Kind::Video,
+            count,
+            Some(mode),
+        )
+        .unwrap_or(Capability::Video);
+    }
     let has_refs = !s.session.linked_images(n.id).is_empty() || n.image.is_some();
     render::capability(n.kind, has_refs).unwrap_or(Capability::Image)
 }
@@ -288,9 +311,17 @@ pub(super) fn build_panel(
     };
     let has_linked_text =
         matches!(n.kind, Kind::Image | Kind::Video) && !s.session.linked_texts(id).is_empty();
+    let is_fl2v = n.kind == Kind::Video
+        && s.draft
+            .prefs_for(id)
+            .is_some_and(|p| p.video_mode == render::VideoMode::FirstLastFrame);
     let placeholder = match n.kind {
         Kind::Text => "描述你想写什么。添加文字、图像、视频或音频节点作为参考。",
         Kind::Image if has_linked_text => "已连接文字参考，可直接生成，或补充画面描述…",
+        Kind::Video if is_fl2v && has_linked_text => {
+            "已连接文字参考，可直接生成，或补充首尾帧过渡描述…"
+        }
+        Kind::Video if is_fl2v => "结合首尾帧图片，描述画面过渡与镜头运动…",
         Kind::Video if has_linked_text => "已连接文字参考，可直接生成，或补充镜头描述…",
         Kind::Image => "描述想要的画面，或添加一张参考图…",
         Kind::Video => "描述画面、人物和镜头运动…",
@@ -337,6 +368,7 @@ pub(super) fn build_panel(
         .pill_colors(c(tone::ACCENT_SOFT), Some(c(tone::BLUE)))
         .on_key_preview(move |s: &mut Studio, key, tx| {
             if media_prompt
+                && !is_fl2v
                 && !key.mods.ctrl
                 && !key.mods.cmd
                 && !s.draft.input.is_composing()

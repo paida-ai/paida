@@ -25,9 +25,10 @@ pub(in crate::studio) struct Review {
     pub(super) kind: Kind,
     pub(super) revision: u64,
     pub(super) operation: Option<Capability>,
+    pub(in crate::studio) video_mode: render::VideoMode,
     pub(super) prompt: TextEdit,
     pub(super) available: Vec<Id>,
-    pub(super) uploads: Vec<Id>,
+    pub(in crate::studio) uploads: Vec<Id>,
     pub(super) text_choices: Vec<Id>,
     pub(super) text_ids: Vec<Id>,
     pub(super) preview_open: bool,
@@ -48,9 +49,59 @@ pub(in crate::studio) struct Review {
 }
 
 impl Review {
-    pub(super) fn capability(&self) -> Capability {
-        self.operation
-            .unwrap_or_else(|| render::capability(self.kind, !self.uploads.is_empty()).unwrap())
+    pub(in crate::studio) fn capability(&self, services: &Catalogue) -> Capability {
+        if let Some(op) = self.operation {
+            return op;
+        }
+        if self.kind == Kind::Video {
+            return match self.video_mode {
+                render::VideoMode::FirstLastFrame => match self.uploads.len() {
+                    1 => Capability::ImageToVideo,
+                    _ => Capability::FirstLastFrame,
+                },
+                render::VideoMode::Reference => render::capability_for_services(
+                    services,
+                    self.selected.as_deref(),
+                    Kind::Video,
+                    self.uploads.len(),
+                    Some(render::VideoMode::Reference),
+                )
+                .unwrap_or(Capability::Video),
+            };
+        }
+        render::capability(self.kind, !self.uploads.is_empty()).unwrap()
+    }
+
+    pub(super) fn set_video_mode(&mut self, mode: render::VideoMode, services: &Catalogue) {
+        if self.kind != Kind::Video || self.operation.is_some() || self.video_mode == mode {
+            return;
+        }
+        let before = self.capability(services);
+        self.video_mode = mode;
+        if mode == render::VideoMode::FirstLastFrame && self.uploads.len() > 2 {
+            self.uploads.truncate(2);
+        }
+        if self.capability(services) != before {
+            self.selected = None;
+            self.model = None;
+            self.set_tuple(MediaTuple::default());
+            self.limits_cache.clear();
+            self.reconcile_with(services, true);
+        } else {
+            self.invalidate_plan();
+        }
+        self.error.clear();
+    }
+
+    pub(super) fn swap_keyframes(&mut self) {
+        if self.kind == Kind::Video
+            && self.video_mode == render::VideoMode::FirstLastFrame
+            && self.uploads.len() == 2
+        {
+            self.uploads.swap(0, 1);
+            self.invalidate_plan();
+            self.error.clear();
+        }
     }
 
     pub(super) fn tuple(&self) -> MediaTuple {
@@ -80,7 +131,7 @@ impl Review {
         &self,
         services: &'a Catalogue,
     ) -> Result<(&'a Profile, ModelEntry), Option<String>> {
-        let cap = self.capability();
+        let cap = self.capability(services);
         let profile = services
             .resolve(cap, self.selected.as_deref())
             .map_err(|_| None)?;
@@ -107,7 +158,7 @@ impl Review {
     pub(super) fn reconcile_with(&mut self, services: &Catalogue, pick_default_model: bool) {
         self.model_error = None;
         self.invalidate_plan();
-        let cap = self.capability();
+        let cap = self.capability(services);
         let Ok(profile) = services.resolve(cap, self.selected.as_deref()).cloned() else {
             self.model = None;
             self.set_tuple(MediaTuple::default());
@@ -174,13 +225,20 @@ impl Review {
         if self.operation.is_some() {
             return;
         }
-        let before = self.capability();
+        let before = self.capability(services);
         if let Some(index) = self.uploads.iter().position(|x| *x == id) {
             self.uploads.remove(index);
         } else {
+            if self.kind == Kind::Video
+                && self.video_mode == render::VideoMode::FirstLastFrame
+                && self.uploads.len() >= 2
+            {
+                self.error = "首尾帧模式最多选择首帧和尾帧共 2 张图片，请先取消已选帧".into();
+                return;
+            }
             self.uploads.push(id);
         }
-        if self.capability() != before {
+        if self.capability(services) != before {
             self.selected = None;
             self.model = None;
             self.set_tuple(MediaTuple::default());
@@ -213,7 +271,7 @@ impl Review {
 
     pub(super) fn set_duration(&mut self, secs: u32, services: &Catalogue) {
         if let Ok((profile, model)) = self.resolve_active(services) {
-            let cap = self.capability();
+            let cap = self.capability(services);
             let dyn_limits = self.limits_cache.ensure(profile, &model.id, cap);
             let constraints = MediaConstraints::build(profile, &model, cap, Some(dyn_limits));
             self.set_tuple(constraints.apply_duration(self.tuple(), secs, false));
@@ -224,7 +282,7 @@ impl Review {
 
     pub(super) fn set_resolution(&mut self, res: Option<String>, services: &Catalogue) {
         if let Ok((profile, model)) = self.resolve_active(services) {
-            let cap = self.capability();
+            let cap = self.capability(services);
             let dyn_limits = self.limits_cache.ensure(profile, &model.id, cap);
             let constraints = MediaConstraints::build(profile, &model, cap, Some(dyn_limits));
             self.set_tuple(constraints.apply_resolution(self.tuple(), res, false));
@@ -235,7 +293,7 @@ impl Review {
 
     pub(super) fn set_ratio(&mut self, ratio: Option<String>, services: &Catalogue) {
         if let Ok((profile, model)) = self.resolve_active(services) {
-            let cap = self.capability();
+            let cap = self.capability(services);
             let dyn_limits = self.limits_cache.ensure(profile, &model.id, cap);
             let constraints = MediaConstraints::build(profile, &model, cap, Some(dyn_limits));
             self.set_tuple(constraints.apply_ratio(self.tuple(), ratio, false));
@@ -246,7 +304,7 @@ impl Review {
 
     pub(super) fn toggle_audio(&mut self, services: &Catalogue) {
         if let Ok((profile, model)) = self.resolve_active(services) {
-            let cap = self.capability();
+            let cap = self.capability(services);
             let dyn_limits = self.limits_cache.ensure(profile, &model.id, cap);
             let constraints = MediaConstraints::build(profile, &model, cap, Some(dyn_limits));
             if constraints.supports_audio_toggle {
@@ -261,7 +319,7 @@ impl Review {
     /// Computes and caches metadata-only quote/preflight via `Session::generation_plan`
     /// or `Session::picture_plan_with_model`. Never runs during draw.
     pub(super) fn refresh_plan(&mut self, session: &paida_core::Session) {
-        let cap = self.capability();
+        let cap = self.capability(&session.services);
         let Ok((profile, model)) = self.resolve_active(&session.services) else {
             self.plan_cache = None;
             return;
@@ -305,6 +363,7 @@ impl Review {
                     model: model_opt.clone(),
                     references: Some(self.uploads.clone()),
                     text_reference_ids: self.text_ids.clone(),
+                    video_mode: (self.kind == Kind::Video).then_some(self.video_mode),
                     size: None,
                     seconds: if cap.video() { self.seconds } else { None },
                     seed: Some(self.frozen_seed),
@@ -366,7 +425,7 @@ impl Review {
     }
 
     pub(super) fn current_quote_key(&self, services: &Catalogue) -> Option<QuoteKey> {
-        let cap = self.capability();
+        let cap = self.capability(services);
         let (profile, model) = self.resolve_active(services).ok()?;
         Some(QuoteKey::new(
             profile,
@@ -448,6 +507,14 @@ impl Studio {
         }
         let kind = node.kind;
         let prefs = self.draft.prefs_for(id).cloned();
+        let video_mode = if kind == Kind::Video {
+            prefs.as_ref().map(|p| p.video_mode).unwrap_or_default()
+        } else {
+            render::VideoMode::Reference
+        };
+        if kind == Kind::Video && video_mode == render::VideoMode::FirstLastFrame {
+            uploads = crate::studio::panel::composer::keyframes::keyframe_uploads(self, id);
+        }
         let frozen_seed = (paida_core::project::uid() % 2_000_000_000) as u32;
         let has_explicit_model = prefs.as_ref().and_then(|p| p.model_id.as_ref()).is_some();
         let mut review = Review {
@@ -455,6 +522,7 @@ impl Studio {
             kind,
             revision: self.session.revision,
             operation: None,
+            video_mode,
             prompt: crate::studio::panel::media_editor(&node.prompt),
             available,
             uploads,
@@ -491,6 +559,7 @@ impl Studio {
             kind: Kind::Image,
             revision: self.session.revision,
             operation: Some(op),
+            video_mode: render::VideoMode::Reference,
             prompt: TextEdit::new(&prompt),
             available: vec![id],
             uploads: vec![id],
@@ -521,7 +590,7 @@ impl Studio {
         let Some(mut review) = self.gen_ui.review.take() else {
             return Err("请重新选择节点".into());
         };
-        let cap = review.capability();
+        let cap = review.capability(&self.session.services);
         let outcome = (|| -> Result<(), String> {
             if review.revision != self.session.revision {
                 return Err("画布已变化，请返回重新核对参考内容".into());
@@ -596,6 +665,7 @@ impl Studio {
                     model: model_override.clone(),
                     references: Some(uploads.clone()),
                     text_reference_ids: review.text_ids.clone(),
+                    video_mode: is_video.then_some(review.video_mode),
                     size: None,
                     seconds,
                     seed: first_seed,
@@ -613,6 +683,7 @@ impl Studio {
                     model: model_override.clone(),
                     reference_ids: Some(uploads.clone()),
                     text_reference_ids: review.text_ids.clone(),
+                    video_mode: is_video.then_some(review.video_mode),
                     size: None,
                     seconds,
                     aspect_ratio: aspect_ratio.clone(),
@@ -649,6 +720,13 @@ impl Studio {
                 self.session
                     .jobs
                     .note(format!("已提交 {sent} 份独立视频生成请求，结果乱序返回"));
+            }
+            if is_video {
+                let prefs = self.draft.prefs_mut(node_id);
+                prefs.video_mode = review.video_mode;
+                if review.video_mode == render::VideoMode::FirstLastFrame {
+                    prefs.keyframes = Some((uploads.first().copied(), uploads.get(1).copied()));
+                }
             }
             Ok(())
         })();

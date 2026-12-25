@@ -837,6 +837,7 @@ fn mcp_schema_permissions_consent_and_operation_count_regression() {
                         model: None,
                         reference_ids: None,
                         text_reference_ids: Vec::new(),
+                        video_mode: None,
                         size: None,
                         seconds: None,
                         aspect_ratio: Some("16:9".into()),

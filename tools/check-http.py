@@ -253,8 +253,9 @@ def main():
         expect("task_list" in write_names and "task_dismiss" in write_names, write_names)
         expect("task_reconcile" not in write_names, "task_reconcile leaked without --allow-generation")
         expect(all(not n.startswith("director_") for n in write_names), write_names)
+        expect("text_generate" not in write_names and "text_generation_status" not in write_names, write_names)
         expect("audio_player" not in write_names, write_names)
-        expect(write_count == 34, f"unexpected write tool count: {write_count}")
+        expect(write_count == 42, f"unexpected write tool count: {write_count}")
 
         ro_count = run_server(
             args.binary, project, [], env,
@@ -274,15 +275,25 @@ def main():
             f"missing task/audio ops in generation mode: {gen_names}",
         )
         expect(all(not n.startswith("director_") for n in gen_names), gen_names)
-        expect(gen_count == 41, f"unexpected write+generation tool count: {gen_count}")
+        expect("text_generate" not in gen_names and "text_generation_status" not in gen_names, gen_names)
+        expect(gen_count == 49, f"unexpected write+generation tool count: {gen_count}")
 
         def verify_director(url):
             c = HTTP(url, token)
             schemas = c.initialize()
-            expect(len(schemas) == 47, f"unexpected director tool count: {len(schemas)}")
+            expect(len(schemas) == 57, f"unexpected director tool count: {len(schemas)}")
             expect(
-                {"director_send", "director_stop", "director_history", "director_thread", "director_decide", "director_current"}.issubset(schemas),
-                f"missing director ops: {sorted(schemas)}",
+                {
+                    "director_send",
+                    "director_stop",
+                    "director_history",
+                    "director_thread",
+                    "director_decide",
+                    "director_current",
+                    "text_generate",
+                    "text_generation_status",
+                }.issubset(schemas),
+                f"missing director/text ops: {sorted(schemas)}",
             )
             expect(c.call("director_history")["threads"] == [], "fresh project history not empty")
             cur = c.call("director_current")

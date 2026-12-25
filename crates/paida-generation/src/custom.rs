@@ -191,6 +191,13 @@ fn multipart(body: &Value, fields: &Bindings<'_>) -> Result<Form> {
                     part(inputs.mask.as_ref().ok_or("缺少蒙版")?, "mask.png")?,
                 )
             }
+            Some("last_frame") => {
+                let last = fields
+                    .extras
+                    .and_then(|e| e.last_frame.as_deref())
+                    .ok_or("缺少尾帧图片")?;
+                form = form.part(name.clone(), part(last, "last-frame.png")?)
+            }
             Some(k) if k.starts_with("image_") && k != "image_base64" => {
                 let i = k[6..].parse::<usize>().map_err(|_| "参考图编号无效")?;
                 form = form.part(

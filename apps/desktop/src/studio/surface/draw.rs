@@ -347,13 +347,15 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         }
         let is_waiting = s.session.jobs.waiting(id);
         let rec_count = s.session.jobs.recoverable_for(id).len();
+        let failed_gen = (!is_waiting)
+            .then(|| s.session.jobs.latest_failed_generation(id))
+            .flatten();
         if nw > 154. && is_waiting && s.session.jobs.text_task(id).is_none() {
             let pending_n = s.session.jobs.pending_count(id);
-            let generating = s
-                .session
-                .jobs
-                .generating(id)
-                .and_then(|task| s.session.jobs.receipt(task));
+            let active_task = s.session.jobs.active_generating(id);
+            let gen_task = active_task.or_else(|| s.session.jobs.generating(id));
+            let generating = gen_task.and_then(|task| s.session.jobs.receipt(task));
+            let all_stopping = gen_task.is_some() && active_task.is_none();
             let badge_text = if s
                 .session
                 .jobs
@@ -361,6 +363,8 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .is_some_and(|(_, source)| id == source)
             {
                 "正在制作".to_owned()
+            } else if all_stopping {
+                "正在停止…".to_owned()
             } else if pending_n > 1 {
                 if let Some(p) = generating.and_then(|r| r.percent) {
                     format!("生成中 {pending_n} 项 · {p}%")
@@ -374,25 +378,129 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             } else {
                 "正在导入".to_owned()
             };
-            let bw =
-                (badge_text.chars().count() as f32 * 9.5 + 34.).clamp(100., (nw - 20.).max(100.));
+            let stop_extra = if active_task.is_some() { 24. } else { 0. };
+            let bw = (badge_text.chars().count() as f32 * 9.5 + 34. + stop_extra)
+                .clamp(100., (nw - 20.).max(100.));
+            let text_max = (bw - 26. - stop_extra).max(40.);
+            let mut badge = rune::row()
+                .key(format!("working-{id}"))
+                .size(bw, 27.)
+                .radius(13.5)
+                .absolute(x + 10., y + 10.)
+                .fill(c(tone::MEDIA).alpha(0.91))
+                .center()
+                .gap(6.)
+                .child(el().size(6., 6.).radius(3.).fill(c(tone::MEDIA_ACTIVE)).shrink_by(0.))
+                .child(
+                    label(badge_text, 12., tone::ON_MEDIA)
+                        .max_w(text_max)
+                        .single_line()
+                        .truncate_fade(),
+                );
+            if let Some(task_id) = active_task {
+                let stop_key = format!("stop-work-{id}");
+                let stop_btn = el()
+                    .key(stop_key.clone())
+                    .button_role()
+                    .label("停止当前生成任务")
+                    .size(20., 20.)
+                    .shrink_by(0.)
+                    .radius(10.)
+                    .center()
+                    .hover(c(tone::MEDIA_BUTTON))
+                    .cursor(Cursor::Pointer)
+                    .child(controls::glyph("close", 11., tone::ON_MEDIA))
+                    .on_press(move |s: &mut Studio, tx: &mut Tx| {
+                        s.edit(paida_service::Operation::Cancel(
+                            paida_service::operations::Task { task_id },
+                        ));
+                        tx.instant();
+                    });
+                badge = badge.child(paida_ui::hint::<Studio>(stop_btn, &stop_key, "停止生成"));
+            }
+            canvas_layer = canvas_layer.child(badge);
+        } else if nw > 154.
+            && let Some(failed) = failed_gen
+        {
+            let text = if failed.status == "cancelled" {
+                "已停止 · 重试"
+            } else {
+                "生成失败 · 重试"
+            };
+            let detail = failed.message.trim();
+            let retry_tip = if detail.is_empty() {
+                format!("{text}（点击打开确认窗口）")
+            } else {
+                format!("{detail} · 点击重新确认")
+            };
+            let bw = (text.chars().count() as f32 * 10.5 + 54.).clamp(124., (nw - 20.).max(124.));
+            let retry_max = (bw - 52.).max(44.);
+            let retry_key = format!("retry-work-{id}");
+            let dismiss_key = format!("dismiss-failed-{id}");
+            let retry_btn = rune::row()
+                .key(retry_key.clone())
+                .button_role()
+                .label(format!("{text}（打开确认窗口）"))
+                .h(26.)
+                .px(8.)
+                .gap(5.)
+                .items_center()
+                .radius(13.)
+                .hover(c(tone::ROW.hover))
+                .cursor(Cursor::Pointer)
+                .child(controls::glyph("refresh", 12., tone::DANGER).shrink_by(0.))
+                .child(
+                    label(text, 12., tone::DANGER)
+                        .max_w(retry_max)
+                        .single_line()
+                        .truncate_fade(),
+                )
+                .on_press(move |s: &mut Studio, tx: &mut Tx| {
+                    s.session.jobs.dismiss_node_failure(id);
+                    s.open_generation(id);
+                    tx.instant();
+                });
+            let dismiss_btn = el()
+                .key(dismiss_key.clone())
+                .button_role()
+                .label("关闭失败提示")
+                .size(20., 20.)
+                .shrink_by(0.)
+                .radius(10.)
+                .center()
+                .hover(c(tone::ROW.hover))
+                .cursor(Cursor::Pointer)
+                .child(controls::glyph("close", 11., tone::DANGER))
+                .on_press(move |s: &mut Studio, tx: &mut Tx| {
+                    s.session.jobs.dismiss_node_failure(id);
+                    tx.instant();
+                });
             canvas_layer = canvas_layer.child(
                 rune::row()
-                    .key(format!("working-{id}"))
-                    .size(bw, 27.)
-                    .radius(13.5)
+                    .key(format!("failed-work-{id}"))
+                    .size(bw, 26.)
+                    .radius(13.)
                     .absolute(x + 10., y + 10.)
-                    .fill(c(tone::MEDIA).alpha(0.91))
-                    .center()
-                    .gap(6.)
-                    .child(el().size(6., 6.).radius(3.).fill(c(tone::MEDIA_ACTIVE)))
-                    .child(label(badge_text, 12., tone::ON_MEDIA)),
+                    .fill(c(tone::DANGER_BG))
+                    .border(1., c(tone::DANGER))
+                    .items_center()
+                    .gap(2.)
+                    .child(paida_ui::hint::<Studio>(retry_btn, &retry_key, &retry_tip))
+                    .child(paida_ui::hint::<Studio>(
+                        dismiss_btn,
+                        &dismiss_key,
+                        "关闭失败提示",
+                    )),
             );
         }
         if nw > 154. && rec_count > 0 {
             let rtext = format!("待核对 {rec_count}");
             let rw = (rtext.chars().count() as f32 * 10.5 + 26.).max(86.);
-            let ry = y + if is_waiting { 42. } else { 10. };
+            let ry = y + if is_waiting || failed_gen.is_some() {
+                42.
+            } else {
+                10.
+            };
             canvas_layer = canvas_layer.child(
                 rune::row()
                     .key(format!("reconcile-badge-{id}"))

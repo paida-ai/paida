@@ -190,6 +190,9 @@ args!(Plan{
     /// or empty list sends no text references. The local prompt comes last.
     #[serde(default)]
     pub text_reference_ids:Vec<Id>,
+    /// Video generation mode (`reference` or `first_last_frame`). Only valid on video nodes.
+    #[serde(default)]
+    pub video_mode:Option<paida_core::render::VideoMode>,
     pub size:Option<paida_core::generation::Dimensions>,
     pub seconds:Option<u32>,
     /// Optional aspect ratio label validated against the selected model.
@@ -216,6 +219,9 @@ args!(Generate{
     /// or empty list sends no text references. The local prompt comes last.
     #[serde(default)]
     pub text_reference_ids:Vec<Id>,
+    /// Video generation mode (`reference` or `first_last_frame`). Only valid on video nodes.
+    #[serde(default)]
+    pub video_mode:Option<paida_core::render::VideoMode>,
     pub size:Option<paida_core::generation::Dimensions>,
     pub seconds:Option<u32>,
     /// Optional aspect ratio label validated against the selected model.
@@ -236,6 +242,7 @@ impl Generate {
             model: self.model.clone(),
             references: self.reference_ids.clone(),
             text_reference_ids: self.text_reference_ids.clone(),
+            video_mode: self.video_mode,
             size: self.size,
             seconds: self.seconds,
             seed: self.seed,
@@ -486,7 +493,7 @@ operations! {
     AudioPlan(AudioPlan) "audio_plan" Generation "预览独立音频生成选用的服务、模型、限制、音色与本地报价，不发送请求或参考文件。";
     AudioGenerate(AudioGenerate) "audio_generate" Generation "提交独立语音、音乐或音效生成，仅发送所选文本提示词与参数，返回任务号。已有音频会保留。";
     ImageGenerate(Generate) "image_generate" Generation "提交文生图或带参考的图片编辑。文字参考 text_reference_ids 仅从显式选择的直连文本读取。返回任务号，保留原图。";
-    Generate(Generate) "video_generate" Generation "提交文生视频或图生视频。文字参考 text_reference_ids 和图片 reference_ids 分开选择。追加候选，保留原选片。";
+    Generate(Generate) "video_generate" Generation "提交文生视频、图生视频、首尾帧或全能多图参考视频。文字参考 text_reference_ids 与图片 reference_ids 分开选择，可选 video_mode（reference / first_last_frame）。追加候选，保留原选片。";
     Choose(Choose) "video_choose" Write "选用已有视频候选，不会生成新片。";
     Task(Task) "task_get" Read "查询任务进度、输出节点与候选编号。";
     TaskList(TaskFilter) "task_list" Read "列出当前项目的持久化与在途任务及可恢复数量，不含地址、密钥与宿主机路径。";

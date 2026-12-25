@@ -110,7 +110,9 @@ pub fn validate_profile(p: &Profile) -> Result<()> {
                 | "password"
                 | "stream"
                 | "generate_audio"
+                | "first_frame"
                 | "last_frame"
+                | "reference_images[]"
         )
     }) {
         return Err("扩展参数不能覆盖提示词、模型、输入素材、鉴权、音画或输出数量".into());

@@ -21,6 +21,19 @@ impl Review {
         if self.revision != s.session.revision {
             return Some("画布已变化，请返回重新核对参考内容".into());
         }
+        if self.kind == Kind::Video
+            && self.video_mode == paida_core::render::VideoMode::FirstLastFrame
+        {
+            if self.uploads.is_empty() {
+                return Some("首尾帧模式请至少选择一张首帧图片。".into());
+            }
+            if self.uploads.len() > 2 {
+                return Some("首尾帧模式最多选择首帧和尾帧共 2 张图片。".into());
+            }
+            if paida_core::render::has_image_mentions(&self.prompt.text) {
+                return Some("首尾帧模式不使用 @图片 标记，请移除标记或切回全能参考。".into());
+            }
+        }
         if !self.has_description() {
             return Some(
                 if self.uploads.is_empty() {
@@ -38,7 +51,7 @@ impl Review {
         let profile = s
             .session
             .services
-            .resolve(self.capability(), self.selected.as_deref())?;
+            .resolve(self.capability(&s.session.services), self.selected.as_deref())?;
         s.session.preview_media_prompt(
             self.id,
             &self.prompt.text,

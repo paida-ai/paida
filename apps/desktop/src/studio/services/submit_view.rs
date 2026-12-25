@@ -20,7 +20,7 @@ fn provider_box(reg: &Catalogue, r: &Review, provider: Option<&Profile>, w: f32,
         .radius(12.)
         .fill(c(tone::SURF))
         .border(1., c(tone::EDGE));
-    let cap = r.capability();
+    let cap = r.capability(reg);
     let Some(profile) = provider else {
         return boxx
             .child(label(format!("请先接入{}服务", cap.label()), 15., PAPER).absolute(17., 11.))
@@ -33,7 +33,18 @@ fn provider_box(reg: &Catalogue, r: &Review, provider: Option<&Profile>, w: f32,
     let list = reg
         .profiles()
         .iter()
-        .filter(|p| p.supports(cap))
+        .filter(|p| {
+            if p.supports(cap) {
+                return true;
+            }
+            r.operation.is_none()
+                && r.kind == Kind::Video
+                && r.video_mode == paida_core::render::VideoMode::Reference
+                && r.uploads.len() >= 2
+                && matches!(cap, Capability::ReferenceToVideo | Capability::ImageToVideo)
+                && (p.supports(Capability::ReferenceToVideo)
+                    || p.supports(Capability::ImageToVideo))
+        })
         .collect::<Vec<_>>();
     let current = list.iter().position(|v| v.id == profile.id).unwrap_or(0);
     let active_model = r.resolve_active(reg).ok().map(|(_, m)| m);
@@ -178,13 +189,24 @@ fn references(s: &Studio, r: &Review, w: f32, compact: bool) -> El {
                     .pixels_fit(&s.still_card(id, path, 360.), SurfaceFit::Fill),
             );
         if let Some(order) = idx {
+            let badge = if r.kind == Kind::Video
+                && r.video_mode == paida_core::render::VideoMode::FirstLastFrame
+            {
+                match order {
+                    0 => "首".to_owned(),
+                    1 => "尾".to_owned(),
+                    _ => (order + 1).to_string(),
+                }
+            } else {
+                (order + 1).to_string()
+            };
             tile = tile.border(2., c(tone::BLUE)).child(
                 el().size(19., 19.)
                     .radius(9.5)
                     .center()
                     .absolute(47., 5.)
                     .fill(c(tone::BLUE))
-                    .child(label((order + 1).to_string(), 12., tone::ON_PRIMARY)),
+                    .child(label(badge, 12., tone::ON_PRIMARY)),
             );
         } else {
             tile = tile.child(
@@ -253,6 +275,47 @@ fn pill_btn(
         .on_press(on_press)
 }
 
+fn video_mode_row(r: &Review, w: f32) -> El {
+    let mut mode_row = row()
+        .size(w, 28.)
+        .gap(6.)
+        .items_center()
+        .child(label("模式", 12., DIM));
+    for mode in paida_core::render::VideoMode::ALL {
+        let on = r.video_mode == mode;
+        let key = match mode {
+            paida_core::render::VideoMode::FirstLastFrame => "review-mode-first_last_frame",
+            paida_core::render::VideoMode::Reference => "review-mode-reference",
+        };
+        mode_row = mode_row.child(pill_btn(
+            key.into(),
+            mode.label().into(),
+            format!("切换为{}模式", mode.label()),
+            on,
+            move |s, tx| {
+                let services = s.session.services.clone();
+                active(s).set_video_mode(mode, &services);
+                s.refresh_review_plan();
+                tx.instant();
+            },
+        ));
+    }
+    if r.video_mode == paida_core::render::VideoMode::FirstLastFrame && r.uploads.len() == 2 {
+        mode_row = mode_row.child(pill_btn(
+            "review-swap-frames".into(),
+            "交换首尾帧".into(),
+            "交换首帧与尾帧顺序".into(),
+            false,
+            |s, tx| {
+                active(s).swap_keyframes();
+                s.refresh_review_plan();
+                tx.instant();
+            },
+        ));
+    }
+    mode_row
+}
+
 fn options_panel(
     s: &Studio,
     r: &Review,
@@ -260,7 +323,7 @@ fn options_panel(
     constraints: Option<&MediaConstraints>,
     w: f32,
 ) -> (El, f32) {
-    let cap = r.capability();
+    let cap = r.capability(&s.session.services);
     let models = eligible_models(provider, cap);
     let active_entry = r.resolve_active(&s.session.services).ok().map(|(_, m)| m);
     let current_idx = active_entry
@@ -376,6 +439,8 @@ fn options_panel(
     let show_audio = constraints.is_some_and(|c| c.supports_audio_toggle);
 
     if is_video_batch {
+        rows.push(video_mode_row(r, w));
+
         let pending = s.session.jobs.generating_all(r.id).len() as u32;
         let remaining = 4u32.saturating_sub(pending);
         let mut r1 = row()
@@ -552,7 +617,7 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
         return submit_sources::preview(s, r, w, h);
     }
     let reg = &s.session.services;
-    let cap = r.capability();
+    let cap = r.capability(reg);
     let provider = reg.resolve(cap, r.selected.as_deref()).ok();
     let active_model = r.resolve_active(reg).ok().map(|(_, m)| m);
     let constraints = provider.zip(active_model.as_ref()).map(|(p, m)| {
@@ -561,13 +626,19 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
     });
     let is_video_batch = r.kind == Kind::Video && r.operation.is_none();
     let compact = h < 640.;
+    let width = 656_f32.min(w - 24.);
+    let inner = width - 52.;
     let (opts_el, opts_h) = if let Some(p) = provider {
-        options_panel(s, r, p, constraints.as_ref(), 656_f32.min(w - 24.) - 52.)
+        options_panel(s, r, p, constraints.as_ref(), inner)
+    } else if is_video_batch {
+        (
+            el().size(inner, 30.)
+                .child(video_mode_row(r, inner).absolute(0., 0.)),
+            30.,
+        )
     } else {
         (el().size(0., 0.), 0.)
     };
-    let width = 656_f32.min(w - 24.);
-    let inner = width - 52.;
     let title = format!(
         "确认{}  /  {}",
         cap.label(),

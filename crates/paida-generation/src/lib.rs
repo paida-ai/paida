@@ -293,6 +293,9 @@ pub fn validate_inputs_with(
             mask: test.mask.as_ref().map(|_| "mask"),
         };
         if service.driver == Driver::Comfyui {
+            if has_last_frame {
+                return Err("ComfyUI 暂未支持首尾帧尾图字段，请使用 Tela、OpenAI 兼容或插件服务".into());
+            }
             let flow = service.workflow.as_ref().ok_or("未指定 ComfyUI 工作流")?;
             let graph = flow.prepare(capability, count, true)?;
             comfy::fill(graph, &dry)?;
@@ -302,6 +305,9 @@ pub fn validate_inputs_with(
             template::variables(&mapping.body, &mut keys);
             if (0..count).any(|i| !template::uses_reference(&keys, i)) {
                 return Err("接口未绑定全部参考图，未提交".into());
+            }
+            if has_last_frame && !keys.iter().any(|k| *k == "last_frame") {
+                return Err("自定义接口未绑定 {{last_frame}}，无法发送尾帧，未提交".into());
             }
             dry.fill(&mapping.body)?;
         }

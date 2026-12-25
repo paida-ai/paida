@@ -272,16 +272,16 @@ def check_permission_matrix(cmd: list[str], root: Path, env: dict[str, str], liv
             ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation"],
             51 + d,
         ),
-        ("Write+Generation+Director", ["--write", "--allow-generation", "--allow-director"], 55 + d),
+        ("Write+Generation+Director", ["--write", "--allow-generation", "--allow-director"], 57 + d),
         (
             "Write+Media+Generation+Director",
             ["--write", "--read-media", "--allow-generation", "--allow-director"],
-            56 + d,
+            58 + d,
         ),
         (
             "Write+Media+Copy+Generation+Director",
             ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation", "--allow-director"],
-            57 + d,
+            59 + d,
         ),
     ]
     observed: dict[str, int] = {}
@@ -295,6 +295,10 @@ def check_permission_matrix(cmd: list[str], root: Path, env: dict[str, str], liv
                 expect("task_reconcile" in names and "video_generate" in names, f"{label}: missing gen tools")
             else:
                 expect("task_reconcile" not in names and "video_generate" not in names, f"{label}: gen leaked")
+            if "Director" in label:
+                expect("text_generate" in names and "text_generation_status" in names, f"{label}: missing text gen tools")
+            else:
+                expect("text_generate" not in names and "text_generation_status" not in names, f"{label}: text gen leaked")
             observed[label] = len(names)
     return observed
 

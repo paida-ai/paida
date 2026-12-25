@@ -9,15 +9,24 @@ struct RowLayout {
     gap: f32,
     logo: bool,
     mention: bool,
+    video_mode: Option<f32>,
     model: f32,
     parameters: f32,
 }
 
-fn layout(width: f32, duration: bool, sound: bool) -> RowLayout {
+fn layout(width: f32, video: bool, allow_mention: bool, duration: bool, sound: bool) -> RowLayout {
     let compact = width < 440.;
     let inset = if compact { space::XS } else { space::MD };
     let gap = if compact { space::XXS } else { space::XS };
+    let pill_chrome = space::MD + space::XXS + font::MICRO;
     let mut room = width - 2. * inset - metrics::HIT - gap;
+    let video_mode = if video {
+        let text_w = if width < 440. { 38. } else { 54. };
+        room -= (text_w + pill_chrome) + gap;
+        Some(text_w)
+    } else {
+        None
+    };
     if duration {
         // The value takes at most 36pt plus caret, gap and horizontal padding.
         room -= 67. + gap;
@@ -25,26 +34,27 @@ fn layout(width: f32, duration: bool, sound: bool) -> RowLayout {
     if sound {
         room -= metrics::HIT + gap;
     }
-    let mention = room >= 328.;
+    let mention = allow_mention && room >= 328.;
     if mention {
         room -= metrics::HIT + gap;
     }
     let logo = room >= 215.;
-    let extras = 2. * (space::MD + space::XXS + font::MICRO) + gap;
+    let extras = 2. * pill_chrome + gap;
     let logo_w = if logo {
         metrics::LABEL_ICON + space::XXS
     } else {
         0.
     };
-    let available = (room - extras - logo_w).max(48.);
-    let parameters = (available * 0.46).min(144.);
+    let available = (room - extras - logo_w).max(24.);
+    let parameters = (available * 0.44).min(144.);
     RowLayout {
         inset,
         gap,
         logo,
         mention,
+        video_mode,
         parameters,
-        model: (available - parameters).min(184.),
+        model: (available - parameters).max(16.).min(184.),
     }
 }
 
@@ -103,7 +113,13 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
             .constraints
             .as_ref()
             .is_some_and(|c| c.supports_audio_toggle);
-    let sizes = layout(pw, show_duration, sound);
+    let vmode = s
+        .draft
+        .prefs_for(id)
+        .map(|p| p.video_mode)
+        .unwrap_or_default();
+    let allow_mention = !video || vmode != render::VideoMode::FirstLastFrame;
+    let sizes = layout(pw, video, allow_mention, show_duration, sound);
     let bar_y = ph - if ph >= 180. { 48. } else { 43. };
     let active = |kind| s.draft.popover == Some(kind);
     let mut model = row().items_center().gap(space::XXS);
@@ -170,6 +186,33 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
             tx.instant();
         },
     ));
+    if let Some(mw) = sizes.video_mode {
+        let mode_text = if mw < 48. {
+            vmode.short_label()
+        } else {
+            vmode.label()
+        };
+        controls = controls.child(bar_pill(
+            "node-video-mode-trigger",
+            &format!("切换视频生成模式 · {}（首尾帧 / 全能参考）", vmode.label()),
+            active(NodePopover::VideoMode),
+            pending,
+            row()
+                .items_center()
+                .gap(space::XXS)
+                .child(
+                    caption(mode_text, font::CAPTION, font::NORMAL, tone::SECONDARY)
+                        .max_w(mw)
+                        .single_line()
+                        .truncate_fade(),
+                )
+                .child(chevron(active(NodePopover::VideoMode))),
+            |s, tx| {
+                s.draft.toggle_popover(NodePopover::VideoMode);
+                tx.instant();
+            },
+        ));
+    }
     if let Some(sec) = seconds.filter(|_| show_duration) {
         controls = controls.child(bar_pill(
             "node-duration-trigger",
@@ -284,7 +327,12 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
         };
         disabled_submit(&tip)
     } else {
-        let tip = if !has_local_prompt && !has_linked_text {
+        let tip = if video
+            && vmode == render::VideoMode::FirstLastFrame
+            && super::keyframes::has_missing_first_frame(s, id)
+        {
+            "首尾帧模式请先选择首帧图片".to_owned()
+        } else if !has_local_prompt && !has_linked_text {
             "核对参考图并补充生成提示词".to_owned()
         } else if !video {
             if has_linked_text && !has_local_prompt {

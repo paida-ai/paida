@@ -83,6 +83,45 @@ pub(super) fn overlay(
         NodePopover::Params => {
             media_params_popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe)
         }
+        NodePopover::VideoMode => {
+            let menu = super::composer::keyframes::mode_popover(
+                s, n, px, anchor_y, right_safe, h, left_safe, top_safe,
+            );
+            if !avoiding {
+                menu.anchored(
+                    "node-video-mode-trigger",
+                    rune::Side::Top,
+                    rune::Align::Start,
+                    tone::space::XS,
+                )
+                .anchored_in("surface")
+                .anchored_round()
+            } else {
+                menu
+            }
+        }
+        NodePopover::FrameSlot(is_first) => {
+            let y = if py - top_safe > 160. { py } else { anchor_y };
+            let menu = super::composer::keyframes::slot_popover(
+                s, n, is_first, px, y, right_safe, h, left_safe, top_safe,
+            );
+            if !avoiding && y == py {
+                menu.anchored(
+                    if is_first {
+                        "slot-first-frame"
+                    } else {
+                        "slot-last-frame"
+                    },
+                    rune::Side::Top,
+                    rune::Align::Start,
+                    tone::space::XS,
+                )
+                .anchored_in("surface")
+                .anchored_round()
+            } else {
+                menu
+            }
+        }
         NodePopover::Duration => {
             super::duration::popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe)
         }
@@ -191,12 +230,35 @@ fn model_popover(
     } else {
         let rm = resolve_media(s, n);
         let cap = rm.cap;
+        let allow_i2v_fallback = n.kind == Kind::Video
+            && s.draft
+                .prefs_for(id)
+                .map(|p| p.video_mode)
+                .unwrap_or_default()
+                == paida_core::render::VideoMode::Reference
+            && s.session.linked_images(id).len() >= 2
+            && matches!(
+                cap,
+                paida_generation::Capability::ReferenceToVideo
+                    | paida_generation::Capability::ImageToVideo
+            );
         let mut list = Vec::new();
         for p in s.session.services.profiles() {
-            if !p.enabled || !p.supports(cap) {
+            if !p.enabled {
                 continue;
             }
-            let models = p.models_for(cap);
+            let eff_cap = if p.supports(cap) {
+                cap
+            } else if allow_i2v_fallback && p.supports(paida_generation::Capability::ImageToVideo) {
+                paida_generation::Capability::ImageToVideo
+            } else if allow_i2v_fallback
+                && p.supports(paida_generation::Capability::ReferenceToVideo)
+            {
+                paida_generation::Capability::ReferenceToVideo
+            } else {
+                continue;
+            };
+            let models = p.models_for(eff_cap);
             if models.is_empty() {
                 let fallback_id = if !p.model.trim().is_empty() {
                     p.model.clone()
