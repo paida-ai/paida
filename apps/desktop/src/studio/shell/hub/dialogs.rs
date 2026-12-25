@@ -247,10 +247,13 @@ fn option(
 }
 fn projects(s: &Studio, w: f32, h: f32, stage: Stage, tool: Option<Tool>) -> El {
     let mut body = rows(w, h);
-    if s.shell.recent.is_empty() {
+    let drama = s.shell.home_visible && s.shell.hub.section == Section::Drama;
+    let mut recent = s.recent_indices(drama).take(40).peekable();
+    if recent.peek().is_none() {
         return body.child(center("暂无最近项目", font::BODY, MUTED, w, 78.));
     }
-    for (i, path) in s.shell.recent.iter().take(40).enumerate() {
+    for i in recent {
+        let path = &s.shell.recent[i];
         let target = path.clone();
         let title = s.title_for(path);
         body = body.child(option(
@@ -511,8 +514,8 @@ fn help(mut panel: El, w: f32) -> El {
         ("打开项目", format!("{command} ⇧ O")),
         ("保存项目", format!("{command} S")),
         ("创建节点", "双击画布空白处".into()),
-        ("移动画布", "滚轮上下滚动".into()),
-        ("拖动画布", "按住右键拖动".into()),
+        ("框选节点", "在空白处左键拖动".into()),
+        ("移动画布", "右键或按住空格拖动".into()),
         (
             "指针处缩放",
             if cfg!(target_os = "macos") {

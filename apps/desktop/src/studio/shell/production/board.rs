@@ -10,6 +10,17 @@ pub(super) fn header(s: &Studio, w: f32, list: bool) -> El {
     let title_w = paida_ui::tabs::measure(&s.project_title()).ceil() + space::LG;
     let title_w = title_w.clamp(72., (w - 410. - x - selector_w - 38.).clamp(92., 210.));
     let sx = x + title_w + space::XXL;
+    // Use the space before Search for the page name when it fits. A long
+    // project title in a narrow window must still leave an operable arrow.
+    let selector_w = if compact {
+        (w - 434. - sx).clamp(selector_w, metrics::CANVAS_LIST)
+    } else {
+        let natural = paida_ui::tabs::measure(s.board.active_canvas_name()).ceil() + 168.;
+        natural.clamp(
+            selector_w,
+            (w - sx - 434.).clamp(selector_w, metrics::CANVAS_LIST),
+        )
+    };
     let bg = if list { BG } else { CANVAS_GLASS };
     let mut bar = box_at(0., 0., w, y + metrics::ROW)
         .child(s.canvas_heading(title_w).absolute(x, y))
@@ -31,7 +42,7 @@ pub(super) fn header(s: &Studio, w: f32, list: bool) -> El {
         .label("制作资产库视图")
         .border(space::HAIR, c(EDGE_SOFT))
         .child(super::super::panel_backing(selector_w, metrics::ROW));
-    let tab_width = if compact { 64. } else { 67. };
+    let tab_width = if compact { 60. } else { 62. };
     for (i, (key, text, glyph, target)) in [
         ("production-list", "列表", "grid", Stage::AssetList),
         ("production-canvas", "画布", "project-mark", Stage::Assets),
@@ -71,43 +82,80 @@ pub(super) fn header(s: &Studio, w: f32, list: bool) -> El {
             )
             .a11y_selected(selected)
             .radius(radius::SMALL)
-            .hover(c(TOOL.hover))
+            .hover(c(if selected { SLOT } else { TOOL.hover }))
             .press(c(TOOL.pressed))
-            .child(icon(glyph, 15., fg).absolute(8., 6.5))
-            .child(txt(text, font::CAPTION, fg, 28., 5.))
+            .child(icon(glyph, 15., fg).absolute(7., 6.5))
+            .child(
+                box_at(26., 0., tab_width - 30., 28.)
+                    .center_y()
+                    .child(label(text, font::BODY, fg).single_line()),
+            )
             .absolute(4. + i as f32 * tab_width, 4.),
         );
     }
     let switch_x = 4. + tab_width * 2.;
     let sw = selector_w - switch_x - 4.;
+    let canvas_name = s.board.active_canvas_name();
+    let menu_open = matches!(s.shell.work.production.menu, Some((Menu::View, _)));
+    let switch_fg = if list && !menu_open { LESS } else { INK };
+    let switch_hover = if list { TOOL.hover } else { SLOT };
     let mut switch = controls::action(
         "production-switch",
-        "画布切换",
+        format!("切换项目画布 · {canvas_name}"),
         sw,
         28.,
-        move |s: &mut Studio, _| {
-            s.shell
-                .work
-                .production
-                .show_menu(Menu::View, [sx + selector_w - 196., y + 40.])
+        move |s: &mut Studio, tx| {
+            let active = s.board.active_canvas_id();
+            let state = &mut s.shell.work.production;
+            if matches!(state.menu, Some((Menu::View, _))) {
+                state.close_menu();
+            } else {
+                state.show_menu(
+                    Menu::View,
+                    [
+                        sx + selector_w - Menu::View.width() + metrics::STUDIO_RAIL,
+                        y + metrics::ROW + space::XXS,
+                    ],
+                );
+                tx.focus("production-canvas-search", false);
+                tx.scroll_into_view(&format!("production-canvas-{active}"));
+            }
         },
     )
+    .a11y_selected(menu_open)
     .radius(radius::SMALL)
-    .hover(c(TOOL.hover))
+    .hover(c(switch_hover))
     .press(c(TOOL.pressed))
-    .child(icon("drop", 14., if list { LESS } else { INK }).absolute(sw - 18., 7.));
-    if !compact {
-        switch = switch.child(border(0., 7., 1., 14.)).child(txt(
-            "主画布",
-            font::CAPTION,
-            if list { LESS } else { INK },
-            10.,
-            5.,
-        ));
+    .child(rect(
+        0.,
+        7.,
+        space::HAIR,
+        14.,
+        0.,
+        if list { EDGE } else { OUTLINE },
+    ));
+    let caret = if menu_open { "up" } else { "drop" };
+    if sw < 66. {
+        switch = switch.child(icon(caret, 14., switch_fg).absolute((sw - 14.) * 0.5, 7.));
+    } else {
+        let text_w = (sw - 27.).max(16.);
+        switch = switch
+            .child(
+                box_at(7., 0., text_w, 28.)
+                    .center_y()
+                    .clip_rounded(0.)
+                    .child(
+                        label(canvas_name, font::BODY, switch_fg)
+                            .max_w(text_w)
+                            .single_line()
+                            .truncate_fade(),
+                    ),
+            )
+            .child(icon(caret, 14., switch_fg).absolute(sw - 18., 7.));
     }
+    let switch_hint = format!("{canvas_name} · 切换或管理本项目画布");
     mode = mode.child(
-        paida_ui::hint::<Studio>(switch, "production-switch", "切换短剧和普通创作画布")
-            .absolute(switch_x, 4.),
+        paida_ui::hint::<Studio>(switch, "production-switch", &switch_hint).absolute(switch_x, 4.),
     );
     bar = bar.child(mode);
     let after = sx + selector_w + space::SM;

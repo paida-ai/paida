@@ -1,18 +1,19 @@
 //! Entry tables for the five canvas context menus and their submenus.
 use super::super::*;
-use crate::canvas::{AssetRole, Id};
+use crate::canvas::{AssetRole, Id, Kind};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target {
     Blank,
     Create,
+    Downstream { source: Id, at_drop: bool },
     Single(Id),
     Multi,
     Group(Id),
     Link(Id, Id),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SubKind {
     Create,
     Upstream(Id),
@@ -20,7 +21,7 @@ pub(super) enum SubKind {
     GroupColor(Id),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Entry {
     SubmenuCreate,
     Asset(AssetRole),
@@ -42,6 +43,9 @@ pub(super) enum Entry {
     Undo,
     Copy,
     Clone,
+    PreviewMedia(Id),
+    InspectPrompt(Id),
+    ExportMedia(Id),
     Group,
     Ungroup(Id),
     Mention(Id),
@@ -120,7 +124,48 @@ pub(super) const MULTI: &[Entry] = &[
     Entry::DeleteSelection,
 ];
 
+pub(super) fn is_canvas_media_single(s: &Studio, id: Id) -> bool {
+    s.board.get(id).is_some_and(|n| s.ordinary_media(n))
+}
+
+fn is_single_selected(s: &Studio, id: Id) -> bool {
+    s.session.selected.as_slice() == [id] && is_canvas_media_single(s, id)
+}
+
+fn has_ready_media(s: &Studio, id: Id) -> bool {
+    s.board.get(id).is_some_and(|n| match n.kind {
+        Kind::Image => n.image.is_some(),
+        Kind::Video => n.roll.main().is_some(),
+        _ => false,
+    })
+}
+
+fn has_selected_asset(s: &Studio, id: Id) -> bool {
+    is_single_selected(s, id) && has_ready_media(s, id)
+}
+
 pub(super) fn single_entries(s: &Studio, id: Id) -> Vec<Entry> {
+    if is_canvas_media_single(s, id) {
+        let group_entry = match s.board.group_of(id) {
+            Some(gid) => Entry::Ungroup(gid),
+            None => Entry::Group,
+        };
+        return vec![
+            Entry::Copy,
+            Entry::Clone,
+            Entry::Paste,
+            Entry::PreviewMedia(id),
+            Entry::InspectPrompt(id),
+            Entry::ExportMedia(id),
+            Entry::SubmenuRefs(id),
+            Entry::SubmenuDeps(id),
+            Entry::Mention(id),
+            group_entry,
+            Entry::Redo,
+            Entry::Undo,
+            Entry::DeleteSelection,
+        ];
+    }
     let mut rows = vec![
         Entry::Copy,
         Entry::Clone,
@@ -173,7 +218,7 @@ pub(super) fn submenu_entries(s: &Studio, sub: SubKind) -> Vec<Entry> {
         SubKind::Create if s.shell.work.stage == Stage::Assets => PRODUCTION.to_vec(),
         SubKind::Create => CREATE.to_vec(),
         SubKind::Upstream(id) => {
-            let list: Vec<Id> = s.board.inputs(id).into_iter().take(12).collect();
+            let list: Vec<Id> = s.board.inputs(id);
             if list.is_empty() {
                 vec![Entry::EmptyHint(true)]
             } else {
@@ -181,7 +226,7 @@ pub(super) fn submenu_entries(s: &Studio, sub: SubKind) -> Vec<Entry> {
             }
         }
         SubKind::Downstream(id) => {
-            let list: Vec<Id> = s.board.outputs(id).into_iter().take(12).collect();
+            let list: Vec<Id> = s.board.outputs(id);
             if list.is_empty() {
                 vec![Entry::EmptyHint(false)]
             } else {
@@ -199,17 +244,49 @@ pub(super) fn submenu_entries(s: &Studio, sub: SubKind) -> Vec<Entry> {
     }
 }
 
-pub(super) fn section_before(target: Target, level: usize, index: usize) -> bool {
+pub(super) fn section_before(s: &Studio, target: Target, level: usize, index: usize) -> bool {
     if level > 0 {
         return false;
     }
     match target {
         Target::Blank => matches!(index, 1 | 3 | 4),
         Target::Create => index == CREATE.len(),
+        Target::Downstream { .. } => false,
+        Target::Single(id) if is_canvas_media_single(s, id) => matches!(index, 3 | 6 | 10 | 12),
         Target::Single(_) => matches!(index, 3 | 5),
         Target::Multi => matches!(index, 3 | 6),
         Target::Group(_) => matches!(index, 2 | 4),
         Target::Link(_, _) => index == 1,
+    }
+}
+
+pub(super) fn panel_label(
+    s: &Studio,
+    target: Target,
+    sub: Option<SubKind>,
+    level: usize,
+) -> &'static str {
+    if level == 1 {
+        return match sub {
+            Some(SubKind::Create) => "添加节点子菜单",
+            Some(SubKind::Upstream(_)) => "本节点引用了谁",
+            Some(SubKind::Downstream(_)) => "谁引用了本节点",
+            Some(SubKind::GroupColor(_)) => "标记颜色子菜单",
+            None => "子菜单",
+        };
+    }
+    match target {
+        Target::Single(id) => match s.board.get(id).map(|n| n.kind) {
+            Some(Kind::Image) => "图片节点菜单",
+            Some(Kind::Video) => "视频节点菜单",
+            _ => "节点菜单",
+        },
+        Target::Multi => "多选节点菜单",
+        Target::Group(_) => "编组菜单",
+        Target::Link(_, _) => "连线菜单",
+        Target::Create => "新建节点菜单",
+        Target::Downstream { .. } => "创建下游节点菜单",
+        Target::Blank => "画布菜单",
     }
 }
 
@@ -301,10 +378,18 @@ impl Entry {
             ),
             Self::Clone => (
                 "menu-clone".into(),
-                "克隆副本".into(),
+                "创建副本".into(),
                 "copy",
                 cmd("⌘ D", "Ctrl D"),
             ),
+            Self::PreviewMedia(_) => ("menu-preview".into(), "放大预览".into(), "expand", ""),
+            Self::InspectPrompt(_) => (
+                "menu-inspect-prompt".into(),
+                "编辑提示词".into(),
+                "pencil",
+                "",
+            ),
+            Self::ExportMedia(_) => ("menu-export".into(), "导出".into(), "export", ""),
             Self::Group => (
                 "menu-group".into(),
                 "编组".into(),
@@ -401,8 +486,35 @@ impl Entry {
         }
     }
 
+    pub(super) fn a11y_label(self, s: &Studio) -> String {
+        let (_, title, _, shortcut) = self.spec(s);
+        if !self.allowed(s) {
+            return match self {
+                Self::PreviewMedia(_) | Self::ExportMedia(_) => format!("{title}，暂无素材"),
+                Self::InspectPrompt(_) => format!("{title}，当前节点不可用"),
+                Self::Paste => format!("{title}，剪贴板为空"),
+                Self::Undo | Self::Redo => format!("{title}，不可用"),
+                _ => title,
+            };
+        }
+        if self.submenu().is_some() {
+            format!("{title}，子菜单")
+        } else if !shortcut.is_empty() {
+            format!("{title}，{shortcut}")
+        } else {
+            title
+        }
+    }
+
     pub(super) fn allowed(self, s: &Studio) -> bool {
         match self {
+            Self::PreviewMedia(id) | Self::ExportMedia(id) => has_selected_asset(s, id),
+            Self::InspectPrompt(id) => is_single_selected(s, id),
+            Self::Copy | Self::Clone | Self::Group | Self::DeleteSelection => {
+                !s.session.selected.is_empty()
+            }
+            Self::Ungroup(gid) => s.board.groups.contains_key(&gid),
+            Self::Mention(id) | Self::JumpNode(id) => s.board.get(id).is_some(),
             Self::Undo => s.can_undo(),
             Self::Redo => s.can_redo(),
             Self::Fit => !s.board.nodes.is_empty(),

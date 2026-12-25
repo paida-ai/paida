@@ -90,6 +90,25 @@ fn drag(ui: &mut Ui, id: &str, dx: f32, dy: f32) {
     ui.pointer_up(x + dx, y + dy);
     step(ui);
 }
+fn open_current_in_studio(ui: &mut Ui) {
+    let path = ui.state.session.root.clone();
+    let nodes = ui.state.board.nodes.clone();
+    assert!(ui.find("join-screen").is_none());
+    click(ui, "fixed-home");
+    click(ui, "nav-studio");
+    // The recent project tile sits below the fold in shorter windows.
+    ui.wheel_event(WheelEvent::new(0., -170.).at(390., 117.));
+    step(ui);
+    for _ in 0..3 {
+        ui.frame(0.25);
+    }
+    click(ui, "latest-drama");
+    assert_eq!(ui.state.session.root, path);
+    assert_eq!(ui.state.board.nodes, nodes);
+    assert_eq!(ui.state.shell.work.stage, Stage::Script);
+    assert!(ui.find("production-rail").is_some());
+}
+
 fn blank(ui: &mut Ui) {
     click(ui, "nav-studio");
     click(ui, "intake-2");
@@ -164,11 +183,21 @@ fn drama_is_a_distinct_workspace_and_keeps_its_own_navigation() {
                 );
                 click(ui, "catalog-board");
                 click(ui, "production-switch");
-                click(ui, "production-choice-1");
-                assert_eq!(ui.state.shell.work.stage, Stage::Canvas);
-                assert!(ui.find("empty-canvas").is_some() && ui.find("canvas-tools").is_some());
-                assert!(ui.find("production-rail").is_none());
-                click(ui, "join-screen");
+                within(
+                    ui,
+                    &[
+                        "production-canvas-0",
+                        "production-canvas-new",
+                        "production-canvas-search",
+                        "canvas-more-0",
+                    ],
+                    size,
+                );
+                assert!(ui.find("production-choice-1").is_none());
+                click(ui, "production-canvas-0");
+                assert_eq!(ui.state.shell.work.stage, Stage::Assets);
+                assert!(ui.find("production-rail").is_some());
+                open_current_in_studio(ui);
                 click(ui, "stage-1");
                 assert_eq!(ui.state.shell.work.stage, Stage::Assets);
                 assert!(
@@ -312,6 +341,7 @@ fn assistant_floats_moves_and_resizes_without_reflow_or_event_leaks() {
             assert_eq!(rect(ui, "start-0"), cards);
             click(ui, "agent-on");
             assert_eq!(rect(ui, "assistant"), [x, y, w, h]);
+            click(ui, "agent-more");
             click(ui, "agent-width");
             assert_eq!(rect(ui, "assistant"), original);
             ui.set_viewport((840., 560.), 1.);
@@ -459,8 +489,12 @@ fn panels_are_local_to_a_tab_and_lookups_stay_inside_the_current_production() {
         assert!(ui.find("empty-canvas").is_some());
         assert!(ui.find("assistant").is_none());
         click(ui, "add-image");
-        click(ui, "join-screen");
-        click(ui, "stage-1");
+        let ordinary = ui.state.root.clone();
+        click(ui, "fixed-home");
+        blank(ui);
+        assert_ne!(ui.state.root, first);
+        assert_ne!(ui.state.root, ordinary);
+        click(ui, "start-asset-0-0");
         click(ui, "production-list");
         click(ui, "production-type-2");
         assert!(
@@ -505,10 +539,14 @@ fn director_panel_popovers_close_cleanly_on_escape_and_outside_click() {
 }
 
 #[test]
-fn both_routes_back_to_production_survive_home_and_explicit_mode_switch() {
+fn drama_navigation_survives_home_list_and_project_tabs() {
     run((1370., 932.), false, |ui| {
         click(ui, "new-canvas");
-        click(ui, "join-screen");
+        let ordinary = ui.state.root.clone();
+        click(ui, "fixed-home");
+        blank(ui);
+        assert_ne!(ordinary, ui.state.root);
+        open_current_in_studio(ui);
         click(ui, "stage-2");
         click(ui, "add-shot");
         assert_eq!(ui.state.shell.work.stage, Stage::Assets);
@@ -526,10 +564,18 @@ fn both_routes_back_to_production_survive_home_and_explicit_mode_switch() {
         key(ui, Key::Escape);
         assert_eq!(ui.state.shell.work.stage, Stage::Assets);
         click(ui, "production-switch");
-        click(ui, "production-choice-1");
-        assert_eq!(ui.state.shell.work.stage, Stage::Canvas);
-        assert!(!ui.state.shell.production_views.contains_key(&root));
+        click(ui, "production-canvas-0");
+        assert_eq!(ui.state.shell.work.stage, Stage::Assets);
+        assert!(ui.state.shell.production_views.contains_key(&root));
         assert_eq!(ui.state.board.nodes.len(), 1);
+        click(ui, "project-tab-0");
+        assert_eq!(ui.state.root, ordinary);
+        assert_eq!(ui.state.shell.work.stage, Stage::Canvas);
+        assert!(ui.state.board.nodes.is_empty());
+        click(ui, "project-tab-1");
+        assert_eq!(ui.state.root, root);
+        assert_eq!(ui.state.board.nodes.len(), 1);
+        assert!(ui.find("production-rail").is_some());
     });
 }
 
@@ -540,8 +586,8 @@ fn unplayed_filter_tracks_the_current_take_and_regular_filters_are_separate() {
         click(ui, "new-canvas");
         click(ui, "open-assets");
         click(ui, "asset-filter-3");
-        click(ui, "join-screen");
-        click(ui, "stage-1");
+        click(ui, "fixed-home");
+        blank(ui);
         let v = ui
             .state
             .session
@@ -579,9 +625,10 @@ fn unplayed_filter_tracks_the_current_take_and_regular_filters_are_separate() {
         assert!(ui.find("production-asset-1").is_some());
         click(ui, "production-tab-1");
         assert_eq!(ui.state.shell.active_shelf().active_filter_index(), 0);
-        click(ui, "production-switch");
-        click(ui, "production-choice-1");
-        click(ui, "open-assets");
+        click(ui, "project-tab-0");
+        if ui.find("project-assets").is_none() {
+            click(ui, "open-assets");
+        }
         assert_eq!(ui.state.shell.active_shelf().filter_summary(), "文本");
     });
 }
@@ -611,3 +658,8 @@ fn long_asset_prompts_scroll_inside_the_panel_with_two_complete_lines() {
         });
     }
 }
+
+mod canvas;
+mod canvases;
+mod inspector;
+mod media;

@@ -4,11 +4,11 @@ use super::composer::{resolve_audio, resolve_media};
 use super::panel_backing;
 use crate::canvas::{Kind, Node};
 use crate::studio::controls::glyph;
-use crate::studio::services::MediaConstraints;
 use crate::studio::*;
 use paida_feature_audio::AudioCapabilityKind;
 use paida_ui::{appearance::Elevation, paint::caption};
 use rune::{Cursor, col, row};
+use tone::{font, metrics, radius, space};
 
 const DEFAULT_RATIOS: &[&str] = &["1:1", "9:16", "16:9", "3:4", "4:3", "2:3", "3:2"];
 const DEFAULT_AUDIO_DURS: &[u32] = &[5, 8, 10, 15, 30];
@@ -25,7 +25,10 @@ pub(super) fn pop_y(py: f32, pop_h: f32, h: f32, top_safe: f32) -> f32 {
 fn ratio_glyph(ratio: Option<&str>, active: bool) -> El {
     let tone = if active { tone::INK } else { tone::LESS };
     let Some(r) = ratio else {
-        return el().size(16., 16.).center().child(glyph("frame", 15., tone));
+        return el()
+            .size(16., 16.)
+            .center()
+            .child(glyph("frame", 15., tone));
     };
     let (rw, rh) = match r {
         "1:1" => (12., 12.),
@@ -43,43 +46,68 @@ fn ratio_glyph(ratio: Option<&str>, active: bool) -> El {
         .child(el().size(rw, rh).radius(2.2).border(1.5, c(tone)))
 }
 
-fn derived_dimensions(
-    ratio: Option<&str>,
-    resolution: Option<&str>,
-    fallback: Option<paida_generation::Dimensions>,
-) -> Option<(u32, u32)> {
-    let base: f32 = match resolution.map(|r| r.to_ascii_uppercase()).as_deref() {
-        Some("4K") => 4096.,
-        Some("2K") => 2048.,
-        Some("1.5K") => 1536.,
-        Some("1080P") => 1920.,
-        Some("720P") => 1280.,
-        Some("480P") => 854.,
-        _ => {
-            if let Some(sz) = fallback {
-                return Some((sz.width, sz.height));
-            }
-            1280.
+/// Keep every legal choice reachable, including models with more ratios or
+/// resolutions than the current panel can fit in a single row.
+fn grid_size(inner: f32, count: usize, minimum: f32) -> (usize, usize, f32) {
+    let usable = inner - 2. * space::XXS;
+    let across = ((usable + space::XXS) / (minimum + space::XXS))
+        .floor()
+        .max(1.) as usize;
+    let rows = count.div_ceil(across).max(1);
+    let columns = count.div_ceil(rows).max(1);
+    let cell = (usable - space::XXS * (columns - 1) as f32) / columns as f32;
+    (rows, columns, cell)
+}
+
+fn choice_section(
+    title: &str,
+    inner: f32,
+    total: usize,
+    item_h: f32,
+    min_w: f32,
+    render: impl Fn(usize, f32) -> El,
+) -> (f32, El) {
+    let (rows, columns, width) = grid_size(inner, total, min_w);
+    let height = rows as f32 * (item_h + space::XXS) + space::XXS;
+    let mut grid = col()
+        .size(inner, height)
+        .padding(space::XXS)
+        .gap(space::XXS)
+        .radius(radius::CONTROL)
+        .fill(c(tone::INPUT));
+    for r in 0..rows {
+        let mut line = row().h(item_h).gap(space::XXS).shrink_by(0.);
+        for i in r * columns..((r + 1) * columns).min(total) {
+            line = line.child(render(i, width));
         }
-    };
-    let (rw, rh): (f32, f32) = match ratio {
-        Some("1:1") => (1., 1.),
-        Some("9:16") => (9., 16.),
-        Some("16:9") => (16., 9.),
-        Some("21:9") => (21., 9.),
-        Some("3:4") => (3., 4.),
-        Some("4:3") => (4., 3.),
-        Some("2:3") => (2., 3.),
-        Some("3:2") => (3., 2.),
-        None if resolution.is_some() => (16., 9.),
-        _ => return fallback.map(|sz| (sz.width, sz.height)),
-    };
-    let (w, h) = if rw >= rh {
-        (base, (base * rh / rw).round())
-    } else {
-        ((base * rw / rh).round(), base)
-    };
-    Some(((w as u32 / 8) * 8, (h as u32 / 8) * 8))
+        grid = grid.child(line);
+    }
+    let section_h = height + space::XL;
+    (
+        section_h,
+        col()
+            .size(inner, section_h)
+            .shrink_by(0.)
+            .child(caption(title, font::CAPTION, font::NORMAL, tone::LESS).h(space::XL))
+            .child(grid),
+    )
+}
+
+fn choice(key: String, name: String, active: bool, w: f32, h: f32) -> El {
+    col()
+        .key(key)
+        .button_role()
+        .label(name)
+        .a11y_selected(active)
+        .size(w, h)
+        .shrink_by(0.)
+        .center()
+        .gap(space::XXS)
+        .radius(radius::ELEMENT)
+        .fill(c(if active { tone::SELECTED } else { tone::INPUT }))
+        .hover(c(tone::ROW.hover))
+        .press(c(tone::ROW.pressed))
+        .cursor(Cursor::Pointer)
 }
 
 pub(super) fn media_params_popover(
@@ -94,419 +122,220 @@ pub(super) fn media_params_popover(
 ) -> El {
     let id = n.id;
     let rm = resolve_media(s, n);
-    let (legal_ratios, constrained) = rm
+    let (legal, constrained) = rm
         .constraints
         .as_ref()
         .map(|mc| mc.legal_ratios(rm.tuple.seconds, rm.tuple.resolution.as_deref()))
         .unwrap_or_default();
-    let ratio_list: Vec<String> = if constrained && !legal_ratios.is_empty() {
-        legal_ratios.into_iter().take(7).collect()
+    let ratios: Vec<String> = if constrained && !legal.is_empty() {
+        legal
     } else {
         DEFAULT_RATIOS.iter().map(|s| (*s).to_owned()).collect()
     };
-    let res_list: Vec<String> = rm
+    let resolutions = rm
         .constraints
         .as_ref()
         .map(|mc| mc.legal_resolutions(rm.tuple.seconds))
         .unwrap_or_default();
-    let dims = derived_dimensions(
-        rm.tuple.aspect_ratio.as_deref(),
-        rm.tuple.resolution.as_deref(),
-        rm.profile.and_then(|p| p.size),
-    );
-    let pending_v = s.session.jobs.generating_all(id).len() as u32;
     let max_count = if n.kind == Kind::Video {
-        4u32.saturating_sub(pending_v).max(1)
+        4u32.saturating_sub(s.session.jobs.generating_all(id).len() as u32)
     } else {
         1
     };
 
-    let pop_w = 412_f32.min(w - left_safe - 12.);
-    let inner_w = pop_w - 28.;
-    let mut sections: Vec<(f32, El)> = Vec::new();
-
-    let tile_count = (ratio_list.len() + 1).min(8);
-    let tile_gap = 4.;
-    let tile_w = ((inner_w - 8. - tile_gap * (tile_count.saturating_sub(1) as f32))
-        / tile_count as f32)
-        .clamp(36., 58.);
-    let mut ratio_row = row()
-        .size(inner_w, 56.)
-        .padding(4.)
-        .gap(tile_gap)
-        .radius(tone::radius::CONTROL)
-        .fill(c(tone::INPUT))
-        .border(1., c(tone::EDGE_SOFT));
-    for slot in 0..tile_count {
-        let opt = if slot == 0 {
-            None
-        } else {
-            ratio_list.get(slot - 1).cloned()
-        };
-        let active = rm.tuple.aspect_ratio == opt;
-        let lbl = opt.clone().unwrap_or_else(|| "智能".to_owned());
-        let val = opt.clone();
-        ratio_row = ratio_row.child(
-            col()
-                .key(format!("node-ratio-{slot}"))
-                .button_role()
-                .label(format!("画面比例 {lbl}"))
-                .size(tile_w, 48.)
-                .center()
-                .gap(4.)
-                .radius(tone::radius::ELEMENT)
-                .fill(c(if active {
-                    tone::SELECTED
-                } else {
-                    tone::INPUT
-                }))
-                .border(
-                    1.,
-                    c(if active {
-                        tone::EDGE_STRONG
-                    } else {
-                        tone::INPUT
-                    }),
-                )
-                .hover(c(tone::ROW.hover))
-                .cursor(Cursor::Pointer)
-                .child(ratio_glyph(opt.as_deref(), active))
-                .child(caption(
-                    lbl,
-                    tone::font::DETAIL,
-                    if active {
-                        tone::font::MEDIUM
-                    } else {
-                        tone::font::NORMAL
-                    },
+    let pop_w = metrics::MEDIA_PARAMETERS.min(w - left_safe - space::SM);
+    let inner = pop_w - 2. * space::MD;
+    let mut sections = Vec::new();
+    sections.push(choice_section(
+        "画面比例",
+        inner,
+        ratios.len() + 1,
+        48.,
+        40.,
+        |slot, width| {
+            let value = slot.checked_sub(1).map(|i| ratios[i].clone());
+            let active = rm.tuple.aspect_ratio == value;
+            let name = value.as_deref().unwrap_or("智能");
+            choice(
+                format!("node-ratio-{slot}"),
+                format!("画面比例 {name}"),
+                active,
+                width,
+                48.,
+            )
+            .child(ratio_glyph(value.as_deref(), active))
+            .child(
+                caption(
+                    name,
+                    font::MICRO,
+                    font::MEDIUM,
                     if active { tone::INK } else { tone::LESS },
-                ))
-                .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                    s.draft.prefs_mut(id).aspect_ratio = val.clone();
-                    tx.instant();
-                }),
-        );
-    }
-    sections.push((
-        78.,
-        col()
-            .size(inner_w, 78.)
-            .gap(6.)
-            .child(caption(
-                "画面比例",
-                tone::font::CAPTION,
-                tone::font::NORMAL,
-                tone::MUTED,
-            ))
-            .child(ratio_row),
-    ));
-
-    if !res_list.is_empty() {
-        let count = res_list.len().min(5);
-        let seg_w =
-            ((inner_w - 8. - 4. * (count.saturating_sub(1) as f32)) / count as f32).max(52.);
-        let mut res_row = row()
-            .size(inner_w, 40.)
-            .padding(4.)
-            .gap(4.)
-            .radius(tone::radius::CONTROL)
-            .fill(c(tone::INPUT))
-            .border(1., c(tone::EDGE_SOFT));
-        for (i, res) in res_list.into_iter().take(count).enumerate() {
-            let active = rm.tuple.resolution.as_deref() == Some(res.as_str());
-            let val = res.clone();
-            res_row = res_row.child(
-                el().key(format!("node-res-{i}"))
-                    .button_role()
-                    .label(format!("分辨率 {res}"))
-                    .size(seg_w, 32.)
-                    .center()
-                    .radius(tone::radius::ELEMENT)
-                    .fill(c(if active {
-                        tone::SELECTED
-                    } else {
-                        tone::INPUT
-                    }))
-                    .hover(c(tone::ROW.hover))
-                    .cursor(Cursor::Pointer)
-                    .child(caption(
-                        res,
-                        tone::font::CAPTION,
-                        if active {
-                            tone::font::MEDIUM
-                        } else {
-                            tone::font::NORMAL
-                        },
-                        if active { tone::INK } else { tone::LESS },
-                    ))
-                    .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                        s.draft.prefs_mut(id).resolution = Some(val.clone());
-                        tx.instant();
-                    }),
-            );
-        }
-        sections.push((
-            62.,
-            col()
-                .size(inner_w, 62.)
-                .gap(6.)
-                .child(caption(
-                    "分辨率",
-                    tone::font::CAPTION,
-                    tone::font::NORMAL,
-                    tone::MUTED,
-                ))
-                .child(res_row),
-        ));
-    }
-
-    if let Some((dw, dh)) = dims {
-        let box_w = (inner_w - 30.) * 0.5;
-        let dim_box = |axis: &'static str, v: u32| {
-            row()
-                .size(box_w, 34.)
-                .px(10.)
-                .items_center()
-                .radius(tone::radius::ELEMENT)
-                .fill(c(tone::INPUT))
-                .border(1., c(tone::EDGE_SOFT))
-                .child(caption(
-                    axis,
-                    tone::font::CAPTION,
-                    tone::font::NORMAL,
-                    tone::MUTED,
-                ))
-                .child(
-                    el().size((box_w - 58.).max(32.), 20.)
-                        .px(8.)
-                        .center_y()
-                        .child(caption(
-                            v.to_string(),
-                            tone::font::BODY,
-                            tone::font::MEDIUM,
-                            tone::INK,
-                        )),
                 )
-                .child(caption(
-                    "PX",
-                    tone::font::DETAIL,
-                    tone::font::NORMAL,
-                    tone::MUTED,
-                ))
-        };
-        let dim_row = row()
-            .size(inner_w, 34.)
-            .items_center()
-            .gap(8.)
-            .child(dim_box("W", dw))
-            .child(glyph("link", 14., tone::MUTED))
-            .child(dim_box("H", dh));
-        sections.push((
-            56.,
-            col()
-                .size(inner_w, 56.)
-                .gap(6.)
-                .child(caption(
-                    "尺寸",
-                    tone::font::CAPTION,
-                    tone::font::NORMAL,
-                    tone::MUTED,
-                ))
-                .child(dim_row),
-        ));
-    }
-
-    let seg_w = (inner_w - 8. - 12.) / 4.;
-    let mut cnt_row = row()
-        .size(inner_w, 38.)
-        .padding(4.)
-        .gap(4.)
-        .radius(tone::radius::CONTROL)
-        .fill(c(tone::INPUT))
-        .border(1., c(tone::EDGE_SOFT));
-    for c_num in 1..=4u32 {
-        let allowed = c_num <= max_count;
-        let active = rm.count == c_num;
-        let base = el()
-            .key(format!("node-count-{c_num}"))
-            .button_role()
-            .disabled(!allowed)
-            .label(format!("生成 {c_num} 份"))
-            .size(seg_w, 30.)
-            .center()
-            .radius(tone::radius::ELEMENT)
-            .fill(c(if active {
-                tone::SELECTED
-            } else {
-                tone::INPUT
-            }))
-            .child(caption(
-                c_num.to_string(),
-                tone::font::BODY,
-                if active {
-                    tone::font::MEDIUM
-                } else {
-                    tone::font::NORMAL
-                },
-                if !allowed {
-                    tone::DISABLED
-                } else if active {
-                    tone::INK
-                } else {
-                    tone::LESS
-                },
-            ));
-        let item = if allowed {
-            base.hover(c(tone::ROW.hover))
-                .cursor(Cursor::Pointer)
+                .max_w(width - space::XXS)
+                .single_line()
+                .truncate_fade(),
+            )
+            .on_press(move |s: &mut Studio, tx: &mut Tx| {
+                s.draft.prefs_mut(id).aspect_ratio = value.clone();
+                tx.instant();
+            })
+        },
+    ));
+    if !resolutions.is_empty() {
+        sections.push(choice_section(
+            "分辨率",
+            inner,
+            resolutions.len(),
+            metrics::HIT,
+            52.,
+            |i, width| {
+                let resolution = resolutions[i].clone();
+                let active = rm.tuple.resolution.as_deref() == Some(resolution.as_str());
+                choice(
+                    format!("node-res-{i}"),
+                    format!("分辨率 {resolution}"),
+                    active,
+                    width,
+                    metrics::HIT,
+                )
+                .child(
+                    caption(
+                        resolution.to_uppercase(),
+                        font::CAPTION,
+                        font::MEDIUM,
+                        if active { tone::INK } else { tone::LESS },
+                    )
+                    .max_w(width - space::XS)
+                    .single_line()
+                    .truncate_fade(),
+                )
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                    s.draft.prefs_mut(id).count = c_num;
+                    s.draft.prefs_mut(id).resolution = Some(resolution.clone());
                     tx.instant();
                 })
-        } else {
-            base
-        };
-        cnt_row = cnt_row.child(item);
+            },
+        ));
     }
-    sections.push((
-        60.,
-        col()
-            .size(inner_w, 60.)
-            .gap(6.)
-            .child(caption(
-                if n.kind == Kind::Video {
-                    "选择生成数量"
-                } else {
-                    "选择生成数量（图片单次 1 张）"
-                },
-                tone::font::CAPTION,
-                tone::font::NORMAL,
-                tone::MUTED,
-            ))
-            .child(cnt_row),
+    // A profile can declare exact image dimensions. Do not invent a W/H
+    // pair for auto ratios or video presets such as 720p.
+    if n.kind == Kind::Image
+        && let Some(model) = &rm.constraints
+        && let (Some(ratio), Some(res)) = (&rm.tuple.aspect_ratio, &rm.tuple.resolution)
+        && let Some(size) = model.dimensions_for(ratio, res)
+    {
+        sections.push((
+            space::LG,
+            caption(
+                format!("输出尺寸    {} × {} px", size.width, size.height),
+                font::CAPTION,
+                font::NORMAL,
+                tone::LESS,
+            )
+            .shrink_by(0.),
+        ));
+    }
+    let title = if n.kind == Kind::Video {
+        "选择生成数量"
+    } else {
+        "选择生成数量（图片单次 1 张）"
+    };
+    sections.push(choice_section(
+        title,
+        inner,
+        4,
+        metrics::HIT,
+        44.,
+        |i, width| {
+            let count = i as u32 + 1;
+            let active = count == rm.count;
+            let allowed = count <= max_count;
+            let key = format!("node-count-{count}");
+            let name = format!("生成 {count} 份");
+            let btn = if allowed {
+                choice(key, name, active, width, metrics::HIT).on_press(
+                    move |s: &mut Studio, tx: &mut Tx| {
+                        s.draft.prefs_mut(id).count = count;
+                        tx.instant();
+                    },
+                )
+            } else {
+                el().key(key)
+                    .label(name)
+                    .role("button")
+                    .size(width, metrics::HIT)
+                    .center()
+                    .disabled(true)
+            };
+            let ink = if !allowed {
+                tone::DISABLED
+            } else if active {
+                tone::INK
+            } else {
+                tone::LESS
+            };
+            btn.child(caption(count.to_string(), font::CAPTION, font::MEDIUM, ink))
+        },
     ));
 
-    let total_h = sections.iter().map(|(sh, _)| *sh).sum::<f32>()
-        + 12. * sections.len().saturating_sub(1) as f32
-        + 28.;
-    let x = (px + 48.).clamp(left_safe, (w - pop_w - 12.).max(left_safe));
-    let y = pop_y(anchor_y, total_h, h, top_safe);
+    let total_h =
+        sections.iter().map(|(h, _)| *h).sum::<f32>() + space::MD * (sections.len() + 1) as f32;
+    let above = anchor_y - top_safe - space::XS;
+    let below = h - anchor_y - metrics::HIT - 2. * space::SM;
+    let flip = total_h > above && below > above;
+    let height = total_h.min(if flip { below } else { above }).max(94.);
+    let x = (px + space::XXL * 2.).clamp(left_safe, (w - pop_w - space::SM).max(left_safe));
+    let y = if flip {
+        anchor_y + metrics::HIT + space::SM
+    } else {
+        pop_y(anchor_y, height, h, top_safe)
+    };
     let mut body = col()
-        .size(inner_w, total_h - 28.)
-        .gap(12.)
-        .absolute(14., 14.);
-    for (_, sec) in sections {
-        body = body.child(sec);
+        .key("node-params-options")
+        .size(inner, height - 2. * space::MD)
+        .gap(space::MD)
+        .absolute(space::MD, space::MD);
+    if height < total_h {
+        body = body
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            })
+            .clip_rounded(radius::ELEMENT);
+    }
+    for (_, section) in sections {
+        body = body.child(section);
     }
     el().key("node-params-popover")
         .role("dialog")
         .label("生成参数设置")
-        .size(pop_w, total_h)
+        .size(pop_w, height)
         .absolute(x, y)
-        .radius(tone::radius::TILE)
+        .radius(radius::TILE)
         .fill(c(tone::MENU))
-        .border(1., c(tone::EDGE))
+        .border(space::HAIR, c(tone::EDGE_SOFT))
         .elevation(tone::POPOVER_SHADOW)
-        .on_wheel_any(|_, _| true)
-        .on_magnify(|_: &mut Studio, _, _| true)
-        .child(panel_backing(pop_w, total_h))
+        .child(panel_backing(pop_w, height))
         .child(body)
 }
 
-pub(super) fn duration_popover(
-    s: &Studio,
-    n: &Node,
-    px: f32,
-    anchor_y: f32,
-    w: f32,
-    h: f32,
-    left_safe: f32,
-    top_safe: f32,
-) -> El {
-    let id = n.id;
-    let rm = resolve_media(s, n);
-    let mut durs = rm
-        .constraints
-        .as_ref()
-        .map(MediaConstraints::legal_durations)
-        .unwrap_or_default();
-    if durs.is_empty() {
-        durs = vec![5, 8, 10];
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn grids_fit_without_dropping_extra_resolutions_or_ratios() {
+        for width in [288., 296., 384.] {
+            for min_width in [40., 52.] {
+                for count in 1..=47 {
+                    let (rows, columns, w) = grid_size(width, count, min_width);
+                    assert!(rows * columns >= count);
+                    assert!(w >= min_width);
+                    assert!(
+                        (w * columns as f32 + (columns + 1) as f32 * space::XXS - width).abs()
+                            < 0.01
+                    );
+                }
+            }
+        }
     }
-    let pop_w = 276_f32.min(w - left_safe - 12.);
-    let inner_w = pop_w - 28.;
-    let pop_h = 84.;
-    let x = (px + 180.).clamp(left_safe, (w - pop_w - 12.).max(left_safe));
-    let y = pop_y(anchor_y, pop_h, h, top_safe);
-
-    let count = durs.len().min(6);
-    let seg_w = ((inner_w - 8. - 4. * (count.saturating_sub(1) as f32)) / count as f32).max(36.);
-    let mut bar = row()
-        .size(inner_w, 38.)
-        .padding(4.)
-        .gap(4.)
-        .radius(tone::radius::CONTROL)
-        .fill(c(tone::INPUT))
-        .border(1., c(tone::EDGE_SOFT));
-    for sec in durs.into_iter().take(count) {
-        let active = rm.tuple.seconds == Some(sec);
-        bar = bar.child(
-            el().key(format!("node-dur-{sec}"))
-                .button_role()
-                .label(format!("{sec} 秒"))
-                .size(seg_w, 30.)
-                .center()
-                .radius(tone::radius::ELEMENT)
-                .fill(c(if active {
-                    tone::SELECTED
-                } else {
-                    tone::INPUT
-                }))
-                .hover(c(tone::ROW.hover))
-                .cursor(Cursor::Pointer)
-                .child(caption(
-                    format!("{sec}s"),
-                    tone::font::CAPTION,
-                    if active {
-                        tone::font::MEDIUM
-                    } else {
-                        tone::font::NORMAL
-                    },
-                    if active { tone::INK } else { tone::LESS },
-                ))
-                .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                    s.draft.prefs_mut(id).seconds = Some(sec);
-                    s.draft.close_popover();
-                    tx.instant();
-                }),
-        );
-    }
-
-    el().key("node-duration-popover")
-        .role("dialog")
-        .label("选择视频生成时长")
-        .size(pop_w, pop_h)
-        .absolute(x, y)
-        .radius(tone::radius::TILE)
-        .fill(c(tone::MENU))
-        .border(1., c(tone::EDGE))
-        .elevation(tone::POPOVER_SHADOW)
-        .on_wheel_any(|_, _| true)
-        .on_magnify(|_: &mut Studio, _, _| true)
-        .child(panel_backing(pop_w, pop_h))
-        .child(
-            col()
-                .size(inner_w, 60.)
-                .gap(6.)
-                .absolute(14., 12.)
-                .child(caption(
-                    "选择视频生成时长",
-                    tone::font::CAPTION,
-                    tone::font::NORMAL,
-                    tone::MUTED,
-                ))
-                .child(bar),
-        )
 }
 
 pub(super) fn audio_params_popover(
@@ -546,11 +375,7 @@ pub(super) fn audio_params_popover(
                 .size(seg_w, 30.)
                 .center()
                 .radius(tone::radius::ELEMENT)
-                .fill(c(if active {
-                    tone::SELECTED
-                } else {
-                    tone::INPUT
-                }))
+                .fill(c(if active { tone::SELECTED } else { tone::INPUT }))
                 .hover(c(tone::ROW.hover))
                 .cursor(Cursor::Pointer)
                 .child(caption(
@@ -590,8 +415,7 @@ pub(super) fn audio_params_popover(
         && !voices.is_empty()
     {
         let count = voices.len().min(5);
-        let vw =
-            ((inner_w - 8. - 4. * (count.saturating_sub(1) as f32)) / count as f32).max(48.);
+        let vw = ((inner_w - 8. - 4. * (count.saturating_sub(1) as f32)) / count as f32).max(48.);
         let mut v_row = row()
             .size(inner_w, 36.)
             .padding(4.)
@@ -609,11 +433,7 @@ pub(super) fn audio_params_popover(
                     .size(vw, 28.)
                     .center()
                     .radius(tone::radius::ELEMENT)
-                    .fill(c(if active {
-                        tone::SELECTED
-                    } else {
-                        tone::INPUT
-                    }))
+                    .fill(c(if active { tone::SELECTED } else { tone::INPUT }))
                     .hover(c(tone::ROW.hover))
                     .cursor(Cursor::Pointer)
                     .child(
@@ -665,11 +485,7 @@ pub(super) fn audio_params_popover(
                     .size(dw, 28.)
                     .center()
                     .radius(tone::radius::ELEMENT)
-                    .fill(c(if active {
-                        tone::SELECTED
-                    } else {
-                        tone::INPUT
-                    }))
+                    .fill(c(if active { tone::SELECTED } else { tone::INPUT }))
                     .hover(c(tone::ROW.hover))
                     .cursor(Cursor::Pointer)
                     .child(caption(

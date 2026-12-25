@@ -66,6 +66,9 @@ pub struct JournalEntry {
     pub seed: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub originals: Vec<OriginalRef>,
+    /// IDs only. No source bodies, draft text, or derived prompt in device history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_sources: Vec<Id>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

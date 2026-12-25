@@ -10,6 +10,24 @@ pub fn hit(rt: &mut Runtime<Studio>, key: &str) {
     rt.pointer_up(x, y);
     rt.frame(1. / 60.);
 }
+
+pub fn zoom_round_trip(rt: &mut Runtime<Studio>, shell: bool) {
+    let before = rt.state.board.view.zoom;
+    if shell {
+        assert!(rt.find("zoom-in").is_none());
+        assert!(rt.find("zoom-out").is_none());
+        hit(rt, "zoom-reset");
+        hit(rt, "zoom-larger");
+        assert!(rt.state.board.view.zoom > before);
+        hit(rt, "zoom-reset");
+        hit(rt, "zoom-smaller");
+    } else {
+        hit(rt, "zoom-in");
+        assert!(rt.state.board.view.zoom > before);
+        hit(rt, "zoom-out");
+    }
+    assert!((rt.state.board.view.zoom - before).abs() < 0.001);
+}
 pub fn project(path: Option<&std::path::Path>) -> Studio {
     let mut s = if let Some(dir) = path {
         drop(Studio::open_sample(dir.to_owned()).unwrap());

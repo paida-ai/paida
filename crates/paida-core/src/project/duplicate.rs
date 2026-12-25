@@ -44,7 +44,7 @@ impl Snapshot {
                 )
             }
         };
-        let bytes = serde_json::to_vec(&s.board).map_err(|_| "无法读取当前画布")?;
+        let bytes = s.board.to_json().map_err(|_| "无法读取当前画布")?;
         Ok(Self {
             source,
             bytes,
@@ -56,7 +56,7 @@ impl Snapshot {
         let mut board = Board::from_json(&self.bytes).map_err(|_| "画布数据无法复制")?;
         board.project_title = Some(self.title);
         let mut files = BTreeSet::new();
-        for node in board.nodes.values() {
+        for node in board.stored_nodes() {
             files.extend(node.asset_paths().cloned());
             for clip in node.roll.iter() {
                 for suffix in ["poster.png", "preview.mp4", "display.mp4"] {

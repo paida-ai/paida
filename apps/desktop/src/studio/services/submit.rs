@@ -28,6 +28,9 @@ pub(in crate::studio) struct Review {
     pub(super) prompt: TextEdit,
     pub(super) available: Vec<Id>,
     pub(super) uploads: Vec<Id>,
+    pub(super) text_choices: Vec<Id>,
+    pub(super) text_ids: Vec<Id>,
+    pub(super) preview_open: bool,
     pub(super) first: usize,
     pub(super) selected: Option<String>,
     pub(super) model: Option<String>,
@@ -266,7 +269,7 @@ impl Review {
         let profile = profile.clone();
         let model_id = model.id.clone();
         let tuple = self.tuple();
-        let prompt_non_empty = !self.prompt.text.trim().is_empty();
+        let prompt_non_empty = !self.prompt.text.trim().is_empty() || !self.text_ids.is_empty();
         let key = QuoteKey::new(
             &profile,
             &model_id,
@@ -301,6 +304,7 @@ impl Review {
                     service_id: Some(profile.id.clone()),
                     model: model_opt.clone(),
                     references: Some(self.uploads.clone()),
+                    text_reference_ids: self.text_ids.clone(),
                     size: None,
                     seconds: if cap.video() { self.seconds } else { None },
                     seed: Some(self.frozen_seed),
@@ -431,11 +435,16 @@ impl Studio {
         if node.kind == Kind::Text || node.camera().is_some() {
             return;
         }
+        let text_choices = self.session.ordered_text_inputs(id);
         let mut available = self.session.linked_images(id);
         let mut uploads = available.clone();
         if node.image.is_some() {
             available.insert(0, id);
-            uploads = vec![id];
+            uploads = if render::has_image_mentions(&node.prompt) {
+                render::mentioned_images(&node.prompt, &available)
+            } else {
+                vec![id]
+            };
         }
         let kind = node.kind;
         let prefs = self.draft.prefs_for(id).cloned();
@@ -446,9 +455,12 @@ impl Studio {
             kind,
             revision: self.session.revision,
             operation: None,
-            prompt: TextEdit::new(&node.prompt),
+            prompt: crate::studio::panel::media_editor(&node.prompt),
             available,
             uploads,
+            text_ids: text_choices.clone(),
+            text_choices,
+            preview_open: false,
             first: 0,
             selected: prefs.as_ref().and_then(|p| p.service_id.clone()),
             model: prefs.as_ref().and_then(|p| p.model_id.clone()),
@@ -456,10 +468,7 @@ impl Studio {
             aspect_ratio: prefs.as_ref().and_then(|p| p.aspect_ratio.clone()),
             resolution: prefs.as_ref().and_then(|p| p.resolution.clone()),
             generate_audio: prefs.as_ref().and_then(|p| p.generate_audio),
-            count: prefs
-                .as_ref()
-                .map(|p| p.count.clamp(1, 4))
-                .unwrap_or(1),
+            count: prefs.as_ref().map(|p| p.count.clamp(1, 4)).unwrap_or(1),
             frozen_seed,
             error: String::new(),
             model_error: None,
@@ -485,6 +494,9 @@ impl Studio {
             prompt: TextEdit::new(&prompt),
             available: vec![id],
             uploads: vec![id],
+            text_choices: vec![],
+            text_ids: vec![],
+            preview_open: false,
             first: 0,
             selected: None,
             model: None,
@@ -511,6 +523,12 @@ impl Studio {
         };
         let cap = review.capability();
         let outcome = (|| -> Result<(), String> {
+            if review.revision != self.session.revision {
+                return Err("画布已变化，请返回重新核对参考内容".into());
+            }
+            if review.preview_open {
+                return Err("请先返回生成确认窗口".into());
+            }
             let provider = self
                 .session
                 .services
@@ -577,6 +595,7 @@ impl Studio {
                     service_id: Some(service_id.clone()),
                     model: model_override.clone(),
                     references: Some(uploads.clone()),
+                    text_reference_ids: review.text_ids.clone(),
                     size: None,
                     seconds,
                     seed: first_seed,
@@ -593,6 +612,7 @@ impl Studio {
                     service_id: Some(service_id.clone()),
                     model: model_override.clone(),
                     reference_ids: Some(uploads.clone()),
+                    text_reference_ids: review.text_ids.clone(),
                     size: None,
                     seconds,
                     aspect_ratio: aspect_ratio.clone(),

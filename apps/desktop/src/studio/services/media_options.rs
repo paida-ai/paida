@@ -429,7 +429,11 @@ impl MediaConstraints {
         self.reconcile_tuple(next, None, preserve_auto_ratio)
     }
 
-    pub(super) fn dimensions_for(&self, ratio: &str, resolution: &str) -> Option<Dimensions> {
+    pub(in crate::studio) fn dimensions_for(
+        &self,
+        ratio: &str,
+        resolution: &str,
+    ) -> Option<Dimensions> {
         self.image_pairs
             .iter()
             .find(|p| p.ratio == ratio && p.resolution == resolution)

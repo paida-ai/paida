@@ -4,6 +4,7 @@ pub(super) use assets::Shelf;
 mod context;
 mod device;
 mod director;
+pub(in crate::studio) use director::writing_level_label;
 mod gallery;
 mod home;
 pub(super) mod hub;
@@ -20,6 +21,7 @@ mod strip;
 pub(super) use start::empty;
 
 use super::Studio;
+use crate::canvas::ProjectKind;
 use paida_ui::{
     Hints, Window, appearance,
     controls::{self, Style},
@@ -131,6 +133,23 @@ impl Shell {
         self.reset_hover();
         self.save_device();
     }
+    pub(in crate::studio) fn bind_document(&mut self, session: &mut paida_core::Session) {
+        let path = session.storage.project.as_ref().map(|p| p.root.clone());
+        if let Some(root) = &path {
+            let remembered = self.production_views.get(root).copied();
+            if remembered.is_some() {
+                // An explicit directory may be opened in a fresh shell before
+                // the device shell takes ownership. Leave unknown kinds alone.
+                session.bind_legacy_kind(true);
+            }
+            if session.board.project_kind() == ProjectKind::Drama {
+                self.production_views.entry(root.clone()).or_insert(false);
+            } else {
+                self.production_views.remove(root);
+            }
+        }
+        self.bind(path);
+    }
     pub fn bind(&mut self, path: Option<PathBuf>) {
         self.home_visible = path.is_none();
         self.desk.bind(path.clone());
@@ -199,7 +218,7 @@ impl Shell {
         self.gallery.hover = None;
         self.hints.clear();
     }
-    pub fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+    pub fn poll(&mut self, clock: f64, tx: &mut Tx, empty: bool) -> bool {
         if !self.ready {
             self.ready = true;
             if self.appearance != Appearance::System {
@@ -242,7 +261,7 @@ impl Shell {
         for (i, card) in self.cards.iter_mut().enumerate() {
             changed |= card.step(clock, self.hot == Some(i), duration::HOVER, self.reduce);
         }
-        if self.enabled && !self.home_visible && !self.reduce && self.elapsed < 1.32 {
+        if empty && self.enabled && !self.home_visible && !self.reduce && self.elapsed < 1.32 {
             self.elapsed = (clock - *self.cue_start.get_or_insert(clock)) as f32;
             changed = true;
         }
@@ -254,6 +273,22 @@ impl Shell {
     }
 }
 impl Studio {
+    fn drama_project(&self, path: &std::path::Path) -> bool {
+        self.opened(path)
+            .and_then(|s| s.board.stored_kind())
+            .or_else(|| self.shell.index.get(path).and_then(|summary| summary.kind))
+            .map_or_else(
+                || self.shell.production_views.contains_key(path),
+                |kind| kind == ProjectKind::Drama,
+            )
+    }
+    fn recent_indices(&self, drama: bool) -> impl Iterator<Item = usize> + '_ {
+        self.shell
+            .recent
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, path)| (self.drama_project(path) == drama).then_some(i))
+    }
     pub(super) fn project_title(&self) -> String {
         self.title_for(&self.session.root)
     }
@@ -319,6 +354,11 @@ impl Studio {
                 return handled;
             }
             if key.key == Key::Escape && tx.focused() == Some("node-prompt") {
+                if self.prompt_composing() {
+                    return false;
+                }
+                // First Escape leaves text editing. A subsequent Escape can
+                // fold the panel without clearing the node selection.
                 self.sync_text();
                 tx.blur();
                 tx.instant();
@@ -364,7 +404,9 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
     let (w, h) = cx.window_size();
     let insets = cx.chrome_insets();
     let solo = s.gen_ui.visible() || s.lab.expanded || s.deck.expanded() || s.compare.is_some();
-    let mut page = if !s.shell.enabled || solo {
+    let mut page = if let Some(image) = s.still_preview(w, h) {
+        image
+    } else if !s.shell.enabled || solo {
         super::workspace(s, w, h, insets)
     } else if s.shell.preferences {
         preferences::view(s, w, h, insets)
@@ -386,7 +428,7 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
             body = super::bridge::overlay(s, w, h, metrics::TITLE_BAR + space::MD - 2., body);
         } else if s.tasks_menu {
             let hy = metrics::TITLE_BAR + space::MD - 2.;
-            body = super::tasks::overlay(s, w, h, hy, body);
+            body = super::tasks::overlay(s, w, h, hy, w, body);
         }
         if !s.shell.home_visible
             && s.gen_ui.page().is_none()
@@ -426,6 +468,9 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
             );
         }
         return el().size(w, h).child(page.inert()).child(shield);
+    }
+    if let Some(overlay) = s.writing_overlay(w, h) {
+        page = el().size(w, h).child(page.inert()).child(overlay);
     }
     page = s.shell.hints.layer(cx, page);
     page

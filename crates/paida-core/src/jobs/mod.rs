@@ -48,6 +48,7 @@ pub(crate) enum ResultMedia {
     Video(Clip),
     Audio(crate::audio::AudioAsset),
     AudioOutcome(Box<crate::audio::AudioOutcome>),
+    Written(Box<crate::writing::Written>),
     Still(PathBuf, [f32; 2]),
     Derived(Box<crate::imagery::Output>, Option<crate::render::Origin>),
     Recovery(Box<RecoveryOutcome>),
@@ -61,6 +62,7 @@ pub(crate) enum Destination {
     ReferenceFor(Id),
     Generate(Id),
     AudioGenerate(Id),
+    TextGenerate(Id),
     Picture(Id),
     Recover {
         source_task_id: Id,
@@ -76,6 +78,7 @@ impl Destination {
             | Self::ReferenceFor(n)
             | Self::Generate(n)
             | Self::AudioGenerate(n)
+            | Self::TextGenerate(n)
             | Self::Picture(n) => Some(*n),
             Self::Recover {
                 attach_as_new,
@@ -103,19 +106,23 @@ pub struct Receipt {
     pub updated_epoch_s: u64,
 }
 struct Done {
+    canvas_id: Id,
     id: Id,
     target: Destination,
     response: Result<ResultMedia, String>,
 }
 type Milestone = (Id, crate::generation::Progress);
 pub struct Jobs {
+    pub(crate) canvas_id: Id,
     sender: Sender<Done>,
     receiver: Receiver<Done>,
     milestones: (Sender<Milestone>, Receiver<Milestone>),
     pub(crate) waiting: BTreeMap<Id, (Destination, Arc<AtomicBool>)>,
+    task_pages: BTreeMap<Id, Id>,
     pub(crate) active_keys: BTreeMap<Id, (Id, String)>,
     pub(crate) audio_keys: BTreeMap<String, (Id, String)>,
     pub(crate) audio_ambiguous_keys: BTreeSet<String>,
+    pub(crate) writing: BTreeMap<Id, crate::writing::Run>,
     pub(crate) receipts: VecDeque<Receipt>,
     pub ready_projects: Vec<PathBuf>,
     pub ready_posters: Vec<PathBuf>,
@@ -201,16 +208,19 @@ impl Jobs {
                 _ => None,
             })
     }
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(canvas_id: Id) -> Self {
         let (sender, receiver) = mpsc::channel();
         Self {
+            canvas_id,
             sender,
             receiver,
             milestones: mpsc::channel(),
             waiting: BTreeMap::new(),
+            task_pages: BTreeMap::new(),
             active_keys: BTreeMap::new(),
             audio_keys: BTreeMap::new(),
             audio_ambiguous_keys: BTreeSet::new(),
+            writing: BTreeMap::new(),
             receipts: VecDeque::new(),
             ready_projects: Vec::new(),
             ready_posters: vec![],
@@ -218,6 +228,9 @@ impl Jobs {
             message: String::new(),
             changed: Instant::now(),
         }
+    }
+    pub(crate) fn working_on(&self, canvas: Id) -> bool {
+        self.task_pages.values().any(|&id| id == canvas)
     }
     pub fn waiting(&self, id: Id) -> bool {
         self.waiting.values().any(|(d, _)| d.node() == Some(id))
@@ -251,9 +264,11 @@ impl Jobs {
         wake: Option<Wake>,
         f: impl FnOnce() -> Result<ResultMedia, String> + Send + 'static,
     ) {
+        let canvas_id = self.canvas_id;
         let send = self.sender.clone();
         let node_id = target.node();
         self.waiting.insert(id, (target.clone(), stop));
+        self.task_pages.insert(id, canvas_id);
         while self.receipts.len() >= 64 {
             let Some(pos) = self
                 .receipts
@@ -262,7 +277,9 @@ impl Jobs {
             else {
                 break;
             };
-            self.receipts.remove(pos);
+            if let Some(old) = self.receipts.remove(pos) {
+                self.writing.remove(&old.task_id);
+            }
         }
         let now = current_epoch_s();
         self.receipts.push_back(Receipt {
@@ -284,6 +301,7 @@ impl Jobs {
             let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
                 .unwrap_or_else(|_| Err("本地任务意外中止，原片已保留".into()));
             let _ = send.send(Done {
+                canvas_id,
                 id,
                 target,
                 response,
@@ -300,6 +318,7 @@ impl Jobs {
                 target,
                 Destination::Generate(_)
                     | Destination::AudioGenerate(_)
+                    | Destination::TextGenerate(_)
                     | Destination::Picture(_)
                     | Destination::Recover { .. }
             ) {
@@ -370,6 +389,7 @@ impl Session {
         let prior = plan.prior.clone();
         let previous_prompt = plan.previous_prompt.clone();
         let prompt_owned = plan.prompt.clone();
+        let text_sources = plan.options.text_reference_ids.clone();
         let root = self.root.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let progress = self.jobs.milestones.0.clone();
@@ -419,6 +439,7 @@ impl Session {
                     prompt: prompt_owned,
                     seed,
                     originals,
+                    text_sources,
                     prior,
                     previous_prompt,
                     status: "running".into(),
@@ -441,7 +462,7 @@ impl Session {
         }
     }
     pub fn collect_media(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.jobs.poll_writing();
         while let Ok((id, stage)) = self.jobs.milestones.1.try_recv() {
             let mut ext_update: Option<(String, String)> = None;
             let now = current_epoch_s();
@@ -491,194 +512,201 @@ impl Session {
         }
         while let Ok(done) = self.jobs.receiver.try_recv() {
             changed = true;
-            let Some((_, stop)) = self.jobs.waiting.remove(&done.id) else {
-                continue;
-            };
-            let removed_key = self.jobs.active_keys.remove(&done.id).map(|(_, k)| k);
-            self.jobs.workers.remove(&done.id);
-            if let Destination::Recover {
-                source_task_id,
-                attach_as_new,
-                ..
-            } = done.target
-            {
-                let cancelled = stop.load(Ordering::Acquire);
-                if cancelled {
-                    if let Some(r) = self.jobs.receipts.iter_mut().find(|r| r.task_id == done.id) {
-                        r.status = "cancelled";
-                        r.message = "已停止核对，外部任务状态未变更".into();
-                        r.updated_epoch_s = current_epoch_s();
-                    }
-                    self.jobs.note("已停止核对，外部任务状态未变更");
-                    continue;
-                }
-                match done.response {
-                    Ok(ResultMedia::Recovery(outcome)) => {
-                        self.finish_recovery(done.id, source_task_id, attach_as_new, *outcome);
-                    }
-                    Ok(_) => unreachable!(),
-                    Err(e) => {
-                        self.finish_recovery(
-                            done.id,
-                            source_task_id,
-                            attach_as_new,
-                            RecoveryOutcome::Error {
-                                code: "recovery_failed".into(),
-                                message: e,
-                            },
-                        );
-                    }
-                }
-                continue;
-            }
-            if let Ok(ResultMedia::Copy(path)) = done.response {
-                self.jobs.ready_projects.push(path);
-                if let Some(receipt) = self.jobs.receipts.iter_mut().find(|r| r.task_id == done.id)
-                {
-                    receipt.status = "completed";
-                    receipt.percent = Some(100);
-                    receipt.message = "已创建项目副本".into();
-                    receipt.updated_epoch_s = current_epoch_s();
-                }
-                self.jobs.note("已创建项目副本");
-                continue;
-            }
-            let cancelled = stop.load(Ordering::Acquire);
-            let is_audio_job = matches!(done.target, Destination::AudioGenerate(_));
-            let mut audio_ambiguous = false;
-            if cancelled && let Ok(ResultMedia::Audio(ref asset)) = done.response {
-                crate::audio::cleanup_audio_asset(&self.root, asset);
-            }
-            let result = if let Ok(ResultMedia::AudioOutcome(outcome)) = done.response {
-                match *outcome {
-                    crate::audio::AudioOutcome::Ready { asset, expected } => {
-                        let idem_key = expected.idem_key.clone();
-                        if cancelled {
-                            crate::audio::cleanup_audio_asset(&self.root, &asset);
-                            audio_ambiguous = true;
-                            self.jobs.audio_ambiguous_keys.insert(idem_key);
-                            Err("已停止接收，外部音频请求可能已计费，请核对，勿重复提交".into())
-                        } else {
-                            let attached = self.attach_generated_audio(asset, *expected);
-                            if attached.is_err() {
-                                audio_ambiguous = true;
-                                self.jobs.audio_ambiguous_keys.insert(idem_key);
-                            }
-                            attached
-                        }
-                    }
-                    crate::audio::AudioOutcome::Failed { message, ambiguous } => {
-                        if ambiguous {
-                            audio_ambiguous = true;
-                            if let Some(key) = removed_key.as_ref() {
-                                self.jobs.audio_ambiguous_keys.insert(key.clone());
-                            }
-                        }
-                        Err(message)
-                    }
-                }
-            } else if cancelled {
-                if is_audio_job && let Some(key) = removed_key.as_ref() {
-                    audio_ambiguous = true;
-                    self.jobs.audio_ambiguous_keys.insert(key.clone());
-                }
-                Err(if self
-                    .jobs
-                    .receipt(done.id)
-                    .is_some_and(|r| r.service_id.is_some())
-                {
-                    "已停止接收，外部任务可能仍在执行，可稍后只读核对"
-                } else {
-                    "任务已停止，原节点保留"
-                }
-                .into())
-            } else {
-                if is_audio_job && done.response.is_err() {
-                    audio_ambiguous = true;
-                    if let Some(key) = removed_key.as_ref() {
-                        self.jobs.audio_ambiguous_keys.insert(key.clone());
-                    }
-                }
-                done.response
-                    .and_then(|media| self.attach(done.target, media))
-            };
-            let now = current_epoch_s();
-            let (svc_opt, ext_opt) = self
-                .jobs
-                .receipt(done.id)
-                .map(|r| (r.service_id.clone(), r.external_id.clone()))
-                .unwrap_or((None, None));
-            let receipt_record =
-                svc_opt
-                    .as_deref()
-                    .zip(ext_opt.as_deref())
-                    .and_then(|(svc, ext)| {
-                        receipts_path()
-                            .ok()
-                            .and_then(|p| ReceiptStore::load(&p).get(svc, ext).cloned())
-                    });
-            let (status, recoverable, msg, out_node, out_take) = match result {
-                Ok((id, take, msg)) => ("completed", false, msg.to_owned(), Some(id), take),
-                Err(e) => {
-                    if ext_opt.is_some() {
-                        let remote_failed = !cancelled
-                            && receipt_record
-                                .as_ref()
-                                .is_some_and(|r| r.status == ReceiptStatus::Failed);
-                        if remote_failed {
-                            ("failed", false, e, None, None)
-                        } else {
-                            ("needs_reconciliation", true, e, None, None)
-                        }
-                    } else if audio_ambiguous {
-                        ("needs_reconciliation", false, e, None, None)
-                    } else if cancelled {
-                        ("cancelled", false, e, None, None)
-                    } else {
-                        ("failed", false, e, None, None)
-                    }
-                }
-            };
-            let entry = self
-                .jobs
-                .receipts
-                .iter_mut()
-                .find(|r| r.task_id == done.id)
-                .unwrap();
-            entry.status = status;
-            entry.recoverable = recoverable;
-            if status == "completed" {
-                entry.percent = Some(100);
-                entry.node_id = out_node;
-                entry.take_id = out_take;
-            }
-            entry.message = msg.clone();
-            entry.updated_epoch_s = now;
-            if svc_opt.is_some() && self.should_persist_journal() {
-                let acct = receipt_record.map(|r| r.account_hash);
-                let msg_clean = sanitize_message(&msg);
-                update_journal_entry(|j| {
-                    if let Some(je) = j.get_mut(done.id) {
-                        je.status = status.into();
-                        je.result_node_id = out_node;
-                        je.result_take_id = out_take;
-                        je.message = msg_clean;
-                        je.updated_epoch_s = now;
-                        if je.external_id.is_none() && ext_opt.is_some() {
-                            je.external_id = ext_opt;
-                        }
-                        if acct.is_some() {
-                            je.account_hash = acct;
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                });
-            }
-            self.jobs.note(msg);
+            self.on_origin_canvas(done.canvas_id, |session| session.finish_media(done));
         }
         changed
+    }
+
+    fn finish_media(&mut self, done: Done) {
+        self.jobs.task_pages.remove(&done.id);
+        let Some((_, stop)) = self.jobs.waiting.remove(&done.id) else {
+            return;
+        };
+        let removed_key = self.jobs.active_keys.remove(&done.id).map(|(_, k)| k);
+        self.jobs.workers.remove(&done.id);
+        if let Destination::TextGenerate(node) = done.target {
+            self.finish_writing(done.id, node, stop.load(Ordering::Acquire), done.response);
+            return;
+        }
+        if let Destination::Recover {
+            source_task_id,
+            attach_as_new,
+            ..
+        } = done.target
+        {
+            let cancelled = stop.load(Ordering::Acquire);
+            if cancelled {
+                if let Some(r) = self.jobs.receipts.iter_mut().find(|r| r.task_id == done.id) {
+                    r.status = "cancelled";
+                    r.message = "已停止核对，外部任务状态未变更".into();
+                    r.updated_epoch_s = current_epoch_s();
+                }
+                self.jobs.note("已停止核对，外部任务状态未变更");
+                return;
+            }
+            match done.response {
+                Ok(ResultMedia::Recovery(outcome)) => {
+                    self.finish_recovery(done.id, source_task_id, attach_as_new, *outcome);
+                }
+                Ok(_) => unreachable!(),
+                Err(e) => {
+                    self.finish_recovery(
+                        done.id,
+                        source_task_id,
+                        attach_as_new,
+                        RecoveryOutcome::Error {
+                            code: "recovery_failed".into(),
+                            message: e,
+                        },
+                    );
+                }
+            }
+            return;
+        }
+        if let Ok(ResultMedia::Copy(path)) = done.response {
+            self.jobs.ready_projects.push(path);
+            if let Some(receipt) = self.jobs.receipts.iter_mut().find(|r| r.task_id == done.id) {
+                receipt.status = "completed";
+                receipt.percent = Some(100);
+                receipt.message = "已创建项目副本".into();
+                receipt.updated_epoch_s = current_epoch_s();
+            }
+            self.jobs.note("已创建项目副本");
+            return;
+        }
+        let cancelled = stop.load(Ordering::Acquire);
+        let is_audio_job = matches!(done.target, Destination::AudioGenerate(_));
+        let mut audio_ambiguous = false;
+        if cancelled && let Ok(ResultMedia::Audio(ref asset)) = done.response {
+            crate::audio::cleanup_audio_asset(&self.root, asset);
+        }
+        let result = if let Ok(ResultMedia::AudioOutcome(outcome)) = done.response {
+            match *outcome {
+                crate::audio::AudioOutcome::Ready { asset, expected } => {
+                    let idem_key = expected.idem_key.clone();
+                    if cancelled {
+                        crate::audio::cleanup_audio_asset(&self.root, &asset);
+                        audio_ambiguous = true;
+                        self.jobs.audio_ambiguous_keys.insert(idem_key);
+                        Err("已停止接收，外部音频请求可能已计费，请核对，勿重复提交".into())
+                    } else {
+                        let attached = self.attach_generated_audio(asset, *expected);
+                        if attached.is_err() {
+                            audio_ambiguous = true;
+                            self.jobs.audio_ambiguous_keys.insert(idem_key);
+                        }
+                        attached
+                    }
+                }
+                crate::audio::AudioOutcome::Failed { message, ambiguous } => {
+                    if ambiguous {
+                        audio_ambiguous = true;
+                        if let Some(key) = removed_key.as_ref() {
+                            self.jobs.audio_ambiguous_keys.insert(key.clone());
+                        }
+                    }
+                    Err(message)
+                }
+            }
+        } else if cancelled {
+            if is_audio_job && let Some(key) = removed_key.as_ref() {
+                audio_ambiguous = true;
+                self.jobs.audio_ambiguous_keys.insert(key.clone());
+            }
+            Err(if self
+                .jobs
+                .receipt(done.id)
+                .is_some_and(|r| r.service_id.is_some())
+            {
+                "已停止接收，外部任务可能仍在执行，可稍后只读核对"
+            } else {
+                "任务已停止，原节点保留"
+            }
+            .into())
+        } else {
+            if is_audio_job && done.response.is_err() {
+                audio_ambiguous = true;
+                if let Some(key) = removed_key.as_ref() {
+                    self.jobs.audio_ambiguous_keys.insert(key.clone());
+                }
+            }
+            done.response
+                .and_then(|media| self.attach(done.target, media))
+        };
+        let now = current_epoch_s();
+        let (svc_opt, ext_opt) = self
+            .jobs
+            .receipt(done.id)
+            .map(|r| (r.service_id.clone(), r.external_id.clone()))
+            .unwrap_or((None, None));
+        let receipt_record = svc_opt
+            .as_deref()
+            .zip(ext_opt.as_deref())
+            .and_then(|(svc, ext)| {
+                receipts_path()
+                    .ok()
+                    .and_then(|p| ReceiptStore::load(&p).get(svc, ext).cloned())
+            });
+        let (status, recoverable, msg, out_node, out_take) = match result {
+            Ok((id, take, msg)) => ("completed", false, msg.to_owned(), Some(id), take),
+            Err(e) => {
+                if ext_opt.is_some() {
+                    let remote_failed = !cancelled
+                        && receipt_record
+                            .as_ref()
+                            .is_some_and(|r| r.status == ReceiptStatus::Failed);
+                    if remote_failed {
+                        ("failed", false, e, None, None)
+                    } else {
+                        ("needs_reconciliation", true, e, None, None)
+                    }
+                } else if audio_ambiguous {
+                    ("needs_reconciliation", false, e, None, None)
+                } else if cancelled {
+                    ("cancelled", false, e, None, None)
+                } else {
+                    ("failed", false, e, None, None)
+                }
+            }
+        };
+        let entry = self
+            .jobs
+            .receipts
+            .iter_mut()
+            .find(|r| r.task_id == done.id)
+            .unwrap();
+        entry.status = status;
+        entry.recoverable = recoverable;
+        if status == "completed" {
+            entry.percent = Some(100);
+            entry.node_id = out_node;
+            entry.take_id = out_take;
+        }
+        entry.message = msg.clone();
+        entry.updated_epoch_s = now;
+        if svc_opt.is_some() && self.should_persist_journal() {
+            let acct = receipt_record.map(|r| r.account_hash);
+            let msg_clean = sanitize_message(&msg);
+            update_journal_entry(|j| {
+                if let Some(je) = j.get_mut(done.id) {
+                    je.status = status.into();
+                    je.result_node_id = out_node;
+                    je.result_take_id = out_take;
+                    je.message = msg_clean;
+                    je.updated_epoch_s = now;
+                    if je.external_id.is_none() && ext_opt.is_some() {
+                        je.external_id = ext_opt;
+                    }
+                    if acct.is_some() {
+                        je.account_hash = acct;
+                    }
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        self.jobs.note(msg);
     }
     pub fn derive_image(
         &mut self,
@@ -772,6 +800,7 @@ impl Session {
                 model: model_id.clone(),
                 capability,
                 references: vec![source_id],
+                text_reference_ids: Vec::new(),
                 seed: (p.driver != crate::generation::Driver::Openai).then_some(seed),
             });
         let cap_opt = work.service_capability();
@@ -838,6 +867,7 @@ impl Session {
                     idempotency_key: None,
                     prompt: prompt_for_journal,
                     seed: Some(seed),
+                    text_sources: Vec::new(),
                     originals: vec![OriginalRef {
                         node_id: source_id,
                         path: source_for_journal.clone(),

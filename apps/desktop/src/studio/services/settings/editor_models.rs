@@ -57,13 +57,24 @@ pub(super) fn format_context_window(ctx: u64) -> String {
 
 fn modality_pill_labels(m: &ModelEntry) -> Vec<&'static str> {
     match m.modality {
-        ModelModality::Text => m
-            .text_model
-            .as_ref()
-            .is_some_and(|t| t.supports_vision)
-            .then_some("视觉")
-            .into_iter()
-            .collect(),
+        ModelModality::Text => {
+            let Some(t) = &m.text_model else {
+                return Vec::new();
+            };
+            let mut labels = Vec::new();
+            if t.supports_vision {
+                labels.push("视觉");
+            }
+            if let Some(extra) = &t.advanced {
+                if extra.supports_video {
+                    labels.push("视频输入");
+                }
+                if extra.supports_pdf {
+                    labels.push("PDF");
+                }
+            }
+            labels
+        }
         ModelModality::Image | ModelModality::Video | ModelModality::Audio => {
             m.media_modality_labels()
         }
@@ -75,10 +86,7 @@ fn dashed_empty_border(w: f32, h: f32, r: f32) -> El {
     let y0 = 0.5_f32;
     let x1 = (w - 0.5).max(1.0);
     let y1 = (h - 0.5).max(1.0);
-    let cr = (r - 0.5)
-        .max(0.)
-        .min((x1 - x0) * 0.5)
-        .min((y1 - y0) * 0.5);
+    let cr = (r - 0.5).max(0.).min((x1 - x0) * 0.5).min((y1 - y0) * 0.5);
     let d = format!(
         "M {:.2} {:.2} H {:.2} Q {:.2} {:.2} {:.2} {:.2} V {:.2} Q {:.2} {:.2} {:.2} {:.2} H {:.2} Q {:.2} {:.2} {:.2} {:.2} V {:.2} Q {:.2} {:.2} {:.2} {:.2} Z",
         x0 + cr,
@@ -339,8 +347,9 @@ fn render_row(
     let identity = if has_distinct_label {
         let raw_lbl_w = approx_text_w(label_trimmed, font::BODY, false) + 2.;
         let raw_id_w = approx_text_w(&m.id, font::CAPTION, true) + 2.;
-        let can_show_sub =
-            w >= ID_SUB_BREAKPOINT && name_area_w >= 140. && raw_lbl_w.min(name_area_w * 0.55) + 54. <= name_area_w;
+        let can_show_sub = w >= ID_SUB_BREAKPOINT
+            && name_area_w >= 140.
+            && raw_lbl_w.min(name_area_w * 0.55) + 54. <= name_area_w;
         if can_show_sub {
             let max_lbl = name_area_w - 6. - raw_id_w.min(name_area_w * 0.45);
             let lbl_w = raw_lbl_w.min(max_lbl.max(48.)).min(name_area_w);
@@ -468,7 +477,11 @@ fn render_row(
         .child(ghost_icon(
             format!("model-remove-{idx}"),
             "trash",
-            if managed { READONLY_TIP } else { "移除此模型" },
+            if managed {
+                READONLY_TIP
+            } else {
+                "移除此模型"
+            },
             true,
             !managed,
             move |s, tx| {

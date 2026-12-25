@@ -29,27 +29,30 @@ pub enum Reply {
 pub fn commit(session: &mut Session, request: Request) -> Result<Reply, String> {
     use Operation::*;
     let before = session.revision;
+    let active = session.board.active_canvas_id();
     if request.expected.is_some_and(|expected| expected != before) {
         return Err("画布已变化，请重新读取 canvas_state".into());
     }
     let (rebind_selection, reset_playback) = match request.operation {
         Player(action) => return Ok(Reply::Playback(action)),
         AudioPlayer(action) => return Ok(Reply::AudioPlayback(action)),
+        CanvasSwitch(_) | CanvasCreate(_) => (true, true),
         Undo(_) | Redo(_) | Choose(_) => (true, true),
-        Select(_) | Delete(_) | Text(_) | Batch(_) | Create(_) | Duplicate(_)
-        | GroupNodes(_) | GroupUpdate(_) | Ungroup(_) | CloneNodes(_) | ArrangeNodes(_)
-        | ApplyTemplate(_) | Reconnect(_) | DirectorDecide(_) => (true, false),
+        Select(_) | Delete(_) | Text(_) | Batch(_) | Create(_) | Duplicate(_) | GroupNodes(_)
+        | GroupUpdate(_) | Ungroup(_) | CloneNodes(_) | ArrangeNodes(_) | ApplyTemplate(_)
+        | Reconnect(_) | DirectorDecide(_) => (true, false),
         _ => (false, false),
     };
     let (value, queued) = dispatch::apply(session, request)?;
     let revised = before != session.revision;
+    let switched = active != session.board.active_canvas_id();
     Ok(Reply::Applied {
         value,
         changes: Changes {
             queued,
             revised,
-            rebind_selection,
-            reset_playback: reset_playback && revised,
+            rebind_selection: rebind_selection || switched,
+            reset_playback: switched || (reset_playback && revised),
         },
     })
 }

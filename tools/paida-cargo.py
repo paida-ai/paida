@@ -3,9 +3,37 @@ from pathlib import Path
 import os
 import subprocess
 import sys
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def run_cargo(args, override=()):
+    command = ["cargo", *override, *args]
+    if args[:1] != ["test"]:
+        return subprocess.call(command, cwd=ROOT)
+    # Tests can run real desktop code, including asynchronous autosave and
+    # generation reconciliation. Isolate the entire device, even on CI.
+    with tempfile.TemporaryDirectory(prefix="paida-cargo-test-") as tmp:
+        device = Path(tmp).resolve()
+        env = os.environ.copy()
+        for key in ("PAIDA_GENERATION_CONFIG", "PAIDA_PROJECT_DIR", "PAIDA_FIXTURE_PROCESS"):
+            env.pop(key, None)
+        env.setdefault("CARGO_HOME", str(Path.home() / ".cargo"))
+        env.setdefault("RUSTUP_HOME", str(Path.home() / ".rustup"))
+        env.update(
+            HOME=str(device), USERPROFILE=str(device),
+            APPDATA=str(device / "config"), LOCALAPPDATA=str(device / "local"),
+            XDG_CONFIG_HOME=str(device / "config"), XDG_DATA_HOME=str(device / "data"),
+            XDG_CACHE_HOME=str(device / "cache"), PAIDA_NO_KEYCHAIN="1",
+            PAIDA_LIBRARY_DIR=str(device / "projects"),
+            PAIDA_DESKTOP_STATE=str(device / "desktop.json"),
+            PAIDA_DIALOGUE_DB=str(device / "conversations.sqlite"),
+            PAIDA_TASK_JOURNAL_PATH=str(device / "tasks.json"),
+            PAIDA_RECEIPTS_PATH=str(device / "receipts.json"),
+        )
+        return subprocess.call(command, cwd=ROOT, env=env)
 
 
 def main(args):
@@ -22,7 +50,7 @@ def main(args):
     elif os.name == "nt" and ("software-preview" in flags or "--all-features" in flags):
         profile, prepare = "windows-qa", ["--windows-software"]
     elif os.name == "nt":
-        return subprocess.call(["cargo", *args], cwd=ROOT)
+        return run_cargo(args)
     config = ROOT / "target" / profile / "paths.toml"
     local = ROOT / ".cargo" / "config.toml"
     # The disposable CI hosts already set the same override for commands
@@ -38,7 +66,7 @@ def main(args):
             cwd=ROOT, env=env, stdout=subprocess.DEVNULL, check=True,
         )
         override = ["--config", str(config)]
-    return subprocess.call(["cargo", *override, *args], cwd=ROOT)
+    return run_cargo(args, override)
 
 
 if __name__ == "__main__":

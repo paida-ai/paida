@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import runpy
+import shutil
 import time
 from pathlib import Path
 
@@ -42,6 +43,17 @@ def environment(folder: Path, project: Path | None = None) -> dict[str, str]:
     if project:
         env["PAIDA_PROJECT_DIR"] = str(project)
     return env
+
+
+def drama_copy(project: Path, destination: Path) -> Path:
+    """Make a separate, typed short-drama fixture, never convert the source project."""
+    shutil.copytree(project, destination)
+    snapshot = destination / "episodes/ep01/canvases/main.canvas.json"
+    doc = json.loads(snapshot.read_bytes())
+    assert not doc.get("canvases") and doc.get("project_kind", "canvas") == "canvas"
+    doc["project_kind"] = "drama"
+    snapshot.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf8")
+    return destination.resolve()
 
 
 def stored(project: Path, folder: Path, home: bool = True) -> None:

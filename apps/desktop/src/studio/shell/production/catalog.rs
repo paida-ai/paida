@@ -96,8 +96,8 @@ fn category_bar(s: &Studio, width: f32, x: f32, y: f32) -> El {
     for (i, &cat) in CATEGORIES.iter().enumerate() {
         let n = s
             .board
-            .nodes
-            .values()
+            .project_nodes()
+            .filter(|item| !state.local_page || s.board.get(item.id).is_some())
             .filter(|item| cat.matches(item))
             .count();
         let name = if i == 0 {
@@ -190,7 +190,8 @@ fn category_bar(s: &Studio, width: f32, x: f32, y: f32) -> El {
 
 fn empty(s: &Studio, w: f32, h: f32, drawer: bool) -> El {
     let state = &s.shell.work.production;
-    let filter = (drawer && state.unplayed)
+    let filter = (!drawer && state.local_page)
+        || (drawer && state.unplayed)
         || !state.query.text.is_empty()
         || state.category != Category::All
         || (drawer && state.group.is_some());
@@ -281,7 +282,13 @@ fn card(s: &Studio, n: &Node, w: f32, ch: f32, grid: bool, drawer: bool, win: [f
     let name = &n.title;
     let selected = s.session.selected.contains(&id);
     let key = format!("production-asset-{id}");
-    let detail = Category::of(n).spec().0;
+    let role = Category::of(n).spec().0;
+    let page = s.board.source_name(id).unwrap_or_default();
+    let detail = if s.board.has_multiple_canvases() {
+        format!("{role} · {page}")
+    } else {
+        role.to_owned()
+    };
     let mut button = controls::action(
         &key,
         format!("定位{detail} · {name}"),
@@ -317,7 +324,12 @@ fn card(s: &Studio, n: &Node, w: f32, ch: f32, grid: bool, drawer: bool, win: [f
                     .truncate_fade(),
             );
         if !drawer {
-            button = button.child(txt(detail, font::CAPTION, MUTED, space::XS, mh + 34.));
+            button = button.child(
+                txt(&detail, font::CAPTION, MUTED, space::XS, mh + 34.)
+                    .max_w(w - space::MD)
+                    .single_line()
+                    .truncate_fade(),
+            );
         }
     } else {
         button = button
@@ -328,7 +340,12 @@ fn card(s: &Studio, n: &Node, w: f32, ch: f32, grid: bool, drawer: bool, win: [f
                     .single_line()
                     .truncate_fade(),
             )
-            .child(txt(detail, font::CAPTION, MUTED, 80., 30.));
+            .child(
+                txt(&detail, font::CAPTION, MUTED, 80., 30.)
+                    .max_w(w - 120.)
+                    .single_line()
+                    .truncate_fade(),
+            );
     }
     let opts = controls::tool(
         format!("production-asset-menu-{id}"),
@@ -352,7 +369,7 @@ fn card(s: &Studio, n: &Node, w: f32, ch: f32, grid: bool, drawer: bool, win: [f
     };
     el().size(w, ch)
         .child(
-            paida_ui::hint::<Studio>(button, &key, &format!("在短剧画布中定位 · {name}"))
+            paida_ui::hint::<Studio>(button, &key, &format!("在「{page}」中定位 · {name}"))
                 .absolute(0., 0.),
         )
         .child(opts.absolute(w - 32., y))
@@ -366,7 +383,7 @@ pub(super) fn body(s: &Studio, w: f32, h: f32, drawer: bool, win: [f32; 2]) -> E
     let state = &s.shell.work.production;
     let grid = !drawer || state.grid;
     let cols = if !drawer {
-        ((w / 200.).floor() as usize).clamp(3, 7)
+        ((w / 190.).floor() as usize).clamp(3, 7)
     } else if grid {
         if w >= 386. { 3 } else { 2 }
     } else {
@@ -495,6 +512,45 @@ pub(super) fn page(s: &Studio, w: f32, h: f32) -> El {
         .child(border(x, tabs - 16., span, space::HAIR).fill(c(EDGE_SOFT)))
         .child(category_bar(s, span, x, tabs))
         .child(body(s, span, h - tabs - 128., false, [w, h]).absolute(x, tabs + 52.));
+    if s.board.has_multiple_canvases() {
+        let local = s.shell.work.production.local_page;
+        let left = x + span - 130. - space::SM - 168.;
+        let mut scope = rect(left, top, 168., metrics::ROW, radius::CONTROL, INPUT)
+            .key("asset-scope")
+            .role("group")
+            .label("资产范围");
+        for (i, label) in ["全部画布", "当前画布"].into_iter().enumerate() {
+            let active = local == (i == 1);
+            let mut btn = controls::action(
+                format!("asset-scope-{i}"),
+                label,
+                80.,
+                28.,
+                move |s: &mut Studio, tx| {
+                    let state = &mut s.shell.work.production;
+                    state.local_page = i == 1;
+                    state.first_page();
+                    tx.blur();
+                },
+            )
+            .radius(radius::ELEMENT)
+            .a11y_selected(active)
+            .hover(c(TOOL.hover))
+            .press(c(TOOL.pressed))
+            .child(center(
+                label,
+                font::BODY,
+                if active { INK } else { LESS },
+                80.,
+                28.,
+            ));
+            if active {
+                btn = btn.fill(c(PAPER));
+            }
+            scope = scope.child(btn.absolute(space::XXS + i as f32 * 80., space::XXS));
+        }
+        page = page.child(scope);
+    }
     let wide = w >= 1030.;
     let width = if wide { 422. } else { 206. };
     let mut foot = rect(w - width - 154., h - 52., width, 40., radius::PANEL, SURF)

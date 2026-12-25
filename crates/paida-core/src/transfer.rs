@@ -15,6 +15,7 @@ use std::{
 
 pub const PART_BYTES: usize = 512 * 1024;
 pub(crate) struct Upload {
+    pub canvas_id: Id,
     pub target: Option<Id>,
     pub path: PathBuf,
     pub total: u64,
@@ -91,6 +92,7 @@ impl Session {
         self.uploads.insert(
             id,
             Upload {
+                canvas_id: self.board.active_canvas_id(),
                 path,
                 target,
                 total,

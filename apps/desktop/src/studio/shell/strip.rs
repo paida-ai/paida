@@ -151,10 +151,12 @@ fn item(s: &Studio, slot: Slot<TabId>, slots: &Rc<Vec<Slot<TabId>>>) -> El {
     } else {
         s.shell.desk.parked_stage(path).unwrap_or_default()
     };
-    let glyph = match stage {
-        Stage::Script | Stage::Shots | Stage::Assets | Stage::AssetList => "clip",
-        Stage::Edit => "cut",
-        Stage::Canvas => "project-mark",
+    let glyph = if s.drama_project(path) {
+        "clip"
+    } else if stage == Stage::Edit {
+        "cut"
+    } else {
+        "project-mark"
     };
     let active = live && !s.shell.home_visible && s.gen_ui.page().is_none();
     let state = &s.shell.strip;

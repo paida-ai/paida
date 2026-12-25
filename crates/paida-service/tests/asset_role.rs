@@ -33,9 +33,9 @@ fn call(session: &mut Session, access: Access, tool: &str, args: Value) -> Resul
 }
 
 #[test]
-fn catalogue_stays_42_and_asset_role_enforces_auth_and_schema() {
+fn project_canvas_catalogue_and_asset_role_enforce_auth_and_schema() {
     let all = catalogue(full_access());
-    assert_eq!(all.len(), 51);
+    assert_eq!(all.len(), 61);
     let ro = catalogue(Access::default());
     assert_eq!(ro.len(), 4);
     assert!(ro.iter().all(|s| s.permission == Permission::Read));

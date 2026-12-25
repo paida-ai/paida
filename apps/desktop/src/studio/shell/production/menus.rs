@@ -44,24 +44,18 @@ fn add(role: AssetRole) -> Choice {
 }
 
 impl Menu {
+    pub(super) fn width(self) -> f32 {
+        match self {
+            Self::View => metrics::CANVAS_LIST,
+            _ => 196.,
+        }
+    }
+
     fn choices(self, s: &Studio) -> Vec<Choice> {
         let state = &s.shell.work.production;
         use AssetRole::*;
         match self {
-            Self::View => vec![
-                choice(
-                    "短剧主画布",
-                    "clip",
-                    Intent::Stage(Stage::Assets),
-                    !state.list,
-                ),
-                choice(
-                    "普通创作画布",
-                    "project-mark",
-                    Intent::Stage(Stage::Canvas),
-                    false,
-                ),
-            ],
+            Self::View => Vec::new(),
             Self::Add => vec![
                 add(Character),
                 add(Scene),
@@ -96,9 +90,20 @@ impl Menu {
                     Intent::Group(None),
                     state.group.is_none(),
                 )];
-                for (&id, g) in &s.board.groups {
+                for g in s.board.project_groups() {
+                    let id = g.id;
+                    let title = if s.board.has_multiple_canvases() {
+                        let page = g
+                            .members
+                            .first()
+                            .and_then(|id| s.board.source_name(*id))
+                            .unwrap_or_default();
+                        format!("{} · {page}", g.title)
+                    } else {
+                        g.title.clone()
+                    };
                     items.push(choice(
-                        &g.title,
+                        title,
                         "group",
                         Intent::Group(Some(id)),
                         state.group == Some(id),
@@ -119,7 +124,7 @@ impl Menu {
                 choice("剪辑工作台", "filmstrip", Intent::Stage(Stage::Edit), false),
             ],
             Self::Edit(id) => {
-                let Some(node) = s.board.get(id) else {
+                let Some(node) = s.board.project_node(id) else {
                     return Vec::new();
                 };
                 let mut items = vec![choice("在画布中定位", "aim", Intent::Reveal, false)];
@@ -152,17 +157,19 @@ impl Menu {
 }
 
 impl Studio {
-    fn production_choose(&mut self, index: usize, tx: &mut Tx) {
-        let Some((menu, _)) = self.shell.work.production.menu else {
+    fn production_run(&mut self, menu: Menu, intent: Intent, tx: &mut Tx) {
+        if !self
+            .shell
+            .work
+            .production
+            .menu
+            .is_some_and(|(open, _)| open == menu)
+        {
             return;
-        };
+        }
         self.shell.work.production.close_menu();
-        let choices = menu.choices(self);
-        let Some(c) = choices.get(index) else {
-            return;
-        };
         tx.blur();
-        match c.intent {
+        match intent {
             Intent::Stage(stage) => self.enter_stage(stage),
             Intent::Add(role) => self.add_asset(role, None, ""),
             Intent::Node(kind) => self.add_node(kind),
@@ -193,17 +200,31 @@ impl Studio {
         let Some((which, _)) = self.shell.work.production.menu else {
             return false;
         };
-        let n = which.choices(self).len();
-        let state = &mut self.shell.work.production;
+        if which == Menu::View {
+            return self.canvas_picker_key(e, tx);
+        }
+        let choices = which.choices(self);
+        let n = choices.len();
         match e.key {
-            Key::Escape => state.close_menu(),
+            Key::Escape => {
+                self.shell.work.production.close_menu();
+            }
             Key::Up | Key::Down | Key::Tab => {
                 let up = e.key == Key::Up || (e.key == Key::Tab && e.mods.shift);
-                state.hot = menu::advance(state.hot, n, up, |_| true);
+                let next = menu::advance(self.shell.work.production.hot, n, up, |_| true);
+                self.shell.work.production.hot = next;
+                if let Some(i) = next {
+                    let key = format!("production-choice-{i}");
+                    tx.focus(&key, false);
+                    tx.scroll_into_view(&key);
+                }
             }
             Key::Enter => {
-                let i = state.hot.unwrap_or(0);
-                self.production_choose(i, tx);
+                let i = self.shell.work.production.hot.unwrap_or(0);
+                if let Some(item) = choices.get(i) {
+                    let intent = item.intent;
+                    self.production_run(which, intent, tx);
+                }
             }
             _ => {}
         }
@@ -212,73 +233,102 @@ impl Studio {
     }
 }
 
+fn render_row(which: Menu, i: usize, item: Choice, row_w: f32, pitch: f32, selected: bool) -> El {
+    let key = format!("production-choice-{i}");
+    let intent = item.intent;
+    let check_slot = if item.active { 15. + space::XS } else { 0. };
+    let title_max_w = (row_w - 2. * space::SM - font::SECTION - space::XS - check_slot).max(48.);
+    let mut content = rune::row()
+        .size(row_w, pitch)
+        .items_center()
+        .px(space::SM)
+        .gap(space::XS)
+        .child(paida_ui::glyph::scaled(item.glyph, font::SECTION, INK).shrink_by(0.))
+        .child(
+            caption(
+                &item.name,
+                font::BODY,
+                if item.active {
+                    font::MEDIUM
+                } else {
+                    font::NORMAL
+                },
+                INK,
+            )
+            .max_w(title_max_w)
+            .single_line()
+            .truncate_fade(),
+        )
+        .child(el().grow(1.));
+    if item.active {
+        content = content.child(paida_ui::glyph::scaled("check", 15., INK).shrink_by(0.));
+    }
+    menu::item(
+        key,
+        &item.name,
+        [row_w, pitch],
+        true,
+        selected,
+        move |s: &mut Studio, tx| s.production_run(which, intent, tx),
+    )
+    .shrink_by(0.)
+    .on_hover_change(move |s: &mut Studio, on, tx| {
+        if on {
+            s.shell.work.production.hot = Some(i);
+            tx.instant();
+        }
+    })
+    .child(content)
+}
+
 pub(in crate::studio::shell) fn popover(s: &Studio, w: f32, h: f32, root: El) -> El {
     let state = &s.shell.work.production;
     let Some((which, [x, y])) = state.menu else {
         return root;
     };
+    if which == Menu::View {
+        return picker::view(s, w, h, [x, y], root);
+    }
     let choices = which.choices(s);
-    let width = 196.;
+    let width = which.width().min((w - 2. * space::XS).max(160.));
+    let row_w = width - space::XS;
     let pitch = metrics::ROW;
-    let max_rows = (((h - metrics::TITLE_BAR - 40.) / pitch).floor() as usize).max(1);
-    let visible = choices.len().min(max_rows).max(1);
-    let height = pitch * visible as f32 + space::XS;
-    let x = x.clamp(space::XS, w - width - space::XS);
+    let hot = state.hot;
+    let (height, body) = {
+        let max_rows = (((h - metrics::TITLE_BAR - 40.) / pitch).floor() as usize).max(1);
+        let visible = choices.len().min(max_rows).max(1);
+        let height = pitch * visible as f32 + space::XS;
+        let mut list = rune::col()
+            .size(row_w, height - space::XS)
+            .clip_rounded(radius::ELEMENT)
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            })
+            .absolute(space::XXS, space::XXS);
+        for (i, item) in choices.into_iter().enumerate() {
+            list = list.child(render_row(which, i, item, row_w, pitch, hot == Some(i)));
+        }
+        (height, list)
+    };
+    let x = x.clamp(space::XS, (w - width - space::XS).max(space::XS));
     let y = if matches!(which, Menu::Node | Menu::Tools) {
         y - height - space::XS
     } else {
         y
     };
-    let y = y.clamp(
-        metrics::TITLE_BAR + space::XS,
-        (h - height - space::SM).max(metrics::TITLE_BAR + space::XS),
-    );
-    let mut list = rune::col()
-        .size(width - space::XS, height - space::XS)
-        .clip_rounded(radius::ELEMENT)
-        .scroll(rune::ScrollSpec {
-            stick_bottom: false,
-        });
-    let hot = state.hot;
-    for (i, item) in choices.into_iter().enumerate() {
-        let selected = hot == Some(i);
-        let mut row = menu::item(
-            format!("production-choice-{i}"),
-            &item.name,
-            [width - space::XS, pitch],
-            true,
-            selected,
-            move |s: &mut Studio, tx| s.production_choose(i, tx),
-        )
-        .shrink_by(0.)
-        .on_hover_change(move |s: &mut Studio, on, tx| {
-            if on {
-                s.shell.work.production.hot = Some(i);
-                tx.instant();
-            }
-        })
-        .child(icon(item.glyph, font::SECTION, INK).absolute(space::SM, 10.))
-        .child(
-            txt(&item.name, font::BODY, INK, 38., space::XS)
-                .single_line()
-                .max_w(width - 80.)
-                .truncate_fade(),
-        );
-        if item.active {
-            row = row.child(icon("check", 15., INK).absolute(width - 39., 10.));
-        }
-        list = list.child(row);
-    }
+    let min_y = metrics::TITLE_BAR + space::XS;
+    let y = y.clamp(min_y, (h - height - space::SM).max(min_y));
     let panel = menu::panel(
         "production-menu",
         [x, y, width, height],
         state.transition.read(true),
     )
+    .border(space::HAIR, c(EDGE_SOFT))
     .child(super::super::panel_backing(width, height))
-    .child(list.absolute(space::XXS, space::XXS));
+    .child(body);
     let overlay = box_at(0., 0., w, h)
         .key("production-popup")
-        .modal_tx(true, |s: &mut Studio, tx| {
+        .modal_tx(true, move |s: &mut Studio, tx| {
             s.shell.work.production.close_menu();
             tx.instant();
         })

@@ -1,11 +1,9 @@
 //! In-place upward-anchored model picker (Jimeng Screenshot 3) and canvas
 //! reference picker (`@`) for selected canvas nodes.
 use super::composer::{provider_mark, resolve_audio, resolve_media, to_gen_audio_cap};
-use super::params_popover::{
-    audio_params_popover, duration_popover, media_params_popover, pop_y,
-};
+use super::params_popover::{audio_params_popover, media_params_popover, pop_y};
 use super::{NodePopover, panel_backing};
-use crate::canvas::{Kind, Node};
+use crate::canvas::{Id, Kind, Node};
 use crate::studio::controls::glyph;
 use crate::studio::services::SettingsSection;
 use crate::studio::*;
@@ -19,7 +17,7 @@ pub(super) fn overlay(
     n: &Node,
     px: f32,
     py: f32,
-    _pw: f32,
+    [bar_x, bar_y]: [f32; 2],
     ph: f32,
     w: f32,
     h: f32,
@@ -28,24 +26,110 @@ pub(super) fn overlay(
     let Some(which) = s.draft.popover else {
         return stage;
     };
+    if let NodePopover::TextReference(from) = which
+        && (!s.board.has_link(from, n.id)
+            || s.board
+                .get(from)
+                .is_none_or(|node| node.kind != Kind::Text || node.prompt.trim().is_empty()))
+    {
+        return stage;
+    }
     let top_safe = if s.shell.enabled { 96. } else { 12. };
-    let left_safe = if s.shell.enabled {
+    let avoiding = s.director_obstacle(w, h).is_some();
+    let lane = super::placement::Lane::for_node(s, w, h, px);
+    let left_safe = if avoiding {
+        lane.left
+    } else if s.shell.enabled {
         s.shell.left(w) + 68.
     } else {
         12.
     };
+    let right_safe = if avoiding {
+        lane.right + tone::space::SM
+    } else {
+        w
+    };
     // Anchor directly above the bottom control bar (Jimeng Screenshots 2 & 3),
     // keeping the trigger pills visible underneath and giving generous headroom
     // below the top window header bar.
-    let anchor_y = py + ph - 48.;
+    let anchor_y = py + ph - if ph >= 180. { 50. } else { 44. };
     let pop = match which {
-        NodePopover::Model => model_popover(s, n, px, anchor_y, w, h, left_safe, top_safe),
-        NodePopover::Params if n.kind == Kind::Audio => {
-            audio_params_popover(s, n, px, anchor_y, w, h, left_safe, top_safe)
+        NodePopover::TextReference(source) => super::composer::ref_picker::preview(
+            s,
+            n.id,
+            source,
+            [px, py, left_safe, right_safe, top_safe, h],
+        ),
+        NodePopover::Paper => {
+            let left = bar_x.clamp(left_safe, (right_safe - 204.).max(left_safe));
+            let below = bar_y + tone::metrics::COMMAND + tone::space::XXS;
+            let top = if below + 60. <= h { below } else { bar_y - 52. };
+            super::writing::paper_menu(n, left, top.max(top_safe))
         }
-        NodePopover::Params => media_params_popover(s, n, px, anchor_y, w, h, left_safe, top_safe),
-        NodePopover::Duration => duration_popover(s, n, px, anchor_y, w, h, left_safe, top_safe),
-        NodePopover::RefPicker => ref_popover(s, n, px, anchor_y, w, h, left_safe, top_safe),
+        NodePopover::Model if n.kind == Kind::Text => s.writing_model_menu(
+            n.id,
+            [px + tone::space::MD, anchor_y],
+            [
+                left_safe,
+                top_safe,
+                right_safe - tone::space::SM,
+                h - tone::space::XS,
+            ],
+        ),
+        NodePopover::Model => model_popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe),
+        NodePopover::Params if n.kind == Kind::Audio => {
+            audio_params_popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe)
+        }
+        NodePopover::Params => {
+            media_params_popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe)
+        }
+        NodePopover::Duration => {
+            super::duration::popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe)
+        }
+        NodePopover::RefPicker | NodePopover::AddReference
+            if matches!(n.kind, Kind::Image | Kind::Video) =>
+        {
+            let add = which == NodePopover::AddReference;
+            let y = if add && py - top_safe > 160. {
+                py
+            } else {
+                anchor_y
+            };
+            let menu = super::composer::ref_picker::media_popover(
+                s, n, px, y, right_safe, h, left_safe, top_safe,
+            );
+            // Use the actual trigger, not a fixed model title width. The
+            // director can reserve a narrower lane than the window.
+            if !avoiding && (!add || y == py) {
+                menu.anchored(
+                    if add { "add-ref" } else { "node-ref-mention" },
+                    rune::Side::Top,
+                    rune::Align::Start,
+                    tone::space::XS,
+                )
+                .anchored_in("surface")
+                .anchored_round()
+            } else {
+                menu
+            }
+        }
+        NodePopover::RefPicker | NodePopover::AddReference | NodePopover::LinkedInputs => {
+            ref_popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe)
+        }
+        NodePopover::InputPort if avoiding => {
+            ref_popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe)
+        }
+        NodePopover::InputPort => {
+            ref_popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe)
+                .anchored(
+                    format!("port-{}-false", n.id),
+                    rune::Side::Left,
+                    rune::Align::Center,
+                    tone::space::XS,
+                )
+                .anchored_in("surface")
+                .anchored_round()
+        }
     };
     stage.child(
         el().size(w, h)
@@ -212,11 +296,7 @@ fn model_popover(
                 .size(inner_w, row_h)
                 .shrink_by(0.)
                 .radius(tone::radius::CONTROL)
-                .fill(c(if selected {
-                    tone::SELECTED
-                } else {
-                    tone::MENU
-                }))
+                .fill(c(if selected { tone::SELECTED } else { tone::MENU }))
                 .hover(c(tone::ROW.hover))
                 .cursor(Cursor::Pointer)
                 .child(
@@ -310,7 +390,7 @@ fn model_popover(
                     tone::font::MEDIUM,
                     tone::SECONDARY,
                 ))
-                .on_press(|s: &mut Studio, tx: &mut Tx| {
+                .on_press(move |s: &mut Studio, tx: &mut Tx| {
                     s.draft.close_popover();
                     s.open_settings(SettingsSection::MediaModels);
                     tx.instant();
@@ -330,18 +410,38 @@ fn ref_popover(
 ) -> El {
     let id = n.id;
     let connected = s.session.board.inputs(id);
-    let candidates: Vec<&Node> = s
-        .session
-        .board
-        .nodes
-        .values()
-        .rev()
-        .filter(|other| other.id != id && other.kind == Kind::Image)
-        .collect();
+    let any_kind = n.kind == Kind::Text || s.draft.popover == Some(NodePopover::InputPort);
+    let linked_only = s.draft.popover == Some(NodePopover::LinkedInputs);
+    let title = if linked_only {
+        format!("输入参考 · {} 项", connected.len())
+    } else if any_kind {
+        "添加画布参考".to_owned()
+    } else {
+        "连接画布参考图".to_owned()
+    };
+    // The first rows under +N show the tail omitted by the strip. Do not
+    // mix unconnected nodes into this list, even on a large project.
+    let candidates: Vec<&Node> = if linked_only {
+        connected
+            .iter()
+            .rev()
+            .filter_map(|from| s.board.get(*from))
+            .collect()
+    } else {
+        let blocked = super::composer::ref_picker::downstream_ids(&s.board, id);
+        s.board
+            .nodes
+            .values()
+            .rev()
+            .filter(|other| !blocked.contains(&other.id) && (any_kind || other.kind == Kind::Image))
+            .collect()
+    };
     let pop_w = 276_f32.min(w - left_safe - 12.);
     let inner_w = pop_w - 20.;
     let row_h = 38.;
-    let body_h = (candidates.len().max(1) as f32 * row_h).clamp(row_h, 210.);
+    let row_gap = tone::space::XXS * 0.5;
+    let count = candidates.len().max(1) as f32;
+    let body_h = (count * row_h + (count - 1.) * row_gap).min(210.);
     let avail_h = (anchor_y - top_safe - 6.).clamp(96., (h - top_safe - 16.).max(96.));
     let pop_h = (body_h + 44.).min(avail_h);
     let x = (px + 140.).clamp(left_safe, (w - pop_w - 12.).max(left_safe));
@@ -349,7 +449,7 @@ fn ref_popover(
 
     let mut list = col()
         .size(inner_w, (pop_h - 42.).max(row_h))
-        .gap(2.)
+        .gap(row_gap)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
@@ -357,31 +457,57 @@ fn ref_popover(
 
     if candidates.is_empty() {
         list = list.child(el().size(inner_w, 38.).center().child(label(
-            "画布上暂无其他图片节点",
+            if any_kind {
+                "画布上暂无其他节点"
+            } else {
+                "画布上暂无其他图片节点"
+            },
             tone::font::CAPTION,
             tone::MUTED,
         )));
     } else {
         for other in candidates {
+            if linked_only {
+                list = list.child(linked_reference(n.id, other, inner_w, row_h));
+                continue;
+            }
             let oid = other.id;
-            let linked = connected.contains(&oid);
-            let mut item = el()
+            let linked = connected.binary_search(&oid).is_ok();
+            let mut item = row()
                 .key(format!("node-ref-opt-{oid}"))
                 .button_role()
-                .label(format!("引用 {}", other.title))
+                .label(format!(
+                    "{} {}",
+                    if linked { "取消引用" } else { "引用" },
+                    other.title
+                ))
+                .a11y_selected(linked)
                 .size(inner_w, row_h)
+                .items_center()
+                .gap(tone::space::XS)
+                .px(10.)
                 .shrink_by(0.)
                 .radius(tone::radius::ELEMENT)
                 .fill(c(if linked { tone::SELECTED } else { tone::MENU }))
                 .hover(c(tone::ROW.hover))
+                .press(c(tone::ROW.pressed))
                 .cursor(Cursor::Pointer)
                 .child(
-                    glyph(
-                        if linked { "check" } else { "image" },
+                    paida_ui::glyph::scaled(
+                        if linked {
+                            "check"
+                        } else {
+                            match other.kind {
+                                Kind::Image => "image",
+                                Kind::Video => "video",
+                                Kind::Audio => "wave",
+                                Kind::Text => "text",
+                            }
+                        },
                         14.,
                         if linked { tone::BLUE } else { tone::LESS },
                     )
-                    .absolute(10., 12.),
+                    .shrink_by(0.),
                 )
                 .child(
                     caption(
@@ -392,8 +518,7 @@ fn ref_popover(
                     )
                     .max_w(inner_w - 42.)
                     .single_line()
-                    .truncate_fade()
-                    .absolute(32., 10.),
+                    .truncate_fade(),
                 )
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
                     let link = Link { from: oid, to: id };
@@ -414,8 +539,8 @@ fn ref_popover(
     }
 
     el().key("node-ref-popover")
-        .role("listbox")
-        .label("连接画布参考图")
+        .role(if linked_only { "group" } else { "listbox" })
+        .label(title.clone())
         .size(pop_w, pop_h)
         .absolute(x, y)
         .radius(tone::radius::TILE)
@@ -426,13 +551,77 @@ fn ref_popover(
         .on_magnify(|_: &mut Studio, _, _| true)
         .child(panel_backing(pop_w, pop_h))
         .child(
-            caption(
-                "连接画布参考图",
-                tone::font::CAPTION,
-                tone::font::MEDIUM,
-                tone::LESS,
-            )
-            .absolute(12., 10.),
+            caption(title, tone::font::CAPTION, tone::font::MEDIUM, tone::LESS).absolute(12., 10.),
         )
         .child(list.absolute(10., 34.))
+}
+
+/// Locating the source and removing the edge use independent hit targets.
+fn linked_reference(target: Id, source: &Node, width: f32, height: f32) -> El {
+    use paida_ui::controls::{Style, action, scaled_tool};
+    use tone::{font, metrics, radius, space};
+    let from = source.id;
+    let key = format!("node-ref-locate-{from}");
+    let hint = format!("定位 {}", source.title);
+    let drawing = match source.kind {
+        Kind::Text => "text",
+        Kind::Image => "image",
+        Kind::Video => "video",
+        Kind::Audio => "wave",
+    };
+    let body_w = width - metrics::HIT - space::XXS;
+    let locate = action(
+        &key,
+        &hint,
+        body_w,
+        metrics::HIT,
+        move |s: &mut Studio, tx| {
+            s.draft.close_popover();
+            s.sync_text();
+            let [w, h] = s.editor.viewport.get();
+            s.locate_node(from, w, h);
+            tx.instant();
+        },
+    )
+    .radius(radius::ELEMENT)
+    .hover(c(tone::ROW.hover))
+    .press(c(tone::ROW.pressed))
+    .child(
+        row()
+            .size(body_w, metrics::HIT)
+            .px(space::XS)
+            .items_center()
+            .gap(space::XS)
+            .child(paida_ui::glyph::scaled(
+                drawing,
+                metrics::LABEL_ICON,
+                tone::LESS,
+            ))
+            .child(
+                caption(source.title.clone(), font::BODY, font::NORMAL, tone::INK)
+                    .max_w(body_w - 3. * space::XS - metrics::LABEL_ICON)
+                    .single_line()
+                    .truncate_fade(),
+            ),
+    );
+    let remove = scaled_tool(
+        format!("node-ref-opt-{from}"),
+        "close",
+        &format!("取消引用 {}", source.title),
+        [metrics::HIT; 2],
+        metrics::LABEL_ICON,
+        Style::Plain,
+        move |s: &mut Studio, tx| {
+            s.edit(Operation::Disconnect(Link { from, to: target }));
+            s.draft.close_popover();
+            tx.instant();
+        },
+    );
+    row()
+        .size(width, height)
+        .items_center()
+        .gap(space::XXS)
+        .shrink_by(0.)
+        .child(paida_ui::hint::<Studio>(locate, &key, &hint))
+        .child(remove)
 }

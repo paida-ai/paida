@@ -614,6 +614,7 @@ impl Session {
                 prompt: prompt_owned,
                 seed: None,
                 originals: vec![],
+                text_sources: Vec::new(),
                 prior: None,
                 previous_prompt,
                 status: "running".into(),

@@ -11,6 +11,7 @@ mod drop;
 mod groups;
 mod interact;
 mod keys;
+pub(in crate::studio) mod tags;
 mod templates;
 mod wires;
 
@@ -34,6 +35,10 @@ pub(super) struct Editor {
     right_pan: Option<RightPan>,
     pub(super) panning: bool,
     pub(super) wire_phase: f32,
+    pub(super) hide_wires: bool,
+    pub(super) map: bool,
+    pub(super) view_menu: Option<controls::view::Menu>,
+    pub(super) tag_picker: Option<tags::Picker>,
     pub wire: Option<(Id, bool, Point)>,
     pub(super) hovered_node: Option<Id>,
     reconnect: Option<ReconnectDrag>,
@@ -52,6 +57,32 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn reset_canvas(&mut self) {
+        self.drag = None;
+        self.marquee = None;
+        self.right_pan = None;
+        self.panning = false;
+        self.group_drag = None;
+        self.group_rename = None;
+        self.view_menu = None;
+        self.tag_picker = None;
+        self.wire = None;
+        self.reconnect = None;
+        self.selected_link = None;
+        self.hovered_node = None;
+        self.drop_hover = None;
+        self.template_open = false;
+        self.initial_view = None;
+        self.clipboard.clear();
+        self.clipboard_paste_count = 0;
+    }
+    pub(super) fn toggle_wires(&mut self) {
+        self.hide_wires = !self.hide_wires;
+        self.selected_link = None;
+        self.reconnect = None;
+        self.wire = None;
+    }
+
     pub fn new() -> Self {
         Self {
             drag: None,
@@ -59,6 +90,10 @@ impl Editor {
             right_pan: None,
             panning: false,
             wire_phase: 0.35,
+            hide_wires: false,
+            map: false,
+            view_menu: None,
+            tag_picker: None,
             wire: None,
             hovered_node: None,
             reconnect: None,
@@ -70,7 +105,7 @@ impl Editor {
             clipboard_paste_count: 0,
             template_open: false,
             template_hot: 0,
-            select_tool: false,
+            select_tool: true,
             grid: paida_ui::welcome::grid_tiles(),
             viewport: std::cell::Cell::new([1360., 850.]),
             initial_view: Some(Viewport::default()),
@@ -91,20 +126,40 @@ impl Studio {
             self.reconcile()
         }
         if let Some((a, b)) = self.editor.selected_link
-            && !self.session.board.has_link(a, b)
+            && (!self.session.board.has_link(a, b)
+                || (!self.session.selected.is_empty() && self.editor.reconnect.is_none()))
         {
             self.editor.selected_link = None;
+        }
+        if self
+            .editor
+            .wire
+            .is_some_and(|(id, _, _)| self.board.get(id).is_none())
+        {
+            self.editor.wire = None;
+        }
+        if self
+            .editor
+            .reconnect
+            .is_some_and(|d| !self.board.has_link(d.old_from, d.old_to))
+        {
+            self.editor.reconnect = None;
         }
         if let Some(rename) = &self.editor.group_rename
             && !self.session.board.groups.contains_key(&rename.group_id)
         {
             self.editor.group_rename = None;
         }
+        if self
+            .editor
+            .tag_picker
+            .is_some_and(|p| self.board.get(p.id).is_none())
+        {
+            self.editor.tag_picker = None;
+        }
         self.draft
             .rebind(&self.session.board, self.session.selected.first().copied());
-        self.draft
-            .input
-            .set_return_inserts_newline(self.shell.work.stage == shell::Stage::Script);
+        self.configure_prompt_input();
     }
     pub fn undo(&mut self) {
         self.edit(Operation::Undo(Empty {}));
@@ -165,16 +220,24 @@ impl Studio {
     pub(super) fn moving_nodes(&self) -> bool {
         self.editor.drag.is_some() || self.editor.group_drag.is_some()
     }
+    pub(super) fn manipulating_canvas(&self) -> bool {
+        self.moving_nodes()
+            || self.editor.marquee.is_some()
+            || self.editor.wire.is_some()
+            || self.editor.reconnect.is_some()
+            || self.editor.panning
+            || self.editor.right_pan.is_some()
+    }
+
     pub(super) fn editor_blocking(&self) -> bool {
-        self.editor.template_open || self.editor.group_rename.is_some() || self.audio_blocking()
+        self.editor.template_open
+            || self.editor.view_menu.is_some()
+            || self.editor.tag_picker.is_some()
+            || self.editor.group_rename.is_some()
+            || self.audio_blocking()
     }
     pub(super) fn has_highlighted_wire(&self) -> bool {
-        if self.editor.selected_link.is_some() {
-            return true;
-        }
-        self.session.selected.iter().any(|&id| {
-            !self.session.board.inputs(id).is_empty() || !self.session.board.outputs(id).is_empty()
-        })
+        wires::animated_edge_visible(self)
     }
     pub(super) fn editor_poll(&mut self, clock: f64, reduce: bool, tx: &mut Tx) -> bool {
         if !self.snapshot
@@ -182,9 +245,15 @@ impl Studio {
             && self.covered.is_none()
             && !self.shell.home_visible
             && self.gen_ui.page().is_none()
+            && self.shell.work.stage.on_canvas()
+            && !self.shell.preferences
+            && !self.gen_ui.visible()
+            && !self.lab.expanded
+            && !self.deck.expanded()
+            && self.compare.is_none()
             && self.has_highlighted_wire()
         {
-            let next = ((clock * 0.55).rem_euclid(1.0)) as f32;
+            let next = (clock / tone::duration::WIRE_SWEEP).rem_euclid(1.) as f32;
             self.editor.wire_phase = next;
             tx.wake_after(Duration::from_millis(16));
             return true;
@@ -192,6 +261,12 @@ impl Studio {
         false
     }
     pub(super) fn editor_overlay(&self, w: f32, h: f32) -> Option<El> {
+        if let Some(picker) = self.editor.tag_picker {
+            return picker.overlay(self, w, h);
+        }
+        if let Some(menu) = self.editor.view_menu {
+            return Some(controls::view::overlay(self, menu, w, h));
+        }
         if self.editor.template_open {
             return Some(templates::overlay(self, w, h));
         }

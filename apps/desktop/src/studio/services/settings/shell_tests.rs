@@ -3,7 +3,7 @@
 //! overflow menu actions, and switch autosave across all 4 target sizes in Day & Night.
 use super::super::{Form, SettingsSection, Studio};
 use super::list_col::status_dot_tone;
-use super::state_tests::env_lock;
+use super::test_device::{TestDevice, bind_fixture};
 use crate::studio::view;
 use paida_generation::{
     Capability, Catalogue, Credential, Driver, ModelEntry, ModelModality, Profile, Settings,
@@ -11,56 +11,10 @@ use paida_generation::{
 use paida_ui::tokens::{Appearance, DANGER, DISABLED, SUCCESS, WARNING};
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, TextEdit};
 use std::{
-    fs,
     path::PathBuf,
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-
-struct ConfigEnvGuard {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    prev: Option<std::ffi::OsString>,
-    dir: PathBuf,
-}
-
-impl ConfigEnvGuard {
-    fn new(tag: &str) -> Self {
-        let lock = env_lock();
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "paida-settings-shell-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("generation.json");
-        let prev = std::env::var_os("PAIDA_GENERATION_CONFIG");
-        // Safety: serialized by `env_lock()`.
-        unsafe {
-            std::env::set_var("PAIDA_GENERATION_CONFIG", &path);
-        }
-        Self {
-            _lock: lock,
-            prev,
-            dir,
-        }
-    }
-}
-
-impl Drop for ConfigEnvGuard {
-    fn drop(&mut self) {
-        // Safety: serialized by `env_lock()`.
-        unsafe {
-            match self.prev.take() {
-                Some(v) => std::env::set_var("PAIDA_GENERATION_CONFIG", v),
-                None => std::env::remove_var("PAIDA_GENERATION_CONFIG"),
-            }
-        }
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
 
 fn synthetic_catalogue() -> Catalogue {
     let mut preset = Profile::new(Driver::Openai, "preset-one".into());
@@ -107,8 +61,8 @@ fn test_view(s: &Studio, cx: &mut rune::Cx<Studio>) -> rune::El {
 }
 
 fn boot(dir: PathBuf, cat: Catalogue, size: (f32, f32), dark: bool) -> Runtime<Studio> {
-    let mut studio = Studio::home(dir);
-    studio.session.services = cat;
+    let mut studio = Studio::home(dir.clone());
+    studio.session.services = bind_fixture(cat, &dir);
     studio.shell.appearance = if dark {
         Appearance::Night
     } else {
@@ -184,7 +138,7 @@ fn wait_for_idle(rt: &mut Runtime<Studio>, timeout: Duration) {
 
 #[test]
 fn split_card_geometry_fits_all_four_sizes_in_day_and_night() {
-    let guard = ConfigEnvGuard::new("geom");
+    let guard = TestDevice::new("geom");
     let sizes = [(840., 560.), (932., 620.), (1110., 680.), (1370., 932.)];
     for size in sizes {
         for dark in [false, true] {
@@ -248,7 +202,10 @@ fn split_card_geometry_fits_all_four_sizes_in_day_and_night() {
             assert_fully_visible(&rt, "template-back", size);
             let c0 = rect_of(&rt, "cfg-add-chat-preset-openai-chat");
             let c1 = rect_of(&rt, "cfg-add-chat-preset-anthropic-chat");
-            assert!((c0[3] - 60.0).abs() < 0.5, "template cards must be 60px tall");
+            assert!(
+                (c0[3] - 60.0).abs() < 0.5,
+                "template cards must be 60px tall"
+            );
             assert!(
                 (c0[1] - c1[1]).abs() < 0.5,
                 "template picker uses 2-column grid"
@@ -270,8 +227,13 @@ fn split_card_geometry_fits_all_four_sizes_in_day_and_night() {
 
 #[test]
 fn nav_draft_indicator_and_status_dot_tones() {
-    let guard = ConfigEnvGuard::new("nav");
-    let mut rt = boot(guard.dir.clone(), synthetic_catalogue(), (1110., 680.), false);
+    let guard = TestDevice::new("nav");
+    let mut rt = boot(
+        guard.dir.clone(),
+        synthetic_catalogue(),
+        (1110., 680.),
+        false,
+    );
 
     // Unsaved draft shows up in left nav with `"草稿"` indicator
     rt.state.gen_ui.editor = Some(Form::blank_for(paida_generation::ProviderKind::Text));
@@ -298,8 +260,13 @@ fn nav_draft_indicator_and_status_dot_tones() {
 
 #[test]
 fn overflow_rename_enter_esc_blur_and_enable_switch_autosave() {
-    let guard = ConfigEnvGuard::new("actions");
-    let mut rt = boot(guard.dir.clone(), synthetic_catalogue(), (1110., 680.), true);
+    let guard = TestDevice::new("actions");
+    let mut rt = boot(
+        guard.dir.clone(),
+        synthetic_catalogue(),
+        (1110., 680.),
+        true,
+    );
 
     // 1. Overflow -> Rename -> Escape cancels without saving
     click(&mut rt, "cfg-more");
@@ -369,8 +336,13 @@ fn review_edge_cases_rename_switch_errors_resave_and_empty_editor() {
     use super::toast::ToastKind;
     use std::sync::mpsc;
 
-    let guard = ConfigEnvGuard::new("edge-cases");
-    let mut rt = boot(guard.dir.clone(), synthetic_catalogue(), (1110., 680.), false);
+    let guard = TestDevice::new("edge-cases");
+    let mut rt = boot(
+        guard.dir.clone(),
+        synthetic_catalogue(),
+        (1110., 680.),
+        false,
+    );
 
     // 1. Re-clicking active saved provider preserves in-progress edits & active rename.
     rt.state.gen_ui.editor.as_mut().unwrap().fields[Field::Address as usize] =
@@ -429,11 +401,21 @@ fn review_edge_cases_rename_switch_errors_resave_and_empty_editor() {
     assert!(!ed.field_errors.contains_key(&Field::Name));
 
     // 4. Floating toasts stay hidden while a model modal dialog is open.
-    rt.state.gen_ui.editor.as_mut().unwrap().open_model_modal_new();
+    rt.state
+        .gen_ui
+        .editor
+        .as_mut()
+        .unwrap()
+        .open_model_modal_new();
     rt.invalidate();
     rt.frame(0.02);
     assert!(rt.find("cfg-toasts").is_none());
-    rt.state.gen_ui.editor.as_mut().unwrap().cancel_model_modal();
+    rt.state
+        .gen_ui
+        .editor
+        .as_mut()
+        .unwrap()
+        .cancel_model_modal();
     rt.invalidate();
     rt.frame(0.02);
 
@@ -448,7 +430,8 @@ fn review_edge_cases_rename_switch_errors_resave_and_empty_editor() {
 
     // 6. Long draft name keeps status dot strictly inside draft row bounds.
     let mut draft = Form::blank_for(paida_generation::ProviderKind::Text);
-    draft.fields[Field::Name as usize] = TextEdit::new("非常长的未保存草稿名称用于验证状态点不越界");
+    draft.fields[Field::Name as usize] =
+        TextEdit::new("非常长的未保存草稿名称用于验证状态点不越界");
     rt.state.gen_ui.editor = Some(draft);
     rt.invalidate();
     rt.frame(0.05);
@@ -513,10 +496,7 @@ fn review_edge_cases_rename_switch_errors_resave_and_empty_editor() {
     rt.state.gen_ui.saving = Some(done_rx2);
     wait_for_idle(&mut rt, Duration::from_secs(3));
     assert!(!rt.state.gen_ui.needs_resave);
-    assert_eq!(
-        rt.state.session.services.profiles()[0].name,
-        "探活期间修改"
-    );
+    assert_eq!(rt.state.session.services.profiles()[0].name, "探活期间修改");
     assert_eq!(
         rt.state.gen_ui.editor.as_ref().unwrap().profile.id,
         "custom-one"

@@ -12,8 +12,7 @@ use paida_feature_composer_input::{
     ComposerState, DraftSnapshot, SendAvailability,
 };
 use paida_feature_history::{
-    self as history_feat, HistoryEffect, HistoryEvent, HistoryHost, HistoryState,
-    ThreadSummaryItem,
+    self as history_feat, HistoryEffect, HistoryEvent, HistoryHost, HistoryState, ThreadSummaryItem,
 };
 use paida_feature_mentions::{
     self as mentions_feat, MentionCandidate, MentionKind, MentionsEffect, MentionsEvent,
@@ -44,6 +43,7 @@ pub(super) struct DirectorRuntime {
     pub last_history_query: String,
     pub skills_open: bool,
     pub prefs_open: bool,
+    pub strength_open: bool,
     pub previews: BTreeMap<PreviewCacheKey, ProposalPreview>,
     pub last_preview_rev: u64,
 }
@@ -64,6 +64,7 @@ impl Default for DirectorRuntime {
             last_history_query: String::new(),
             skills_open: false,
             prefs_open: false,
+            strength_open: false,
             previews: BTreeMap::new(),
             last_preview_rev: 0,
         }
@@ -254,6 +255,8 @@ pub(super) fn sync_director_state(s: &mut Studio) {
         if root_changed {
             rt.initialized_root = root.clone();
             rt.history_cache.clear();
+            rt.history_search = TextEdit::new("");
+            rt.last_history_query.clear();
             rt.history_loaded_at_root = false;
             rt.user_started_fresh = false;
             rt.history_dirty = project_open;
@@ -263,6 +266,9 @@ pub(super) fn sync_director_state(s: &mut Studio) {
             rt.prefs_open = false;
         }
         let need_cat = rt.last_services_sig != sig || composer_missing;
+        if need_cat || root_changed {
+            rt.strength_open = false;
+        }
         rt.last_services_sig = sig;
         (
             need_cat,
@@ -276,6 +282,17 @@ pub(super) fn sync_director_state(s: &mut Studio) {
         let composer = s.shell.work.slots.get_or_default(&DIRECTOR_COMPOSER);
         composer.clear_consent();
         composer.suspend_overlays();
+        s.shell
+            .work
+            .slots
+            .get_or_default(&DIRECTOR_MENTIONS)
+            .close();
+        s.shell
+            .work
+            .slots
+            .get_or_default(&DIRECTOR_HISTORY)
+            .reset_filter();
+        *s.shell.work.slots.get_or_default(&DIRECTOR_EXTRAS) = ExtrasState::new();
     }
 
     if need_catalog {
@@ -366,6 +383,26 @@ impl Studio {
                 self.sync_director_mentions_from_text();
                 changed = true;
             }
+            if !self.shell.work.floating.history {
+                let stale_query = {
+                    let rt = self.shell.work.slots.get_or_default(&DIRECTOR_RT);
+                    if !rt.history_search.text.is_empty() || !rt.last_history_query.is_empty() {
+                        rt.history_search = TextEdit::new("");
+                        rt.last_history_query.clear();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if stale_query {
+                    self.shell
+                        .work
+                        .slots
+                        .get_or_default(&DIRECTOR_HISTORY)
+                        .reset_filter();
+                    changed = true;
+                }
+            }
             let query_changed = {
                 let rt = self.shell.work.slots.get_or_default(&DIRECTOR_RT);
                 let q = rt.history_search.text.clone();
@@ -445,6 +482,18 @@ impl Studio {
 
     pub(super) fn director_dispatch_composer(&mut self, event: ComposerEvent, tx: &mut Tx) {
         sync_director_state(self);
+        if matches!(
+            event,
+            ComposerEvent::TogglePicker
+                | ComposerEvent::ClosePicker
+                | ComposerEvent::SelectModel { .. }
+        ) {
+            self.shell
+                .work
+                .slots
+                .get_or_default(&DIRECTOR_RT)
+                .strength_open = false;
+        }
         let effects = {
             let mut adapter = ComposerAdapter {
                 studio: self,
@@ -473,9 +522,15 @@ impl Studio {
                     model_id,
                     include_images,
                     tools_enabled,
-                } => {
-                    self.send_director_chat(service_id, model_id, include_images, tools_enabled, tx)
-                }
+                    reasoning_level,
+                } => self.send_director_chat(
+                    service_id,
+                    model_id,
+                    include_images,
+                    tools_enabled,
+                    reasoning_level,
+                    tx,
+                ),
             }
         }
         tx.instant();
@@ -497,6 +552,7 @@ impl Studio {
         model_id: String,
         include_images: bool,
         tools_enabled: bool,
+        reasoning_level: Option<String>,
         tx: &mut Tx,
     ) {
         let prompt = self.shell.work.message.text.clone();
@@ -510,6 +566,7 @@ impl Studio {
             references,
             include_images,
             tools: tools_enabled,
+            reasoning_level,
             confirm: true,
         });
         match result {
@@ -603,36 +660,49 @@ impl Studio {
         };
         for effect in effects {
             match effect {
-                HistoryEffect::LoadThread(id) => match self.session.director_open(id) {
-                    Ok(()) => {
-                        let thread = self.session.director_current().cloned();
-                        let work = &mut self.shell.work;
-                        work.floating.reading = None;
-                        work.floating.fresh = false;
-                        let rt = work.slots.get_or_default(&DIRECTOR_RT);
-                        rt.user_started_fresh = false;
-                        rt.notice = None;
-                        if let Some(t) = thread {
+                HistoryEffect::LoadThread(id) => {
+                    let prev_id = self.session.director_current().map(|t| t.id);
+                    match self.session.director_open(id) {
+                        Ok(()) => {
+                            let thread = self.session.director_current().cloned();
+                            let work = &mut self.shell.work;
+                            work.floating.reading = None;
+                            work.floating.fresh = false;
+                            let rt = work.slots.get_or_default(&DIRECTOR_RT);
+                            rt.user_started_fresh = false;
+                            rt.notice = None;
+                            rt.skills_open = false;
+                            rt.prefs_open = false;
+                            work.slots.get_or_default(&DIRECTOR_MENTIONS).close();
                             work.slots
                                 .get_or_default(&DIRECTOR_COMPOSER)
-                                .adopt_thread_model(&t.service, &t.model);
+                                .suspend_overlays();
+                            if prev_id != Some(id) {
+                                *work.slots.get_or_default(&DIRECTOR_EXTRAS) = ExtrasState::new();
+                            }
+                            if let Some(t) = thread {
+                                work.slots
+                                    .get_or_default(&DIRECTOR_COMPOSER)
+                                    .adopt_thread_model(&t.service, &t.model);
+                            }
+                            if has_chat_models(self) {
+                                self.shell
+                                    .work
+                                    .slots
+                                    .get_or_default(&DIRECTOR_COMPOSER)
+                                    .set_mode(ComposerMode::Chat);
+                            }
+                            sync_director_context(self);
+                            refresh_preview_cache(self);
                         }
-                        if has_chat_models(self) {
-                            self.shell
-                                .work
-                                .slots
-                                .get_or_default(&DIRECTOR_COMPOSER)
-                                .set_mode(ComposerMode::Chat);
+                        Err(err) => {
+                            let rt = self.shell.work.slots.get_or_default(&DIRECTOR_RT);
+                            rt.notice = Some(err.clone());
+                            rt.history_dirty = true;
+                            self.session.jobs.note(err);
                         }
-                        sync_director_context(self);
-                        refresh_preview_cache(self);
                     }
-                    Err(err) => {
-                        self.shell.work.slots.get_or_default(&DIRECTOR_RT).notice =
-                            Some(err.clone());
-                        self.session.jobs.note(err);
-                    }
-                },
+                }
                 HistoryEffect::ShowNote(id) => {
                     self.shell.work.floating.reading = Some(id);
                     self.shell.work.slots.get_or_default(&DIRECTOR_RT).notice = None;
@@ -642,6 +712,11 @@ impl Studio {
                     let rt = self.shell.work.slots.get_or_default(&DIRECTOR_RT);
                     rt.history_search = TextEdit::new("");
                     rt.last_history_query.clear();
+                    self.shell
+                        .work
+                        .slots
+                        .get_or_default(&DIRECTOR_HISTORY)
+                        .reset_filter();
                 }
                 HistoryEffect::Blocked(msg) => {
                     self.shell.work.slots.get_or_default(&DIRECTOR_RT).notice = Some(msg.clone());
@@ -669,9 +744,13 @@ impl Studio {
         let rt = work.slots.get_or_default(&DIRECTOR_RT);
         rt.user_started_fresh = true;
         rt.notice = None;
+        rt.skills_open = false;
+        rt.prefs_open = false;
+        work.slots.get_or_default(&DIRECTOR_MENTIONS).close();
         work.slots
             .get_or_default(&DIRECTOR_COMPOSER)
             .suspend_overlays();
+        *work.slots.get_or_default(&DIRECTOR_EXTRAS) = ExtrasState::new();
         sync_director_context(self);
         tx.focus("director-input", false);
         tx.instant();

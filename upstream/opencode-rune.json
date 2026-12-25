@@ -42,7 +42,7 @@
     },
     {
       "local": "features/connect",
-      "responsibility": "供应商连接与模型目录",
+      "responsibility": "供应商连接、模型目录与能力标签",
       "archive": {
         "path": "features/connect",
         "tree": "29cf70f7cf65d86ccfe1620152143815d2444a2d"
@@ -66,7 +66,7 @@
     },
     {
       "local": "features/composer-input",
-      "responsibility": "输入、发送状态与草稿",
+      "responsibility": "输入与草稿、默认模型、推理等级和发送确认",
       "archive": {
         "path": "features/composer-input",
         "tree": "a764bae446ad7d19d5cae9d0134b18b2d599ad6d"
@@ -155,7 +155,7 @@
     },
     {
       "local": "crates/paida-kit",
-      "responsibility": "文本协议、流事件与模型目录",
+      "responsibility": "文本协议、流事件、推理用量、模型目录与受限 CEL 参数映射",
       "archive": {
         "path": "crates/opencode-kit",
         "tree": "698bb7cf0e4000631436f3d70673aa7d2e9ef262"
@@ -179,7 +179,7 @@
     },
     {
       "local": "crates/paida-storage",
-      "responsibility": "设备级会话记录与恢复",
+      "responsibility": "设备级会话记录、画布提案归属与恢复",
       "archive": {
         "path": "crates/opencode-storage",
         "tree": "31a0a37cc7fd34c0a5bfe96990053f78462f073b"
@@ -227,22 +227,22 @@
     },
     {
       "local": "crates/paida-core",
-      "responsibility": "工程、画布、素材、任务与导演操作",
+      "responsibility": "项目画布、素材归属、剪辑序列、任务、上游文字与图片映射、文本节点生成与导演上下文预算",
       "paida_specific": true
     },
     {
       "local": "crates/paida-generation",
-      "responsibility": "外部模型认证、图像视频和音频任务调度",
+      "responsibility": "外部模型认证、文本模型能力与推荐参数、媒体任务调度",
       "paida_specific": true
     },
     {
       "local": "crates/paida-service",
-      "responsibility": "项目宿主与 MCP、HTTP 操作契约",
+      "responsibility": "项目宿主、画布与剪辑序列、图文引用预检、文本节点生成与导演选档的 MCP 和 HTTP 契约",
       "paida_specific": true
     },
     {
       "local": "apps/desktop",
-      "responsibility": "桌面入口、界面装配与平台适配",
+      "responsibility": "桌面入口、文本模型表单与节点写作、图文参考选择与发送预览、项目画布与素材导航、分镜与选片、平台适配",
       "archive": {
         "path": "apps/desktop",
         "tree": "059785b19a7f1020d2110ac1e95bb6ebec4ba1c3"

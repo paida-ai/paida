@@ -15,6 +15,7 @@ impl Studio {
     fn submit(&mut self, request: Request) -> Result<(serde_json::Value, Option<u64>), String> {
         self.sync_text();
         self.update_viewport();
+        let previous = self.board.active_canvas_id();
         let (value, changes) = match host::commit(&mut self.session, request)? {
             Reply::Applied { value, changes } => (value, changes),
             Reply::Playback(action) => {
@@ -26,6 +27,9 @@ impl Studio {
                     .map(|output| (output, None));
             }
         };
+        if self.board.active_canvas_id() != previous {
+            self.after_canvas_switch(previous);
+        }
         if changes.reset_playback {
             self.deck.stop();
             self.reconcile();

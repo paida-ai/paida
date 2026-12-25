@@ -2,7 +2,7 @@
 //! Adding an operation requires a schema and a permission. There is no raw
 //! filesystem, process, network, or provider configuration tool.
 use paida_core::{
-    canvas::{AssetRole, Id, Point},
+    canvas::{AssetRole, Id, NodeTag, Point, TextPaper},
     imagery::{Aspect, Edit, Lens, Method, Stroke},
 };
 use schemars::JsonSchema;
@@ -16,6 +16,7 @@ pub use canvas::{
     TemplateKind, Ungroup,
 };
 pub use director::{AudioPlayer, AudioPlayerAction, DirectorDecide, DirectorId, DirectorSend};
+pub use paida_core::writing::GenerateText as TextGenerate;
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Access {
@@ -65,6 +66,38 @@ args!(Rename{
     #[schemars(length(min = 1, max = 50))]
     pub title:String,
 });
+args!(CanvasCreate{
+    /// Unique display name within the current project. Never a path.
+    #[schemars(length(min = 1, max = 50))]
+    pub name:String,
+});
+args!(CanvasRename{
+    /// An inactive page requires its exact current name in expected_name.
+    pub canvas_id:Id,
+    pub expected_name:Option<String>,
+    #[schemars(length(min = 1, max = 50))]
+    pub name:String,
+});
+args!(CanvasSwitch{pub canvas_id:Id,});
+args!(CanvasPin{
+    pub canvas_id:Id,
+    pub pinned:bool,
+});
+args!(CanvasMove{
+    pub canvas_id:Id,
+    pub target_id:Id,
+    pub after:bool,
+});
+args!(CanvasDelete{
+    pub canvas_id:Id,
+    /// Must equal the current full name of the page.
+    pub confirm_name:String,
+});
+args!(CanvasRestore{pub canvas_id:Id,});
+args!(ProjectCut{
+    /// Unique video IDs in playback order. An empty list clears the cut.
+    pub node_ids:Vec<Id>,
+});
 args!(Page{
     pub offset:Option<usize>,
     /// At most 200 nodes per page.
@@ -91,6 +124,10 @@ args!(Text{
     pub prompt:Option<String>,
     /// Optional asset role. Omit to preserve existing or legacy inferred role on rename.
     pub asset_role:Option<AssetRole>,
+    /// Theme-relative text card background. Omit to preserve, "default" to reset.
+    pub paper: Option<TextPaper>,
+    /// Color label for any kind of node. Omit to preserve, "none" to clear.
+    pub tag: Option<NodeTag>,
 });
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -101,8 +138,13 @@ pub enum Type {
     Audio,
 }
 args!(Create{
-    pub kind:Type, pub position:Point,
-    pub title:Option<String>,pub prompt:Option<String>,
+    pub kind: Type,
+    pub position: Point,
+    pub title: Option<String>,
+    pub prompt: Option<String>,
+    /// Opt in to the square writing card. Text only. Omit for the compact layout.
+    #[serde(default)]
+    pub square_text: bool,
     /// Optional asset role. Character/Scene/Prop require image; Script/Dialogue/Note/Storyboard require text.
     pub asset_role:Option<AssetRole>,
     /// Existing references to connect to the new node.
@@ -138,11 +180,16 @@ args!(Plan{
     pub node_id:Id,
     /// Omit for text/image/video generation inferred from the node. Use inpaint or panorama for a masked operation.
     pub capability:Option<paida_core::generation::Capability>,
+    /// For media requests, @图片[ID] requires the corresponding selected image.
     #[serde(default)]
     pub prompt:String,
     pub service_id:Option<String>,
     pub model:Option<String>,
     pub reference_ids:Option<Vec<Id>>,
+    /// Body text from directly connected text cards, in order. An omitted
+    /// or empty list sends no text references. The local prompt comes last.
+    #[serde(default)]
+    pub text_reference_ids:Vec<Id>,
     pub size:Option<paida_core::generation::Dimensions>,
     pub seconds:Option<u32>,
     /// Optional aspect ratio label validated against the selected model.
@@ -155,13 +202,20 @@ args!(Plan{
 });
 args!(Generate{
     pub node_id:Id,
+    /// Local instruction only. May be omitted if text_reference_ids supply the prompt.
+    /// @图片[ID] points to an already selected, linked image. It never adds uploads.
+    #[serde(default)]
     pub prompt:String,
     /// An existing service ID from generation_services. Omit for the default.
     pub service_id:Option<String>,
     /// Optional model ID declared on the selected service.
     pub model:Option<String>,
-    /// Keep ordering. Omit to use linked images. Send [] for text only.
+    /// Image IDs only. Omit to use linked images. Send [] to upload no image.
     pub reference_ids:Option<Vec<Id>>,
+    /// Body text from directly connected text cards, in order. An omitted
+    /// or empty list sends no text references. The local prompt comes last.
+    #[serde(default)]
+    pub text_reference_ids:Vec<Id>,
     pub size:Option<paida_core::generation::Dimensions>,
     pub seconds:Option<u32>,
     /// Optional aspect ratio label validated against the selected model.
@@ -181,6 +235,7 @@ impl Generate {
             service_id: self.service_id.clone(),
             model: self.model.clone(),
             references: self.reference_ids.clone(),
+            text_reference_ids: self.text_reference_ids.clone(),
             size: self.size,
             seconds: self.seconds,
             seed: self.seed,
@@ -387,12 +442,20 @@ macro_rules! operations{
     };
 }
 operations! {
-    State(Page) "canvas_state" Read "读取当前项目的画布、编组、选中节点、引用、视野、候选、任务与版本号。按页返回，所有坐标使用画布单位。";
+    State(Page) "canvas_state" Read "列出当前项目的画布和活动画布编号，读取该画布的节点、编组、引用、视野、候选、任务与版本号。节点分页返回。";
+    CanvasCreate(CanvasCreate) "canvas_create" Write "在当前项目中新建并打开一张空画布，不改变项目目录。";
+    CanvasRename(CanvasRename) "canvas_rename" Write "按编号重命名画布，非当前画布须提供原名 expected_name。";
+    CanvasPin(CanvasPin) "canvas_pin" Write "在当前短剧内置顶或取消置顶画布。";
+    CanvasMove(CanvasMove) "canvas_move" Write "在相同置顶分区内移动画布到目标前或后。";
+    CanvasDelete(CanvasDelete) "canvas_delete" Write "按准确名称确认，将画布移到已删除，至少保留一张。";
+    CanvasRestore(CanvasRestore) "canvas_restore" Write "还原本项目已删除的画布，不切换当前画布。";
+    ProjectCut(ProjectCut) "project_set_cut" Write "设置本短剧的剪辑序列，按顺序提交不重复的视频节点编号。";
+    CanvasSwitch(CanvasSwitch) "canvas_switch" Write "在当前项目内切换到 canvas_state 列出的画布，恢复独立视野并清除选区。";
     Node(One) "node_get" Read "查看单个节点的内容、资产类别、所属编组、上下游关系、候选、素材状态和全景相机。";
     Create(Create) "node_create" Write "在画布上创建文字、图片、视频或音频节点，可选资产类别并连接已有输入。";
     Duplicate(One) "node_duplicate" Write "复制节点和输入连线，保留原素材。";
     CloneNodes(CloneNodes) "nodes_clone" Write "克隆多个节点并复制内部连线及完全选中的编组，不接受宿主机路径。";
-    Text(Text) "node_update" Write "修改标题、提示词或资产类别，未提供类别时保留原分类，不触发生成。";
+    Text(Text) "node_update" Write "修改标题、提示词、资产类别、颜色标签或文本背景色。省略的字段保持原值，不触发生成。";
     Move(Move) "nodes_move" Write "按画布坐标的相对位移移动一个或多个节点。";
     Delete(Many) "nodes_delete" Write "移除节点及关联线，同步从编组摘除，保留素材文件，可以撤销。";
     GroupNodes(GroupNodes) "nodes_group" Write "将 1 至 200 个节点编为一组，已在旧组中的节点会自动迁入。";
@@ -422,8 +485,8 @@ operations! {
     Plan(Plan) "generation_plan" Generation "预览选用的服务、参考节点和画幅，不向服务发送请求。";
     AudioPlan(AudioPlan) "audio_plan" Generation "预览独立音频生成选用的服务、模型、限制、音色与本地报价，不发送请求或参考文件。";
     AudioGenerate(AudioGenerate) "audio_generate" Generation "提交独立语音、音乐或音效生成，仅发送所选文本提示词与参数，返回任务号。已有音频会保留。";
-    ImageGenerate(Generate) "image_generate" Generation "提交文生图或带参考的图片编辑，返回任务号。已有原图会保留。";
-    Generate(Generate) "video_generate" Generation "提交文生视频或图生视频，追加候选，保留原选片。";
+    ImageGenerate(Generate) "image_generate" Generation "提交文生图或带参考的图片编辑。文字参考 text_reference_ids 仅从显式选择的直连文本读取。返回任务号，保留原图。";
+    Generate(Generate) "video_generate" Generation "提交文生视频或图生视频。文字参考 text_reference_ids 和图片 reference_ids 分开选择。追加候选，保留原选片。";
     Choose(Choose) "video_choose" Write "选用已有视频候选，不会生成新片。";
     Task(Task) "task_get" Read "查询任务进度、输出节点与候选编号。";
     TaskList(TaskFilter) "task_list" Read "列出当前项目的持久化与在途任务及可恢复数量，不含地址、密钥与宿主机路径。";
@@ -436,6 +499,8 @@ operations! {
     DirectorThread(DirectorId) "director_thread" Director "按编号读取当前项目的一条导演对话快照，禁止跨项目访问，不触发网络请求或重放提案。";
     DirectorDecide(DirectorDecide) "director_decide" Director "显式批准或拒绝当前项目导演对话中的单条待确认提案，带过期引用校验且不可重复执行。";
     DirectorCurrent(Empty) "director_current" Director "读取当前项目绑定的导演对话状态与流式回复快照，不触发网络请求。";
+    TextGenerate(TextGenerate) "text_generate" Director "向已授权的文本模型发起节点文本生成任务，写回同一文本节点且可撤销，返回任务号。需显式 confirm=true；references 仅限已连接上游；附带图片或视频封面还需 read_media 与 include_images=true；可用 task_get、text_generation_status 查询，task_cancel 取消。";
+    TextGenerationStatus(Task) "text_generation_status" Director "按任务号读取当前项目文本生成任务的安全状态与用量元数据，不返回正文或外发内容，不触发网络请求。";
     Player(Player) "video_player" Display "控制已连接桌面的播放、定位、逐帧、静音、放大和候选比较。";
     AudioPlayer(AudioPlayer) "audio_player" Display "控制已连接桌面的独立音频播放、暂停、定位、停止和状态查询。";
 }

@@ -24,16 +24,20 @@ fn models() -> Vec<ModelChoice> {
             service_name: "服务一".into(),
             model_id: "m-text".into(),
             model_label: "基础文本".into(),
+            provider_default: true,
             supports_vision: false,
             supports_tools: false,
+            reasoning_levels: Vec::new(),
         },
         ModelChoice {
             service_id: "p2".into(),
             service_name: "服务二".into(),
             model_id: "m-full".into(),
             model_label: "多模态导演".into(),
+            provider_default: true,
             supports_vision: true,
             supports_tools: true,
+            reasoning_levels: vec!["low".into(), "high".into()],
         },
     ]
 }
@@ -98,6 +102,7 @@ fn requires_explicit_confirm_by_default_and_reconfirms_on_refs_model_or_scope() 
             model_id: "m-full".into(),
             include_images: false,
             tools_enabled: false,
+            reasoning_level: None,
         }]
     );
     assert!(!host.state.confirm_open());
@@ -320,4 +325,77 @@ fn opt_in_suppression_never_crosses_reload_project_thread_owner_or_restart() {
         thread_model: Some("m-full".into()),
     });
     assert!(fresh.needs_confirm(&plain));
+}
+
+#[test]
+fn reasoning_level_is_scoped_to_the_selected_model_and_confirmation() {
+    let mut host = MockHost {
+        state: ComposerState::default(),
+        events: Vec::new(),
+    };
+    host.state.sync_catalog(models(), Some("p2".into()));
+    let draft = DraftSnapshot {
+        text: "镜头".into(),
+        ..Default::default()
+    };
+    assert!(!host.state.choose_reasoning(Some("bad".into())));
+    assert!(host.state.choose_reasoning(Some("low".into())));
+    step(&mut host, ComposerEvent::Submit(draft.clone()));
+    assert!(host.state.confirm_open());
+    step(
+        &mut host,
+        ComposerEvent::ChooseReasoning(Some("high".into())),
+    );
+    assert!(!host.state.confirm_open());
+    step(&mut host, ComposerEvent::Submit(draft.clone()));
+    let effect = step(&mut host, ComposerEvent::ConfirmSend(draft));
+    assert!(
+        matches!(&effect[..],[ComposerEffect::DispatchChat{reasoning_level:Some(v),..}] if v=="high")
+    );
+    assert!(host.state.select_model("p1", "m-text"));
+    assert_eq!(host.state.reasoning_level(), None);
+    assert!(host.state.select_model("p2", "m-full"));
+    assert_eq!(host.state.reasoning_level(), None);
+    assert!(host.state.choose_reasoning(Some("high".into())));
+    let mut next = models();
+    next[1].reasoning_levels.pop();
+    host.state.sync_catalog(next, None);
+    assert_eq!(host.state.reasoning_level(), None);
+}
+
+#[test]
+fn default_text_model_updates_in_a_fresh_composer_but_respects_explicit_or_bound_choices() {
+    let mut state = ComposerState::default();
+    let preferred = Some("p2".to_owned());
+    state.sync_catalog(models(), preferred.clone());
+    assert!(state.choose_reasoning(Some("low".into())));
+    assert!(state.toggle_images());
+    let mut updated = models();
+    updated[1].provider_default = false;
+    let mut appended = updated[1].clone();
+    appended.model_id = "new-default".into();
+    appended.provider_default = true;
+    updated.push(appended);
+    state.sync_catalog(updated.clone(), preferred.clone());
+    assert_eq!(state.active_model(), Some(&updated[2]));
+    assert_eq!(state.reasoning_level(), None);
+    assert!(!state.include_images());
+
+    assert!(state.select_model("p2", "m-full"));
+    state.sync_catalog(updated.clone(), preferred.clone());
+    assert_eq!(state.active_model(), Some(&updated[1]));
+    state.adopt_thread_model("p1", "m-text");
+    state.sync_context(ThreadContext {
+        thread_id: Some(18),
+        thread_service: Some("p1".into()),
+        thread_model: Some("m-text".into()),
+        ..Default::default()
+    });
+    state.sync_catalog(updated.clone(), preferred.clone());
+    assert_eq!(state.active_model(), Some(&updated[0]));
+    state.sync_context(ThreadContext::default());
+    assert_eq!(state.active_model(), Some(&updated[2]));
+    updated.pop();
+    state.sync_catalog(updated.clone(), preferred);
+    assert_eq!(state.active_model(), Some(&updated[1]));
 }

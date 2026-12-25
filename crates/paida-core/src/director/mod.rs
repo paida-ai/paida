@@ -2,12 +2,15 @@
 //! Streams responses on a dedicated worker thread using `director_step::Step`,
 //! persists device-only conversation records via `conversations::Store`, and
 //! gates all canvas edits behind explicit human decisions.
-mod context;
+pub(crate) mod budget;
+pub(crate) mod context;
 mod placement;
 mod proposals;
 mod worker;
 
-pub use proposals::{DraftPreview, ProposalPreview, TargetPreview, preview_proposal};
+pub use proposals::{
+    DraftPreview, ProposalPreview, TargetPreview, preview_on_canvas, preview_proposal,
+};
 
 use crate::{
     Session,
@@ -31,6 +34,9 @@ pub struct SendTurn {
     pub references: Vec<u64>,
     pub include_images: bool,
     pub tools: bool,
+    /// A declared level, never caller-supplied request parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_level: Option<String>,
     pub confirm: bool,
 }
 
@@ -107,6 +113,13 @@ impl Session {
             return Err("当前模型未声明视觉理解能力（supports_vision）".into());
         }
 
+        let reasoning = if args.reasoning_level.is_some() {
+            text_meta
+                .effective_advanced(model_entry.source, &profile_ref.base_url, &model_entry.id)
+                .resolve(text_meta.protocol, args.reasoning_level.as_deref())?
+        } else {
+            None
+        };
         let prepared_refs = context::prepare_references(
             &self.board,
             &self.root,
@@ -123,13 +136,15 @@ impl Session {
         user_msg.state = Delivery::Complete;
 
         let mut assistant_msg = Message::new(Role::Assistant, String::new());
+        let origin = self.board.active_canvas_id();
+        assistant_msg.canvas_id = (origin != 0).then_some(origin);
         assistant_msg.state = Delivery::Streaming;
         let assistant_msg_id = assistant_msg.id;
 
         thread.messages.push(user_msg);
         thread.messages.push(assistant_msg);
 
-        let request = context::build_chat_request(
+        let mut request = context::build_chat_request(
             &model_entry.id,
             text_meta.max_output_tokens,
             text_meta.protocol,
@@ -138,6 +153,9 @@ impl Session {
             &prepared_refs,
             args.tools,
         )?;
+
+        request.reasoning = reasoning;
+        budget::fit(&mut request, text_meta.context_window)?;
 
         // Persist user turn and streaming assistant placeholder BEFORE transport.
         store.save(&mut thread)?;
@@ -389,8 +407,15 @@ impl Session {
             return Ok(Vec::new());
         }
 
-        let preview =
-            proposals::preview_proposal(&self.board, &self.root, &ctx.user_refs, &ctx.proposal);
+        let preview = proposals::preview_on_canvas(
+            &self.board,
+            &self.root,
+            &ctx.user_refs,
+            &ctx.proposal,
+            thread.messages[ctx.assistant_idx]
+                .canvas_id
+                .unwrap_or_default(),
+        );
         if !preview.valid {
             return Err(preview
                 .issue

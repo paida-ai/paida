@@ -3,7 +3,7 @@
 //! disabled test button when provider is off, and live loopback probe.
 use super::super::{SettingsSection, Studio};
 use super::editor_models::format_context_window;
-use super::state_tests::env_lock;
+use super::test_device::{TestDevice, bind_fixture};
 use super::toast::ToastKind;
 use crate::studio::view;
 use paida_generation::{
@@ -13,7 +13,6 @@ use paida_generation::{
 use paida_ui::tokens::Appearance;
 use rune::{Env, Runtime};
 use std::{
-    fs,
     io::{Read, Write},
     net::TcpListener,
     path::PathBuf,
@@ -22,53 +21,8 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-
-struct ConfigEnvGuard {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    prev: Option<std::ffi::OsString>,
-    dir: PathBuf,
-}
-
-impl ConfigEnvGuard {
-    fn new(tag: &str) -> Self {
-        let lock = env_lock();
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "paida-settings-models-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("generation.json");
-        let prev = std::env::var_os("PAIDA_GENERATION_CONFIG");
-        // Safety: serialized by `state_tests::env_lock()`.
-        unsafe {
-            std::env::set_var("PAIDA_GENERATION_CONFIG", &path);
-        }
-        Self {
-            _lock: lock,
-            prev,
-            dir,
-        }
-    }
-}
-
-impl Drop for ConfigEnvGuard {
-    fn drop(&mut self) {
-        // Safety: serialized by `state_tests::env_lock()`.
-        unsafe {
-            match self.prev.take() {
-                Some(v) => std::env::set_var("PAIDA_GENERATION_CONFIG", v),
-                None => std::env::remove_var("PAIDA_GENERATION_CONFIG"),
-            }
-        }
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
 
 fn test_view(s: &Studio, cx: &mut rune::Cx<Studio>) -> rune::El {
     let base = view(s, cx);
@@ -92,8 +46,8 @@ fn boot(
     managed: bool,
     dark: bool,
 ) -> Runtime<Studio> {
-    let mut studio = Studio::home(dir);
-    studio.session.services = cat;
+    let mut studio = Studio::home(dir.clone());
+    studio.session.services = bind_fixture(cat, &dir);
     studio.session.services.managed = managed;
     studio.shell.appearance = if dark {
         Appearance::Night
@@ -161,11 +115,19 @@ fn scroll_card_to(rt: &mut Runtime<Studio>, key: &str) {
             if item.0[1] >= st && item.0[1] + item.0[3] <= sb {
                 return;
             }
-            let dy = if item.0[1] + item.0[3] > sb { -160. } else { 160. };
+            let dy = if item.0[1] + item.0[3] > sb {
+                -160.
+            } else {
+                160.
+            };
             rt.wheel(scroll.0[0] + scroll.0[2] * 0.5, st + scroll.0[3] * 0.5, dy);
             rt.frame(0.04);
         } else {
-            rt.wheel(scroll.0[0] + scroll.0[2] * 0.5, scroll.0[1] + scroll.0[3] * 0.5, -200.);
+            rt.wheel(
+                scroll.0[0] + scroll.0[2] * 0.5,
+                scroll.0[1] + scroll.0[3] * 0.5,
+                -200.,
+            );
             rt.frame(0.04);
         }
     }
@@ -199,6 +161,7 @@ fn text_cat(base_url: &str, enabled: bool) -> Catalogue {
         supports_tools: true,
         context_window: Some(128_000),
         max_output_tokens: Some(4096),
+        advanced: None,
     });
 
     let mut plain = ModelEntry::new("plain-chat".into(), ModelModality::Text);
@@ -208,6 +171,7 @@ fn text_cat(base_url: &str, enabled: bool) -> Catalogue {
         supports_tools: false,
         context_window: None,
         max_output_tokens: None,
+        advanced: None,
     });
 
     p.models = vec![vision, plain];
@@ -264,8 +228,12 @@ fn context_window_formats_compactly() {
 
 #[test]
 fn empty_state_renders_dashed_box_and_omits_removed_discovery_bar() {
-    let guard = ConfigEnvGuard::new("empty");
-    for (size, dark) in [((840., 560.), false), ((840., 560.), true), ((1370., 932.), false)] {
+    let guard = TestDevice::new("empty");
+    for (size, dark) in [
+        ((840., 560.), false),
+        ((840., 560.), true),
+        ((1370., 932.), false),
+    ] {
         let rt = boot(guard.dir.clone(), empty_cat(), size, false, dark);
         assert!(rt.find("cfg-fetch-models").is_some());
         assert!(rt.find("cfg-add-model-open").is_some());
@@ -278,10 +246,17 @@ fn empty_state_renders_dashed_box_and_omits_removed_discovery_bar() {
             "model-default-0",
             "cfg-models-table",
         ] {
-            assert!(rt.find(removed).is_none(), "removed key still present: {removed}");
+            assert!(
+                rt.find(removed).is_none(),
+                "removed key still present: {removed}"
+            );
         }
         let empty = rect_of(&rt, "cfg-models-empty");
-        assert!((empty[3] - 48.).abs() < 0.5, "empty state height must be 48, got {}", empty[3]);
+        assert!(
+            (empty[3] - 48.).abs() < 0.5,
+            "empty state height must be 48, got {}",
+            empty[3]
+        );
         assert_inside(&rt, "cfg-models-empty", "provider-editor-card");
         assert_inside(&rt, "cfg-fetch-models", "cfg-models-header");
         assert_inside(&rt, "cfg-add-model-open", "cfg-models-header");
@@ -295,7 +270,7 @@ fn empty_state_renders_dashed_box_and_omits_removed_discovery_bar() {
 
 #[test]
 fn single_box_rows_badges_and_trailing_actions_fit_day_and_night() {
-    let guard = ConfigEnvGuard::new("layout");
+    let guard = TestDevice::new("layout");
     for (size, dark) in [
         ((840., 560.), false),
         ((840., 560.), true),
@@ -334,8 +309,16 @@ fn single_box_rows_badges_and_trailing_actions_fit_day_and_night() {
                 assert_inside(&rt, ak, &rk);
             }
             assert_no_overlap(rect_of(&rt, &test_k), rect_of(&rt, &edit_k), "test vs edit");
-            assert_no_overlap(rect_of(&rt, &edit_k), rect_of(&rt, &rem_k), "edit vs remove");
-            assert_no_overlap(rect_of(&rt, &rem_k), rect_of(&rt, &tog_k), "remove vs toggle");
+            assert_no_overlap(
+                rect_of(&rt, &edit_k),
+                rect_of(&rt, &rem_k),
+                "edit vs remove",
+            );
+            assert_no_overlap(
+                rect_of(&rt, &rem_k),
+                rect_of(&rt, &tog_k),
+                "remove vs toggle",
+            );
             assert_no_overlap(
                 rect_of(&rt, &format!("model-label-{idx}")),
                 rect_of(&rt, &test_k),
@@ -380,7 +363,7 @@ fn single_box_rows_badges_and_trailing_actions_fit_day_and_night() {
 
 #[test]
 fn toggle_and_remove_persist_via_autosave_and_clear_default() {
-    let guard = ConfigEnvGuard::new("persist");
+    let guard = TestDevice::new("persist");
     let mut rt = boot(
         guard.dir.clone(),
         text_cat("http://127.0.0.1:9/v1", true),
@@ -417,12 +400,15 @@ fn toggle_and_remove_persist_via_autosave_and_clear_default() {
     wait_for_idle(&mut rt, Duration::from_secs(3));
     let saved = &rt.state.session.services.profiles()[0];
     assert_eq!(saved.models.len(), 0);
-    assert!(saved.model.is_empty(), "removing default model must clear profile.model");
+    assert!(
+        saved.model.is_empty(),
+        "removing default model must clear profile.model"
+    );
 }
 
 #[test]
 fn test_button_disabled_when_provider_off_and_probes_when_enabled() {
-    let guard = ConfigEnvGuard::new("probe");
+    let guard = TestDevice::new("probe");
 
     // 1. Provider disabled: clicking model-test-0 must not launch probe or toast
     let mut rt_off = boot(
@@ -493,7 +479,7 @@ fn test_button_disabled_when_provider_off_and_probes_when_enabled() {
 
 #[test]
 fn managed_mode_disables_header_remove_and_toggle_controls() {
-    let guard = ConfigEnvGuard::new("managed");
+    let guard = TestDevice::new("managed");
     let mut rt = boot(
         guard.dir.clone(),
         text_cat("http://127.0.0.1:9/v1", true),
@@ -508,7 +494,17 @@ fn managed_mode_disables_header_remove_and_toggle_controls() {
     click(&mut rt, "cfg-add-model-open");
     assert!(rt.find("cfg-model-dialog").is_none());
     click(&mut rt, "model-remove-0");
-    assert_eq!(rt.state.gen_ui.editor.as_ref().unwrap().profile.models.len(), 2);
+    assert_eq!(
+        rt.state
+            .gen_ui
+            .editor
+            .as_ref()
+            .unwrap()
+            .profile
+            .models
+            .len(),
+        2
+    );
     click(&mut rt, "model-toggle-0");
     assert!(rt.state.gen_ui.editor.as_ref().unwrap().profile.models[0].enabled);
     assert!(rt.state.gen_ui.saving.is_none());

@@ -23,23 +23,35 @@ pub fn compact_card_view(node: &AudioNodeView, nw: f32, nh: f32) -> El {
         AudioStatus::Ready => tone::TAGS[0],
         AudioStatus::Empty => tone::SUBTLE,
     };
+    let r = radius::node(nw, nh);
     let mut card = el()
         .key(format!("node-body-{}", node.id))
         .size(nw, nh)
-        .radius(radius::MENU)
-        .clip_rounded(radius::MENU)
-        .fill(c(tone::SURF))
-        .border(1., c(tone::EDGE))
-        .elevation(tone::BUTTON_SHADOW);
-    if nw > 88. && nh > 44. {
-        card = card.child(
-            col()
-                .size(nw, nh)
+        .radius(r)
+        .clip_rounded(r)
+        .fill(c(tone::CANVAS_CARD))
+        .border(space::HAIR, c(tone::EDGE));
+    if nw >= 18. && nh >= 9. {
+        if let Some(asset) = &node.asset {
+            let pitch = (nh * 0.06).clamp(1.5, 4.);
+            let bars = ((nw * 0.88) / pitch).floor().clamp(4., 96.) as usize;
+            let step = nw * 0.88 / bars as f32;
+            let mut wave = Shape::new();
+            for (i, amp) in resample_peaks(&asset.peaks, bars).into_iter().enumerate() {
+                let h = (nh * 0.7 * amp).max(nh * 0.08);
+                let x = nw * 0.06 + (i as f32 + 0.22) * step;
+                wave = wave.rounded_rect([x, (nh - h) * 0.5, step * 0.56, h], step * 0.28, c(tint));
+            }
+            card = card.child(
+                canvas(wave)
+                    .key(format!("audio-preview-{}", node.id))
+                    .size(nw, nh),
+            );
+        } else {
+            card = card
                 .center()
-                .gap(space::XXS)
-                .child(icon("wave", (nh * 0.34).clamp(16., 24.), tint))
-                .child(label("音频", font::CAPTION, tone::MUTED)),
-        );
+                .child(icon("wave", (nh * 0.6).min(space::XL), tint));
+        }
     }
     card
 }
@@ -93,9 +105,9 @@ pub fn card_view<H: AudioHost + Window + 'static>(
     let mut card = el()
         .key(format!("node-body-{id}"))
         .size(nw, nh)
-        .radius(radius::MENU)
-        .clip_rounded(radius::MENU)
-        .fill(c(tone::SURF))
+        .radius(radius::node(nw, nh))
+        .clip_rounded(radius::node(nw, nh))
+        .fill(c(tone::CANVAS_CARD))
         .border(1., c(border_tone))
         .elevation(tone::BUTTON_SHADOW)
         // Keep node drag & context menu on a background sibling (matching `movie.rs`)

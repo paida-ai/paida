@@ -70,6 +70,7 @@ pub(super) fn send_to_canvas(s: &mut Studio, entry: &HistoryEntry) -> Result<u64
     let create_req = Request::checked(
         access,
         Operation::Create(Create {
+            square_text: false,
             asset_role: None,
             kind,
             position: pos,

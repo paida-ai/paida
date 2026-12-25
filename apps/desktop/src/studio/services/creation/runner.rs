@@ -218,6 +218,7 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
             prompt: prompt.clone(),
             seed,
             originals: Vec::new(),
+            text_sources: Vec::new(),
             prior: None,
             previous_prompt: String::new(),
             status: "running".into(),

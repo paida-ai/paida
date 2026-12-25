@@ -1,5 +1,7 @@
 //! Rune routes the same commands as the service. This suite uses no device
-//! credentials and never makes a network request or writes a service profile.
+//! credentials. Model edits save only to this test’s disposable device file.
+#[path = "support/isolated_device.rs"]
+mod isolated_device;
 use paida::studio::{Studio, view};
 use paida_generation::{Catalogue, Settings};
 use rune::{Env, Runtime};
@@ -41,6 +43,11 @@ fn visible(rt: &Runtime<Studio>, key: &str, size: (f32, f32)) {
 
 #[test]
 fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
+    if !isolated_device::in_private_device(
+        "compact_settings_exposes_all_four_protocols_without_adding_a_task",
+    ) {
+        return;
+    }
     let size = (840., 560.);
     let mut rt = window(size, false);
     click(&mut rt, "service-settings");
@@ -114,6 +121,11 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
 
 #[test]
 fn first_run_opens_settings_and_returns_to_the_pending_review() {
+    if !isolated_device::in_private_device(
+        "first_run_opens_settings_and_returns_to_the_pending_review",
+    ) {
+        return;
+    }
     let mut rt = window((840., 560.), false);
     click(&mut rt, "generate");
     assert!(rt.find("confirm-generation").is_none());
@@ -127,6 +139,11 @@ fn first_run_opens_settings_and_returns_to_the_pending_review() {
 
 #[test]
 fn switching_service_and_deselecting_references_never_generates_on_click() {
+    if !isolated_device::in_private_device(
+        "switching_service_and_deselecting_references_never_generates_on_click",
+    ) {
+        return;
+    }
     let size = (1360., 850.);
     let mut rt = window(size, true);
     let starting = rt.state.revision;
@@ -155,13 +172,27 @@ fn switching_service_and_deselecting_references_never_generates_on_click() {
 
 #[test]
 fn existing_image_can_be_used_as_reference_or_left_out() {
+    if !isolated_device::in_private_device("existing_image_can_be_used_as_reference_or_left_out") {
+        return;
+    }
     let mut rt = window((1360., 850.), true);
     click(&mut rt, "node-body-1");
     click(&mut rt, "image-generate");
+    assert!(rt.find("review-generation").is_some());
     click(&mut rt, "ref-1");
+    assert!(rt.find("confirm-disabled").is_some());
+    assert!(rt.find("confirm-generation").is_none());
+    click(&mut rt, "review-prompt");
+    rt.ime(rune::Ime::Commit("拍摄雨中的电车".into()));
+    rt.frame(0.);
     assert!(rt.find("confirm-generation").is_some());
     click(&mut rt, "review-close");
     click(&mut rt, "add-image");
+    click(&mut rt, "generate");
+    assert!(rt.find("review-generation").is_none());
+    click(&mut rt, "node-prompt");
+    rt.ime(rune::Ime::Commit("车窗上的倒影".into()));
+    rt.frame(0.);
     click(&mut rt, "generate");
     assert!(rt.find("confirm-generation").is_some());
     assert_eq!(rt.state.jobs.receipts().count(), 0);
@@ -177,6 +208,11 @@ fn press_esc(rt: &mut Runtime<Studio>) {
 
 #[test]
 fn full_window_settings_switch_day_night_models_and_escape_order() {
+    if !isolated_device::in_private_device(
+        "full_window_settings_switch_day_night_models_and_escape_order",
+    ) {
+        return;
+    }
     let lib = std::env::temp_dir().join(format!(
         "paida-settings-ui-{}-{}",
         std::process::id(),
@@ -191,7 +227,10 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
         "../examples/generation/generation.example.json"
     ))
     .unwrap();
-    studio.session.services = Catalogue::new(config).unwrap();
+    studio.session.services = Catalogue::new(config)
+        .unwrap()
+        .for_new_file(&lib.join("generation.json"))
+        .unwrap();
     let size = (1280., 800.);
     let mut rt = Runtime::new(studio, view, size, Env::new(true, 1.));
     for _ in 0..4 {
@@ -292,6 +331,11 @@ fn full_window_settings_switch_day_night_models_and_escape_order() {
 
 #[test]
 fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
+    if !isolated_device::in_private_device(
+        "chat_presets_mixed_catalog_plugin_preview_and_video_cascade",
+    ) {
+        return;
+    }
     use paida_generation::{
         AudioControl, Capability, Driver, ModelEntry, ModelModality, ModelSource, TextModel,
         VideoProfile, chat::ChatProtocol, install_plugin, provider_quote,
@@ -379,6 +423,7 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
                 supports_tools: true,
                 context_window: Some(128_000),
                 max_output_tokens: Some(8_192),
+                advanced: None,
             }),
             voices: vec![],
             video_profiles: vec![],
@@ -439,7 +484,9 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
     studio.session.services = Catalogue::new(Settings {
         version: 1,
         services: vec![mixed, plugin_profile],
-        defaults: [(Capability::Image, "mixed-1".into())].into_iter().collect(),
+        defaults: [(Capability::Image, "mixed-1".into())]
+            .into_iter()
+            .collect(),
     })
     .unwrap();
 
@@ -532,6 +579,9 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
 
 #[test]
 fn managed_catalogue_disables_settings_mutations() {
+    if !isolated_device::in_private_device("managed_catalogue_disables_settings_mutations") {
+        return;
+    }
     let lib = std::env::temp_dir().join(format!(
         "paida-managed-ui-{}-{}",
         std::process::id(),

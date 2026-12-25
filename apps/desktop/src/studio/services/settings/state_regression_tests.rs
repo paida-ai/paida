@@ -3,6 +3,7 @@
 use super::super::{Auth, Field, Finish, Form, SettingsSection, Studio};
 use super::autosave::{PendingAfterSave, SavingMeta};
 use super::state::{CatalogModalState, ModelModalState, TemplateChoice};
+use super::test_device::{TestDevice, bind_fixture};
 use super::toast::ToastKind;
 use paida_generation::{
     AudioControl, Capability, CatalogModel, CatalogProbe, Catalogue, Credential, Driver,
@@ -11,7 +12,6 @@ use paida_generation::{
 };
 use rune::{Env, Key, KeyEvent, Mods, Runtime, SecretString, TextEdit};
 use std::{
-    fs,
     io::{Read, Write},
     net::TcpListener,
     path::PathBuf,
@@ -21,51 +21,8 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-
-struct ConfigEnvGuard {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    prev: Option<std::ffi::OsString>,
-    dir: PathBuf,
-}
-
-impl ConfigEnvGuard {
-    fn new(tag: &str) -> Self {
-        let lock = super::state_tests::env_lock();
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("paida-s12-reg-{tag}-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("generation.json");
-        let prev = std::env::var_os("PAIDA_GENERATION_CONFIG");
-        // Safety: serialized by shared `state_tests::env_lock()` for test isolation.
-        unsafe {
-            std::env::set_var("PAIDA_GENERATION_CONFIG", &path);
-        }
-        Self {
-            _lock: lock,
-            prev,
-            dir,
-        }
-    }
-}
-
-impl Drop for ConfigEnvGuard {
-    fn drop(&mut self) {
-        // Safety: serialized by shared `state_tests::env_lock()` for test isolation.
-        unsafe {
-            match self.prev.take() {
-                Some(v) => std::env::set_var("PAIDA_GENERATION_CONFIG", v),
-                None => std::env::remove_var("PAIDA_GENERATION_CONFIG"),
-            }
-        }
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
 
 type TestAction = Box<dyn FnOnce(&mut Studio, &mut rune::Tx)>;
 
@@ -109,12 +66,12 @@ fn dispatch_tx(
     setup: impl FnOnce(&mut Studio),
     action: impl FnOnce(&mut Studio, &mut rune::Tx) + 'static,
 ) -> Runtime<Studio> {
-    let mut studio = Studio::home(dir);
+    let mut studio = Studio::home(dir.clone());
     let section = match catalogue.profiles().first().map(Profile::effective_kind) {
         Some(paida_generation::ProviderKind::Media) => super::super::SettingsSection::MediaModels,
         _ => super::super::SettingsSection::TextModels,
     };
-    studio.session.services = catalogue;
+    studio.session.services = bind_fixture(catalogue, &dir);
     studio.open_settings(section);
     setup(&mut studio);
     NEXT_REG_ACTION.with(|slot| {
@@ -161,7 +118,7 @@ fn chat_profile(id: &str, name: &str, url: &str) -> Profile {
 
 #[test]
 fn stale_non_save_reply_never_mutates_switched_editor_or_sets_retry() {
-    let guard = ConfigEnvGuard::new("stale-non-save");
+    let guard = TestDevice::new("stale-non-save");
     let cat = Catalogue::new(Settings {
         version: 1,
         services: vec![
@@ -230,7 +187,7 @@ fn stale_non_save_reply_never_mutates_switched_editor_or_sets_retry() {
 
 #[test]
 fn finish_change_preserves_other_editor_and_flushes_newer_edits_before_switch() {
-    let guard = ConfigEnvGuard::new("flush-newer");
+    let guard = TestDevice::new("flush-newer");
     let cat = Catalogue::new(Settings {
         version: 1,
         services: vec![
@@ -258,10 +215,19 @@ fn finish_change_preserves_other_editor_and_flushes_newer_edits_before_switch() 
                 saved_cleared_key: false,
                 success_message: None,
             };
-            s.finish_change(Some(meta), s.session.services.clone(), Ok(()), Some("sw-1".into()), tx);
+            s.finish_change(
+                Some(meta),
+                s.session.services.clone(),
+                Ok(()),
+                Some("sw-1".into()),
+                tx,
+            );
         },
     );
-    assert_eq!(rt_a.state.gen_ui.editor.as_ref().unwrap().profile.id, "sw-2");
+    assert_eq!(
+        rt_a.state.gen_ui.editor.as_ref().unwrap().profile.id,
+        "sw-2"
+    );
 
     // Case B: user edited sw-1 again while first save was in-flight with pending SwitchTo("sw-2").
     let mut rt_b = dispatch_tx(
@@ -295,12 +261,15 @@ fn finish_change_preserves_other_editor_and_flushes_newer_edits_before_switch() 
     );
     wait_for_idle(&mut rt_b, Duration::from_secs(3));
     assert_eq!(rt_b.state.session.services.profiles()[0].name, "第二次保存");
-    assert_eq!(rt_b.state.gen_ui.editor.as_ref().unwrap().profile.id, "sw-2");
+    assert_eq!(
+        rt_b.state.gen_ui.editor.as_ref().unwrap().profile.id,
+        "sw-2"
+    );
 }
 
 #[test]
 fn finish_change_when_untouched_false_syncs_credential_state_correctly() {
-    let guard = ConfigEnvGuard::new("cred-sync");
+    let guard = TestDevice::new("cred-sync");
     let mut prof = chat_profile("cred-1", "初始", "https://api.example.com/v1");
     prof.credential = Some(Credential::Env("OLD_ENV".into()));
     let cat = Catalogue::new(Settings {
@@ -469,7 +438,7 @@ fn finish_change_when_untouched_false_syncs_credential_state_correctly() {
 
 #[test]
 fn plugin_text_model_probe_uses_catalog_not_direct_chat_endpoint() {
-    let guard = ConfigEnvGuard::new("plugin-probe");
+    let guard = TestDevice::new("plugin-probe");
     let chat_hits = Arc::new(AtomicUsize::new(0));
     let model_hits = Arc::new(AtomicUsize::new(0));
     let ch = chat_hits.clone();
@@ -533,9 +502,14 @@ globalThis.paida = {
     })
     .unwrap();
 
-    let mut rt = dispatch_tx(guard.dir.clone(), cat, |_| {}, |s, tx| {
-        s.test_model("plug-img-1", tx);
-    });
+    let mut rt = dispatch_tx(
+        guard.dir.clone(),
+        cat,
+        |_| {},
+        |s, tx| {
+            s.test_model("plug-img-1", tx);
+        },
+    );
     wait_for_idle(&mut rt, Duration::from_secs(5));
     assert_eq!(chat_hits.load(Ordering::SeqCst), 0);
     assert_eq!(model_hits.load(Ordering::SeqCst), 1);
@@ -553,7 +527,7 @@ globalThis.paida = {
 
 #[test]
 fn select_template_queues_behind_in_flight_save() {
-    let guard = ConfigEnvGuard::new("template-queue");
+    let guard = TestDevice::new("template-queue");
     let cat = Catalogue::new(Settings {
         version: 1,
         services: vec![chat_profile("old-1", "旧", "https://old.example/v1")],
@@ -584,16 +558,27 @@ fn select_template_queues_behind_in_flight_save() {
             assert_eq!(s.gen_ui.editor.as_ref().unwrap().profile.id, "old-1");
             assert!(matches!(
                 s.gen_ui.pending_after_save,
-                Some(PendingAfterSave::SelectTemplate(TemplateChoice::MediaPreset("tela")))
+                Some(PendingAfterSave::SelectTemplate(
+                    TemplateChoice::MediaPreset("tela")
+                ))
             ));
             // Finish in-flight save -> queued Tela template is now created and persisted.
             s.gen_ui.saving = None;
             let meta = s.gen_ui.saving_meta.take();
-            s.finish_change(meta, s.session.services.clone(), Ok(()), Some("old-1".into()), tx);
+            s.finish_change(
+                meta,
+                s.session.services.clone(),
+                Ok(()),
+                Some("old-1".into()),
+                tx,
+            );
         },
     );
     wait_for_idle(&mut rt, Duration::from_secs(3));
-    assert_eq!(rt.state.gen_ui.editor.as_ref().unwrap().profile.driver, Driver::Tela);
+    assert_eq!(
+        rt.state.gen_ui.editor.as_ref().unwrap().profile.driver,
+        Driver::Tela
+    );
     assert!(
         rt.state
             .session
@@ -639,7 +624,11 @@ fn select_template_queues_behind_in_flight_save() {
 #[test]
 fn add_model_preserves_default_and_standalone_escape_unwinds_transients() {
     // 1. Adding a new model with make_default=false never clears an existing default.
-    let mut form = Form::from(chat_profile("def-1", "默认", "https://api.example.com/v1"), true, false);
+    let mut form = Form::from(
+        chat_profile("def-1", "默认", "https://api.example.com/v1"),
+        true,
+        false,
+    );
     assert_eq!(form.profile.model, "gpt-test");
     let mut mm = ModelModalState::for_new(
         form.domain,
@@ -689,7 +678,7 @@ fn add_model_preserves_default_and_standalone_escape_unwinds_transients() {
 
 #[test]
 fn tela_catalog_import_renders_video_badge_and_refreshes_stale_catalog_entries() {
-    let guard = ConfigEnvGuard::new("tela-catalog-video");
+    let guard = TestDevice::new("tela-catalog-video");
 
     let mut tela = Profile::new(Driver::Tela, "tela-live".into());
     tela.name = "Tela".into();
@@ -871,5 +860,8 @@ fn tela_catalog_import_renders_video_badge_and_refreshes_stale_catalog_entries()
         .unwrap();
     assert_eq!(kept_manual.source, ModelSource::Manual);
     assert_eq!(kept_manual.label, "我的手动图片");
-    assert_eq!(kept_manual.capabilities, vec![Capability::Image, Capability::Edit]);
+    assert_eq!(
+        kept_manual.capabilities,
+        vec![Capability::Image, Capability::Edit]
+    );
 }

@@ -14,6 +14,7 @@ pub(super) fn overlay(
 ) -> El {
     let shelf = &s.shell.shelf;
     let th = match which {
+        ListMenu::Filter if shelf.tab == AssetTab::Canvas => 346.,
         ListMenu::Filter => 282.,
         ListMenu::Layout => 112.,
     };
@@ -61,7 +62,34 @@ pub(super) fn overlay(
                 }
                 card = card.child(item.absolute(space::XXS, row_y));
             }
-            card = card.child(border(space::MD, 237., POPOVER_W - space::XXL, space::HAIR));
+            if shelf.tab == AssetTab::Canvas {
+                card = card.child(txt("标签颜色", font::CAPTION, MUTED, space::MD, 240.));
+                for (index, (tag, title)) in tags::CHOICES.iter().copied().enumerate() {
+                    let slot = 7 + index;
+                    let key = format!("filter-tag-{index}");
+                    let action =
+                        controls::action(&key, title, 30., 30., move |s: &mut Studio, _| {
+                            s.shell.shelf.apply_menu_item(ListMenu::Filter, slot);
+                        })
+                        .center()
+                        .child(tags::mark(tag, font::SECTION));
+                    let button = tags::state(
+                        action,
+                        shelf.tagged == Some(tag),
+                        shelf.menu_hot == Some(slot),
+                    );
+                    card = card.child(
+                        paida_ui::hint::<Studio>(button, &key, title)
+                            .absolute(space::XS + 34. * index as f32, 262.),
+                    );
+                }
+            }
+            card = card.child(border(
+                space::MD,
+                th - 45.,
+                POPOVER_W - space::XXL,
+                space::HAIR,
+            ));
             let reset_enabled = shelf.menu_item_enabled(ListMenu::Filter, 6);
             let reset_hot = shelf.menu_hot == Some(6);
             let reset_ink = if reset_enabled { LESS } else { LABEL.disabled };
@@ -82,7 +110,7 @@ pub(super) fn overlay(
                 POPOVER_W - space::XS,
                 32.,
             ));
-            card = card.child(reset.absolute(space::XXS, 243.));
+            card = card.child(reset.absolute(space::XXS, th - 39.));
         }
         ListMenu::Layout => {
             card = card.child(txt("布局方式", font::CAPTION, MUTED, space::MD, 9.));

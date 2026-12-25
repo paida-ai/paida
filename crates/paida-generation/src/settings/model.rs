@@ -49,6 +49,8 @@ pub struct TextModel {
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advanced: Option<super::TextAdvanced>,
 }
 
 impl Default for TextModel {
@@ -59,6 +61,7 @@ impl Default for TextModel {
             supports_tools: false,
             context_window: None,
             max_output_tokens: None,
+            advanced: None,
         }
     }
 }
@@ -75,6 +78,9 @@ impl TextModel {
             && u64::from(max_out) > ctx
         {
             return Err("最大输出 token 数不能超过上下文窗口".into());
+        }
+        if let Some(extra) = &self.advanced {
+            extra.resolve(self.protocol, None)?;
         }
         Ok(())
     }
@@ -363,10 +369,12 @@ impl ModelEntry {
                     self.modality.label()
                 ));
             }
-        } else if !has_image
-            && (!self.image_profiles.is_empty() || !self.edit_profiles.is_empty())
+        } else if !has_image && (!self.image_profiles.is_empty() || !self.edit_profiles.is_empty())
         {
-            return Err(format!("模型 {} 未声明图片能力，不能配置图片尺寸规格表", self.id));
+            return Err(format!(
+                "模型 {} 未声明图片能力，不能配置图片尺寸规格表",
+                self.id
+            ));
         } else if !has_video && self.audio_control == AudioControl::Toggle {
             return Err(format!("非视频模型 {} 不能启用视频音频开关", self.id));
         }
@@ -427,6 +435,22 @@ impl ModelEntry {
                     }
                     if tm.supports_tools {
                         tags.push("工具".into());
+                    }
+                    if let Some(extra) = &tm.advanced {
+                        for (value, tag) in [
+                            (extra.supports_video, "视频输入"),
+                            (extra.supports_pdf, "PDF"),
+                            (extra.structured_output, "结构化输出"),
+                            (extra.native_search, "原生联网搜索"),
+                            (extra.mid_system_message, "对话中系统消息"),
+                        ] {
+                            if value {
+                                tags.push(tag.into());
+                            }
+                        }
+                        if !extra.reasoning_levels.is_empty() {
+                            tags.push(format!("{} 档推理", extra.reasoning_levels.len()));
+                        }
                     }
                 }
             }

@@ -5,14 +5,17 @@ mod anthropic;
 mod models;
 mod openai_completions;
 mod openai_responses;
+mod reasoning;
 mod sse;
 mod transport;
 mod types;
 
 pub use crate::ProviderEndpoint;
+pub use reasoning::{ReasoningParams, resolve_reasoning, validate_levels};
 pub use types::{
     ChatEvent, ChatImage, ChatMessage, ChatPart, ChatProtocol, ChatReply, ChatRequest, ChatRole,
-    ChatUsage, DiscoveredModel, FinishReason, ImageMime, ToolCall, ToolDefinition, ToolResult,
+    ChatUsage, DiscoveredModel, FinishReason, ImageMime, TextHints, ToolCall, ToolDefinition,
+    ToolResult,
 };
 
 use crate::check_stop;
@@ -97,7 +100,10 @@ pub fn stream(
     check_stop(stop)?;
     types::validate_request(protocol, request)?;
     let adapter = protocol_adapter(protocol);
-    let body_value = adapter.build_body(request)?;
+    let mut body_value = adapter.build_body(request)?;
+    if let Some(reasoning) = &request.reasoning {
+        reasoning.apply(&mut body_value)?;
+    }
     let body_bytes =
         serde_json::to_vec(&body_value).map_err(|_| "对话请求无法序列化为 JSON".to_owned())?;
     if body_bytes.len() > types::MAX_REQUEST_BODY_BYTES {

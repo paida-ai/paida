@@ -97,6 +97,9 @@ pub struct Proposal {
 #[serde(deny_unknown_fields)]
 pub struct Message {
     pub id: u64,
+    /// Origin of an assistant proposal. Legacy turns always belong to the main canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_id: Option<u64>,
     pub role: Role,
     pub text: String,
     #[serde(default)]
@@ -107,10 +110,20 @@ pub struct Message {
     pub created_ms: u64,
 }
 
+/// The existing action column holds a plain list for the main canvas.
+/// Scope secondary turns locally, outside model-provided tool arguments.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum StoredActions<T> {
+    Main(T),
+    Canvas { canvas_id: u64, proposals: T },
+}
+
 impl Message {
     pub fn new(role: Role, text: String) -> Self {
         Self {
             id: uid(),
+            canvas_id: None,
             role,
             text,
             refs: Vec::new(),

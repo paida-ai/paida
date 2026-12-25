@@ -1,15 +1,27 @@
 //! UI is anchored to the selected object. Changing a view never changes a take.
-use super::controls::{glyph, icon};
+use super::controls::icon;
 use super::*;
 use crate::canvas::{Id, Node};
 use paida_feature_audio::AudioCapabilityKind;
+use paida_ui::appearance::Elevation;
 use rune::{FileDialogOptions, TextEdit, row};
 use std::collections::HashMap;
 
+mod actions;
 mod composer;
+mod duration;
+mod media;
+mod media_tools;
+pub(in crate::studio) use duration::key as duration_key;
 mod multi;
+mod placement;
+pub(in crate::studio) use placement::room_for_editor;
 mod params_popover;
 mod popovers;
+mod text_card;
+mod text_review;
+mod writing;
+pub(super) use writing::paper;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NodePopover {
@@ -17,12 +29,18 @@ pub(super) enum NodePopover {
     Params,
     Duration,
     RefPicker,
+    AddReference,
+    InputPort,
+    LinkedInputs,
+    TextReference(Id),
+    Paper,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::studio) struct NodePrefs {
     pub service_id: Option<String>,
     pub model_id: Option<String>,
+    pub reasoning_level: Option<String>,
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
     pub seconds: Option<u32>,
@@ -35,12 +53,44 @@ pub(in crate::studio) struct NodePrefs {
 
 pub(super) struct Draft {
     pub owner: Option<Id>,
+    pub expanded: bool,
+    // None follows the current asset. A manual choice lives only for this selection.
+    media_prompt: Option<bool>,
+    preview: bool,
     pub input: TextEdit,
+    body_base: String,
+    card: text_card::Card,
     group: Option<u64>,
     pub(super) popover: Option<NodePopover>,
     pub(super) model_search: TextEdit,
+    pub(super) strength_open: bool,
     saved_prefs: HashMap<Id, NodePrefs>,
 }
+/// Keep media tags atomic after an edit, a canvas switch or a project reopen.
+/// Text cards, scripts and audio prompts always retain plain text.
+pub(in crate::studio) fn media_editor(text: &str) -> TextEdit {
+    let mut editor = TextEdit::new(text);
+    if paida_core::render::has_image_mentions(text) {
+        let marks = paida_core::render::image_mentions(text)
+            .map(|(range, id)| {
+                rune::MarkRange::new(range, rune::Mark::Pill(format!("picture-{id}")))
+            })
+            .collect();
+        editor.set_marks(marks);
+    }
+    editor
+}
+fn editor_for(board: &Board, id: Option<Id>, text: &str) -> TextEdit {
+    if id
+        .and_then(|id| board.get(id))
+        .is_some_and(|n| matches!(n.kind, Kind::Image | Kind::Video))
+    {
+        media_editor(text)
+    } else {
+        TextEdit::new(text)
+    }
+}
+
 impl Draft {
     pub fn new(board: &Board, id: Option<Id>) -> Self {
         let text = id
@@ -49,24 +99,34 @@ impl Draft {
             .unwrap_or("");
         Self {
             owner: id,
-            input: TextEdit::new(text),
+            expanded: false,
+            media_prompt: None,
+            preview: false,
+            body_base: text.to_owned(),
+            card: text_card::Card::default(),
+            input: editor_for(board, id, text),
             group: None,
             popover: None,
             model_search: TextEdit::new(""),
+            strength_open: false,
             saved_prefs: HashMap::new(),
         }
     }
     pub fn rebind(&mut self, board: &Board, id: Option<Id>) {
         if self.owner != id {
-            self.popover = None;
-            self.model_search = TextEdit::new("");
+            self.expanded = false;
+            self.preview = false;
+            self.media_prompt = None;
+            self.card = text_card::Card::default();
+            self.close_popover();
         }
         let text = id
             .and_then(|v| board.get(v))
             .map(|n| n.prompt.as_str())
             .unwrap_or("");
         self.owner = id;
-        self.input = TextEdit::new(text);
+        self.body_base = text.to_owned();
+        self.input = editor_for(board, id, text);
         self.group = None;
     }
     pub fn prefs_for(&self, id: Id) -> Option<&NodePrefs> {
@@ -79,6 +139,7 @@ impl Draft {
         self.popover.is_some()
     }
     pub fn close_popover(&mut self) {
+        self.strength_open = false;
         self.popover = None;
         self.model_search = TextEdit::new("");
     }
@@ -86,6 +147,7 @@ impl Draft {
         if self.popover == Some(which) {
             self.close_popover();
         } else {
+            self.strength_open = false;
             self.popover = Some(which);
             self.model_search = TextEdit::new("");
         }
@@ -102,6 +164,19 @@ pub(super) fn panel_backing(w: f32, h: f32) -> El {
 impl Studio {
     pub(super) fn sync_text(&mut self) -> bool {
         let mut dirty = false;
+        // A completed job or a command can change the card between polls.
+        // A stale editor must never overwrite a new, undoable document.
+        if let Some(id) = self.draft.owner
+            && let Some(node) = self.board.get(id)
+            && node.kind == Kind::Text
+            && node.prompt != self.draft.body_base
+        {
+            let value = node.prompt.clone();
+            self.draft.body_base = value.clone();
+            self.draft.input = TextEdit::new(value);
+            self.draft.group = None;
+            dirty = true;
+        }
         if let Some(id) = self.draft.owner
             && self
                 .session
@@ -114,12 +189,24 @@ impl Studio {
                 .type_prompt(id, self.draft.input.text.clone(), self.draft.group)
             {
                 Ok(revision) => {
+                    // Clearing the last character must not hide a prompt under the caret.
+                    if self.board.get(id).is_some_and(|n| self.ordinary_media(n)) {
+                        self.draft.media_prompt = Some(true);
+                    }
+                    self.draft.body_base = self.draft.input.text.clone();
                     self.draft.group = Some(revision);
                     dirty = true;
                 }
                 Err(e) => {
                     self.session.jobs.note(e);
-                    self.draft = Draft::new(&self.session.board, Some(id));
+                    // Reject only the invalid edit, preserving the model, focus and modal.
+                    let focused = self.draft.input.focused;
+                    self.draft.input =
+                        editor_for(&self.session.board, Some(id), &self.draft.body_base);
+                    self.draft.input.focused = focused;
+                    self.draft.input.set_caret(self.draft.input.text.len());
+                    self.draft.group = None;
+                    dirty = true;
                 }
             }
         }
@@ -131,10 +218,27 @@ impl Studio {
             self.draft.rebind(&self.session.board, selection);
             dirty = true;
         }
-        self.draft
-            .input
-            .set_return_inserts_newline(self.shell.work.stage == shell::Stage::Script);
+        if let Some(NodePopover::TextReference(source)) = self.draft.popover
+            && selection.is_none_or(|id| !self.session.linked_texts(id).contains(&source))
+        {
+            self.draft.close_popover();
+            dirty = true;
+        }
+        self.configure_prompt_input();
         dirty
+    }
+
+    pub(in crate::studio) fn configure_prompt_input(&mut self) {
+        let multiline = self.draft.card.inline
+            || self.draft.card.fullscreen
+            || self.shell.work.stage == shell::Stage::Script
+            || (self.shell.work.stage == shell::Stage::Shots && self.shell.work.storyboards)
+            || self
+                .draft
+                .owner
+                .and_then(|id| self.board.get(id))
+                .is_some_and(|n| self.ordinary_media(n));
+        self.draft.input.set_return_inserts_newline(multiline);
     }
     fn current(&self) -> Option<Id> {
         if self.session.selected.len() != 1 {
@@ -192,7 +296,11 @@ impl Studio {
             self.export_audio_file(id, tx);
             return;
         }
-        let Some(source) = node.roll.main().map(|c| &c.file).or(node.image.as_ref()) else {
+        let Some(source) = self
+            .visible_clip(node)
+            .map(|c| &c.file)
+            .or(node.image.as_ref())
+        else {
             return;
         };
         let source = self.session.root.join(source);
@@ -220,164 +328,14 @@ impl Studio {
     }
 }
 
-fn act(key: &str, cap: &str, ico: &str, f: impl Fn(&mut Studio, &mut Tx) + 'static) -> El {
-    row()
-        .key(key.to_string())
-        .button_role()
-        .label(cap.to_string())
-        .gap(5.)
-        .items_center()
-        .h(29.)
-        .px(9.)
-        .radius(7.)
-        .cursor(Cursor::Pointer)
-        .hover(c(tone::ROW.hover))
-        .child(glyph(ico, 15., tone::SECONDARY))
-        .child(label(cap, 12.5, tone::INK))
-        .on_press(move |s: &mut Studio, tx: &mut Tx| {
-            tx.instant();
-            f(s, tx);
-        })
-}
-fn tools(n: &Node, pending_count: usize, recoverable_count: usize) -> El {
-    let id = n.id;
-    let pending = pending_count > 0;
-    let mut bar = row()
-        .items_center()
-        .gap(2.)
-        .padding(4.)
-        .key("shot-tools")
-        .radius(11.)
-        .fill(c(tone::SURF))
-        .border(1., c(tone::EDGE))
-        .shadow(4., 16., c(tone::SHADE).alpha(0.24));
-    if n.kind == Kind::Image && n.image.is_some() {
-        if n.camera().is_some() {
-            bar = bar
-                .child(act("orbit-open", "取景", "expand", move |s, _| {
-                    s.open_sheet(id, lab::Entry::Viewer, true)
-                }))
-                .child(act("orbit-photo", "拍照", "camera", move |s, _| {
-                    if s.lab.in_card(id) {
-                        s.submit_picture(false)
-                    } else {
-                        s.open_sheet(id, lab::Entry::Viewer, true)
-                    }
-                }));
-        } else {
-            bar = bar
-                .child(act("image-edit", "局部修改", "brush", move |s, _| {
-                    s.open_sheet(id, lab::Entry::Edit, true)
-                }))
-                .child(act(
-                    "image-generate",
-                    if pending {
-                        "停止生成"
-                    } else {
-                        "生成新图"
-                    },
-                    if pending { "close" } else { "star" },
-                    move |s, _| s.open_generation(id),
-                ))
-                .child(act("image-scene", "3D 场景", "pano", move |s, _| {
-                    s.open_sheet(id, lab::Entry::Scene, true)
-                }))
-                .child(icon(
-                    "replace",
-                    "import",
-                    "替换图片",
-                    false,
-                    move |s, tx| s.pick(Some(id), tx),
-                ));
-        }
-        return bar
-            .child(el().size(1., 16.).fill(c(tone::OUTLINE)))
-            .child(icon("clone", "copy", "复制节点", false, move |s, _| {
-                s.duplicate(id)
-            }))
-            .child(icon(
-                "download",
-                "export",
-                "导出素材",
-                false,
-                move |s, tx| s.download(id, tx),
-            ))
-            .child(icon(
-                "delete-node",
-                "trash",
-                "移除节点",
-                false,
-                |s, _| s.delete_selection(),
-            ));
-    }
-    if n.kind == Kind::Audio && pending {
-        bar = bar.child(act("audio-generate", "停止生成", "close", move |s, _| {
-            s.open_audio_generation(id)
-        }));
-    }
-    if n.kind == Kind::Video && (!n.roll.is_empty() || pending_count > 0 || recoverable_count > 0) {
-        bar = bar.child(act(
-            &format!("video-takes-{id}"),
-            &format!("候选 ({})", n.roll.len()),
-            "compare",
-            move |s, _| {
-                s.compare = Some((id, 0));
-                s.compare_grid = false;
-                s.deck.stop();
-                s.reconcile();
-            },
-        ));
-    }
-    if n.kind != Kind::Text {
-        bar = bar.child(act(
-            "replace",
-            match n.kind {
-                Kind::Video => "导入候选",
-                Kind::Audio if n.audio.is_some() => "替换音频",
-                Kind::Audio => "导入音频",
-                _ if n.image.is_some() => "替换图片",
-                _ => "导入图片",
-            },
-            "import",
-            move |s, tx| s.pick(Some(id), tx),
-        ));
-    }
-    if n.kind == Kind::Audio && n.audio.is_some() {
-        bar = bar.child(icon(
-            "reveal-audio",
-            "folder",
-            "在文件夹中显示 WAV",
-            false,
-            move |s, tx| s.reveal_audio_file(id, tx),
-        ));
-        bar = bar.child(icon(
-            "copy-audio-path",
-            "link",
-            "复制 WAV 相对路径",
-            false,
-            move |s, tx| s.copy_audio_relative_path(id, tx),
-        ));
-    }
-    bar = bar.child(act("clone", "复制节点", "copy", move |s, _| {
-        s.duplicate(id)
-    }));
-    if n.roll.main().is_some() || n.image.is_some() || n.audio.is_some() {
-        bar = bar.child(act("download", "导出", "export", move |s, tx| {
-            s.download(id, tx)
-        }));
-    }
-    bar.child(el().size(1., 17.).fill(c(tone::OUTLINE)))
-        .child(icon(
-            "delete-node",
-            "trash",
-            "移除节点",
-            false,
-            |s, _| s.delete_selection(),
-        ))
-}
-
-pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
-    if s.moving_nodes() {
+pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f32; 4]]) -> El {
+    // An incoming project edit can select a new node while a wire still owns
+    // the gesture. A prompt above it must not cover the reconnect handles.
+    if s.moving_nodes()
+        || s.editor.marquee.is_some()
+        || s.editor.selected_link.is_some()
+        || s.editor.wire.is_some()
+    {
         return stage;
     }
     if s.session.selected.len() >= 2 {
@@ -393,7 +351,12 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     let zoom = s.session.board.view.zoom;
     let nw = n.size[0] * zoom;
     let nh = n.size[1] * zoom;
-    if x + nw <= 0. || x > w || y + nh < 0. || y > h || nw < 136. {
+    let header = if s.shell.enabled {
+        tone::metrics::TITLE_BAR + tone::metrics::ROW + tone::space::SM
+    } else {
+        0.
+    };
+    if x + nw <= s.shell.left(w) || x > w || y + nh < header || y > h || nw < 14. {
         return stage;
     }
     let cx = x + nw / 2.;
@@ -401,83 +364,242 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El) -> El {
     let recoverable_count = s.session.jobs.recoverable_for(id).len();
     let show_video_takes =
         n.kind == Kind::Video && (!n.roll.is_empty() || pending_count > 0 || recoverable_count > 0);
-    let tools_width = if n.camera().is_some() {
+    let media = s.ordinary_media(n);
+    let open = !media || s.media_prompt_open(n);
+    let media_bar =
+        media.then(|| media_tools::MediaBar::for_node(n, open, pending_count, recoverable_count));
+    let natural_width = if let Some(bar) = &media_bar {
+        bar.width(false)
+    } else if n.camera().is_some() {
         266.
     } else if n.image.is_some() {
-        444.
+        464.
     } else if n.kind == Kind::Text {
-        142.
+        tone::metrics::WRITING_BAR
     } else if n.kind == Kind::Audio {
         let base = if n.audio.is_some() { 362. } else { 228. };
         if pending_count > 0 { base + 96. } else { base }
     } else if n.roll.is_empty() && n.image.is_none() {
         if show_video_takes { 332. } else { 228. }
     } else if show_video_takes {
-        410.
+        436.
     } else {
         298.
     };
     let left = s.shell.left(w);
-    let bar_left = (cx - tools_width * 0.5).clamp(
-        (left + 76.).min(w - tools_width - 12.),
-        w - tools_width - 12.,
-    );
-    let (bar_x, bar_y) = if s.shell.enabled && y < 164. {
-        (bar_left, 94.)
+    let lane = placement::Lane::for_node(s, w, h, cx);
+    let compact_tools = lane.width() < natural_width;
+    let tools_width = if let Some(bar) = &media_bar {
+        bar.width(compact_tools)
+    } else if compact_tools {
+        natural_width.min(304.).min(lane.width())
+    } else {
+        natural_width
+    };
+    let bar_max = lane.right - tools_width;
+    let bar_min = lane.left.min(bar_max);
+    let bar_left = (cx - tools_width * 0.5).clamp(bar_min, bar_max);
+    let mut lower_edge = y + nh;
+    let mut playback_height = 64.;
+    let (bar_x, bar_y) = if media {
+        let overlays = if n.kind == Kind::Video && !n.roll.is_empty() {
+            super::movie::card_overlays(nw, nh, n.roll.len())
+        } else {
+            (None, 0.)
+        };
+        playback_height = overlays.1;
+        let pos = lane.media_tools([x, y, nw, nh], bar_left, tools_width, overlays);
+        lower_edge = lower_edge.max(pos[1] + tone::metrics::COMMAND);
+        (pos[0], pos[1])
+    } else if s.shell.enabled && y < 164. {
+        edge_tools(n, [x, y, nw, nh], tools_width, bar_left, bar_min, bar_max)
     } else if y >= 140. || (bar_left >= 321. && y > 84.) {
         (bar_left, y - 72.)
     } else {
         (bar_left.max(321.).min(w - tools_width - 12.), 14.)
     };
-    if !s.draft.popover_open() {
-        stage = stage.child(tools(n, pending_count, recoverable_count).absolute(bar_x, bar_y));
+    let [bar_x, bar_y] = lane.clear_titles([bar_x, bar_y], tools_width, [x, y, nw, nh], headers);
+    if !s.draft.expanded
+        && s.session.jobs.text_task(n.id).is_none()
+        && (!s.draft.popover_open() || s.draft.popover == Some(NodePopover::Paper))
+    {
+        let bar = if n.kind == Kind::Text {
+            writing::toolbar(s, n, bar_x, bar_y)
+        } else if let Some(bar) = &media_bar {
+            bar.build(compact_tools, bar_x, bar_y)
+        } else {
+            el().size(tools_width, tone::metrics::COMMAND)
+                .center()
+                .absolute(bar_x, bar_y)
+                .child(actions::tools(
+                    compact_tools,
+                    n,
+                    pending_count,
+                    recoverable_count,
+                ))
+        };
+        stage = stage.child(bar);
     }
-    if n.camera().is_some() {
+    if n.camera().is_some() || !open {
+        if s.draft.popover == Some(NodePopover::InputPort) {
+            return popovers::overlay(s, n, x, y, [bar_x, bar_y], nh, w, h, stage);
+        }
         return stage;
     }
     let production = s.shell.work.stage == shell::Stage::Assets;
-    let floor = h - if production { 68. } else { 0. };
-    let compact = n.kind != Kind::Text && y + nh + 186. > floor;
-    let ph = if n.kind == Kind::Text {
-        100.
-    } else if n.kind == Kind::Audio {
-        if compact { 120. } else { 136. }
-    } else if compact {
-        138.
-    } else {
-        164.
-    };
-    let py = (y + nh + if compact { 10. } else { 14. }).min(h - ph - 8.);
-    let [vx, vy, vw, _] = super::controls::view_controls_rect(left, w, h);
-    let py = py.min(floor - ph);
-    let limit = if production {
-        left + tone::space::MD
-    } else if py + ph + tone::space::XS > vy {
-        vx + vw + tone::space::XS
-    } else {
-        left + 76.
-    };
-    let pw = nw.clamp(436., 620.).min(w - limit - 14.);
-    let px = (cx - pw * 0.5).clamp(limit, (w - pw - 14.).max(limit));
-    // Reserve the floating conversation button in both the compact and full
-    // layouts. In particular a 840 x 560 window can have the shelf open,
-    // view controls on the left and the generation button on the right.
+    let [vx, vy, vw, _] = super::controls::view_controls_rect(left, h);
     let [dock_w, dock_h] = tone::metrics::DOCK;
-    let (px, py) = if s.shell.enabled && px + pw + tone::space::XL > w - dock_w {
-        let shifted = (w - dock_w - tone::space::XL - pw).max(limit);
-        if n.kind == Kind::Audio && shifted + pw + tone::space::XL <= w - dock_w {
-            (shifted, py)
-        } else if n.kind == Kind::Audio && h - ph - dock_h - tone::space::XL < y + nh + 8. {
-            (shifted, py)
-        } else {
-            (px, py.min(h - ph - dock_h - tone::space::XL))
-        }
+    let [ideal_w, ideal_h] = if s.shell.enabled {
+        tone::metrics::NODE_PROMPT
     } else {
-        (px, py)
+        [nw.clamp(436., 620.), 164.]
     };
-    let panel = composer::build_panel(s, n, px, py, pw, ph, compact);
+    let top = if s.shell.enabled { 100. } else { 12. };
+    let base_left = lane.left;
+    let safe_right = lane.right;
+    let width = lane.width();
+    let pw = ideal_w.min(width);
+    let px = (cx - 0.5 * pw).clamp(base_left, (safe_right - pw).max(base_left));
+    let mut floor = h - tone::space::XS;
+    if production {
+        floor = h - 68.;
+    } else {
+        if px < vx + vw + tone::space::XS {
+            floor = floor.min(vy - tone::space::XS);
+        }
+        if s.shell.enabled && !s.shell.work.assistant && px + pw > w - dock_w - tone::space::XL {
+            floor = floor.min(h - dock_h - tone::space::XL);
+        }
+    }
+    // Follow the Studio 05 placement rule. Use the space above the tools
+    // when a bottom-clamped editor would cover the selected card's controls.
+    let below = floor - lower_edge;
+    let upper_edge = bar_y.min(floor);
+    let above = upper_edge - top;
+    let (minimum, desired) = match n.kind {
+        Kind::Audio => (120., 136.),
+        _ if production => (138., 164.),
+        _ => (108., ideal_h),
+    };
+    // Even when a video is viewed without the desktop shell, the composer
+    // must not cover the playback target on a partly offscreen portrait.
+    let protect_video = n.kind == Kind::Video && !n.roll.is_empty();
+    let place_above = (s.shell.enabled || protect_video)
+        && below < desired + 18.
+        && above >= minimum + 10.
+        && above > below;
+    let room = if place_above { above } else { below };
+    let compact = room < desired + 18.;
+    let ph = match n.kind {
+        Kind::Audio if compact => 120.,
+        Kind::Audio => 136.,
+        _ if production && compact => 138.,
+        _ if production => 164.,
+        _ if compact => (room - 10.).floor().clamp(108., 164.),
+        _ if media => media::prompt_height(&s.draft.input.text, pw, room - 18.),
+        _ => ideal_h,
+    };
+    let gap = if compact { 10. } else { 18. };
+    let mut py = if place_above {
+        upper_edge - ph - gap
+    } else {
+        (lower_edge + gap).min(floor - ph).max(top)
+    };
+    if s.shell.enabled
+        && n.kind == Kind::Video
+        && !n.roll.is_empty()
+        && py < y + nh
+        && py + ph > y + nh - playback_height
+    {
+        // In a short window, both margins can be too small. Keep the
+        // playback strip reachable when the card itself has enough room.
+        let inside = y + nh - playback_height - tone::space::XXS - ph;
+        if inside >= (y + 48.).max(top) {
+            py = inside;
+        }
+    }
+    let (px, py, pw, ph, compact) = if s.draft.expanded {
+        let pw = width.min(824.);
+        let ph = (vy - top - tone::space::XL).clamp(186., 540.);
+        let bx = base_left + (width - pw) * 0.5;
+        let by = top + (vy - top - ph) * 0.5;
+        stage = stage.child(
+            el().key("dismiss-expanded-prompt")
+                .size(w, h)
+                .absolute(0., 0.)
+                .fill(c(tone::SCRIM).alpha(0.36))
+                .on_wheel_any(|_, _| true)
+                .on_magnify(|_: &mut Studio, _, _| true)
+                .on_press(|s: &mut Studio, tx: &mut Tx| {
+                    s.draft.expanded = false;
+                    tx.blur();
+                    tx.instant();
+                }),
+        );
+        (bx, by, pw, ph, false)
+    } else {
+        (px, py, pw, ph, compact)
+    };
+    let composer = [px, py, pw, ph];
+    let mut stop_in_panel = false;
+    if s.separate_instruction(n)
+        && let Some(task) = s.session.jobs.text_task(id)
+    {
+        // Place only one active stop action. Keep it reachable after panning,
+        // expanding the editor or docking the assistant over the selected card.
+        let safe = [lane.left, top, lane.right, floor];
+        if !s.draft.expanded
+            && let Some(button) = text_card::selected_stop(s, task, [x, y, nw, nh], composer, safe)
+        {
+            stage = stage.child(button);
+        } else {
+            stop_in_panel = true;
+        }
+    }
+    let panel = composer::build_panel(s, n, composer, compact, stop_in_panel);
     let stage = stage.child(panel);
-    popovers::overlay(s, n, px, py, pw, ph, w, h, stage)
+    popovers::overlay(s, n, px, py, [bar_x, bar_y], ph, w, h, stage)
+}
+
+/// Below the top rail the tools may share a row with the movie's version
+/// button. Reserve its full hit target, even when the panel is pinned.
+fn edge_tools(
+    n: &Node,
+    [x, y, w, h]: [f32; 4],
+    width: f32,
+    left: f32,
+    min: f32,
+    max: f32,
+) -> (f32, f32) {
+    use tone::{metrics, space};
+    let top = if y < 156. {
+        (y + space::XS).max(96.)
+    } else {
+        96.
+    };
+    if n.kind != Kind::Video || n.roll.len() < 2 || w < 135. || h < 84. {
+        return (left, top);
+    }
+    let right = x + w - metrics::VIDEO_TAKES_INSET;
+    let button_left = right - metrics::VIDEO_TAKES_WIDTH;
+    let button_top = y + metrics::VIDEO_TAKES_INSET;
+    let below = button_top + metrics::HIT + space::XS;
+    if top + metrics::COMMAND <= button_top
+        || top >= below
+        || left + width <= button_left
+        || left >= right
+    {
+        return (left, top);
+    }
+    let before = button_left - width - space::XS;
+    let after = right + space::XS;
+    if before >= min {
+        (before, top)
+    } else if after <= max {
+        (after, top)
+    } else {
+        (left, below)
+    }
 }
 
 pub(super) fn notice(s: &Studio, w: f32, h: f32, root: El) -> El {

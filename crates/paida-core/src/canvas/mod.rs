@@ -4,6 +4,9 @@ use std::path::PathBuf;
 
 mod arrange;
 mod groups;
+mod library;
+mod pages;
+pub use pages::{CanvasInfo, ProjectKind, validate_canvas_name};
 mod role;
 pub use arrange::{ArrangeMode, compute_arrangement};
 pub use groups::{Group, validate_group_color, validate_group_title};
@@ -89,6 +92,47 @@ pub enum Kind {
     Audio,
 }
 
+/// Store the choice, never a theme's resolved RGB value.
+#[derive(
+    Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TextPaper {
+    #[default]
+    Default,
+    Yellow,
+    Blue,
+    Green,
+    Red,
+}
+
+impl TextPaper {
+    fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+}
+
+/// Color label on the node title, independent of the text background.
+#[derive(
+    Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeTag {
+    #[default]
+    None,
+    Teal,
+    Indigo,
+    Purple,
+    Orange,
+    Yellow,
+}
+
+impl NodeTag {
+    fn is_empty(&self) -> bool {
+        *self == Self::None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: Id,
@@ -107,16 +151,36 @@ pub struct Node {
     pub generation: Option<crate::render::Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_role: Option<AssetRole>,
+    #[serde(default, skip_serializing_if = "TextPaper::is_default")]
+    pub paper: TextPaper,
+    #[serde(default, skip_serializing_if = "NodeTag::is_empty")]
+    pub tag: NodeTag,
     pub prompt: String,
 }
 
-#[derive(Default, Debug, Serialize, Deserialize)]
+/// The project cursor and title are shared. Graph operations only address
+/// the active canvas, whose indices stay with it when it is parked.
+#[derive(Debug)]
 pub struct Board {
-    /// Optional in legacy projects. Saved atomically with the main canvas.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_title: Option<String>,
-    pub view: Viewport,
+    pub(crate) kind: Option<ProjectKind>,
     next: Id,
+    current: Canvas,
+    parked: BTreeMap<Id, Canvas>,
+    /// Display order is independent of the stable page IDs used by workers.
+    page_order: Vec<Id>,
+    pub(crate) cut: Vec<Id>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Canvas {
+    id: Id,
+    name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    removed: bool,
+    pub view: Viewport,
     pub nodes: BTreeMap<Id, Node>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<Id, Group>,
@@ -128,6 +192,14 @@ pub struct Board {
 }
 
 impl Kind {
+    /// New blank writing cards have room for a page of text. Imported and
+    /// precomposed nodes keep the dimensions used by their original layouts.
+    pub fn blank_size(self) -> Point {
+        match self {
+            Self::Text => [336., 336.],
+            _ => self.default_size(),
+        }
+    }
     pub fn default_size(self) -> Point {
         match self {
             Self::Text => [252., 138.],
@@ -172,13 +244,12 @@ impl Board {
         serde_json::to_vec_pretty(self)
     }
     pub fn from_json(raw: &[u8]) -> Result<Self, serde_json::Error> {
+        serde_json::from_slice(raw)
+    }
+
+    fn index_canvas(&mut self) -> Result<(), serde_json::Error> {
         use serde::de::Error;
-        let mut doc: Board = serde_json::from_slice(raw)?;
-        if let Some(name) = doc.project_title.as_mut() {
-            *name = crate::project::validate_title(name)
-                .map_err(serde_json::Error::custom)?
-                .to_owned();
-        }
+        let doc = self;
         if !(MIN_ZOOM..=4.).contains(&doc.view.zoom) || doc.next >= u64::MAX - 1 {
             return Err(serde_json::Error::custom("invalid viewport or sequence"));
         }
@@ -194,6 +265,7 @@ impl Board {
                 || (node.kind == Kind::Audio
                     && (node.image.is_some() || !node.roll.is_empty() || node.generation.is_some()))
                 || node.asset_role.is_some_and(|r| !r.allows(node.kind))
+                || (!node.paper.is_default() && node.kind != Kind::Text)
                 || id != node.id
                 || id > doc.next
                 || !node.size.iter().all(|d| (1.0..=8192.).contains(d))
@@ -214,8 +286,8 @@ impl Board {
         // Build the reverse index once. Check the graph for cycles without
         // recursing through an entire long chain of references.
         let mut indegrees = HashMap::<Id, usize>::new();
-        for &(a, b) in &doc.links {
-            doc.incoming.insert((b, a));
+        for &(a, b) in &doc.current.links {
+            doc.current.incoming.insert((b, a));
             *indegrees.entry(b).or_default() += 1;
         }
         let mut roots: Vec<_> = doc
@@ -238,7 +310,7 @@ impl Board {
         if count != doc.nodes.len() {
             return Err(serde_json::Error::custom("cyclic canvas reference"));
         }
-        Ok(doc)
+        Ok(())
     }
     pub fn get(&self, id: Id) -> Option<&Node> {
         self.nodes.get(&id)
@@ -248,6 +320,9 @@ impl Board {
         self.next
     }
     pub fn add(&mut self, kind: Kind, pos: Point, title: &str) -> Id {
+        self.add_sized(kind, pos, title, kind.default_size())
+    }
+    pub(crate) fn add_sized(&mut self, kind: Kind, pos: Point, title: &str, size: Point) -> Id {
         let id = self.alloc_id();
         self.put(Node {
             id,
@@ -260,8 +335,10 @@ impl Board {
             recipe: None,
             generation: None,
             asset_role: None,
+            paper: TextPaper::Default,
+            tag: NodeTag::None,
             roll: Roll::default(),
-            size: kind.default_size(),
+            size,
         });
         id
     }
@@ -308,6 +385,10 @@ impl Board {
     }
     pub fn link_count(&self) -> usize {
         self.links.len()
+    }
+    /// A long link can cross the viewport while both of its nodes are outside it.
+    pub fn links(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
+        self.links.iter().copied()
     }
     /// Return each wire touching a visible node exactly once.
     pub fn touching<'a>(&'a self, ids: &'a BTreeSet<Id>) -> impl Iterator<Item = (Id, Id)> + 'a {

@@ -319,8 +319,7 @@ impl Session {
         }
         if self
             .board
-            .nodes
-            .values()
+            .stored_nodes()
             .any(|n| n.audio.as_ref().is_some_and(|a| a.id == asset.id))
         {
             return Err("音频资产编号已存在".into());

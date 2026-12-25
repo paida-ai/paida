@@ -1,0 +1,510 @@
+//! The card is the document. Its lower composer is a separate, tab-local
+//! writing instruction. Only the final successful write enters project history.
+use super::*;
+use crate::canvas::Id;
+use paida_ui::{
+    appearance::Elevation,
+    controls::{self as kit, Style},
+    paint::{caption, rect, text_viewport},
+    tokens::{font, metrics, radius, space},
+};
+use rune::{TextStyle, text_input};
+
+pub(super) struct Card {
+    pub inline: bool,
+    pub fullscreen: bool,
+    pub review: Option<super::text_review::Review>,
+    empty: TextEdit,
+}
+
+impl Default for Card {
+    fn default() -> Self {
+        Self {
+            inline: false,
+            fullscreen: false,
+            review: None,
+            empty: TextEdit::new("").with_return_inserts_newline(true),
+        }
+    }
+}
+
+impl Studio {
+    pub(in crate::studio) fn text_card_busy(&self) -> bool {
+        let card = &self.draft.card;
+        card.inline
+            || card.fullscreen
+            || card.review.is_some()
+            || self.draft.owner.is_some_and(|id| {
+                self.board
+                    .get(id)
+                    .is_some_and(|n| self.separate_instruction(n))
+                    && self.instruction(id).focused
+            })
+    }
+
+    pub(in crate::studio) fn prompt_composing(&self) -> bool {
+        self.draft.input.is_composing()
+            || self.draft.owner.is_some_and(|id| {
+                self.board
+                    .get(id)
+                    .is_some_and(|n| self.separate_instruction(n))
+                    && self.instruction(id).is_composing()
+            })
+    }
+
+    pub(super) fn separate_instruction(&self, n: &Node) -> bool {
+        self.shell.enabled && self.shell.work.stage.on_canvas() && n.kind == Kind::Text
+    }
+
+    pub(in crate::studio) fn instruction(&self, id: Id) -> &TextEdit {
+        self.shell
+            .work
+            .instructions
+            .get(&(self.board.active_canvas_id(), id))
+            .unwrap_or(&self.draft.card.empty)
+    }
+
+    pub(super) fn instruction_mut(&mut self, id: Id) -> &mut TextEdit {
+        let canvas = self.board.active_canvas_id();
+        self.shell
+            .work
+            .instructions
+            .entry((canvas, id))
+            .or_insert_with(|| TextEdit::new("").with_return_inserts_newline(true))
+    }
+
+    pub(in crate::studio) fn edit_text_card(&mut self, id: Id, enlarged: bool, tx: &mut Tx) {
+        if self.current() != Some(id) || self.board.get(id).is_none_or(|n| n.kind != Kind::Text) {
+            return;
+        }
+        self.sync_text();
+        if self.session.jobs.text_task(id).is_some() {
+            self.session.jobs.note("正在生成，停止后可编辑正文");
+            return;
+        }
+        let node = self.session.node(id).unwrap();
+        let zoom = self.board.view.zoom;
+        let full = enlarged || zoom < 0.55 || node.size[0].min(node.size[1]) * zoom < 106.;
+        self.draft.close_popover();
+        self.draft.expanded = false;
+        self.draft.card.inline = !full;
+        self.draft.card.fullscreen = full;
+        self.draft.input.set_return_inserts_newline(true);
+        self.draft.input.set_caret(self.draft.input.text.len());
+        tx.focus("text-body-input", false);
+        tx.instant();
+    }
+
+    pub(in crate::studio) fn finish_text_card(&mut self, tx: &mut Tx) {
+        self.sync_text();
+        self.draft.card.fullscreen = false;
+        self.draft.card.inline = false;
+        self.draft.group = None;
+        tx.blur();
+        tx.instant();
+    }
+
+    pub(in crate::studio) fn text_card_keys(&mut self, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+        if self.draft.card.review.is_some() {
+            if e.key == Key::Escape {
+                self.dismiss_text_review(tx);
+                return Some(true);
+            }
+            if matches!(&e.key, Key::Text(k) if k == " ") {
+                match tx.focused() {
+                    Some("text-include-body") => self.toggle_writing_scope(false, tx),
+                    Some("text-include-images") => self.toggle_writing_scope(true, tx),
+                    _ => {}
+                }
+                return Some(true);
+            }
+            return Some(!matches!(e.key, Key::Enter | Key::Tab));
+        }
+        let editing = self.draft.card.inline || self.draft.card.fullscreen;
+        if editing && (self.draft.card.fullscreen || tx.focused() == Some("text-body-input")) {
+            if self.draft.input.is_composing() {
+                return Some(false);
+            }
+            if e.key == Key::Escape || (e.key == Key::Enter && (e.mods.ctrl || e.mods.cmd)) {
+                self.finish_text_card(tx);
+                return Some(true);
+            }
+            return Some(false);
+        }
+        if tx.focused() == Some("node-prompt")
+            && let Some(id) = self.draft.owner
+            && self
+                .board
+                .get(id)
+                .is_some_and(|n| self.separate_instruction(n))
+        {
+            if self.instruction(id).is_composing() {
+                return Some(false);
+            }
+            if !self.draft.popover_open() && e.key == Key::Enter && (e.mods.ctrl || e.mods.cmd) {
+                self.review_text(id, tx);
+                return Some(true);
+            }
+        }
+        None
+    }
+
+    pub(in crate::studio) fn text_card_content(
+        &self,
+        card: El,
+        id: Id,
+        [width, height]: [f32; 2],
+        pad: f32,
+        size: f32,
+        original: &str,
+    ) -> El {
+        let w = (width - 2. * pad).max(1.);
+        let h = (height - 2. * pad).max(1.);
+        if self.draft.owner == Some(id) && self.draft.card.inline {
+            return card.child(body_field(self, w, h, size, true).absolute(pad, pad));
+        }
+        if let Some(task) = self.session.jobs.text_task(id) {
+            return writing_progress(self, card, id, task, [width, height], pad, size);
+        }
+        let value = if original.is_empty() {
+            "双击编辑文本"
+        } else {
+            original
+        };
+        let ink = if original.is_empty() {
+            tone::SUBTLE
+        } else {
+            tone::INK
+        };
+        card.child(
+            el().size(w, h)
+                .clip_rounded(0.)
+                .child(
+                    label(value, size, ink)
+                        .key(format!("node-content-{id}"))
+                        .max_w(w)
+                        .wrap()
+                        .shrink_by(0.),
+                )
+                .absolute(pad, pad),
+        )
+    }
+
+    pub(in crate::studio) fn writing_overlay(&self, w: f32, h: f32) -> Option<El> {
+        if let Some(review) = &self.draft.card.review {
+            return Some(super::text_review::overlay(self, review, w, h));
+        }
+        if !self.draft.card.fullscreen {
+            return None;
+        }
+        let node = self.board.get(self.draft.owner?)?;
+        let cw = (w - 2. * space::XL).min(824.);
+        let ch = (h - metrics::TITLE_BAR - 2. * space::XL).min(720.);
+        let x = (w - cw) * 0.5;
+        let y = (h + metrics::TITLE_BAR - ch) * 0.5;
+        let inner = cw - 2. * space::XL;
+        let top = metrics::COMMAND + space::LG;
+        let panel = rect(x, y, cw, ch, radius::PANEL, super::paper(node.paper))
+            .key("text-document")
+            .role("dialog")
+            .label("编辑文本正文")
+            .elevation(tone::POPOVER_SHADOW)
+            .child(super::panel_backing(cw, ch).on_press(|_: &mut Studio| {}))
+            .child(
+                caption(&node.title, font::CONTROL, font::MEDIUM, tone::INK)
+                    .single_line()
+                    .max_w(inner - 100.)
+                    .truncate_fade()
+                    .absolute(space::XL, space::LG),
+            )
+            .child(
+                kit::button(
+                    "text-body-done",
+                    "完成",
+                    64.,
+                    metrics::HIT,
+                    true,
+                    true,
+                    |s: &mut Studio, tx| s.finish_text_card(tx),
+                )
+                .absolute(cw - 80., space::SM),
+            )
+            .child(
+                body_field(self, inner, ch - top - space::XL, font::LEAD, false)
+                    .absolute(space::XL, top),
+            );
+        Some(
+            el().size(w, h)
+                .absolute(0., 0.)
+                .modal_tx(true, |s: &mut Studio, tx| s.finish_text_card(tx))
+                .child(
+                    shell::scrim(w, h)
+                        .fill(c(tone::SCRIM).alpha(metrics::TEXT_SCRIM_ALPHA))
+                        .on_press(|s: &mut Studio, tx: &mut Tx| s.finish_text_card(tx)),
+                )
+                .child(panel),
+        )
+    }
+}
+
+fn body_field(s: &Studio, width: f32, height: f32, size: f32, inline: bool) -> El {
+    let field = text_input(&s.draft.input, TextStyle::new(size, font::NORMAL))
+        .key("text-body-input")
+        .on_key_preview(|s: &mut Studio, key, tx| {
+            if !s.draft.input.is_composing()
+                && (key.key == Key::Escape
+                    || key.key == Key::Enter && (key.mods.ctrl || key.mods.cmd))
+            {
+                s.finish_text_card(tx);
+                return true;
+            }
+            false
+        })
+        .label("文本正文")
+        .placeholder("输入正文", c(tone::PLACEHOLDER))
+        .color(c(tone::INK))
+        .caret(c(tone::BLUE), c(tone::SELECTION))
+        .on_edit(|s: &mut Studio| &mut s.draft.input)
+        .on_focus_change(move |s: &mut Studio, focused, tx| {
+            if inline && !focused && s.draft.card.inline {
+                s.sync_text();
+                s.draft.card.inline = false;
+                s.draft.group = None;
+                tx.instant();
+            }
+        });
+    text_viewport("text-body-scroll", field, width, height)
+}
+
+pub(super) fn buttons(
+    s: &Studio,
+    n: &Node,
+    pw: f32,
+    y: f32,
+    model: Option<(String, String, Option<String>)>,
+    stop_in_panel: bool,
+    mut panel: El,
+) -> El {
+    let id = n.id;
+    let task = s.session.jobs.text_task(id);
+    let instruction = s.instruction(id).text.trim();
+    let has_body = !n.prompt.trim().is_empty();
+    let has_input = !instruction.is_empty();
+    let configured = model.is_some();
+    let x = pw - space::MD - metrics::HIT;
+    if task.is_none() && (has_body || has_input || !s.board.inputs(id).is_empty()) {
+        let state = if s.session.director_busy() {
+            Style::Disabled
+        } else {
+            Style::Plain
+        };
+        panel = panel.child(
+            kit::tool(
+                "node-to-director",
+                "newchat",
+                "添加到导演助手，保留已有草稿",
+                metrics::HIT,
+                metrics::HIT,
+                state,
+                move |s: &mut Studio, tx| {
+                    let message = s.instruction(id).text.clone();
+                    s.draft.expanded = false;
+                    s.start_writing_chat(id, model.clone(), tx);
+                    if s.shell.work.message.text.trim().is_empty() && !message.trim().is_empty() {
+                        let mut draft = TextEdit::new(message).with_return_inserts_newline(true);
+                        draft.set_caret(draft.text.len());
+                        s.shell.work.message = draft;
+                    }
+                },
+            )
+            .absolute(x - metrics::COMMAND, y),
+        );
+    }
+    let control = if let Some(task) = task
+        && stop_in_panel
+    {
+        let stopping = is_stopping(s, task);
+        let hint = if stopping {
+            "正在取消…"
+        } else {
+            "取消生成，保留原文"
+        };
+        let style = if stopping {
+            Style::Disabled
+        } else {
+            Style::Plain
+        };
+        kit::tool(
+            "text-stop",
+            "stop",
+            hint,
+            metrics::HIT,
+            metrics::HIT,
+            style,
+            move |s: &mut Studio, tx| {
+                s.session.jobs.cancel(task);
+                tx.instant();
+            },
+        )
+        .radius(radius::TILE)
+        .fill(c(tone::OUTLINE))
+    } else {
+        let enabled = has_input && !s.session.jobs.waiting(id);
+        let failed = s
+            .session
+            .jobs
+            .receipts()
+            .find(|r| r.node_id == Some(id) && r.kind == Some("text"))
+            .is_some_and(|r| matches!(r.status, "failed" | "cancelled"));
+        let hint = if task.is_some() {
+            "正在生成文字…"
+        } else if !has_input {
+            "请先描述想写的内容"
+        } else if !configured {
+            "配置文本模型"
+        } else if failed {
+            "重新生成，确认后发送"
+        } else {
+            "在当前节点生成文本，确认后发送"
+        };
+        let style = if enabled {
+            Style::Plain
+        } else {
+            Style::Disabled
+        };
+        kit::tool(
+            "text-generate",
+            "send",
+            hint,
+            metrics::HIT,
+            metrics::HIT,
+            style,
+            move |s: &mut Studio, tx| s.review_text(id, tx),
+        )
+        .fill(c(if enabled {
+            tone::ACCENT_ACTIVE
+        } else {
+            tone::OUTLINE
+        }))
+        .radius(radius::TILE)
+    };
+    panel.child(control.absolute(x, y))
+}
+
+fn is_stopping(s: &Studio, task: Id) -> bool {
+    s.session
+        .jobs
+        .receipt(task)
+        .is_some_and(|r| r.status == "stopping")
+}
+
+fn fits_progress(width: f32, height: f32) -> bool {
+    width >= 4. * metrics::HIT && height >= 3. * metrics::HIT
+}
+
+fn writing_progress(
+    s: &Studio,
+    mut card: El,
+    id: Id,
+    task: Id,
+    [width, height]: [f32; 2],
+    pad: f32,
+    size: f32,
+) -> El {
+    let stopping = is_stopping(s, task);
+    let status = if stopping {
+        "正在取消…"
+    } else {
+        "正在生成文字…"
+    };
+    let area = format!("text-progress-{id}");
+    if !fits_progress(width, height) {
+        let tip = if stopping { "取消中" } else { "生成中" };
+        return card.child(
+            el().key(area)
+                .label(status)
+                .size(width, height)
+                .center()
+                .child(label(tip, size.min(font::BODY), tone::LESS)),
+        );
+    }
+    // The text transport has no percentage. Only display actual streamed
+    // content, keeping both the document and the graph unchanged until success.
+    let preview = s.session.jobs.text_preview(id).unwrap_or_default();
+    // Keep the cancel target still as the first token arrives.
+    let bottom = height * 0.5;
+    let usable = bottom - space::XS - pad;
+    if !preview.is_empty() && !stopping && usable >= 1.6 * size {
+        let w = width - 2. * pad;
+        card = card.child(
+            rune::col()
+                .size(w, usable)
+                .key(area)
+                .label(status)
+                .scroll(rune::ScrollSpec { stick_bottom: true })
+                .clip_rounded(radius::SMALL)
+                .child(
+                    label(&preview, size, tone::INK)
+                        .key(format!("node-content-{id}"))
+                        .max_w(w)
+                        .wrap()
+                        .shrink_by(0.),
+                )
+                .absolute(pad, pad),
+        );
+    } else {
+        let top = bottom - space::LG - space::SM;
+        card = card.child(
+            el().size(width, space::LG)
+                .key(area)
+                .center()
+                .child(label(status, font::BODY, tone::SECONDARY))
+                .absolute(0., top),
+        );
+    }
+    if s.current() != Some(id) {
+        card = card.child(
+            stop_button(s, task, format!("text-stop-{id}"))
+                .absolute(width * 0.5 - metrics::HIT, bottom),
+        );
+    }
+    card
+}
+
+fn stop_button(s: &Studio, task: Id, key: String) -> El {
+    let stopping = is_stopping(s, task);
+    kit::button(
+        key,
+        if stopping { "取消中" } else { "取消" },
+        2. * metrics::HIT,
+        metrics::HIT,
+        false,
+        !stopping,
+        move |s: &mut Studio, tx| {
+            s.session.jobs.cancel(task);
+            tx.instant();
+        },
+    )
+    .radius(radius::TILE)
+}
+
+pub(super) fn selected_stop(
+    s: &Studio,
+    task: Id,
+    [x, y, width, height]: [f32; 4],
+    [px, py, pw, ph]: [f32; 4],
+    [left, top, right, bottom]: [f32; 4],
+) -> Option<El> {
+    let bx = x + width * 0.5 - metrics::HIT;
+    let by = y + height * 0.5;
+    let end = bx + 2. * metrics::HIT;
+    let base = by + metrics::HIT;
+    let covered = end > px && bx < px + pw && base + space::XS > py && by < py + ph;
+    (fits_progress(width, height)
+        && !covered
+        && bx >= left
+        && end <= right
+        && by >= top
+        && base <= bottom)
+        .then(|| stop_button(s, task, "text-stop".into()).absolute(bx, by))
+}

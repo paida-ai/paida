@@ -19,7 +19,7 @@ const PAD_X: f32 = 20.;
 const HEADER_H: f32 = 50.;
 const FOOTER_H: f32 = 56.;
 
-fn checkbox_glyph(size: f32, checked: bool, disabled: bool) -> El {
+pub(super) fn checkbox_glyph(size: f32, checked: bool, disabled: bool) -> El {
     let base = el()
         .size(size, size)
         .shrink_by(0.)
@@ -41,7 +41,7 @@ fn checkbox_glyph(size: f32, checked: bool, disabled: bool) -> El {
     }
 }
 
-fn checkbox_chip(
+pub(super) fn checkbox_chip(
     key: String,
     text_val: &'static str,
     checked: bool,
@@ -50,6 +50,8 @@ fn checkbox_chip(
     tip: &'static str,
     act: impl Fn(&mut Studio, &mut Tx) + 'static,
 ) -> El {
+    let language = !key.starts_with("cfg-model-cap-");
+    let label_font = if !language { font::BODY } else { font::CONTROL };
     let base = if managed {
         row()
             .key(key.clone())
@@ -68,7 +70,7 @@ fn checkbox_chip(
             .child(
                 caption(
                     text_val,
-                    font::BODY,
+                    label_font,
                     if checked { font::MEDIUM } else { font::NORMAL },
                     if checked { MUTED } else { DISABLED },
                 )
@@ -99,9 +101,9 @@ fn checkbox_chip(
             .child(
                 caption(
                     text_val,
-                    font::BODY,
+                    label_font,
                     if checked { font::MEDIUM } else { font::NORMAL },
-                    if checked { INK } else { LESS },
+                    if checked || language { INK } else { LESS },
                 )
                 .truncate(),
             )
@@ -133,102 +135,6 @@ fn ghost_close_btn() -> El {
             tx.instant();
         });
     paida_ui::hint::<Studio>(btn, "cfg-model-close-x", "关闭")
-}
-
-fn render_text_fields(modal: &ModelModalState, w: f32, managed: bool) -> El {
-    let half = ((w - 8.) * 0.5).max(80.);
-    let limit_half = ((w - 12.) * 0.5).max(80.);
-    col()
-        .w(w)
-        .shrink_by(0.)
-        .gap(12.)
-        .child(
-            row()
-                .w(w)
-                .shrink_by(0.)
-                .gap(12.)
-                .child(modal_input(
-                    "cfg-model-ctx".into(),
-                    &modal.context_window_edit,
-                    "上下文窗口",
-                    "如 128000",
-                    limit_half,
-                    false,
-                    managed,
-                    |s| {
-                        s.gen_ui
-                            .editor
-                            .as_mut()
-                            .and_then(|e| e.model_modal.as_mut())
-                            .map(|m| &mut m.context_window_edit)
-                    },
-                ))
-                .child(modal_input(
-                    "cfg-model-max-out".into(),
-                    &modal.max_output_edit,
-                    "最大输出 token",
-                    "如 8192",
-                    limit_half,
-                    false,
-                    managed,
-                    |s| {
-                        s.gen_ui
-                            .editor
-                            .as_mut()
-                            .and_then(|e| e.model_modal.as_mut())
-                            .map(|m| &mut m.max_output_edit)
-                    },
-                )),
-        )
-        .child(
-            col()
-                .w(w)
-                .shrink_by(0.)
-                .gap(4.)
-                .child(label("能力与输入模态", font::CAPTION, LESS).h(16.))
-                .child(
-                    row()
-                        .w(w)
-                        .shrink_by(0.)
-                        .gap(8.)
-                        .child(checkbox_chip(
-                            "cfg-model-vision".into(),
-                            "支持视觉",
-                            modal.supports_vision,
-                            half,
-                            managed,
-                            "声明模型支持图片输入",
-                            |s, _| {
-                                if let Some(m) = s
-                                    .gen_ui
-                                    .editor
-                                    .as_mut()
-                                    .and_then(|e| e.model_modal.as_mut())
-                                {
-                                    m.supports_vision = !m.supports_vision;
-                                }
-                            },
-                        ))
-                        .child(checkbox_chip(
-                            "cfg-model-tools".into(),
-                            "支持工具",
-                            modal.supports_tools,
-                            half,
-                            managed,
-                            "声明模型支持函数或工具调用",
-                            |s, _| {
-                                if let Some(m) = s
-                                    .gen_ui
-                                    .editor
-                                    .as_mut()
-                                    .and_then(|e| e.model_modal.as_mut())
-                                {
-                                    m.supports_tools = !m.supports_tools;
-                                }
-                            },
-                        )),
-                ),
-        )
 }
 
 fn render_caps_grid(modal: &ModelModalState, w: f32, managed: bool) -> El {
@@ -324,32 +230,65 @@ fn render_audio_fields(modal: &ModelModalState, w: f32, managed: bool) -> El {
     block
 }
 
-fn render_footer(modal: &ModelModalState, content_w: f32, managed: bool) -> El {
+fn render_footer(modal: &ModelModalState, content_w: f32, managed: bool, compact: bool) -> El {
+    let language = modal.domain == ProviderKind::Text;
+    let tight = content_w < 426.;
     let mut bar = row()
         .w(content_w)
-        .h(FOOTER_H)
+        .h(if language && !compact {
+            metrics::MODEL_DIALOG_FOOTER
+        } else {
+            FOOTER_H
+        })
         .shrink_by(0.)
-        .px(PAD_X)
-        .gap(8.)
+        .pb(if language && !compact { space::LG } else { 0. })
+        .px(if tight {
+            space::XS
+        } else if language {
+            space::MD
+        } else {
+            PAD_X
+        })
+        .gap(if tight { space::XXS } else { space::XS })
         .items_center();
 
     if !managed {
+        let reset_text = if modal.domain == ProviderKind::Text {
+            "重置表单"
+        } else {
+            "恢复默认"
+        };
         let reset_btn = el()
             .key("cfg-model-reset")
-            .label("恢复默认")
+            .label(reset_text)
             .button_role()
             .h(28.)
-            .px(8.)
+            .px(if language { 0. } else { space::XS })
             .shrink_by(0.)
             .radius(radius::SMALL)
             .hover(c(ROW.hover))
             .press(c(ROW.pressed))
             .cursor(Cursor::Pointer)
             .center()
-            .child(caption("恢复默认", font::CAPTION, font::NORMAL, LESS))
+            .child(caption(
+                reset_text,
+                if language && !tight {
+                    font::CONTROL
+                } else {
+                    font::CAPTION
+                },
+                font::NORMAL,
+                LESS,
+            ))
             .on_press(|s: &mut Studio, tx: &mut Tx| {
-                if let Some(m) = s.gen_ui.editor.as_mut().and_then(|e| e.model_modal.as_mut()) {
+                if let Some(m) = s
+                    .gen_ui
+                    .editor
+                    .as_mut()
+                    .and_then(|e| e.model_modal.as_mut())
+                {
                     m.reset_defaults();
+                    tx.blur();
                 }
                 tx.instant();
             });
@@ -370,7 +309,11 @@ fn render_footer(modal: &ModelModalState, content_w: f32, managed: bool) -> El {
             .cursor(Cursor::Pointer)
             .child(checkbox_glyph(14., make_default, false))
             .child(caption(
-                "设为默认模型",
+                if tight {
+                    "默认"
+                } else {
+                    "设为默认模型"
+                },
                 font::CAPTION,
                 if make_default {
                     font::MEDIUM
@@ -380,7 +323,12 @@ fn render_footer(modal: &ModelModalState, content_w: f32, managed: bool) -> El {
                 if make_default { INK } else { LESS },
             ))
             .on_press(|s: &mut Studio, tx: &mut Tx| {
-                if let Some(m) = s.gen_ui.editor.as_mut().and_then(|e| e.model_modal.as_mut()) {
+                if let Some(m) = s
+                    .gen_ui
+                    .editor
+                    .as_mut()
+                    .and_then(|e| e.model_modal.as_mut())
+                {
                     m.make_default = !m.make_default;
                 }
                 tx.instant();
@@ -402,15 +350,30 @@ fn render_footer(modal: &ModelModalState, content_w: f32, managed: bool) -> El {
             .px(14.)
             .shrink_by(0.)
             .radius(radius::ELEMENT)
-            .fill(c(CARD))
-            .border(space::HAIR, c(EDGE))
+            .fill(if language {
+                Color::TRANSPARENT
+            } else {
+                c(CARD)
+            })
+            .border(
+                space::HAIR,
+                if language {
+                    Color::TRANSPARENT
+                } else {
+                    c(EDGE)
+                },
+            )
             .hover(c(ROW.hover))
             .press(c(ROW.pressed))
             .cursor(Cursor::Pointer)
             .center()
             .child(caption(
                 if managed { "关闭" } else { "取消" },
-                font::CAPTION,
+                if language {
+                    font::CONTROL
+                } else {
+                    font::CAPTION
+                },
                 font::MEDIUM,
                 INK,
             ))
@@ -428,7 +391,7 @@ fn render_footer(modal: &ModelModalState, content_w: f32, managed: bool) -> El {
                 .label("保存")
                 .button_role()
                 .h(32.)
-                .px(16.)
+                .px(if language { space::SM } else { space::MD })
                 .shrink_by(0.)
                 .radius(radius::ELEMENT)
                 .fill(c(ACTION.normal))
@@ -436,7 +399,16 @@ fn render_footer(modal: &ModelModalState, content_w: f32, managed: bool) -> El {
                 .press(c(ACTION.pressed))
                 .cursor(Cursor::Pointer)
                 .center()
-                .child(caption("保存", font::CAPTION, font::MEDIUM, ON_PRIMARY))
+                .child(caption(
+                    "保存",
+                    if language {
+                        font::CONTROL
+                    } else {
+                        font::CAPTION
+                    },
+                    font::MEDIUM,
+                    ON_PRIMARY,
+                ))
                 .on_press(|s: &mut Studio, tx: &mut Tx| {
                     let outcome = s.gen_ui.editor.as_mut().and_then(|edit| {
                         let is_new = edit
@@ -475,13 +447,22 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
         "添加模型"
     } else if managed {
         "查看模型参数"
+    } else if modal.domain == ProviderKind::Text {
+        "编辑模型配置"
     } else {
         "编辑模型"
     };
 
-    let dw = (w - 32.).clamp(320., 640.);
+    let language = modal.domain == ProviderKind::Text;
+    let max_w = if language {
+        metrics::MODEL_DIALOG_WIDTH
+    } else {
+        640.
+    };
+    let dw = (w - space::XXL).clamp(320., max_w);
     let max_dh = match modal.domain {
-        ProviderKind::Text => 440.,
+        ProviderKind::Text if modal.show_advanced => metrics::MODEL_DIALOG_EXPANDED,
+        ProviderKind::Text => metrics::MODEL_DIALOG_COMPACT,
         ProviderKind::Media => 600.,
     };
     let dh = (h - 32.).clamp(280., max_dh);
@@ -489,20 +470,28 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     let dy = (h - dh) * 0.5;
     let content_w = (dw - space::HAIR * 2.).max(200.);
     let content_h = (dh - space::HAIR * 2.).max(200.);
-    let inner_w = (content_w - PAD_X * 2.).max(160.);
+    let pad = if language { space::MD } else { PAD_X };
+    let inner_w = (content_w - 2. * pad - if language { space::MD } else { 0. }).max(160.);
     let err_txt_w = (inner_w - 42.).max(60.);
     let err_h = modal
         .error
         .as_deref()
         .map_or(0., |e| estimate_error_h(e, err_txt_w));
-    let scroll_h = (content_h - HEADER_H - space::HAIR * 2. - err_h - FOOTER_H).max(80.);
+    let smart_h = if language { metrics::HIT } else { 0. };
+    let compact = language && h < 620.;
+    let footer_h = if language && !compact {
+        metrics::MODEL_DIALOG_FOOTER
+    } else {
+        FOOTER_H
+    };
+    let scroll_h = (content_h - HEADER_H - smart_h - space::HAIR * 2. - err_h - footer_h).max(80.);
 
     let mut header = row()
         .w(content_w)
         .h(HEADER_H)
         .shrink_by(0.)
-        .px(PAD_X)
-        .gap(8.)
+        .px(pad)
+        .gap(space::XS)
         .items_center()
         .child(caption(title, font::SECTION, font::BOLD, INK));
     if managed {
@@ -518,41 +507,48 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     let mut body_col = col()
         .w(content_w)
         .shrink_by(0.)
-        .px(PAD_X)
-        .py(14.)
-        .gap(12.)
-        .child(modal_input(
-            "cfg-model-id".into(),
-            &modal.id_edit,
-            "模型 ID",
-            id_placeholder,
-            inner_w,
-            true,
-            managed,
-            |s| {
-                s.gen_ui
-                    .editor
-                    .as_mut()
-                    .and_then(|e| e.model_modal.as_mut())
-                    .map(|m| &mut m.id_edit)
-            },
-        ))
-        .child(modal_input(
-            "cfg-model-label".into(),
-            &modal.label_edit,
-            "显示名称（可选）",
-            "留空则沿用模型 ID",
-            inner_w,
-            false,
-            managed,
-            |s| {
-                s.gen_ui
-                    .editor
-                    .as_mut()
-                    .and_then(|e| e.model_modal.as_mut())
-                    .map(|m| &mut m.label_edit)
-            },
-        ));
+        .px(pad)
+        .py(if compact { space::XS } else { 14. })
+        .gap(if language && modal.show_advanced {
+            space::LG
+        } else {
+            space::SM
+        });
+    if let Some(help) = super::text_dialog::smart_help(modal, inner_w) {
+        body_col = body_col.child(help);
+    }
+    let id_field = modal_input(
+        "cfg-model-id".into(),
+        &modal.id_edit,
+        "模型 ID",
+        id_placeholder,
+        inner_w,
+        true,
+        managed,
+        |s| {
+            s.gen_ui
+                .editor
+                .as_mut()
+                .and_then(|e| e.model_modal.as_mut())
+                .map(|m| &mut m.id_edit)
+        },
+    );
+    body_col = body_col.child(id_field).child(modal_input(
+        "cfg-model-label".into(),
+        &modal.label_edit,
+        "显示名称（可选）",
+        "留空则沿用模型 ID",
+        inner_w,
+        false,
+        managed,
+        |s| {
+            s.gen_ui
+                .editor
+                .as_mut()
+                .and_then(|e| e.model_modal.as_mut())
+                .map(|m| &mut m.label_edit)
+        },
+    ));
 
     if modal.domain == ProviderKind::Media {
         let mod_w = ((inner_w - 16.) / 3.).max(64.);
@@ -585,7 +581,12 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
                 managed,
                 tip,
                 move |s, _| {
-                    if let Some(m) = s.gen_ui.editor.as_mut().and_then(|e| e.model_modal.as_mut()) {
+                    if let Some(m) = s
+                        .gen_ui
+                        .editor
+                        .as_mut()
+                        .and_then(|e| e.model_modal.as_mut())
+                    {
                         m.toggle_media_modality(modality);
                     }
                 },
@@ -602,7 +603,9 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     }
 
     body_col = match modal.modality {
-        ModelModality::Text => body_col.child(render_text_fields(modal, inner_w, managed)),
+        ModelModality::Text => body_col.child(super::text_dialog::text_fields(
+            modal, inner_w, managed, compact,
+        )),
         ModelModality::Audio => body_col.child(render_audio_fields(modal, inner_w, managed)),
         ModelModality::Image | ModelModality::Video => body_col
             .child(render_caps_grid(modal, inner_w, managed))
@@ -621,8 +624,14 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     let mut shell = col()
         .size(content_w, content_h)
         .child(header)
-        .child(widgets::hairline(content_w, HAIRLINE))
-        .child(scroll_body);
+        .child(widgets::hairline(
+            content_w,
+            if language { MENU } else { HAIRLINE },
+        ));
+    if language {
+        shell = shell.child(super::text_dialog::smart(modal, content_w, managed));
+    }
+    shell = shell.child(scroll_body);
 
     if let Some(err) = modal.error.as_deref() {
         let err_box = row()
@@ -650,8 +659,11 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     }
 
     shell = shell
-        .child(widgets::hairline(content_w, HAIRLINE))
-        .child(render_footer(modal, content_w, managed));
+        .child(widgets::hairline(
+            content_w,
+            if language { MENU } else { HAIRLINE },
+        ))
+        .child(render_footer(modal, content_w, managed, compact));
 
     let dialog = el()
         .key("cfg-model-dialog")
@@ -679,7 +691,16 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
         .absolute(0., 0.)
         .hit()
         .on_wheel(|_: &mut Studio, _, _| true)
-        .fill(c(SCRIM).alpha(appearance::dim(0.58, 0.28)))
+        .backdrop_blur(if language {
+            metrics::MODEL_SCRIM_BLUR
+        } else {
+            0.
+        })
+        .fill(c(SCRIM).alpha(if language {
+            appearance::dim(0.58, 0.55)
+        } else {
+            appearance::dim(0.58, 0.28)
+        }))
         .on_press(|s: &mut Studio, tx: &mut Tx| {
             if let Some(edit) = s.gen_ui.editor.as_mut() {
                 edit.cancel_model_modal();

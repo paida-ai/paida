@@ -138,13 +138,16 @@ def handoff(executable, root, project):
     with start(command, project, [], env) as c:
         assert c.initialize() == {"canvas_state", "node_get", "task_get", "task_list"}
         node = c.call("node_get", node_id=1)
-        assert node["kind"] == "text" and node["position"] == [354, 236], node
+        assert node["kind"] == "text" and node["size"] == [336, 336], node
+        assert node["tag"] == "none" and node["paper"] == "default", node
+        x, y = node["position"]
+        assert [x + node["size"][0] / 2, y + node["size"][1] / 2] == [480, 305], node
         try:
             c.send(
                 "tools/call",
                 {
                     "name": "node_update",
-                    "arguments": {"node_id": 1, "prompt": "blocked"},
+                    "arguments": {"node_id": 1, "prompt": "blocked", "tag": "orange", "paper": "red"},
                 },
             )
         except RuntimeError as error:
@@ -159,18 +162,27 @@ def handoff(executable, root, project):
             "node_update",
             node_id=1,
             prompt="影子掠过长廊",
+            tag="yellow",
+            paper="blue",
             if_revision=base["revision"],
         )
         c.denied(
-            "node_update", node_id=1, prompt="过期编辑", if_revision=base["revision"]
+            "node_update", node_id=1, prompt="过期编辑", tag="none", if_revision=base["revision"]
         )
+        c.call("canvas_undo")
+        undone = c.call("node_get", node_id=1)
+        assert (undone["tag"], undone["paper"], undone["prompt"]) == ("none", "default", "")
+        c.call("canvas_redo")
         c.call("project_save")
     [reopened] = replay(executable, root, [], [0.22], project=project)
     assert any(e.get("text") == "影子掠过长廊" for e in reopened)
+    assert lookup(reopened, "node-tag-1"), "missing node tag after reopening in the desktop"
     raw = (project / "episodes/ep01/canvases/main.canvas.json").read_text(
         encoding="utf8"
     )
     assert "blocked" not in raw and "过期编辑" not in raw and "appearance" not in raw
+    saved = json.loads(raw)["nodes"]["1"]
+    assert (saved["paper"], saved["tag"]) == ("blue", "yellow")
     print(
         "OK  desktop -> read-only MCP -> authorized edit -> desktop, stale writes denied"
     )
@@ -183,7 +195,7 @@ def corner(executable, root):
         [
             act(0.18, "new-canvas"),
             wait_for_canvas(0.46),
-            act(0.54, "zoom-in"),
+            key(0.54, "+"),
             point(0.96, 795, 504, button="secondary"),
             key(1.3, "Right"),
             key(1.65, "Down"),
@@ -269,23 +281,29 @@ def production_views(executable, root):
     state = json.loads(raw)
     assert state["production_views"] == [[state["active"], True]]
     assert "临时手记" not in raw and "asset_role" not in raw
-    restored, board, ordinary = replay(
+    restored, board, selector, same, ordinary = replay(
         executable,
         root,
         [
             {"t": 0.41, "type": "move", "key": "production-catalog", "wait_s": 8},
             act(0.92, "production-asset-1"),
             act(1.37, "production-switch"),
-            act(1.82, "production-choice-1"),
+            act(1.82, "production-canvas-0"),
+            act(2.41, "tab-create"),
+            wait_for_canvas(2.73),
         ],
-        [0.72, 1.23, 2.18],
+        [0.72, 1.23, 1.68, 2.18, 3.01],
     )
     assert lookup(restored, "production-catalog") and not lookup(restored, "assistant")
     assert lookup(board, "production-dock") and lookup(board, "node-body-1")
+    assert lookup(selector, "production-canvas-new") and not lookup(selector, "production-choice-1")
+    assert lookup(same, "production-dock") and lookup(same, "node-body-1")
     assert lookup(ordinary, "canvas-tools") and not lookup(ordinary, "production-rail")
+    assert not lookup(ordinary, "node-body-1")
+    old = state["active"]
     state = json.loads((root / "device.json").read_text(encoding="utf8"))
-    assert "production_views" not in state
-    print("OK  asset list on restart, original role and regular-canvas return, no draft in preferences")
+    assert state["production_views"] == [[old, False]] and state["active"] != old
+    print("OK  asset list on restart, project-local selector, new ordinary tab, no draft in preferences")
 
 
 def presentation(executable, root):
@@ -318,7 +336,8 @@ def presentation(executable, root):
     assert all(lookup(group, f"palette-label-{i}") for i in range(8))
     assert lookup(tip, "action-hint").get("label") == "设置"
     assert not lookup(clean, "action-hint")
-    assert lookup(menu, "project-open") and not lookup(saved, "project-save")
+    assert lookup(menu, "project-menu-home") and not lookup(saved, "project-save")
+    assert not lookup(menu, "visit-project-1")
     device = json.loads((root / "device.json").read_text(encoding="utf8"))
     assert device["appearance"] == "system" and len(device["recent"]) >= 1
     assert set(device) == {
@@ -385,8 +404,8 @@ def permissions(executable, root):
         != lookup(reset, "current-project")["label"]
     )
     assert not lookup(reset, "project-opening")
-    assert not lookup(initial, "delete")["focusable"]
-    assert not lookup(initial, "undo")["focusable"]
+    assert not lookup(initial, "delete")
+    assert not lookup(initial, "undo")
     for page in [locked, reset]:
         assert lookup(page, "mcp-right-0")["focusable"]
         assert not lookup(page, "mcp-right-2")["focusable"]
@@ -462,8 +481,10 @@ def narrow(executable, root):
                 wait_for_canvas(0.54),
                 act(0.88, "open-assets"),
                 act(1.48, "add-video"),
-                act(2.04, "zoom-in"),
-                act(2.51, "zoom-out"),
+                act(2.04, "zoom-reset"),
+                act(2.23, "zoom-larger"),
+                act(2.51, "zoom-reset"),
+                act(2.72, "zoom-smaller"),
             ],
             [1.93, 2.41, 2.94],
             theme="light",
@@ -471,7 +492,9 @@ def narrow(executable, root):
         )
         for page in pages:
             left, top, w, h = lookup(page, "view-controls")["rect"]
-            assert h > w / 2, (w, h)
+            assert (w, h) == (158, 36), (w, h)
+            for name in ("zoom-in", "zoom-out", "fit", "delete", "undo", "redo"):
+                assert not lookup(page, name), name
             for name in ["pick-provider", "edit-panel", "generate", "canvas-tools"]:
                 x, y, width, height = lookup(page, name)["rect"]
                 assert (
@@ -480,7 +503,7 @@ def narrow(executable, root):
                     or x + width <= left
                     or y + height <= top
                 ), (name, x, y, w, h)
-            for name in ["zoom-in", "zoom-out", "fit", "zoom-reset", "undo", "redo"]:
+            for name in ["pointer-options", "view-map", "view-wires", "zoom-reset"]:
                 x, y, width, height = lookup(page, name)["rect"]
                 assert (
                     x >= left
@@ -488,7 +511,9 @@ def narrow(executable, root):
                     and x + width <= left + w + 0.5
                     and y + height <= top + h + 0.5
                 ), name
-    print("OK  compact view controls never cover the video prompt or provider selector")
+        widths = [lookup(page, "node-body-1")["rect"][2] for page in pages]
+        assert widths[1] > widths[0] and abs(widths[0] - widths[2]) < 0.1, widths
+    print("OK  single-row canvas controls, zoom round trip and video prompt clearance")
 
 
 def main():

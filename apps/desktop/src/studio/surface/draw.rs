@@ -1,26 +1,62 @@
 use super::*;
-use paida_ui::appearance::Elevation;
-use rune::{PixelsWrap, PointerButton, Shape, canvas};
+use rune::{PixelsWrap, PointerButton};
 use std::collections::BTreeSet;
+
+/// Titles normally shrink more slowly than the card. In a dense column the
+/// next title can then reach the film above it. Query just the title strip in
+/// the spatial index. Use saved positions so a passing drag cannot resize rows.
+fn title_metrics(s: &Studio, id: Id, active: bool) -> Option<(f32, f32, f32)> {
+    let zoom = s.board.view.zoom;
+    let scale = zoom.sqrt().clamp(0.48, 1.18);
+    let gap = tone::space::XXS * scale;
+    let line = (tone::space::LG * scale).max(tone::font::DETAIL);
+    if zoom < 1. {
+        let node = &s.board.nodes[&id];
+        let [x, y] = node.pos;
+        let margin = tone::space::HAIR / 2.;
+        let top = y - (line + gap + margin) / zoom;
+        let mut room = line + gap;
+        for other in s.board.in_rect([x, top], [x + node.size[0], y]) {
+            let above = &s.board.nodes[&other];
+            let separation = y - (above.pos[1] + above.size[1]);
+            if separation >= 0. {
+                room = room.min(separation * zoom - margin);
+            }
+        }
+        if room < line + gap {
+            let compact = room / (tone::space::LG + tone::space::XXS);
+            // No invisible hit target on a neighboring image. The card body
+            // remains selectable and a selected card always has its tag tool.
+            if compact < 0.30 && !active {
+                return None;
+            }
+            let scale = compact.clamp(0.30, scale);
+            return Some((scale, tone::space::LG * scale, tone::space::XXS * scale));
+        }
+    }
+    Some((scale, line, gap))
+}
 
 pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
     s.editor.viewport.set([w, h]);
     let eye = s.session.board.view;
-    let mut gap = 18. * eye.zoom;
-    while gap < 15. {
-        gap *= 2.;
-    }
-    while gap > 30. {
-        gap *= 0.5;
-    }
+    let empty = s.board.nodes.is_empty();
+    let gap = if empty {
+        18.
+    } else {
+        (18. * eye.zoom).clamp(10., 40.)
+    };
+    let grid = if empty {
+        0.78
+    } else {
+        0.43 * ((eye.zoom - 0.28) / 0.22).clamp(0., 1.)
+    };
     let dx = eye.offset[0].rem_euclid(gap);
     let dy = eye.offset[1].rem_euclid(gap);
     let pan_cursor = if s.editor.right_pan.is_some() || s.editor.panning {
         Cursor::Grabbing
-    } else if s.lab.space {
+    } else if s.lab.space || !s.editor.select_tool {
         Cursor::Grab
-    } else if s.editor.select_tool {
-        Cursor::Crosshair
     } else {
         Cursor::Default
     };
@@ -39,18 +75,21 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         .clip_rounded(0.)
         .on_layout_tx(|s: &mut Studio, [_, _, width, height], tx| {
             s.initial_layout(width, height, tx)
-        })
-        .on_wheel(Studio::wheel)
-        .on_magnify(Studio::magnify);
+        });
     page = drop::attach_canvas_drop(page);
+    // Only surface content should own viewport gestures. An editor is a
+    // sibling of this layer, so reaching either end of a long prompt never
+    // forwards its wheel gesture to the board behind it.
     let mut canvas_layer = el()
         .key("canvas-layer")
+        .on_wheel(Studio::wheel)
+        .on_magnify(Studio::magnify)
         .absolute(0., 0.)
         .size(w, h)
         .cursor(pan_cursor)
         .pointer_buttons([PointerButton::Secondary])
         .on_secondary_press_local(move |s: &mut Studio, p, tx| {
-            s.backdrop_context([p.x, p.y], w, h, tx);
+            s.backdrop_context([p.x, p.y], tx);
         })
         .on_drag(Studio::secondary_pan_drag);
     canvas_layer = canvas_layer.child(
@@ -62,7 +101,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 [dx, dy, gap, gap],
                 PixelsWrap::Repeat,
             )
-            .layer_opacity(if s.board.nodes.is_empty() { 0.78 } else { 0.46 })
+            .layer_opacity(grid)
             .cursor(pan_cursor)
             .pointer_buttons([PointerButton::Middle])
             .on_drag(Studio::backdrop),
@@ -79,67 +118,65 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
     if s.editor.drag.is_some() || s.editor.group_drag.is_some() {
         ids.extend(s.session.selected.iter().copied());
     }
-    if eye.zoom < 0.22 {
-        let mut overview = Shape::new();
-        for (&gid, group) in &s.session.board.groups {
-            if let Some([gx, gy, gw, gh]) = groups::group_screen_rect(s, gid) {
-                let swatch = group
-                    .color
-                    .and_then(|idx| tone::TAGS.get(idx as usize).copied())
-                    .unwrap_or(tone::EDGE_STRONG);
-                overview = overview.rect([gx, gy, gw.max(2.), gh.max(2.)], c(swatch).alpha(0.12));
-            }
-        }
-        for id in ids {
-            let n = &s.session.board.nodes[&id];
-            let [x, y] = s.location(id);
-            let colour = if s.session.selected.contains(&id) {
-                tone::BLUE
-            } else {
-                match n.kind {
-                    Kind::Image => tone::GRID,
-                    Kind::Video => tone::BLUE,
-                    Kind::Text => tone::VIOLET,
-                    Kind::Audio => tone::TAGS[0],
-                }
-            };
-            overview = overview.rect(
-                [
-                    x,
-                    y,
-                    (n.size[0] * eye.zoom).max(1.),
-                    (n.size[1] * eye.zoom).max(1.),
-                ],
-                c(colour),
-            );
-        }
-        canvas_layer = canvas_layer.child(canvas(overview).size(w, h).absolute(0., 0.));
-        canvas_layer = drop::draw_indicator(s, canvas_layer);
-        page = page.child(canvas_layer);
-        return super::super::controls::chrome(s, w, h, page);
-    }
-
     canvas_layer = groups::draw_frames(s, w, h, canvas_layer);
-    canvas_layer = wires::draw_wires(s, &ids, w, h, canvas_layer);
+    let (quiet, active) = wires::wire_layers(s, w, h);
+    canvas_layer = canvas_layer.child(quiet);
     let mut order = ids.into_iter().collect::<Vec<_>>();
-    order.sort_by_key(|i| s.session.selected.contains(i));
+    let selection: BTreeSet<_> = s.session.selected.iter().copied().collect();
+    order.sort_by_key(|i| selection.contains(i));
+    // At extreme fit-to-board scales, avoid decoding media or binding a full
+    // interaction tree for cards smaller than a single legible symbol. The
+    // threshold depends on each card's on-screen size, not a zoom preset.
+    let mut tiny = rune::Shape::new();
+    let mut full = Vec::with_capacity(order.len());
     for id in order {
+        let n = &s.board.nodes[&id];
+        let [nw, nh] = n.size.map(|side| side * eye.zoom);
+        if nw >= 12. && nh >= 7. {
+            full.push(id);
+            continue;
+        }
+        let [x, y] = s.location(id);
+        let ink = if selection.contains(&id) {
+            tone::CANVAS_RING
+        } else if n.kind == Kind::Text {
+            super::super::panel::paper(n.paper)
+        } else {
+            tone::SUBTLE
+        };
+        tiny = tiny.rect([x, y, nw.max(1.), nh.max(1.)], c(ink));
+    }
+    if !tiny.is_empty() {
+        canvas_layer = canvas_layer.child(
+            rune::canvas(tiny)
+                .key("distant-cards")
+                .size(w, h)
+                .absolute(0., 0.),
+        );
+    }
+    let order = full;
+    for &id in &order {
         let n = &s.session.board.nodes[&id];
         let [x, y] = s.location(id);
-        let selected = s.session.selected.contains(&id);
+        let selected = selection.contains(&id);
         let (nw, nh) = (n.size[0] * eye.zoom, n.size[1] * eye.zoom);
         let main = s.visible_clip(n);
-        if selected {
-            let ring_r = if main.is_some() || n.image.is_some() {
-                12.5
+        let radius = tone::radius::node(nw, nh);
+        let hovered = s.editor.hovered_node == Some(id);
+        if selected || hovered {
+            let pad = (eye.zoom * 3.).clamp(1.5, 3.);
+            let stroke = (eye.zoom * 1.5).clamp(0.65, 1.5);
+            let ink = if selected {
+                tone::CANVAS_RING
             } else {
-                tone::radius::MENU + 1.5
+                tone::DISABLED
             };
             canvas_layer = canvas_layer.child(
-                el().size(nw + 3., nh + 3.)
-                    .absolute(x - 1.5, y - 1.5)
-                    .border(1.6, c(tone::BLUE))
-                    .radius(ring_r),
+                el().key(format!("node-ring-{id}"))
+                    .size(nw + pad * 2., nh + pad * 2.)
+                    .absolute(x - pad, y - pad)
+                    .border(stroke, c(ink))
+                    .radius(radius + pad),
             );
         }
         let body = if n.kind == Kind::Audio {
@@ -156,6 +193,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 false,
             );
             el().size(nw, nh)
+                .key(format!("node-body-{id}"))
                 .child(video)
                 .on_secondary_press_local(move |s: &mut Studio, p, tx| {
                     if s.shell.enabled {
@@ -172,14 +210,18 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             })
         } else if let Some(path) = &n.image {
             el().size(nw, nh)
-                .radius(11.)
-                .clip_rounded(11.)
+                .radius(radius)
+                .clip_rounded(radius)
                 .key(format!("node-body-{id}"))
                 .fill(c(tone::MEDIA_TILE))
-                .child(el().size(nw, nh).pixels_fit(
-                    &s.still_card(id, path, n.size[0].max(360.)),
-                    SurfaceFit::Fill,
-                ))
+                .child(if n.camera().is_some() {
+                    el().size(nw, nh).pixels_fit(
+                        &s.still_card(id, path, n.size[0].max(360.)),
+                        SurfaceFit::Fill,
+                    )
+                } else {
+                    s.flat_image(id, path, [nw, nh], false)
+                })
                 .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
                 .on_secondary_press_local(move |s: &mut Studio, p, tx| {
                     if s.shell.enabled {
@@ -188,45 +230,82 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     }
                 })
         } else {
+            let text = n.kind == Kind::Text;
             let card = el()
                 .key(format!("node-body-{id}"))
                 .size(nw, nh)
-                .fill(c(tone::SURF))
-                .clip_rounded(tone::radius::MENU)
-                .radius(tone::radius::MENU)
-                .border(1., c(if selected { tone::EDGE_STRONG } else { tone::EDGE }))
-                .elevation(tone::BUTTON_SHADOW)
-                .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
+                .fill(c(super::super::panel::paper(n.paper)))
+                .clip_rounded(radius)
+                .radius(radius)
+                .border(eye.zoom.clamp(0.5, 1.), c(tone::EDGE))
+                .on_drag(move |s: &mut Studio, d, tx| {
+                    s.drag_node(id, d, tx);
+                    if text
+                        && d.phase == Phase::Up
+                        && d.clicks == 2
+                        && s.editor.selected_link.is_none()
+                        && !d.cancelled()
+                        && !s.lab.space
+                        && !tx.mods().shift
+                        && d.dx.hypot(d.dy) < 4.
+                    {
+                        if s.shell.enabled {
+                            s.edit_text_card(id, false, tx);
+                        } else {
+                            tx.focus("node-prompt", false);
+                        }
+                    }
+                })
                 .on_secondary_press_local(move |s: &mut Studio, p, tx| {
                     if s.shell.enabled {
                         s.open_node_popup(id, [x + p.x, y + p.y]);
                         tx.instant();
                     }
                 });
-            if !n.prompt.is_empty() {
-                card.child(
-                    label(&n.prompt, tone::font::BODY, tone::INK)
-                        .max_w((nw - 28.).max(8.))
-                        .wrap()
-                        .absolute(14., 14.),
-                )
-            } else if nw > 125. && nh > 76. {
-                let (drawing, title) = match n.kind {
-                    Kind::Text => ("text", "写下想法"),
-                    Kind::Image => ("image", "图片"),
-                    Kind::Video => ("video", "视频"),
-                    Kind::Audio => ("wave", "音频"),
+            if text || !n.prompt.is_empty() {
+                let blank = n.prompt.is_empty();
+                let margin = if text && n.size[0] == n.size[1] {
+                    28.
+                } else {
+                    14.
                 };
-                card.child(
-                    rune::col()
-                        .size(nw, nh)
-                        .center()
-                        .gap(tone::space::XS)
-                        .child(controls::glyph(drawing, 24., tone::SUBTLE))
-                        .child(label(title, tone::font::CAPTION, tone::MUTED)),
-                )
+                let pad = (margin * eye.zoom).min(nw.min(nh) * 0.22);
+                let size = (tone::font::BODY * eye.zoom).clamp(3., 36.);
+                if text && s.shell.enabled {
+                    s.text_card_content(card, id, [nw, nh], pad, size, &n.prompt)
+                } else {
+                    card.child(
+                        label(
+                            if blank {
+                                "双击编辑文本"
+                            } else {
+                                &n.prompt
+                            },
+                            size,
+                            if blank { tone::SUBTLE } else { tone::INK },
+                        )
+                        .key(format!("node-content-{id}"))
+                        .max_w((nw - 2. * pad).max(1.))
+                        .wrap()
+                        .absolute(pad, pad),
+                    )
+                }
             } else {
-                card
+                let (drawing, title) = if n.kind == Kind::Image {
+                    ("image", "图片")
+                } else {
+                    ("video", "视频")
+                };
+                let size = (nh * 0.18).clamp(6., 36.);
+                let mut empty = rune::col()
+                    .size(nw, nh)
+                    .center()
+                    .gap(tone::space::XS)
+                    .child(controls::glyph(drawing, size, tone::SUBTLE));
+                if nw > 128. && nh > 76. {
+                    empty = empty.child(label(title, tone::font::CAPTION, tone::MUTED));
+                }
+                card.child(empty)
             }
         };
         let body = drop::attach_node_drop(body, id, n.kind).on_hover_change(
@@ -268,7 +347,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         }
         let is_waiting = s.session.jobs.waiting(id);
         let rec_count = s.session.jobs.recoverable_for(id).len();
-        if nw > 154. && is_waiting {
+        if nw > 154. && is_waiting && s.session.jobs.text_task(id).is_none() {
             let pending_n = s.session.jobs.pending_count(id);
             let generating = s
                 .session
@@ -338,37 +417,49 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     }),
             );
         }
-        if nw > 100. {
+        if (nw >= 42. || (selected && nw >= 28.))
+            && let Some((scale, line, gap)) = title_metrics(s, id, selected || hovered)
+        {
+            let size = tone::font::BODY * scale;
+            let icon = size + scale;
+            let top = y - line - gap;
+            let tag_width =
+                if s.shell.enabled && (selected || n.tag != crate::canvas::NodeTag::None) {
+                    line
+                } else {
+                    0.
+                };
             let kind_icon = match n.kind {
                 Kind::Text => "text",
                 Kind::Image => "image",
                 Kind::Video => "video",
                 Kind::Audio => "wave",
             };
-            let icon_tone = if n.kind == Kind::Audio {
-                tone::TAGS[0]
-            } else if selected {
-                tone::SECONDARY
+            let title_ink = if selected || hovered {
+                tone::LESS
             } else {
-                tone::MUTED
+                tone::SUBTLE
             };
             canvas_layer = canvas_layer.child(
                 rune::row()
                     .key(format!("handle-{id}"))
-                    .absolute(x, y - 26.)
-                    .size(nw, 22.)
+                    .absolute(x, top)
+                    .size(nw - tag_width, line)
+                    .px(gap)
                     .items_center()
-                    .gap(5.)
-                    .child(controls::glyph(kind_icon, 13., icon_tone))
+                    .gap(gap)
+                    .cursor(Cursor::Grab)
                     .child(
-                        label(
-                            &n.title,
-                            12.5,
-                            if selected { tone::INK } else { tone::LESS },
-                        )
-                        .max_w((nw - 20.).max(24.))
-                        .single_line()
-                        .truncate_fade(),
+                        paida_ui::glyph::scaled(kind_icon, icon, title_ink)
+                            .key(format!("kind-{id}"))
+                            .shrink_by(0.),
+                    )
+                    .child(
+                        label(&n.title, size, title_ink)
+                            .key(format!("node-title-{id}"))
+                            .max_w((nw - tag_width - icon - 3. * gap).max(1.))
+                            .single_line()
+                            .truncate_fade(),
                     )
                     .on_hover_change(move |s: &mut Studio, over, tx| {
                         if over {
@@ -381,29 +472,40 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
                     .on_secondary_press_local(move |s: &mut Studio, p, tx| {
                         if s.shell.enabled {
-                            s.open_node_popup(id, [x + p.x, y - 26. + p.y]);
+                            s.open_node_popup(id, [x + p.x, top + p.y]);
                             tx.instant();
                         }
                     }),
             );
+            if tag_width > 0. {
+                let picker = tags::Picker { id, library: false };
+                canvas_layer = canvas_layer.child(
+                    tags::trigger(picker, n.tag, tag_width).absolute(x + nw - tag_width, top),
+                );
+            }
         }
-        canvas_layer = wires::draw_ports(s, id, selected, canvas_layer);
     }
+    canvas_layer = canvas_layer.child(active);
+    for id in order {
+        canvas_layer = wires::draw_ports(s, id, selection.contains(&id), canvas_layer);
+    }
+    canvas_layer = wires::wire_handles(s, canvas_layer);
 
-    canvas_layer = groups::draw_headers(s, w, h, canvas_layer);
+    let (mut canvas_layer, headers) = groups::draw_headers(s, w, h, canvas_layer);
     if let Some((a, b)) = s.editor.marquee {
         let (lo, hi) = bounds(a, b);
         canvas_layer = canvas_layer.child(
-            el().size(hi[0] - lo[0], hi[1] - lo[1])
+            el().key("canvas-marquee")
+                .size(hi[0] - lo[0], hi[1] - lo[1])
                 .absolute(lo[0], lo[1])
-                .fill(c(tone::BLUE).alpha(0.09))
-                .border(1., c(tone::BLUE).alpha(0.75))
-                .radius(5.),
+                .fill(c(tone::BLUE).alpha(0.10))
+                .border(tone::space::HAIR, c(tone::BLUE))
+                .radius(tone::radius::MARQUEE),
         );
     }
     canvas_layer = drop::draw_indicator(s, canvas_layer);
     page = page.child(canvas_layer);
-    page = super::super::panel::inspector(s, w, h, page);
+    page = super::super::panel::inspector(s, w, h, page, &headers);
     let mut page = super::super::controls::chrome(s, w, h, page);
     if !s.shell.enabled
         && let Some(overlay) = s.editor_overlay(w, h)

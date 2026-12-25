@@ -31,6 +31,7 @@ pub(crate) struct RecoveryMeta {
     pub prompt: String,
     pub seed: Option<u32>,
     pub originals: Vec<(Id, PathBuf)>,
+    pub text_sources: Vec<Id>,
     pub prior: Option<PathBuf>,
     pub previous_prompt: String,
 }
@@ -160,6 +161,14 @@ impl Session {
             .clone()
             .ok_or("任务缺少外部任务号，无法恢复")?;
         let node_id = entry.node_id.ok_or("任务缺少原节点记录，无法恢复到画布")?;
+        if !attach_as_new
+            && self
+                .board
+                .canvas_for_node(node_id)
+                .is_some_and(|id| id != self.board.active_canvas_id())
+        {
+            return Err("请切回原节点所在的画布再核对任务".into());
+        }
         let cap = match entry.capability {
             Some(c) => c,
             None => infer_capability(entry.kind.as_deref(), !entry.originals.is_empty())?,
@@ -207,6 +216,7 @@ impl Session {
             prompt: entry.prompt.clone(),
             seed: entry.seed,
             originals: originals.clone(),
+            text_sources: entry.text_sources.clone(),
             prior: entry.prior.clone(),
             previous_prompt: entry.previous_prompt.clone(),
         };
@@ -292,6 +302,7 @@ impl Session {
                         model: meta.model_id.filter(|m| !m.trim().is_empty()),
                         capability: cap,
                         references: meta.originals.iter().map(|(id, _)| *id).collect(),
+                        text_reference_ids: meta.text_sources,
                         seed: meta.seed,
                     };
                     let generated = Generated {
@@ -611,6 +622,7 @@ impl Session {
         }
         if let Some(pos) = self.jobs.receipts.iter().position(|r| r.task_id == task_id) {
             let entry = self.jobs.receipts.remove(pos).unwrap();
+            self.jobs.writing.remove(&task_id);
             if svc_ext.is_none()
                 && let (Some(s), Some(e)) = (entry.service_id, entry.external_id)
             {

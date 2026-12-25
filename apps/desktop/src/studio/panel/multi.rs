@@ -71,28 +71,20 @@ pub(super) fn toolbar(s: &Studio, w: f32, h: f32, stage: El) -> El {
 
     let can_dist = count >= 3;
     let group_id = shared_group(s);
-    let mut bar = row()
-        .key("multi-tools")
-        .role("toolbar")
-        .label("多选整理工具栏")
-        .items_center()
-        .gap(2.)
-        .padding(5.)
-        .radius(radius::MENU)
-        .fill(c(tone::SURF))
-        .border(space::HAIR, c(tone::EDGE))
-        .elevation(tone::BUTTON_SHADOW)
-        .hit()
-        .child(
-            el().px(8.)
-                .h(26.)
-                .center()
-                .child(label(format!("已选 {count}"), font::CAPTION, tone::SECONDARY)),
-        )
-        .child(el().size(1., 16.).fill(c(tone::OUTLINE)));
-
+    let summary = el().px(space::XS).h(26.).center().child(label(
+        format!("已选 {count}"),
+        font::CAPTION,
+        tone::SECONDARY,
+    ));
+    let mut alignment = row().items_center().gap(2.);
     for (key, glyph_name, tip, mode, enabled) in [
-        ("align-left", "align-left", "左对齐", ArrangeMode::AlignLeft, true),
+        (
+            "align-left",
+            "align-left",
+            "左对齐",
+            ArrangeMode::AlignLeft,
+            true,
+        ),
         (
             "align-center",
             "align-center",
@@ -100,8 +92,20 @@ pub(super) fn toolbar(s: &Studio, w: f32, h: f32, stage: El) -> El {
             ArrangeMode::AlignCenterX,
             true,
         ),
-        ("align-right", "align-right", "右对齐", ArrangeMode::AlignRight, true),
-        ("align-top", "align-top", "顶对齐", ArrangeMode::AlignTop, true),
+        (
+            "align-right",
+            "align-right",
+            "右对齐",
+            ArrangeMode::AlignRight,
+            true,
+        ),
+        (
+            "align-top",
+            "align-top",
+            "顶对齐",
+            ArrangeMode::AlignTop,
+            true,
+        ),
         (
             "align-middle",
             "align-middle",
@@ -130,9 +134,15 @@ pub(super) fn toolbar(s: &Studio, w: f32, h: f32, stage: El) -> El {
             ArrangeMode::DistributeVertical,
             can_dist,
         ),
-        ("tidy-grid", "tidy", "整理网格 · ⌥⇧F", ArrangeMode::TidyGrid, true),
+        (
+            "tidy-grid",
+            "tidy",
+            "整理网格 · ⌥⇧F",
+            ArrangeMode::TidyGrid,
+            true,
+        ),
     ] {
-        bar = bar.child(tool_btn(key, glyph_name, tip, enabled, move |s, _| {
+        alignment = alignment.child(tool_btn(key, glyph_name, tip, enabled, move |s, _| {
             s.edit(Operation::ArrangeNodes(ArrangeNodes {
                 node_ids: s.session.selected.clone(),
                 mode,
@@ -142,17 +152,21 @@ pub(super) fn toolbar(s: &Studio, w: f32, h: f32, stage: El) -> El {
         }));
     }
 
-    bar = bar
-        .child(el().size(1., 16.).fill(c(tone::OUTLINE)))
-        .child(tool_btn("multi-group", "group", "编组 · ⌘G", true, |s, _| {
+    let mut actions = row().items_center().gap(2.).child(tool_btn(
+        "multi-group",
+        "group",
+        "编组 · ⌘G",
+        true,
+        |s, _| {
             s.edit(Operation::GroupNodes(GroupNodes {
                 node_ids: s.session.selected.clone(),
                 title: None,
                 color: None,
             }));
-        }));
+        },
+    ));
     if let Some(gid) = group_id {
-        bar = bar.child(tool_btn(
+        actions = actions.child(tool_btn(
             "multi-ungroup",
             "ungroup",
             "解组 · ⇧⌘G",
@@ -162,10 +176,16 @@ pub(super) fn toolbar(s: &Studio, w: f32, h: f32, stage: El) -> El {
             },
         ));
     }
-    bar = bar
-        .child(icon("multi-clone", "copy", "克隆所选 · ⌘D", false, |s, _| {
-            s.clone_ids(s.session.selected.clone());
-        }))
+    actions = actions
+        .child(icon(
+            "multi-clone",
+            "copy",
+            "克隆所选 · ⌘D",
+            false,
+            |s, _| {
+                s.clone_ids(s.session.selected.clone());
+            },
+        ))
         .child(icon(
             "multi-delete",
             "trash",
@@ -174,10 +194,46 @@ pub(super) fn toolbar(s: &Studio, w: f32, h: f32, stage: El) -> El {
             |s, _| s.delete_selection(),
         ));
 
-    let bar_w = if group_id.is_some() { 548. } else { 516. };
-    let bar_h = 44.;
-    let left = s.shell.left(w) + metrics::CANVAS_TOOLS + 16.;
-    let bar_x = ((l + r - bar_w) * 0.5).clamp(left.min(w - bar_w - 12.), (w - bar_w - 12.).max(12.));
+    let center = (l + r) * 0.5;
+    let lane = super::placement::Lane::for_node(s, w, h, center);
+    let full = if group_id.is_some() { 548. } else { 516. };
+    let compact = lane.width() < full;
+    let bar_w = if compact { 300. } else { full };
+    let bar_h = if compact { 80. } else { 44. };
+    let divider = || el().size(space::HAIR, space::MD).fill(c(tone::OUTLINE));
+    let bar = if compact {
+        rune::col()
+            .items_center()
+            .gap(space::XXS)
+            .child(alignment)
+            .child(
+                row()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(summary)
+                    .child(divider())
+                    .child(actions),
+            )
+    } else {
+        row()
+            .items_center()
+            .gap(2.)
+            .child(summary)
+            .child(divider())
+            .child(alignment)
+            .child(divider())
+            .child(actions)
+    }
+    .key("multi-tools")
+    .role("toolbar")
+    .label("多选整理工具栏")
+    .padding(5.)
+    .radius(radius::MENU)
+    .fill(c(tone::SURF))
+    .border(space::HAIR, c(tone::EDGE_SOFT))
+    .elevation(tone::BUTTON_SHADOW)
+    .hit();
+    let bar_x = (center - bar_w * 0.5).clamp(lane.left, (lane.right - bar_w).max(lane.left));
     let min_y = if s.shell.enabled {
         metrics::TITLE_BAR + 52.
     } else {
@@ -190,5 +246,10 @@ pub(super) fn toolbar(s: &Studio, w: f32, h: f32, stage: El) -> El {
     } else {
         min_y
     };
-    stage.child(bar.absolute(bar_x, bar_y))
+    stage.child(
+        el().size(bar_w, bar_h)
+            .center()
+            .absolute(bar_x, bar_y)
+            .child(bar),
+    )
 }

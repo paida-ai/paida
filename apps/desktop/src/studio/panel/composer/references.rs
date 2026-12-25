@@ -1,0 +1,329 @@
+//! Input reference thumbnail strip and overflow handling for the node composer.
+use super::super::NodePopover;
+use crate::canvas::{Id, Kind, Node};
+use crate::studio::*;
+use paida_ui::{
+    controls::{self as kit, Style},
+    glyph::scaled as glyph,
+    paint::caption,
+};
+use rune::{FileDialogOptions, row};
+
+const STRIP_LEFT: f32 = tone::space::MD;
+const RIGHT_ACTIONS_INSET: f32 = 64.;
+const STRIP_RIGHT_GAP: f32 = tone::space::SM;
+const SLOT_GAP: f32 = tone::space::XS;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StripPlan {
+    pub capacity: usize,
+    pub visible: usize,
+    pub hidden: usize,
+}
+
+impl StripPlan {
+    #[cfg(test)]
+    pub(super) fn slots_rendered(self) -> usize {
+        self.visible + usize::from(self.hidden > 0)
+    }
+}
+
+/// Exact number of reference slots (after `add-ref`) that fit to the left of
+/// `node-copy-prompt` and `node-expand` without clipping or overlap.
+pub(super) fn slot_capacity(pw: f32, side: f32) -> usize {
+    if !pw.is_finite() || !side.is_finite() || side <= 0. {
+        return 0;
+    }
+    let limit = pw - RIGHT_ACTIONS_INSET - STRIP_RIGHT_GAP;
+    let avail = limit - STRIP_LEFT;
+    if avail <= side {
+        return 0;
+    }
+    let step = side + SLOT_GAP;
+    ((avail - side) / step).floor() as usize
+}
+
+/// Partition `total_refs` valid incoming edges into directly visible thumbnails
+/// and an optional last-slot `+N` overflow trigger.
+pub(super) fn plan_strip(pw: f32, side: f32, total_refs: usize) -> StripPlan {
+    let capacity = slot_capacity(pw, side);
+    if capacity == 0 {
+        return StripPlan {
+            capacity: 0,
+            visible: 0,
+            hidden: 0,
+        };
+    }
+    if total_refs <= capacity {
+        StripPlan {
+            capacity,
+            visible: total_refs,
+            hidden: 0,
+        }
+    } else {
+        let visible = capacity - 1;
+        StripPlan {
+            capacity,
+            visible,
+            hidden: total_refs - visible,
+        }
+    }
+}
+
+pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compact: bool) -> El {
+    let id = n.id;
+    let y = if large {
+        16.
+    } else if compact {
+        6.
+    } else {
+        12.
+    };
+    let media_target = matches!(n.kind, Kind::Image | Kind::Video);
+    let refs_first = s.ordinary_media(n);
+    let mut refs = row()
+        .key("node-reference-strip")
+        .gap(SLOT_GAP)
+        .items_center()
+        .absolute(STRIP_LEFT, y);
+    if !refs_first {
+        refs = refs.child(add_button(id, media_target, side, large));
+    }
+
+    let mut valid_refs = s.session.board.inputs(id);
+    let plan = plan_strip(pw, side, valid_refs.len());
+    if refs_first {
+        // Group visible thumbnails without moving a currently visible source
+        // into overflow when another reference is connected.
+        valid_refs[..plan.visible].sort_by_key(|&from| match s.board.get(from).map(|v| v.kind) {
+            Some(Kind::Text) => 0,
+            Some(Kind::Image) => 1,
+            _ => 2,
+        });
+    }
+    for &from in valid_refs.iter().take(plan.visible) {
+        if let Some(source) = s.session.board.get(from) {
+            refs = refs.child(ref_thumb(s, source, side));
+        }
+    }
+    if plan.hidden > 0 {
+        refs = refs.child(overflow_button(
+            s.draft.popover == Some(NodePopover::LinkedInputs),
+            side,
+            valid_refs.len(),
+            plan.hidden,
+        ));
+    }
+    if refs_first {
+        refs = refs.child(add_button(id, media_target, side, large));
+    }
+    refs
+}
+
+pub(in crate::studio::panel) fn open_reference_files(id: Id, studio: &mut Studio, tx: &mut Tx) {
+    let source = studio.session.root.clone();
+    tx.open_files(
+        FileDialogOptions {
+            title: "添加参考素材并连接到节点".into(),
+            ..Default::default()
+        },
+        move |s: &mut Studio, result, tx| {
+            if !s.accepts_picker(&source) {
+                return;
+            }
+            match result {
+                Ok(Some(files)) => {
+                    for file in files {
+                        if let Err(err) = s.import_reference(id, file) {
+                            s.session.jobs.note(err);
+                            break;
+                        }
+                    }
+                }
+                Err(e) => s.session.jobs.note(format!("选择文件失败 · {e}")),
+                Ok(None) => (),
+            }
+            tx.wake_after(Duration::from_millis(50));
+        },
+    );
+}
+
+fn add_button(id: Id, media_target: bool, side: f32, large: bool) -> El {
+    let tip = if media_target {
+        "添加参考（画布文字/图片或本机导入）"
+    } else {
+        "添加参考素材"
+    };
+    kit::scaled_tool(
+        "add-ref",
+        "plus",
+        tip,
+        [side; 2],
+        if large { 22. } else { tone::metrics::TOOL_ICON },
+        Style::Plain,
+        move |studio: &mut Studio, tx| {
+            if studio
+                .board
+                .get(id)
+                .is_some_and(|n| matches!(n.kind, Kind::Text | Kind::Image | Kind::Video))
+            {
+                studio.draft.toggle_popover(if media_target {
+                    NodePopover::AddReference
+                } else {
+                    NodePopover::RefPicker
+                });
+                tx.instant();
+                return;
+            }
+            open_reference_files(id, studio, tx);
+        },
+    )
+    .shrink_by(0.)
+    .radius(tone::radius::ELEMENT)
+    .fill(c(tone::HOVER_SOFT))
+    .border(tone::space::HAIR, c(tone::SLOT))
+}
+
+fn ref_thumb(s: &Studio, r: &Node, side: f32) -> El {
+    let from = r.id;
+    let key = format!("ref-{from}");
+    let has_text = r.kind == Kind::Text && !r.prompt.trim().is_empty();
+    let media = s
+        .current()
+        .and_then(|id| s.board.get(id))
+        .is_some_and(|v| s.ordinary_media(v));
+    let can_preview = has_text && media;
+    let can_insert = media && r.kind == Kind::Image && r.image.is_some();
+    let tip = match r.kind {
+        Kind::Text if can_preview => format!("预览文字参考 · {}", r.title),
+        Kind::Text if has_text => format!("定位文字来源 · {}", r.title),
+        Kind::Text => format!("空文本（不参与生成）· {}", r.title),
+        Kind::Image if can_insert => format!("插入图片引用 · {}", r.title),
+        Kind::Image if r.image.is_some() => format!("图片参考 · {}", r.title),
+        Kind::Image => format!("空图片节点 · {}", r.title),
+        Kind::Video => format!("视频参考 · {}", r.title),
+        Kind::Audio => format!("音频参考 · {}", r.title),
+    };
+    let icon_size = if side <= 28. { 14. } else { 16. };
+    let thumb = kit::action(&key, &tip, side, side, move |s: &mut Studio, tx| {
+        s.sync_text();
+        if can_insert {
+            super::ref_picker::insert_picture(s, from, tx);
+            return;
+        }
+        if can_preview {
+            s.draft.toggle_popover(NodePopover::TextReference(from));
+            tx.instant();
+            return;
+        }
+        let [w, h] = s.editor.viewport.get();
+        s.locate_node(from, w, h);
+        tx.instant();
+    })
+    .shrink_by(0.)
+    .radius(tone::radius::ELEMENT)
+    .clip_rounded(tone::radius::ELEMENT)
+    .border(tone::space::HAIR, c(tone::EDGE_SOFT))
+    .press_scale(tone::duration::PRESS_SCALE)
+    .center();
+
+    let thumb = match r.kind {
+        Kind::Image => {
+            if let Some(path) = r.image.as_ref() {
+                thumb.fill(c(tone::MEDIA_TILE)).child(
+                    el().size(side, side)
+                        .pixels_fit(&s.still_card(from, path, 360.), SurfaceFit::Fill),
+                )
+            } else {
+                thumb
+                    .fill(c(tone::PAPER))
+                    .hover(c(tone::ROW.hover))
+                    .press(c(tone::ROW.pressed))
+                    .child(glyph("image", icon_size, tone::MUTED))
+            }
+        }
+        Kind::Video => {
+            if let Some(clip) = r.roll.main()
+                && let Some(image) = s.video_poster(clip)
+            {
+                thumb
+                    .fill(c(tone::MEDIA_TILE))
+                    .child(el().size(side, side).pixels_fit(&image, SurfaceFit::Fill))
+            } else {
+                thumb
+                    .fill(c(tone::PAPER))
+                    .hover(c(tone::ROW.hover))
+                    .press(c(tone::ROW.pressed))
+                    .child(glyph("video", icon_size, tone::SECONDARY))
+            }
+        }
+        Kind::Audio => thumb
+            .fill(c(tone::PAPER))
+            .hover(c(tone::ROW.hover))
+            .press(c(tone::ROW.pressed))
+            .child(glyph("wave", icon_size, tone::TAGS[0])),
+        Kind::Text if can_preview => thumb
+            .fill(c(tone::TEXT_REF))
+            .hover(c(tone::ROW.hover))
+            .press(c(tone::ROW.pressed))
+            .child(glyph("text-ref", icon_size, tone::TEXT_REF_INK)),
+        Kind::Text => thumb
+            .fill(c(tone::PAPER))
+            .hover(c(tone::ROW.hover))
+            .press(c(tone::ROW.pressed))
+            .child(glyph(
+                "text",
+                icon_size,
+                if has_text { tone::INK } else { tone::MUTED },
+            )),
+    };
+    paida_ui::hint::<Studio>(thumb, &key, &tip)
+}
+
+fn overflow_button(open: bool, side: f32, total: usize, hidden: usize) -> El {
+    let key = "node-ref-overflow";
+    let tip = format!("查看全部 {total} 个输入参考（其余 {hidden} 个）");
+    let count_label = if hidden > 99 && side < 36. {
+        "99+".to_owned()
+    } else if hidden > 999 {
+        "999+".to_owned()
+    } else {
+        format!("+{hidden}")
+    };
+    let text_size = if side < 36. || hidden > 99 {
+        tone::font::DETAIL
+    } else {
+        tone::font::CAPTION
+    };
+    let btn = kit::action(key, &tip, side, side, move |studio: &mut Studio, tx| {
+        studio.draft.toggle_popover(NodePopover::LinkedInputs);
+        tx.instant();
+    })
+    .shrink_by(0.)
+    .a11y_selected(open)
+    .radius(tone::radius::ELEMENT)
+    .fill(c(if open {
+        tone::TOOL.active
+    } else {
+        tone::HOVER_SOFT
+    }))
+    .hover(c(tone::TOOL.hover))
+    .press(c(tone::TOOL.pressed))
+    .press_scale(tone::duration::PRESS_SCALE)
+    .border(
+        tone::space::HAIR,
+        c(if open { tone::BLUE } else { tone::SLOT }),
+    )
+    .center()
+    .child(
+        caption(
+            count_label,
+            text_size,
+            tone::font::MEDIUM,
+            if open { tone::BLUE } else { tone::INK },
+        )
+        .single_line()
+        .max_w((side - 4.).max(16.)),
+    );
+    paida_ui::hint::<Studio>(btn, key, &tip)
+}

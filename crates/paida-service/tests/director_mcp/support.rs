@@ -187,8 +187,7 @@ fn handle_client(
             let _ = s.flush();
         }
         MockPlan::HangFirst => {
-            let first =
-                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"开始\"}}]}\n\n";
+            let first = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"开始\"}}]}\n\n";
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{first}"
             );
@@ -227,6 +226,7 @@ pub fn chat_catalogue(base_url: &str) -> Catalogue {
         supports_vision: true,
         context_window: Some(32_000),
         max_output_tokens: Some(1024),
+        advanced: None,
     });
     profile.models = vec![model];
     let mut defaults = BTreeMap::new();

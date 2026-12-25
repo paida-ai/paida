@@ -389,7 +389,14 @@ fn menus_and_asset_filter_separate_audio_from_dialogue_notes() {
     t.click("filters-reset");
 
     // Drama board node menu exposes Audio distinctly from Dialogue.
-    t.click("join-screen");
+    t.click("fixed-home");
+    t.click("nav-studio");
+    t.ui.wheel_event(rune::WheelEvent::new(0., -170.).at(390., 117.));
+    t.refresh();
+    for _ in 0..3 {
+        t.ui.frame(0.25);
+    }
+    t.click("latest-drama");
     t.click("stage-1");
     t.click("production-add");
     assert!(t.ui.find("production-menu").is_some());

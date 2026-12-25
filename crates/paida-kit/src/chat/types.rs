@@ -243,6 +243,11 @@ pub struct ChatRequest {
     pub max_output_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
+    /// Generated locally after matching the selected level to the model.
+    /// Never deserialize wire overrides from caller-provided JSON.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub reasoning: Option<super::ReasoningParams>,
 }
 
 /// Normalized token accounting returned by providers when available.
@@ -254,6 +259,9 @@ pub struct ChatUsage {
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub cache_write_tokens: u64,
+    /// Reasoning tokens already included in `output_tokens`, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
 }
 
 impl ChatUsage {
@@ -304,6 +312,25 @@ pub struct ChatReply {
     pub dropped_tool_calls: usize,
 }
 
+/// Only declarative metadata is accepted from a provider directory.
+/// Expressions and endpoint options are never imported from the network.
+#[derive(Clone, Default, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct TextHints {
+    pub video: Option<bool>,
+    pub pdf: Option<bool>,
+    pub structured: Option<bool>,
+    pub search: Option<bool>,
+    pub mid_system: Option<bool>,
+    pub levels: Option<Vec<String>>,
+}
+
+impl TextHints {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 /// Operator-only model entry discovered via `chat::models`.
 /// Capabilities remain `None` unless explicitly stated by the remote directory.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -320,6 +347,8 @@ pub struct DiscoveredModel {
     pub supports_vision: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_by: Option<String>,
+    #[serde(default, skip_serializing_if = "TextHints::is_empty")]
+    pub hints: TextHints,
 }
 
 pub(crate) fn is_valid_tool_name(name: &str) -> bool {
@@ -479,6 +508,11 @@ pub(crate) fn parse_openai_usage(value: &Value, responses: bool) -> Option<ChatU
     } else {
         "prompt_tokens_details"
     };
+    let output_details_key = if responses {
+        "output_tokens_details"
+    } else {
+        "completion_tokens_details"
+    };
     let input = obj.get(input_key)?.as_u64()?;
     let output = obj.get(output_key)?.as_u64()?;
     let details_val = obj.get(details_key);
@@ -502,13 +536,34 @@ pub(crate) fn parse_openai_usage(value: &Value, responses: bool) -> Option<ChatU
     if total_cached > input {
         return None;
     }
+    // Reasoning tokens are a subset of output tokens; invalid optional fields yield None.
+    let reasoning_tokens = parse_reasoning_tokens(obj, output_details_key, output);
     // OpenAI reports cached tokens inside prompt/input totals; subtract for plain input.
     Some(ChatUsage {
         input_tokens: input - total_cached,
         output_tokens: output,
         cache_read_tokens: cache_read,
         cache_write_tokens: cache_write,
+        reasoning_tokens,
     })
+}
+
+fn parse_reasoning_tokens(
+    obj: &serde_json::Map<String, Value>,
+    details_key: &str,
+    output_tokens: u64,
+) -> Option<u64> {
+    let candidate = match obj.get(details_key) {
+        Some(Value::Object(details)) => details
+            .get("reasoning_tokens")
+            .filter(|v| !v.is_null())
+            .or_else(|| obj.get("reasoning_tokens")),
+        None | Some(Value::Null) => obj.get("reasoning_tokens"),
+        Some(_) => return None,
+    };
+    candidate
+        .and_then(Value::as_u64)
+        .filter(|&n| n <= output_tokens)
 }
 
 pub(crate) fn parse_anthropic_usage(value: &Value) -> Option<ChatUsage> {
@@ -522,6 +577,7 @@ pub(crate) fn parse_anthropic_usage(value: &Value) -> Option<ChatUsage> {
         output_tokens: output,
         cache_read_tokens: cache_read,
         cache_write_tokens: cache_write,
+        reasoning_tokens: None,
     })
 }
 
@@ -544,3 +600,6 @@ pub(crate) fn clean_model_id(raw: &str, secret: Option<&str>) -> Option<String> 
     }
     Some(trimmed.to_owned())
 }
+
+#[cfg(test)]
+mod usage_tests;

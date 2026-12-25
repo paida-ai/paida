@@ -38,7 +38,7 @@ impl Grant {
             Self::Write => "允许修改画布",
             Self::ReadMedia => "允许读取素材",
             Self::Generation => "允许外部生成与传图",
-            Self::Director => "允许导演对话",
+            Self::Director => "允许导演对话与文本生成",
             Self::CopyProject => "允许复制到本机项目库",
         }
     }
@@ -223,9 +223,9 @@ const fn row_tooltip(
             if !flags.write || !flags.allow_generation {
                 "需先开启“允许修改画布”与“允许外部生成与传图”"
             } else if !flags.read_media {
-                "已可纯文本与元数据对话；附带参考图另需开启“允许读取素材”"
+                "可对话和生成文本。附带参考图还需开启“允许读取素材”"
             } else {
-                "允许查看历史、发起对话、停止与确认提案"
+                "允许生成文本、查看历史、发起对话、停止任务与确认提案"
             }
         }
         Grant::CopyProject => {

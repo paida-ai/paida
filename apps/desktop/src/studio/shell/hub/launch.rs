@@ -29,9 +29,20 @@ impl Studio {
         }
         self.dismiss_hub();
         self.gen_ui.close_page();
+        let drama = matches!(
+            intent,
+            Intent::Idea(Source::Drama, ..)
+                | Intent::Go(Stage::Script | Stage::Assets | Stage::AssetList)
+        ) || (self.shell.home_visible
+            && self.shell.hub.section == Section::Drama
+            && matches!(
+                intent,
+                Intent::Tool(_) | Intent::PickImage(_) | Intent::Media(..)
+            ));
         self.shell.hub.pending = Some(intent);
         let result = match path {
             Some(path) => self.begin_open(path),
+            None if drama => self.new_document(ProjectKind::Drama),
             None => self.new_canvas(),
         };
         match result {
@@ -51,7 +62,7 @@ impl Studio {
             return;
         };
         match intent {
-            Intent::Go(stage) => self.enter_stage(stage),
+            Intent::Go(stage) => self.enter_home_stage(stage),
             Intent::Locate(id, w, h) => {
                 self.enter_stage(self.shell.work.canvas());
                 self.locate_node(id, w, h);
@@ -82,7 +93,7 @@ impl Studio {
                 if script {
                     self.shell.hub.script = files::multiline("");
                     self.shell.hub.script_asset = None;
-                    self.enter_stage(if self.shell.hub.intake == 2 {
+                    self.enter_home_stage(if self.shell.hub.intake == 2 {
                         Stage::Assets
                     } else {
                         Stage::Script
@@ -138,11 +149,13 @@ impl Studio {
         let asset_role = match title {
             "导演手记" | "创作想法" => Some(AssetRole::Note),
             "剧本" => Some(AssetRole::Script),
+            "分镜故事板" => Some(AssetRole::Storyboard),
             "对白与声音" => Some(AssetRole::Dialogue),
             _ => None,
         };
         let (position, title) = self.session.centered_placement(Kind::Text, center, title);
         let op = Operation::Create(Create {
+            square_text: false,
             asset_role,
             kind: Type::Text,
             position,
@@ -161,7 +174,13 @@ impl Studio {
             Image => self.open_creation(CreateMode::Image),
             Video => self.open_creation(CreateMode::Video),
             Scene | Retouch => self.show_dialog(Dialog::Images(tool)),
-            Board if self.shell.home_visible && !self.shell.recent.is_empty() => {
+            Board
+                if self.shell.home_visible
+                    && self
+                        .recent_indices(self.shell.hub.section == Section::Drama)
+                        .next()
+                        .is_some() =>
+            {
                 self.show_dialog(Dialog::Projects(Stage::Shots))
             }
             _ if self.shell.home_visible => self.launch(None, Intent::Tool(tool)),
@@ -227,6 +246,14 @@ impl Studio {
             let Some(id) = receipt.node_id.filter(|_| receipt.status == "completed") else {
                 continue;
             };
+            if self
+                .board
+                .canvas_for_node(id)
+                .is_some_and(|origin| origin != self.board.active_canvas_id())
+            {
+                pending.push_back((task, after));
+                continue;
+            }
             changed = true;
             match after {
                 Arrival::Mention => self.add_reference(id),

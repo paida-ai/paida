@@ -80,7 +80,7 @@ fn parse_opts(args: &[&str], desktop: bool) -> Result<Options, String> {
 fn director_and_audio_player_auth_matrix_discovery_and_cli_options() {
     let all = catalogue(full_access());
     let again = catalogue(full_access());
-    assert_eq!(all.len(), 51);
+    assert_eq!(all.len(), 61);
     assert_eq!(
         all.iter()
             .map(|s| (s.name, &s.input_schema))
@@ -170,7 +170,12 @@ fn director_and_audio_player_auth_matrix_discovery_and_cli_options() {
     }
 
     assert!(
-        Request::parse(director_media_access(), "director_send", json!({"prompt":"hi"})).is_err()
+        Request::parse(
+            director_media_access(),
+            "director_send",
+            json!({"prompt":"hi"})
+        )
+        .is_err()
     );
     assert!(
         Request::parse(
@@ -241,10 +246,17 @@ fn director_and_audio_player_auth_matrix_discovery_and_cli_options() {
         )
         .is_err()
     );
-    let default_gen = parse_opts(&["--project", p, "--write", "--allow-generation"], false).unwrap();
+    let default_gen =
+        parse_opts(&["--project", p, "--write", "--allow-generation"], false).unwrap();
     assert!(!default_gen.access.allow_director);
     let granted = parse_opts(
-        &["--project", p, "--write", "--allow-generation", "--allow-director"],
+        &[
+            "--project",
+            p,
+            "--write",
+            "--allow-generation",
+            "--allow-director",
+        ],
         false,
     )
     .unwrap();
@@ -264,12 +276,18 @@ fn director_mcp_http_loopback_lifecycle_security_and_isolation() {
     let proj_b = env.base.join("proj-b");
 
     let mut session = Session::open(proj_a).unwrap();
-    let text_id = session.create(Kind::Text, [0., 0.], "开场", "旧提示").unwrap();
-    let img_id = session.create(Kind::Image, [200., 0.], "海报", "站台").unwrap();
+    let text_id = session
+        .create(Kind::Text, [0., 0.], "开场", "旧提示")
+        .unwrap();
+    let img_id = session
+        .create(Kind::Image, [200., 0.], "海报", "站台")
+        .unwrap();
     let img_rel = format!("{MEDIA}/still.png");
     write_png(&session.root, &img_rel);
     session.board.nodes.get_mut(&img_id).unwrap().image = Some(PathBuf::from(&img_rel));
-    let audio_id = session.create(Kind::Audio, [400., 0.], "旁白", "轻声").unwrap();
+    let audio_id = session
+        .create(Kind::Audio, [400., 0.], "旁白", "轻声")
+        .unwrap();
     let wav_rel = format!("{MEDIA}/narration.wav");
     let wav_path = session.root.join(&wav_rel);
     fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
@@ -438,7 +456,9 @@ fn director_mcp_http_loopback_lifecycle_security_and_isolation() {
         "POST",
         "/mcp",
         Some(tok),
-        Some(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"director_send","arguments":{"prompt":"no","confirm":false}}})),
+        Some(
+            &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"director_send","arguments":{"prompt":"no","confirm":false}}}),
+        ),
         "application/json, text/event-stream",
         sid.as_deref(),
     );
@@ -473,7 +493,9 @@ fn director_mcp_http_loopback_lifecycle_security_and_isolation() {
         "POST",
         "/mcp",
         Some(tok),
-        Some(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"director_send","arguments":{"prompt":"检查旁白","references":[audio_id],"include_images":false,"confirm":true}}})),
+        Some(
+            &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"director_send","arguments":{"prompt":"检查旁白","references":[audio_id],"include_images":false,"confirm":true}}}),
+        ),
         "application/json, text/event-stream",
         sid.as_deref(),
     );
@@ -496,7 +518,9 @@ fn director_mcp_http_loopback_lifecycle_security_and_isolation() {
         "POST",
         "/v1/operations/director_send",
         Some(tok),
-        Some(&json!({"thread_id":tid,"prompt":"分析图文","references":[audio_id,img_id],"include_images":true,"confirm":true})),
+        Some(
+            &json!({"thread_id":tid,"prompt":"分析图文","references":[audio_id,img_id],"include_images":true,"confirm":true}),
+        ),
         "application/json",
         None,
     );
@@ -509,13 +533,19 @@ fn director_mcp_http_loopback_lifecycle_security_and_isolation() {
         "POST",
         "/v1/operations/director_send",
         Some(tok),
-        Some(&json!({"thread_id":tid,"prompt":"修改提示","references":[text_id],"tools":true,"confirm":true})),
+        Some(
+            &json!({"thread_id":tid,"prompt":"修改提示","references":[text_id],"tools":true,"confirm":true}),
+        ),
         "application/json",
         None,
     );
     assert_eq!(s3, 200, "{b3}");
     let cur3 = wait_cur(false);
-    let msg3 = cur3["thread"]["messages"].as_array().unwrap().last().unwrap();
+    let msg3 = cur3["thread"]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
     let mid3 = msg3["id"].as_u64().unwrap();
     assert_eq!(msg3["proposals"][0]["call_id"], "call_rev_1");
 
@@ -568,7 +598,10 @@ fn director_mcp_http_loopback_lifecycle_security_and_isolation() {
         "application/json",
         None,
     );
-    assert_eq!(serde_json::from_str::<Value>(&ng).unwrap()["prompt"], "新提示词");
+    assert_eq!(
+        serde_json::from_str::<Value>(&ng).unwrap()["prompt"],
+        "新提示词"
+    );
 
     // Turn 4: Stale reference guard rejects decision after canvas mutation.
     let (s4, _, b4) = http_request(
@@ -576,7 +609,9 @@ fn director_mcp_http_loopback_lifecycle_security_and_isolation() {
         "POST",
         "/v1/operations/director_send",
         Some(tok),
-        Some(&json!({"thread_id":tid,"prompt":"再改一次","references":[text_id],"tools":true,"confirm":true})),
+        Some(
+            &json!({"thread_id":tid,"prompt":"再改一次","references":[text_id],"tools":true,"confirm":true}),
+        ),
         "application/json",
         None,
     );
@@ -644,7 +679,10 @@ fn director_mcp_http_loopback_lifecycle_security_and_isolation() {
         {
             break;
         }
-        assert!(wait_delta.elapsed() < Duration::from_secs(5), "no delta: {cur}");
+        assert!(
+            wait_delta.elapsed() < Duration::from_secs(5),
+            "no delta: {cur}"
+        );
         thread::sleep(Duration::from_millis(10));
     }
     let (ss, _, bs) = http_request(
@@ -659,7 +697,11 @@ fn director_mcp_http_loopback_lifecycle_security_and_isolation() {
     assert_eq!(ss, 200, "{bs}");
     let cur5 = wait_cur(false);
     assert_eq!(
-        cur5["thread"]["messages"].as_array().unwrap().last().unwrap()["state"],
+        cur5["thread"]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["state"],
         "stopped"
     );
 
@@ -710,4 +752,69 @@ fn director_mcp_http_loopback_lifecycle_security_and_isolation() {
     drop(link);
     stop.store(true, Ordering::Release);
     let _ = owner.join().unwrap();
+}
+
+// The caller can pick a configured level, not an expression or arbitrary JSON.
+// Confirm that the mapping survives the whole chain through the real encoder.
+#[cfg(feature = "http")]
+#[test]
+fn reasoning_level_uses_local_configuration_and_preserves_director_consent() {
+    use paida_core::generation::{Catalogue, Settings, TextAdvanced, TextField};
+    let env = IsolatedEnv::new("reasoning");
+    let mut session = Session::open(env.base.join("book")).unwrap();
+    let mock = MockChat::start(vec![MockPlan::Text("收到"), MockPlan::Text("继续")]);
+    let mut p = chat_catalogue(&mock.base_url).profiles()[0].clone();
+    p.models[0].text_model.as_mut().unwrap().advanced = Some(TextAdvanced {
+        reasoning_levels: vec!["low".into(), "high".into()],
+        reasoning_mapping: r#"{"reasoning_effort": reasoningLevel == "high" ? "high" : "minimal"}"#
+            .into(),
+        manual: [TextField::Mapping].into(),
+        ..Default::default()
+    });
+    let summary = p.summary();
+    assert_eq!(
+        summary["models"][0]["text_capabilities"]["reasoning_levels"],
+        json!(["low", "high"])
+    );
+    assert!(!summary.to_string().contains("minimal"));
+    session.services = Catalogue::new(Settings {
+        services: vec![p],
+        ..Default::default()
+    })
+    .unwrap();
+
+    let command = |args| Request::parse(director_text_access(), "director_send", args);
+    let request = json!({"prompt":"写一个分镜", "reasoning_level":"low","confirm":true});
+    assert!(Request::parse(Access::default(), "director_send", request.clone()).is_err());
+    for field in ["reasoning_mapping", "reasoning_effort", "body", "headers"] {
+        let mut altered = request.clone();
+        altered[field] = json!("override");
+        assert!(command(altered).is_err());
+    }
+    assert!(command(json!({"prompt":"内容", "reasoning_level":"high","confirm":false})).is_err());
+    let invalid =
+        command(json!({"prompt":"内容", "reasoning_level":"unknown","confirm":true})).unwrap();
+    assert!(
+        dispatch::execute(&mut session, invalid)
+            .unwrap_err()
+            .contains("推理等级")
+    );
+    assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
+    assert!(session.director_current().is_none());
+    for args in [request, json!({"prompt":"继续", "confirm":true})] {
+        dispatch::execute(&mut session, command(args).unwrap()).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while session.director_busy() {
+            session.director_tick();
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(8));
+        }
+    }
+    let sent = mock.bodies.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["reasoning_effort"], "minimal");
+    assert_eq!(sent[0]["model"], "director-v1");
+    assert!(sent[0]["messages"].is_array() && sent[0]["stream"] == true);
+    assert!(sent[1].get("reasoning_effort").is_none());
+    assert!(!sent[0].to_string().contains("reasoningLevel"));
 }

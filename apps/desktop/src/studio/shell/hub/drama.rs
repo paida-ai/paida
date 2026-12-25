@@ -236,7 +236,8 @@ pub(in crate::studio::shell) fn studio(s: &Studio, w: f32, h: f32) -> (El, f32) 
     let cols = if w < 850. { 3 } else { 4 };
     let cw = (w - space::MD * (cols - 1) as f32) / cols as f32;
     let rh = cw / metrics::COVER_ASPECT + 68.;
-    let count = s.shell.recent.len().min(12);
+    let projects: Vec<_> = s.recent_indices(true).take(12).collect();
+    let count = projects.len();
     let bottom = base + 74. + count.div_ceil(cols) as f32 * rh;
     let mut app = el()
         .size(w, bottom)
@@ -261,7 +262,11 @@ pub(in crate::studio::shell) fn studio(s: &Studio, w: f32, h: f32) -> (El, f32) 
         .child(landing::skills(w, sy + 16., true));
     let y = sy + 87.;
     let main_w = (deck_h * metrics::COVER_ASPECT).min(w * 0.37);
-    let last = s.shell.recent.first().cloned();
+    let last = projects
+        .iter()
+        .map(|&i| &s.shell.recent[i])
+        .find(|p| s.opened(p).is_some() || s.shell.index.issue(p).is_none())
+        .cloned();
     let (heading, name, image) = match &last {
         Some(path) => (
             "继续上次的项目",
@@ -326,7 +331,7 @@ pub(in crate::studio::shell) fn studio(s: &Studio, w: f32, h: f32) -> (El, f32) 
             move |s: &mut Studio, tx| match i {
                 0 => s.choose_tool(Board, tx),
                 1 => s.choose_tool(Scene, tx),
-                2 => s.create_workspace(),
+                2 => s.launch(None, Intent::Go(Stage::Assets)),
                 _ => s.choose_tool(Role, tx),
             },
         )
@@ -358,12 +363,12 @@ pub(in crate::studio::shell) fn studio(s: &Studio, w: f32, h: f32) -> (El, f32) 
                 metrics::HIT,
                 false,
                 true,
-                |s: &mut Studio, _| s.show_library(),
+                |s: &mut Studio, _| s.show_drama_library(),
             )
             .absolute(w - 62., base + 24.),
         );
     let body = body.children((0..count).map(|i| {
-        library::project_tile(s, i, cw, Stage::Script).absolute(
+        library::project_tile(s, projects[i], cw, Stage::Script).absolute(
             (i % cols) as f32 * (cw + space::MD),
             base + 67. + (i / cols) as f32 * rh,
         )

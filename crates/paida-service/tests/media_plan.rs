@@ -762,15 +762,21 @@ fn concurrent_video_tasks_with_distinct_extras_do_not_collide() {
     assert_ne!(t1, t2);
     let first = wait_task(&mut s, t1);
     let second = wait_task(&mut s, t2);
-    assert_eq!(first["status"], "completed", "720p: {first}, 1080p: {second}");
-    assert_eq!(second["status"], "completed", "720p: {first}, 1080p: {second}");
+    assert_eq!(
+        first["status"], "completed",
+        "720p: {first}, 1080p: {second}"
+    );
+    assert_eq!(
+        second["status"], "completed",
+        "720p: {first}, 1080p: {second}"
+    );
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 #[test]
 fn mcp_schema_permissions_consent_and_operation_count_regression() {
     let all = catalogue(full_access());
-    assert_eq!(all.len(), 51);
+    assert_eq!(all.len(), 61);
     for name in ["generation_plan", "image_generate", "video_generate"] {
         let spec = all.iter().find(|s| s.name == name).unwrap();
         assert_eq!(spec.permission, Permission::Generation);
@@ -830,6 +836,7 @@ fn mcp_schema_permissions_consent_and_operation_count_regression() {
                         service_id: None,
                         model: None,
                         reference_ids: None,
+                        text_reference_ids: Vec::new(),
                         size: None,
                         seconds: None,
                         aspect_ratio: Some("16:9".into()),

@@ -54,6 +54,7 @@ fn requires_idle_canvas(op: &Operation) -> bool {
             Operation::DirectorHistory(_)
                 | Operation::DirectorThread(_)
                 | Operation::DirectorCurrent(_)
+                | Operation::TextGenerationStatus(_)
                 | Operation::DirectorStop(_)
         )
 }
@@ -193,7 +194,8 @@ impl Studio {
                             || self.moving_nodes()
                             || self.lab.navigating()
                             || self.editor.wire.is_some()
-                            || self.draft.input.focused)
+                            || self.draft.input.focused
+                            || self.text_card_busy())
                     {
                         env.reject("正在进行手动操作，完成后请重新读取画布");
                         continue;
@@ -341,8 +343,58 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
     } else {
         21.
     };
+    if s.shell.enabled && w < tone::metrics::CANVAS_HEADER_COMPACT {
+        use paida_ui::controls::{Style, tool};
+        let mut page = root;
+        for (i, (key, drawing, title, selected)) in [
+            ("tasks-menu", "task", "任务中心", s.tasks_menu),
+            ("service-settings", "star", "生成服务", false),
+            ("mcp-menu", "link", "MCP 本机连接", s.bridge.menu || live),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            page = page.child(
+                tool(
+                    key,
+                    drawing,
+                    title,
+                    tone::metrics::HIT,
+                    tone::metrics::HIT,
+                    if selected {
+                        Style::Selected
+                    } else {
+                        Style::Plain
+                    },
+                    move |s: &mut Studio, tx| {
+                        if i == 0 {
+                            s.toggle_task_menu();
+                        } else {
+                            s.tasks_menu = false;
+                            s.tasks_filter_node = None;
+                            if i == 1 {
+                                s.configure();
+                            } else {
+                                s.set_bridge_menu(!s.bridge.menu);
+                            }
+                        }
+                        tx.instant();
+                    },
+                )
+                .absolute(
+                    w - tone::metrics::CANVAS_ACTIONS_COMPACT + i as f32 * tone::metrics::ROW,
+                    header_y,
+                ),
+            );
+        }
+        return page;
+    }
     let root = root
-        .child(super::tasks::menu_button(s, w - 271., header_y))
+        .child(super::tasks::menu_button(
+            s,
+            w - tone::metrics::TASKS_RIGHT,
+            header_y,
+        ))
         .child(
             row()
                 .key("service-settings")
@@ -412,8 +464,9 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, mut root: El) -
     use super::controls::shell;
     let state = s.synced_bridge_state();
     let live = state.live;
+    let right = s.editor.viewport.get()[0].min(w);
     if s.tasks_menu {
-        return super::tasks::overlay(s, w, h, header_y, root);
+        return super::tasks::overlay(s, w, h, header_y, right, root);
     }
     if !state.menu {
         return root;
@@ -427,7 +480,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, mut root: El) -
             }),
     );
     let has_link = s.bridge.local.is_some();
-    let rect = panel_rect(Size::new(w, h), header_y, &state, has_link);
+    let rect = panel_rect(Size::new(right, h), header_y, &state, has_link);
     let mut panel = shell()
         .key("bridge-settings")
         .role("dialog")

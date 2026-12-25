@@ -44,7 +44,7 @@ def actions():
     out = []
     for i in range(150):
         direction = 1 if i % 4 < 2 else -1
-        source = dict(x=10, y=225) if i % 2 == 0 else dict(key="node-body-2")
+        source = dict(x=10, y=225, button="middle") if i % 2 == 0 else dict(key="node-body-2")
         out.append(dict(t=round(0.4 + i * 1.25, 3), type="drag", dur=1.2,
                         dx=direction * 48, dy=direction * 17, **source))
     return dict(events=out)

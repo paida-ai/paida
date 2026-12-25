@@ -337,7 +337,10 @@ def check(command, root, server):
     path = root / "generation.json"
     settings = config(server.server_port)
     path.write_text(json.dumps(settings, ensure_ascii=False), encoding="utf8")
-    env = {"PAIDA_GENERATION_CONFIG": str(path), "PAIDA_QA_KEY": KEY}
+    # A loopback server gets a fresh port/key on every invocation. Keep its
+    # task journal and pending receipts local, including parallel CI runs.
+    env = api.isolated_env(root)
+    env.update(PAIDA_GENERATION_CONFIG=str(path), PAIDA_QA_KEY=KEY)
     project = root / "外部服务 01"
     rights = ["--write", "--allow-generation", "--read-media"]
     verified = []
@@ -544,7 +547,9 @@ def check(command, root, server):
         json.loads((project / "episodes/ep01/canvases/main.canvas.json").read_text(encoding="utf8"))
     )
     with api.start(
-        command, project, [], {"PAIDA_GENERATION_CONFIG": str(root / "missing-settings.json")}
+        command, project, [], {
+            **api.isolated_env(root), "PAIDA_GENERATION_CONFIG": str(root / "missing-settings.json")
+        }
     ) as c:
         c.initialize()
         expect(
@@ -560,6 +565,7 @@ def check(command, root, server):
     # settings or credential store in a release smoke test.
     home = root / "隔离配置"
     device_env = {
+        **api.isolated_env(home),
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(home / "xdg"),
         "APPDATA": str(home / "appdata"),
@@ -581,7 +587,9 @@ def check(command, root, server):
         names = c.initialize()
         expected = set("""
             audio_generate audio_plan canvas_apply_template canvas_batch canvas_redo canvas_select
-            canvas_state canvas_undo canvas_view generation_plan generation_services group_update
+            canvas_create canvas_rename canvas_switch canvas_state canvas_undo canvas_view
+            canvas_pin canvas_move canvas_delete canvas_restore project_set_cut
+            generation_plan generation_services group_update
             image_generate image_retouch media_import media_read media_upload node_create
             node_duplicate node_get node_update nodes_arrange nodes_clone nodes_connect
             nodes_delete nodes_disconnect nodes_group nodes_move nodes_reconnect nodes_ungroup

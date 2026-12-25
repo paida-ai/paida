@@ -145,7 +145,7 @@ impl Studio {
             return px;
         }
         // When all the projection slots are busy show a small fallback.
-        self.poster(path, max)
+        self.source_picture(path, max).pixels().clone()
     }
     pub(super) fn open_sheet(&mut self, id: Id, entry: Entry, expand: bool) {
         if self.lab.in_card(id) && entry == Entry::Viewer {

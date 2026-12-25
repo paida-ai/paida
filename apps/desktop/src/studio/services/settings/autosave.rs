@@ -43,7 +43,11 @@ impl SavingMeta {
 }
 
 impl Studio {
-    pub(in crate::studio::services) fn select_template(&mut self, kind: TemplateChoice, tx: &mut Tx) {
+    pub(in crate::studio::services) fn select_template(
+        &mut self,
+        kind: TemplateChoice,
+        tx: &mut Tx,
+    ) {
         self.gen_ui.picking_template = false;
         let managed = self.session.services.managed || self.session.services.issue.is_some();
         let should_flush = !managed
@@ -86,14 +90,15 @@ impl Studio {
                 Form::from_chat_preset(id),
                 id != "custom-chat" && id != "new-api",
             ),
-            TemplateChoice::MediaPreset(id) => {
-                (Form::from_preset(id), id != "new-api" && id != "custom-chat")
-            }
+            TemplateChoice::MediaPreset(id) => (
+                Form::from_preset(id),
+                id != "new-api" && id != "custom-chat",
+            ),
             TemplateChoice::Blank(domain) => (Form::blank_for(domain), false),
         };
         self.gen_ui.active_kind = form.domain;
-        let can_persist = is_complete_preset
-            && paida_generation::validate_profile(&form.draft_profile()).is_ok();
+        let can_persist =
+            is_complete_preset && paida_generation::validate_profile(&form.draft_profile()).is_ok();
         if can_persist {
             form.saved_fingerprint = form.current_fingerprint().wrapping_add(1);
             self.gen_ui.editor = Some(form);
@@ -104,15 +109,9 @@ impl Studio {
         }
     }
 
-    pub(in crate::studio::services) fn commit_models_feedback(
-        &mut self,
-        msg: String,
-        tx: &mut Tx,
-    ) {
+    pub(in crate::studio::services) fn commit_models_feedback(&mut self, msg: String, tx: &mut Tx) {
         let is_blank_draft = self.gen_ui.editor.as_ref().is_some_and(|e| {
-            !e.existing
-                && e.value(Field::Address).is_empty()
-                && e.value(Field::Name).is_empty()
+            !e.existing && e.value(Field::Address).is_empty() && e.value(Field::Name).is_empty()
         });
         if is_blank_draft {
             self.gen_ui.toasts.push_now(
@@ -165,7 +164,10 @@ impl Studio {
             return false;
         }
         let id = editor.profile.id.clone();
-        let draft_url = editor.value(Field::Address).trim_end_matches('/').to_owned();
+        let draft_url = editor
+            .value(Field::Address)
+            .trim_end_matches('/')
+            .to_owned();
         let draft_cred = editor.draft_profile().credential;
         let has_new_password = !editor.password.is_empty();
         if has_new_password {
@@ -560,9 +562,14 @@ impl Studio {
                             form.reconcile_unlisted();
                             if !blocked {
                                 let proto = form.profile.effective_chat_protocol();
+                                if !self.session.services.managed
+                                    && form.refresh_text_directory(&models)
+                                {
+                                    needs_resave = true;
+                                }
                                 form.clear_blur_tracking();
                                 form.catalog_modal = Some(CatalogModalState::from_chat_models(
-                                    &form.profile.models,
+                                    &form.profile,
                                     proto,
                                     models,
                                 ));
@@ -748,9 +755,12 @@ impl Studio {
                     .find(|p| p.id == id)
                     .cloned();
                 let selected_default = persisted.as_ref().is_some_and(|p| {
-                    p.capabilities
-                        .iter()
-                        .all(|c| self.session.services.resolve(*c, None).is_ok_and(|x| x.id == id))
+                    p.capabilities.iter().all(|c| {
+                        self.session
+                            .services
+                            .resolve(*c, None)
+                            .is_ok_and(|x| x.id == id)
+                    })
                 });
                 if let Some(p) = persisted
                     && let Some(edit) = self.gen_ui.editor.as_mut()
@@ -779,7 +789,11 @@ impl Studio {
                         edit.existing = true;
                         let saved_new_pw = meta.as_ref().is_some_and(|m| m.saved_new_password);
                         let saved_cleared = meta.as_ref().is_some_and(|m| m.saved_cleared_key);
-                        if saved_new_pw && !pw_matches && edit.api_key_cleared && edit.password.is_empty() {
+                        if saved_new_pw
+                            && !pw_matches
+                            && edit.api_key_cleared
+                            && edit.password.is_empty()
+                        {
                             // User explicitly cleared the API key while the password save was in flight.
                             edit.profile.credential = None;
                             edit.cred_status = CredentialStatus::None;
@@ -838,7 +852,9 @@ impl Studio {
                     match next_op {
                         PendingAfterSave::SwitchTo(target_id) => self.edit_service(target_id),
                         PendingAfterSave::SwitchSection(sec) => self.open_settings(sec),
-                        PendingAfterSave::SelectTemplate(choice) => self.select_template(choice, tx),
+                        PendingAfterSave::SelectTemplate(choice) => {
+                            self.select_template(choice, tx)
+                        }
                         PendingAfterSave::TestModel(_) => {}
                     }
                 }
@@ -860,7 +876,9 @@ impl Studio {
             self.gen_ui.needs_resave_message = None;
             let err_msg = result.err().unwrap_or_else(|| "保存失败".into());
             if let Some(edit) = self.gen_ui.editor.as_mut()
-                && meta.as_ref().is_some_and(|m| m.profile_id == edit.profile.id)
+                && meta
+                    .as_ref()
+                    .is_some_and(|m| m.profile_id == edit.profile.id)
             {
                 edit.status = err_msg.clone();
             }

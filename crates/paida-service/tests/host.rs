@@ -10,6 +10,7 @@ use std::fs;
 
 fn create() -> Operation {
     Operation::Create(Create {
+        square_text: false,
         kind: Type::Text,
         position: [35., 40.],
         title: None,
@@ -89,6 +90,7 @@ fn native_and_wire_calls_require_a_grant_and_explicit_generation_consent() {
                     service_id: None,
                     model: None,
                     reference_ids: None,
+                    text_reference_ids: Vec::new(),
                     size: None,
                     seconds: None,
                     aspect_ratio: None,
@@ -158,5 +160,153 @@ fn the_same_upload_receipt_feeds_the_desktop_and_the_protocol() {
     assert_eq!(value["task_id"], task);
     assert!(project.jobs.receipt(task).is_some());
     drop(project);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn square_text_is_an_authorized_opt_in_and_does_not_change_existing_layouts() {
+    use paida_core::canvas::Kind;
+    let reader = Access::default();
+    let writer = Access {
+        write: true,
+        ..reader
+    };
+    let mut s = Session::default();
+    let args = json!({"kind":"text", "position":[0,0], "square_text":true});
+    assert!(Request::parse(reader, "node_create", args.clone()).is_err());
+    let make = |data| Request::parse(writer, "node_create", data).unwrap();
+    let base = s.revision;
+    let mut stale = args.clone();
+    stale["if_revision"] = json!(base);
+    host::commit(&mut s, make(args.clone())).unwrap();
+    assert!(host::commit(&mut s, make(stale)).is_err());
+    assert_eq!(s.node(1).unwrap().size, Kind::Text.blank_size());
+    assert!(s.undo());
+    assert!(s.board.nodes.is_empty());
+    assert!(s.redo());
+    assert_eq!(s.node(1).unwrap().size, [336., 336.]);
+    let mut bad = args;
+    bad["kind"] = json!("image");
+    assert!(host::commit(&mut s, make(bad)).is_err());
+    assert_eq!(s.board.nodes.len(), 1);
+    host::commit(&mut s, make(json!({"kind":"text", "position":[480,0]}))).unwrap();
+    assert_eq!(s.node(2).unwrap().size, [252., 138.]);
+}
+
+#[test]
+fn paper_changes_share_authorization_undo_and_persistence_with_text() {
+    use paida_core::canvas::{Board, Kind, TextPaper};
+    use paida_service::dispatch::execute;
+    let dir = std::env::temp_dir().join(format!("paida-paper-{}", uid()));
+    let reader = Access::default();
+    let writer = Access {
+        write: true,
+        ..reader
+    };
+    let set = |value| Request::parse(writer, "node_update", value).unwrap();
+    let tinted = json!({"node_id": 1, "paper": "yellow", "prompt": "灯光亮起"});
+    assert!(Request::parse(reader, "node_update", tinted.clone()).is_err());
+    assert!(Request::parse(writer, "node_update", json!({"node_id":1, "paper":"rgb"})).is_err());
+    {
+        let mut s = Session::open(dir.clone()).unwrap();
+        s.create_writing_card([1., 2.], "文本 1", "夜景", None)
+            .unwrap();
+        s.create(Kind::Image, [400., 2.], "站台", "").unwrap();
+        let mut old = serde_json::to_value(&s.board).unwrap();
+        assert!(old["nodes"]["1"].get("paper").is_none());
+        let before = Board::from_json(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(before.get(1).unwrap().paper, TextPaper::Default);
+        old["nodes"]["2"]["paper"] = json!("green");
+        assert!(Board::from_json(&serde_json::to_vec(&old).unwrap()).is_err());
+        let rev = s.revision;
+        let bad = json!({"node_id":2, "title":"不能改名", "paper":"blue"});
+        assert!(execute(&mut s, set(bad)).is_err());
+        assert_eq!(s.revision, rev);
+        assert_eq!(s.node(2).unwrap().title, "站台");
+        execute(&mut s, set(tinted)).unwrap();
+        assert_eq!(s.node(1).unwrap().paper, TextPaper::Yellow);
+        assert!(s.undo());
+        assert_eq!(s.node(1).unwrap().paper, TextPaper::Default);
+        assert_eq!(s.node(1).unwrap().prompt, "夜景");
+        assert!(s.redo());
+        assert_eq!(s.node(1).unwrap().prompt, "灯光亮起");
+        execute(&mut s, set(json!({"node_id":1, "title":"开场"}))).unwrap();
+        assert_eq!(s.node(1).unwrap().paper, TextPaper::Yellow);
+        let copy = s.duplicate(1).unwrap();
+        assert_eq!(s.node(copy).unwrap().paper, TextPaper::Yellow);
+        execute(&mut s, set(json!({"node_id":copy, "paper":"default"}))).unwrap();
+        assert_eq!(s.node(copy).unwrap().paper, TextPaper::Default);
+        let get = Request::parse(reader, "node_get", json!({"node_id":1})).unwrap();
+        assert_eq!(execute(&mut s, get).unwrap()["paper"], "yellow");
+        execute(
+            &mut s,
+            Request::parse(writer, "project_save", json!({})).unwrap(),
+        )
+        .unwrap();
+    }
+    let s = Session::open(dir.clone()).unwrap();
+    assert_eq!(s.node(1).unwrap().paper, TextPaper::Yellow);
+    assert_eq!(s.node(1).unwrap().size, Kind::Text.blank_size());
+    assert_eq!(s.node(3).unwrap().paper, TextPaper::Default);
+    drop(s);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn tags_are_typed_project_edits_for_all_node_kinds_and_round_trip_as_one_change() {
+    use paida_core::canvas::{Kind, NodeTag, TextPaper};
+    use paida_service::dispatch::execute;
+    let dir = std::env::temp_dir().join(format!("paida-tag-{}", uid()));
+    let reader = Access::default();
+    let writer = Access {
+        write: true,
+        ..reader
+    };
+    let value = json!({"node_id":1, "tag":"orange"});
+    assert!(Request::parse(reader, "node_update", value.clone()).is_err());
+    assert!(Request::parse(writer, "node_update", json!({"node_id":1, "tag":99})).is_err());
+    let set = |args| Request::parse(writer, "node_update", args).unwrap();
+    {
+        let mut s = Session::open(dir.clone()).unwrap();
+        for kind in [Kind::Text, Kind::Image, Kind::Video, Kind::Audio] {
+            let id = s.create(kind, [0., 1.], "测试", "").unwrap();
+            assert_eq!(s.node(id).unwrap().tag, NodeTag::None);
+            execute(&mut s, set(json!({"node_id":id, "tag":"teal"}))).unwrap();
+            assert_eq!(s.node(id).unwrap().tag, NodeTag::Teal);
+        }
+        let base = s.revision;
+        let dual = json!({"node_id":1, "tag":"yellow", "paper":"blue", "if_revision":base});
+        execute(&mut s, set(dual.clone())).unwrap();
+        assert!(execute(&mut s, set(dual)).is_err());
+        assert!(s.undo());
+        assert_eq!(s.node(1).unwrap().tag, NodeTag::Teal);
+        assert_eq!(s.node(1).unwrap().paper, TextPaper::Default);
+        assert!(s.redo());
+        assert_eq!(s.node(1).unwrap().paper, TextPaper::Blue);
+        assert_eq!(s.node(1).unwrap().tag, NodeTag::Yellow);
+        let id = s.duplicate(1).unwrap();
+        assert_eq!(s.node(id).unwrap().tag, NodeTag::Yellow);
+        execute(&mut s, set(json!({"node_id":id, "tag":"none"}))).unwrap();
+        assert_eq!(s.node(id).unwrap().tag, NodeTag::None);
+        assert_eq!(s.node(id).unwrap().paper, TextPaper::Blue);
+        let get = Request::parse(reader, "node_get", json!({"node_id":1})).unwrap();
+        assert_eq!(execute(&mut s, get).unwrap()["tag"], "yellow");
+        let bad = json!({"edits":[
+            {"action":"text","node_id":1,"tag":"purple"},
+            {"action":"text","node_id":2,"paper":"yellow"}
+        ]});
+        assert!(execute(&mut s, Request::parse(writer, "canvas_batch", bad).unwrap()).is_err());
+        assert_eq!(s.node(1).unwrap().tag, NodeTag::Yellow);
+        execute(
+            &mut s,
+            Request::parse(writer, "project_save", json!({})).unwrap(),
+        )
+        .unwrap();
+    }
+    let s = Session::open(dir.clone()).unwrap();
+    assert_eq!(s.node(1).unwrap().tag, NodeTag::Yellow);
+    assert_eq!(s.node(4).unwrap().tag, NodeTag::Teal);
+    assert_eq!(s.node(5).unwrap().tag, NodeTag::None);
+    drop(s);
     fs::remove_dir_all(dir).unwrap();
 }

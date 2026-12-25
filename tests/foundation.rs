@@ -6,7 +6,7 @@ use paida_service::{
     Access,
     dispatch::{self, Request},
 };
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::json;
 use std::fs;
 
@@ -151,6 +151,19 @@ fn the_smallest_window_keeps_prompt_and_generation_controls_reachable() {
                 "director covers {id}"
             );
         }
+        // A new, empty card has nothing to send. Once the composer has input
+        // the same control must still open review in the narrowest viewport.
+        click(&mut app, "generate");
+        assert!(app.find("review-generation").is_none());
+        assert_eq!(app.state.selected, vec![1]);
+        assert!(app.find("node-prompt").is_some());
+        assert!(!app.state.busy());
+        click(&mut app, "node-prompt");
+        app.key(KeyEvent {
+            key: Key::Text("画面轻轻前推".into()),
+            mods: Mods::default(),
+        });
+        app.frame(0.);
         click(&mut app, "generate");
         assert!(app.find("review-generation").is_some());
         assert!(!app.state.busy());
@@ -197,7 +210,8 @@ fn fit_keeps_titles_and_tools_clear_of_the_header_and_open_asset_shelf() {
         if action != "fit" {
             click(&mut app, action);
         }
-        click(&mut app, "fit");
+        click(&mut app, "zoom-reset");
+        click(&mut app, "zoom-all");
         for id in 1..=3 {
             let [x, y, _, _] = app.presented(&format!("handle-{id}")).unwrap().0;
             assert!(

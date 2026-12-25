@@ -8,7 +8,7 @@ use super::outcome::{
 use super::*;
 use paida_core::{
     conversations::{Delivery, Message, Proposal, Reference, Role},
-    director::{ProposalPreview, preview_proposal},
+    director::{ProposalPreview, preview_on_canvas},
 };
 use paida_feature_composer_input::ComposerState;
 use paida_feature_timeline_extras::{
@@ -179,8 +179,15 @@ pub(super) fn refresh_preview_cache(s: &mut Studio) {
                 .get(&DIRECTOR_RT)
                 .and_then(|rt| rt.previews.get(&key))
                 .cloned();
-            let preview =
-                existing.unwrap_or_else(|| preview_proposal(&s.board, &s.root, user_refs, p));
+            let preview = existing.unwrap_or_else(|| {
+                preview_on_canvas(
+                    &s.board,
+                    &s.root,
+                    user_refs,
+                    p,
+                    msg.canvas_id.unwrap_or_default(),
+                )
+            });
             needed.insert(key, preview);
         }
     }
@@ -197,6 +204,18 @@ pub(super) fn preceding_user_refs(messages: &[Message], assistant_idx: usize) ->
 }
 
 impl TimelineHost for Studio {
+    fn completed_reply(&self, thread_id: u64, message_id: u64) -> Option<&str> {
+        let thread = self.session.director_current()?;
+        if self.shell.work.floating.fresh || thread.id != thread_id {
+            return None;
+        }
+        let msg = thread.messages.iter().find(|m| m.id == message_id)?;
+        (msg.role == Role::Assistant
+            && msg.state == Delivery::Complete
+            && !msg.text.trim().is_empty())
+        .then_some(msg.text.as_str())
+    }
+
     fn on_timeline(&mut self, action: TimelineAction) -> TimelineOutcome {
         match action {
             TimelineAction::Stop(thread_id) => {
@@ -376,7 +395,7 @@ impl Studio {
         };
         let is_pending = prop.status == "pending" && msg.state == Delivery::Complete;
         let user_refs = preceding_user_refs(&thread.messages, msg_idx);
-        let preview = self.cached_preview(thread.id, thread.version, msg.id, user_refs, prop);
+        let preview = self.cached_preview(thread.id, thread.version, msg, user_refs, prop);
         (preview.valid, is_pending)
     }
 
@@ -384,13 +403,13 @@ impl Studio {
         &self,
         thread_id: u64,
         thread_ver: u64,
-        message_id: u64,
+        message: &Message,
         user_refs: &[Reference],
         prop: &Proposal,
     ) -> ProposalPreview {
         let key = PreviewCacheKey {
             thread_id,
-            message_id,
+            message_id: message.id,
             call_id: prop.call_id.clone(),
             board_rev: self.session.revision,
             thread_ver,
@@ -404,7 +423,13 @@ impl Studio {
         {
             return hit.clone();
         }
-        preview_proposal(&self.board, &self.root, user_refs, prop)
+        preview_on_canvas(
+            &self.board,
+            &self.root,
+            user_refs,
+            prop,
+            message.canvas_id.unwrap_or_default(),
+        )
     }
 }
 
@@ -470,7 +495,7 @@ pub(super) fn build_timeline_vm(s: &Studio) -> TimelineVm {
             .proposals
             .iter()
             .map(|p| {
-                let preview = s.cached_preview(thread.id, thread.version, msg.id, user_refs, p);
+                let preview = s.cached_preview(thread.id, thread.version, msg, user_refs, p);
                 let key = ProposalKey::new(thread.id, msg.id, p.call_id.clone());
                 let resolved = resolve_proposal_outcome(project_matches, thread.id, thread, idx, p);
                 let live_ids = resolved

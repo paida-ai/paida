@@ -2,6 +2,8 @@
 //! standalone Creation page with all 8 visual tweaks, preflight confirmation,
 //! controlled mock HTTP generation, strict `paida-service` handoff, no auto-retry,
 //! and strict separation of credentials/URLs from project JSON & `desktop.json`.
+#[path = "support/isolated_device.rs"]
+mod isolated_device;
 use paida::studio::{Studio, view};
 use paida_generation::{
     AudioControl, Capability, Catalogue, Driver, ModelEntry, ModelModality, ModelSource,
@@ -197,6 +199,9 @@ fn test_catalogue(img_url: String, vid_url: String) -> Catalogue {
 
 #[test]
 fn three_column_settings_dual_theme_search_and_presets() {
+    if !isolated_device::in_private_device("three_column_settings_dual_theme_search_and_presets") {
+        return;
+    }
     let lib = tmp_dir("settings");
     let mut studio = Studio::home(lib.clone());
     studio.session.services =
@@ -250,6 +255,11 @@ fn three_column_settings_dual_theme_search_and_presets() {
 
 #[test]
 fn standalone_creation_preflight_mock_http_handoff_and_no_auto_retry() {
+    if !isolated_device::in_private_device(
+        "standalone_creation_preflight_mock_http_handoff_and_no_auto_retry",
+    ) {
+        return;
+    }
     let lib = tmp_dir("creation");
     let img_posts = Arc::new(AtomicUsize::new(0));
     let img_c = img_posts.clone();
@@ -388,6 +398,11 @@ fn standalone_creation_preflight_mock_http_handoff_and_no_auto_retry() {
 
 #[test]
 fn standalone_comfyui_binds_the_seed_that_preflight_promises() {
+    if !isolated_device::in_private_device(
+        "standalone_comfyui_binds_the_seed_that_preflight_promises",
+    ) {
+        return;
+    }
     let lib = tmp_dir("comfy-seed");
     let seeds = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = seeds.clone();

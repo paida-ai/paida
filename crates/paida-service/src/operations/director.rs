@@ -18,6 +18,9 @@ pub struct DirectorSend {
     pub include_images: bool,
     #[serde(default)]
     pub tools: bool,
+    /// Optional configured reasoning level. Omit to use the provider default.
+    #[serde(default)]
+    pub reasoning_level: Option<String>,
     /// Set true only after the user approves sending this turn and possible charges.
     #[serde(default)]
     pub confirm: bool,
@@ -33,6 +36,7 @@ impl DirectorSend {
             references: self.references,
             include_images: self.include_images,
             tools: self.tools,
+            reasoning_level: self.reasoning_level,
             confirm: self.confirm,
         }
     }

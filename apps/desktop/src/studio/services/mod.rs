@@ -18,20 +18,21 @@ mod media_options;
 mod media_tests;
 mod settings;
 mod submit;
+mod submit_sources;
 mod submit_view;
 mod widgets;
 
 pub(in crate::studio) use creation::HistoryStatus;
-pub(in crate::studio) use media_options::{MediaConstraints, MediaTuple};
 use form::{ApiFormat, Auth, Field, Form};
+pub(in crate::studio) use media_options::{MediaConstraints, MediaTuple};
 use settings::autosave::{PendingAfterSave, SavingMeta};
 use settings::toast::{ToastKind, ToastQueue, ToastRetry};
 pub(super) use settings::{
     providers_pane, settings_modal_overlay, settings_popover_overlays, settings_view,
 };
+use std::time::Instant;
 use submit::Review;
 pub(super) use submit_view::confirmation_view;
-use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::studio) enum CreateMode {
@@ -254,6 +255,14 @@ impl Studio {
     pub(super) fn gen_ui_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         if self.gen_ui.visible() {
             if e.key == Key::Escape {
+                if let Some(r) = self.gen_ui.review.as_mut()
+                    && r.preview_open
+                {
+                    r.preview_open = false;
+                    tx.focus("review-preview", true);
+                    tx.instant();
+                    return Some(true);
+                }
                 if self.gen_ui.settings() {
                     if !self.close_settings_transient() {
                         self.close_service_dialog();
@@ -594,7 +603,8 @@ impl Studio {
             });
         } else {
             editor.deleting = false;
-            let profile = if matches!(job, SettingsAction::Catalog | SettingsAction::RefreshPlugin) {
+            let profile = if matches!(job, SettingsAction::Catalog | SettingsAction::RefreshPlugin)
+            {
                 let draft = editor.draft_profile();
                 if let Err(e) = draft.url() {
                     editor.status = e.clone();
@@ -743,6 +753,9 @@ impl Studio {
         } else if !self.gen_ui.picking_template
             && let Some(editor) = self.gen_ui.editor.as_mut()
         {
+            if let Some(modal) = editor.model_modal.as_mut() {
+                changed |= modal.poll_language();
+            }
             let prev_err = editor.field_errors.get(&Field::Name).cloned();
             if editor.poll_blur() {
                 self.maybe_autosave(tx);

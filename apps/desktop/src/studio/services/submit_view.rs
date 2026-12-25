@@ -2,6 +2,7 @@
 //! Reads solely from cached `Review` metadata; never invokes QuickJS during draw.
 use super::media_options::{MediaConstraints, format_quote_for_count};
 use super::submit::{Review, eligible_models};
+use super::submit_sources;
 use super::*;
 use paida_feature_connect::QuoteState;
 use paida_generation::{Catalogue, Profile};
@@ -44,6 +45,8 @@ fn provider_box(reg: &Catalogue, r: &Review, provider: Option<&Profile>, w: f32,
         .unwrap_or_else(|| profile.driver.label().to_owned());
     let details = if r.model_error.is_some() {
         format!("需确认默认模型   ·   {}", profile.driver.label())
+    } else if model_name == profile.driver.label() {
+        model_name
     } else {
         format!("{}   ·   {}", model_name, profile.driver.label())
     };
@@ -107,18 +110,34 @@ fn references(s: &Studio, r: &Review, w: f32, compact: bool) -> El {
     let title = match r.operation {
         Some(Capability::Panorama) => "发送投影图与补全区域蒙版，原图保留".to_owned(),
         Some(_) => "发送完整原图与修改区域蒙版，原图保留".to_owned(),
+        None if !r.text_choices.is_empty() => format!(
+            "已选 {} 条文字 · {} 张图片    点击切换，按编号发送，连线保持不变",
+            r.text_ids.len(),
+            r.uploads.len()
+        ),
         None if r.available.is_empty() => "仅发送提示词与生成参数".into(),
         None => format!(
             "发送 {} 张参考图  ·  点击切换，按选择顺序发送",
             r.uploads.len()
         ),
     };
+    let total = r.text_choices.len() + r.available.len();
+    let title = if total > 6 {
+        format!(
+            "{title}　·　第 {} / {} 页",
+            r.first / 6 + 1,
+            total.div_ceil(6)
+        )
+    } else {
+        title
+    };
     let tile_y = if compact { 22. } else { 26. };
     let tile_h = if compact { 52. } else { 57. };
     let mut panel = el()
         .size(w, tile_y + tile_h + 6.)
         .child(label(title, 12.5, DIM).absolute(0., 0.));
-    if r.available.is_empty() {
+    let text_count = r.text_choices.len();
+    if r.available.is_empty() && text_count == 0 {
         return panel.child(
             el().absolute(0., tile_y)
                 .size(w, tile_h)
@@ -128,7 +147,14 @@ fn references(s: &Studio, r: &Review, w: f32, compact: bool) -> El {
                 .child(label("要使用参考图，请返回画布连接图片节点。", 12.5, DIM)),
         );
     }
-    for (i, &id) in r.available.iter().skip(r.first).take(6).enumerate() {
+    let sources = r.text_choices.iter().chain(&r.available);
+    for (i, &id) in sources.skip(r.first).take(6).enumerate() {
+        if i + r.first < text_count {
+            panel = panel.child(
+                submit_sources::text_tile(s, r, id, 71., tile_h).absolute(i as f32 * 81., tile_y),
+            );
+            continue;
+        }
         let Some(n) = s.session.board.get(id) else {
             continue;
         };
@@ -179,7 +205,7 @@ fn references(s: &Studio, r: &Review, w: f32, compact: bool) -> El {
         }
         panel = panel.child(tile);
     }
-    if r.available.len() > 6 {
+    if text_count + r.available.len() > 6 {
         if r.first > 0 {
             panel = panel.child(
                 icon("ref-back", "left", "上一组", false, |s, _| {
@@ -188,7 +214,7 @@ fn references(s: &Studio, r: &Review, w: f32, compact: bool) -> El {
                 .absolute(w - 77., tile_y + 10.),
             );
         }
-        if r.first + 6 < r.available.len() {
+        if r.first + 6 < text_count + r.available.len() {
             panel = panel.child(
                 icon("ref-more", "right", "下一组", false, |s, _| {
                     active(s).first += 6
@@ -522,6 +548,9 @@ fn options_panel(
 
 pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
     let r = s.gen_ui.review.as_ref().unwrap();
+    if r.preview_open {
+        return submit_sources::preview(s, r, w, h);
+    }
     let reg = &s.session.services;
     let cap = r.capability();
     let provider = reg.resolve(cap, r.selected.as_deref()).ok();
@@ -584,6 +613,12 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
         .child(provider_box(reg, r, provider, inner, box_h).absolute(26., box_y))
         .child(label("提示词", 12.5, DIM).absolute(26., prompt_lbl_y))
         .child(references(s, r, inner, compact).absolute(26., ref_y));
+    if !r.text_choices.is_empty()
+        || (r.operation.is_none() && paida_core::render::has_image_mentions(&r.prompt.text))
+    {
+        dialog = dialog
+            .child(submit_sources::preview_trigger().absolute(width - 134., prompt_lbl_y - 10.));
+    }
     if opts_h > 0. {
         dialog = dialog.child(opts_el.absolute(26., opts_y));
     }
@@ -600,6 +635,7 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
     } else {
         text_input(&r.prompt, TextStyle::new(15., 400.))
             .key("review-prompt")
+            .pill_colors(c(tone::ACCENT_SOFT), Some(c(tone::BLUE)))
             .label("生成提示词")
             .on_edit_opt(|s: &mut Studio| {
                 s.gen_ui.review.as_mut().map(|r| {
@@ -611,7 +647,14 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
                 })
             })
             .color(c(PAPER))
-            .placeholder("描述这次要生成的画面…", c(tone::PLACEHOLDER))
+            .placeholder(
+                if r.text_ids.is_empty() {
+                    "描述这次要生成的画面…"
+                } else {
+                    "已引用上游正文，可在这里补充要求…"
+                },
+                c(tone::PLACEHOLDER),
+            )
             .caret(c(tone::BLUE), c(tone::SELECTION))
             .size(inner - 30., 30.)
             .absolute(15., (prompt_h - 30.) * 0.5)
@@ -637,9 +680,10 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
         .as_ref()
         .is_some_and(|c| !c.is_valid_tuple(&r.tuple()));
     let model_blocked = r.model_error.is_some();
+    let prompt_error = r.prompt_error(s);
     let blocked_plan_error = cached
         .and_then(|c| c.plan_error.as_deref())
-        .filter(|_| !r.prompt.text.trim().is_empty());
+        .filter(|_| r.has_description());
 
     let message = if !r.error.is_empty() {
         r.error.clone()
@@ -657,6 +701,8 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
         )
     } else if invalid_tuple {
         "所选参数组合不受当前模型支持，请重新选择。".to_owned()
+    } else if let Some(err) = &prompt_error {
+        err.clone()
     } else if let Some(err) = blocked_plan_error {
         err.to_owned()
     } else if let Some(p) = provider {
@@ -720,8 +766,12 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
             )
             .absolute(26., btn_y),
         );
-    let blocked =
-        over_limit || over_batch || invalid_tuple || model_blocked || blocked_plan_error.is_some();
+    let blocked = over_limit
+        || over_batch
+        || invalid_tuple
+        || model_blocked
+        || prompt_error.is_some()
+        || blocked_plan_error.is_some();
     if blocked {
         let block_label = if over_limit {
             "请调整参考图"
@@ -729,11 +779,16 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
             "并发已满"
         } else if model_blocked {
             "请配置默认模型"
+        } else if prompt_error.is_some() {
+            "请核对提示词"
         } else {
             "参数不兼容"
         };
         dialog = dialog.child(
             el().key("confirm-disabled")
+                .role("button")
+                .disabled(true)
+                .label(block_label)
                 .size(152., 37.)
                 .center()
                 .radius(11.)

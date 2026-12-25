@@ -62,17 +62,17 @@ class Wire:
         tools=self.send("tools/list",{})["tools"]
         return {t['name'] for t in tools}
 
-    def call(self,name,**args):
+    def call(self, name, /, **args):
         r=self.send("tools/call",{"name":name,"arguments":args})
         expect(not r.get("isError"),r["content"])
         self.successful.add(name)
         return r["structuredContent"]
 
-    def denied(self,name,**args):
+    def denied(self, name, /, **args):
         r=self.send("tools/call",{"name":name,"arguments":args})
         expect(r.get("isError"),"invalid command was committed")
 
-    def task(self,name,**args):
+    def task(self, name, /, **args):
         q=self.call(name,**args)
         deadline=time.monotonic()+90
         while time.monotonic()<deadline:
@@ -112,7 +112,70 @@ def isolated_env(root):
         "USERPROFILE":str(device),
     }
 
+def exercise_drama(command, parent):
+    """Exercise the project-scoped write tools on their own typed fixture."""
+    project = parent / "短剧"
+    doc = project / "episodes" / "ep01" / "canvases" / "main.canvas.json"
+    doc.parent.mkdir(parents=True)
+    doc.write_text(json.dumps({
+        "project_kind": "drama", "project_title": "站台短剧",
+        "view": {"offset": [0, 0], "zoom": 1}, "nodes": {}, "links": [], "next": 0,
+    }, ensure_ascii=False), encoding="utf8")
+    env = isolated_env(parent)
+    with start(command, project, ["--write"], env) as wire:
+        found = wire.initialize()
+        page_ops = {"canvas_create", "canvas_rename", "canvas_switch", "canvas_delete",
+                    "canvas_restore", "canvas_move", "canvas_pin", "project_set_cut"}
+        expect(page_ops <= found, "missing project canvas tools")
+        main = wire.call("canvas_state")
+        expect(main["project_kind"] == "drama" and main["active_canvas"] == 0, "wrong main")
+        created = wire.call("canvas_create", name="第一场", if_revision=main["revision"])
+        target = created["canvas_id"]
+        wire.denied("canvas_switch", canvas_id=0, if_revision=main["revision"])
+        wire.call("canvas_rename", canvas_id=target, name="车站")
+        item = wire.call("node_create", kind="text", position=[180, 200], title="镜头")
+        wire.call("canvas_switch", canvas_id=0)
+        expect(wire.call("canvas_state")["total"] == 0, "main canvas changed")
+        wire.denied("node_get", node_id=item["node_id"])
+        wire.call("canvas_switch", canvas_id=target)
+        clip = wire.call("node_create", kind="video", position=[510, 200], title="试拍")["node_id"]
+        wire.call("project_set_cut", node_ids=[clip])
+        wire.call("canvas_pin", canvas_id=target, pinned=True)
+        wire.denied("canvas_move", canvas_id=0, target_id=target, after=False)
+        wire.call("canvas_pin", canvas_id=target, pinned=False)
+        wire.call("canvas_move", canvas_id=target, target_id=0, after=True)
+        wire.denied("canvas_delete", canvas_id=target, confirm_name="旧名字")
+        wire.call("canvas_delete", canvas_id=target, confirm_name="车站")
+        removed = wire.call("canvas_state")
+        expect(removed["active_canvas"] == 0 and removed["cut_node_ids"] == [], "archive leaked")
+        expect(removed["deleted_canvases"][0]["id"] == target, "missing archive")
+        wire.denied("canvas_delete", canvas_id=0, confirm_name="主画布")
+        wire.call("canvas_restore", canvas_id=target)
+        wire.call("canvas_switch", canvas_id=target)
+        wire.call("project_save")
+        successful = set(wire.successful)
+    with start(command, project, [], env) as wire:
+        expect(wire.initialize() == READ_ONLY_TOOLS, "read-only discovery")
+        for name, args in [
+            ("canvas_create", {"name": "只读"}),
+            ("canvas_rename", {"canvas_id": target, "name": "只读"}),
+            ("canvas_switch", {"canvas_id": 0}),
+            ("canvas_move", {"canvas_id": 0, "target_id": target, "after": True}),
+            ("canvas_pin", {"canvas_id": 0, "pinned": True}),
+            ("canvas_delete", {"canvas_id": target, "confirm_name": "车站"}),
+            ("canvas_restore", {"canvas_id": target}),
+            ("project_set_cut", {"node_ids": []}),
+        ]:
+            wire.send("tools/call", {"name": name, "arguments": args}, unlisted=True)
+        saved = wire.call("canvas_state")
+        expect([p["name"] for p in saved["canvases"]] == ["主画布", "车站"], "lost page")
+        expect(saved["total"] == 2 and saved["active_canvas"] == target, "lost selection")
+        expect(saved["cut_node_ids"] == [clip] and not saved["deleted_canvases"], "lost cut")
+    return successful
+
+
 def exercise(command,project,live,media):
+    drama_tools = exercise_drama(command, project.parent)
     copies=project.parent / "copies"
     env=isolated_env(project.parent)
     with start(command,project,["--write","--read-media","--copy-to",str(copies.absolute())],env) as c:
@@ -121,6 +184,15 @@ def exercise(command,project,live,media):
         expect(all(not name.startswith("director_") for name in tools),tools)
         expect({"task_list","task_dismiss"}.issubset(tools) and ("video_player" in tools)==live and ("audio_player" in tools)==live,tools)
         state=c.call("canvas_state")
+        expect(state["project_kind"] == "canvas" and len(state["canvases"]) == 1, "mixed projects")
+        c.denied("canvas_create", name="不能转换普通项目")
+        c.denied("canvas_switch", canvas_id=1)
+        c.denied("canvas_pin", canvas_id=0, pinned=True)
+        c.denied("canvas_move", canvas_id=0, target_id=1, after=True)
+        c.denied("canvas_delete", canvas_id=0, confirm_name="主画布")
+        c.denied("canvas_restore", canvas_id=0)
+        c.denied("project_set_cut", node_ids=[])
+        c.denied("canvas_rename", canvas_id=0, name="不可改名")
         base=len(state['nodes'])
         c.denied("project_rename",title="   ")
         c.call("project_rename",title="车站 / 蓝调",if_revision=state["revision"])
@@ -269,9 +341,10 @@ def exercise(command,project,live,media):
         snapshot=json.loads((copied/"episodes/ep01/canvases/main.canvas.json").read_text(encoding="utf8"))
         expect(snapshot["project_title"]=="蓝调 · 副本","missing copy")
         expect(c.call("canvas_state")["total"]==base+5+int(media),"wrong node count")
+        successful = c.successful | drama_tools
         if media:
-            expect(tools==c.successful,"missing successful calls: "+str(sorted(tools-c.successful)))
-    return {"tools":len(tools),"successful_tools":sorted(c.successful),"scene_id":scene,"lens":lens,"shot_id":shot,"video":media}
+            expect(tools == successful, "missing successful calls: " + str(sorted(tools - successful)))
+    return {"tools":len(tools),"successful_tools":sorted(successful),"drama_pages":2,"scene_id":scene,"lens":lens,"shot_id":shot,"video":media}
 
 def reopen(command,project,result):
     with start(command,project,[],isolated_env(project.parent)) as c:

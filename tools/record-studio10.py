@@ -494,7 +494,7 @@ def capture_all(exe: Path, dest: Path, folder: Path, proj_src: Path, v1: int, ta
         # 1. canvas-takes: multi-candidate video node + toolbar video-takes-3 + topbar tasks-menu.
         snap_scene(
             exe, dest, folder, theme, scale, "canvas-takes",
-            [act(0.25, "fit"), act(0.55, f"handle-{v1}")],
+            [{"t": 0.25, "type": "key", "name": "f"}, act(0.55, f"handle-{v1}")],
             ["surface", f"video-takes-{v1}", "tasks-menu"],
             0.90, [f"movie-{v1}-{takes[0]}", "surface"], cfg,
         )
@@ -502,7 +502,7 @@ def capture_all(exe: Path, dest: Path, folder: Path, proj_src: Path, v1: int, ta
         # 2. compare: 05-aligned A/B side-by-side compare + bottom strip.
         snap_scene(
             exe, dest, folder, theme, scale, "compare",
-            [act(0.25, "fit"), act(0.55, f"open-history-{v1}"), act(0.85, "compare-mode-ab")],
+            [{"t": 0.25, "type": "key", "name": "f"}, act(0.55, f"open-history-{v1}"), act(0.85, "compare-mode-ab")],
             ["compare-mode-ab", "compare-mode-grid", "compare-strip-*"],
             1.15, ["compare-strip-*"], cfg,
         )
@@ -513,7 +513,7 @@ def capture_all(exe: Path, dest: Path, folder: Path, proj_src: Path, v1: int, ta
             posts_before = hits["posts"]
         snap_scene(
             exe, dest, folder, theme, scale, "tasks-recovery",
-            [act(0.25, "fit"), act(0.60, "tasks-menu")],
+            [{"t": 0.25, "type": "key", "name": "f"}, act(0.60, "tasks-menu")],
             ["tasks-panel", "tasks-close", f"task-reconcile-{t_rec}", "task-dismiss-*"],
             0.95, ["tasks-panel"], cfg,
         )
@@ -527,7 +527,7 @@ def capture_all(exe: Path, dest: Path, folder: Path, proj_src: Path, v1: int, ta
         snap_scene(
             exe, dest, folder, theme, scale, "preflight-batch",
             [
-                act(0.25, "fit"),
+                {"t": 0.25, "type": "key", "name": "f"},
                 act(0.52, f"handle-{v1}"),
                 act(0.75, "generate"),
                 act(1.05, "review-count-2"),
@@ -552,7 +552,7 @@ def record_takes_recovery_video(exe: Path, video_dir: Path, folder: Path, proj_s
         posts_before = hits["posts"]
 
     events = [
-        act(0.50, "fit"),
+        {"t": 0.50, "type": "key", "name": "f"},
         act(1.40, f"handle-{v1}"),
         act(2.80, f"open-history-{v1}"),
         act(4.80, "compare-mode-grid"),

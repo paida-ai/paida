@@ -44,7 +44,7 @@ pub fn validate_group_color(color: u8) -> Result<u8, String> {
 impl Board {
     pub(super) fn validate_groups(&mut self) -> Result<(), String> {
         let mut seen = HashSet::new();
-        for (&key, group) in &mut self.groups {
+        for (&key, group) in &mut self.current.groups {
             if key != group.id || group.id > self.next {
                 return Err("invalid canvas group id".into());
             }
@@ -56,7 +56,7 @@ impl Board {
                 return Err("empty canvas group".into());
             }
             for &member in &group.members {
-                if !self.nodes.contains_key(&member) {
+                if !self.current.nodes.contains_key(&member) {
                     return Err("canvas group member missing".into());
                 }
                 if !seen.insert(member) {

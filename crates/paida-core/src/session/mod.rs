@@ -2,13 +2,14 @@
 //! Gestures stay local to their view until commit. History contains deltas,
 //! never decoded frames or full project snapshots.
 use crate::{
-    canvas::{AssetRole, Board, Frame, Group, Id, Kind, Node, Point},
+    canvas::{AssetRole, Board, Frame, Group, Id, Kind, Node, NodeTag, Point, TextPaper},
     jobs::Jobs,
     project::{self, Project},
     storage::Storage,
 };
 use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
 
+mod canvases;
 mod ops;
 pub use ops::CloneResult;
 
@@ -31,6 +32,7 @@ pub struct Session {
     pub wake: Option<Wake>,
     pub viewport: Frame,
     pub(crate) director: crate::director::Director,
+    histories: BTreeMap<Id, canvases::CanvasHistory>,
     collecting: bool,
     undo: Vec<Change>,
     redo: Vec<Change>,
@@ -38,15 +40,25 @@ pub struct Session {
 
 pub(crate) enum Change {
     Title(Option<String>),
+    CanvasName(String),
+    Cut(Vec<Id>),
     Move(Vec<(Id, Point)>),
     Restore(Vec<Node>, Vec<(Id, Id)>),
     Remove(Vec<Id>),
     Link(Id, Id, bool),
     Main(Id, u64),
     Replace(Box<Node>),
-    Text(Id, String, String, Option<AssetRole>),
+    Text(Id, NodeFields),
     GroupState(Vec<(Id, Option<Group>)>),
     Group(Vec<Change>),
+}
+
+pub(crate) struct NodeFields {
+    title: String,
+    prompt: String,
+    asset_role: Option<AssetRole>,
+    paper: TextPaper,
+    tag: NodeTag,
 }
 
 impl Default for Session {
@@ -64,12 +76,13 @@ impl Session {
 
     fn empty(board: Board, root: PathBuf) -> Self {
         Self {
+            jobs: Jobs::new(board.active_canvas_id()),
             board,
             root,
             copy_library: None,
             selected: vec![],
             storage: Storage::default(),
-            jobs: Jobs::new(),
+            histories: BTreeMap::new(),
             services: Default::default(),
             uploads: Default::default(),
             upload_positions: Default::default(),
@@ -94,6 +107,13 @@ impl Session {
     /// Reserve a fresh directory without touching an existing project, file
     /// or symlink. The empty canvas is durable even before the first edit.
     pub fn create_in(parent: &std::path::Path) -> io::Result<Self> {
+        Self::create_project(parent, crate::canvas::ProjectKind::Canvas)
+    }
+
+    pub fn create_project(
+        parent: &std::path::Path,
+        kind: crate::canvas::ProjectKind,
+    ) -> io::Result<Self> {
         std::fs::create_dir_all(parent)?;
         for index in 1..=10000 {
             let dir = parent.join(if index == 1 {
@@ -104,6 +124,7 @@ impl Session {
             match std::fs::create_dir(&dir) {
                 Ok(()) => {
                     let mut session = Self::open(dir)?;
+                    session.board.kind = Some(kind);
                     session.flush()?;
                     return Ok(session);
                 }
@@ -120,6 +141,7 @@ impl Session {
     pub fn rename_project(&mut self, name: &str) -> Result<()> {
         let title = project::validate_title(name)?;
         if self.board.project_title.as_deref() != Some(title) {
+            self.discard_inactive_project_titles();
             let previous = self.board.project_title.replace(title.to_owned());
             self.record(Change::Title(previous));
         }
@@ -146,6 +168,8 @@ impl Session {
     }
     pub(super) fn apply(&mut self, change: Change) -> Change {
         match change {
+            Change::CanvasName(name) => Change::CanvasName(self.board.change_canvas_name(name)),
+            Change::Cut(order) => Change::Cut(std::mem::replace(&mut self.board.cut, order)),
             Change::Title(name) => {
                 Change::Title(std::mem::replace(&mut self.board.project_title, name))
             }
@@ -208,13 +232,15 @@ impl Session {
                 }
                 Change::Replace(before)
             }
-            Change::Text(id, mut title, mut prompt, mut asset_role) => {
+            Change::Text(id, mut fields) => {
                 if let Some(n) = self.board.nodes.get_mut(&id) {
-                    std::mem::swap(&mut n.title, &mut title);
-                    std::mem::swap(&mut n.prompt, &mut prompt);
-                    std::mem::swap(&mut n.asset_role, &mut asset_role);
+                    std::mem::swap(&mut n.title, &mut fields.title);
+                    std::mem::swap(&mut n.prompt, &mut fields.prompt);
+                    std::mem::swap(&mut n.asset_role, &mut fields.asset_role);
+                    std::mem::swap(&mut n.paper, &mut fields.paper);
+                    std::mem::swap(&mut n.tag, &mut fields.tag);
                 }
-                Change::Text(id, title, prompt, asset_role)
+                Change::Text(id, fields)
             }
             Change::GroupState(mut entries) => {
                 for (gid, state) in &mut entries {
@@ -284,10 +310,21 @@ impl Session {
     }
     pub fn centered_placement(&self, kind: Kind, p: Point, name: &str) -> (Point, String) {
         let id = self.board.cursor() + 1;
-        let [width, height] = kind.default_size();
+        (
+            self.centered_slot(kind.default_size(), p),
+            format!("{name} {id:02}"),
+        )
+    }
+    pub fn blank_placement(&self, kind: Kind, p: Point, name: &str) -> (Point, String) {
+        let id = self.board.cursor() + 1;
+        (
+            self.centered_slot(kind.blank_size(), p),
+            format!("{name} {id}"),
+        )
+    }
+    fn centered_slot(&self, [width, height]: Point, p: Point) -> Point {
         let base = [p[0] - width * 0.5, p[1] - height * 0.5];
-        let pos = self.non_overlapping_slot(base, [width, height]);
-        (pos, format!("{name} {id:02}"))
+        self.non_overlapping_slot(base, [width, height])
     }
     fn non_overlapping_slot(&self, base: Point, size: Point) -> Point {
         // Reserve clear space for node header above, ports on left/right, and
@@ -365,13 +402,40 @@ impl Session {
         prompt: &str,
         asset_role: Option<AssetRole>,
     ) -> Result<Id> {
+        self.create_sized(kind, pos, title, prompt, asset_role, kind.default_size())
+    }
+    pub fn create_writing_card(
+        &mut self,
+        pos: Point,
+        title: &str,
+        prompt: &str,
+        asset_role: Option<AssetRole>,
+    ) -> Result<Id> {
+        self.create_sized(
+            Kind::Text,
+            pos,
+            title,
+            prompt,
+            asset_role,
+            Kind::Text.blank_size(),
+        )
+    }
+    fn create_sized(
+        &mut self,
+        kind: Kind,
+        pos: Point,
+        title: &str,
+        prompt: &str,
+        asset_role: Option<AssetRole>,
+        size: Point,
+    ) -> Result<Id> {
         if !valid(pos) || title.len() > 512 || prompt.len() > 32768 {
             return Err("节点位置或文字超出范围".into());
         }
         if let Some(role) = asset_role {
             role.validate(kind)?;
         }
-        let id = self.board.add(kind, pos, title);
+        let id = self.board.add_sized(kind, pos, title, size);
         let node = self.board.nodes.get_mut(&id).unwrap();
         node.prompt = prompt.to_owned();
         node.asset_role = asset_role;
@@ -394,12 +458,26 @@ impl Session {
         prompt: Option<String>,
         asset_role: Option<AssetRole>,
     ) -> Result<()> {
+        self.update_node(id, title, prompt, asset_role, None, None)
+    }
+    pub fn update_node(
+        &mut self,
+        id: Id,
+        title: Option<String>,
+        prompt: Option<String>,
+        asset_role: Option<AssetRole>,
+        paper: Option<TextPaper>,
+        tag: Option<NodeTag>,
+    ) -> Result<()> {
         if title.as_ref().is_some_and(|v| v.len() > 512)
             || prompt.as_ref().is_some_and(|v| v.len() > 32768)
         {
             return Err("文字过长".into());
         }
         let n = self.node(id)?;
+        if paper.is_some() && n.kind != Kind::Text {
+            return Err("背景色仅适用于文本节点".into());
+        }
         if let Some(role) = asset_role {
             role.validate(n.kind)?;
         }
@@ -411,7 +489,16 @@ impl Session {
             }
             (None, _, existing) => existing,
         };
-        let change = Change::Text(id, n.title.clone(), n.prompt.clone(), n.asset_role);
+        let change = Change::Text(
+            id,
+            NodeFields {
+                title: n.title.clone(),
+                prompt: n.prompt.clone(),
+                asset_role: n.asset_role,
+                paper: n.paper,
+                tag: n.tag,
+            },
+        );
         let node = self.board.nodes.get_mut(&id).unwrap();
         if let Some(t) = title {
             node.title = t;
@@ -420,6 +507,12 @@ impl Session {
             node.prompt = p;
         }
         node.asset_role = next_role;
+        if let Some(color) = paper {
+            node.paper = color;
+        }
+        if let Some(tag) = tag {
+            node.tag = tag;
+        }
         self.record(change);
         Ok(())
     }

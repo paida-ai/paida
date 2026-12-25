@@ -32,10 +32,15 @@ def env_for(folder: Path, managed_cfg: Path | None = None) -> dict[str, str]:
     env.update(
         PAIDA_DESKTOP_STATE=str(folder / "preferences.json"),
         PAIDA_LIBRARY_DIR=str(folder / "projects"),
+        PAIDA_NO_KEYCHAIN="1",
+        NO_PROXY="127.0.0.1,localhost,::1",
+        no_proxy="127.0.0.1,localhost,::1",
         HOME=str(folder),
         APPDATA=str(folder),
         USERPROFILE=str(folder),
         XDG_CONFIG_HOME=str(folder),
+        XDG_DATA_HOME=str(folder / "data"),
+        LOCALAPPDATA=str(folder),
     )
     if managed_cfg is not None:
         env["PAIDA_GENERATION_CONFIG"] = str(managed_cfg)
@@ -348,13 +353,11 @@ def capture_all(exe: Path, dest: Path, folder: Path, empty_src: Path, board_src:
     clone_project(board_src, probe)
     reset_prefs(folder, [probe], [probe], probe)
     tf = folder / "board-probe.json"
-    run_script(exe, folder, "dark", 1, [act(0.25, "fit")], ["--at", "0.65", "--tree", str(tf)])
+    run_script(exe, folder, "dark", 1, [{"t": 0.25, "type": "key", "name": "f"}], ["--at", "0.65", "--tree", str(tf)])
     bt = json.loads(tf.read_text(encoding="utf8"))["elements"]
     r1, r2 = lookup(bt, "node-body-1")["rect"], lookup(bt, "node-body-2")["rect"]
-    v5 = next(e for e in bt if e.get("key", "").startswith("movie-5-"))["rect"]
     mx0, my0 = r1[0] - 28, r1[1] - 28
     mx1, my1 = max(r1[0] + r1[2], r2[0] + r2[2]) + 28, r2[1] + r2[3] + 28
-    vx, vy = v5[0] + v5[2] * 0.5, v5[1] + v5[3] * 0.5
 
     for theme in ("light", "dark"):
         write_mock_catalogue(folder, base_url)
@@ -369,13 +372,13 @@ def capture_all(exe: Path, dest: Path, folder: Path, empty_src: Path, board_src:
             ("templates", empty, [act(0.35, "start-1")],
              ["empty-canvas", "template-picker", "template-card-0", "template-card-3"], 0.90),
             ("groups", board, [
-                act(0.25, "fit"), act(0.50, "select"),
+                {"t": 0.25, "type": "key", "name": "f"}, act(0.43, "pointer-options"), act(0.60, "pointer-select"),
                 {"t": 0.72, "type": "drag", "x": mx0, "y": my0, "dx": mx1 - mx0, "dy": my1 - my0, "dur": 0.35},
             ], ["surface", f"group-header-{g1}", f"group-header-{g2}", "multi-tools", "align-left", "multi-group", "multi-ungroup"], 1.45),
-            ("context", board, [act(0.25, "fit"), point(0.60, vx, vy, button="secondary"), act(1.00, "submenu-refs")],
+            ("context", board, [{"t": 0.25, "type": "key", "name": "f"}, dict(act(0.60, "handle-5"), button="secondary"), act(1.00, "submenu-refs")],
              ["surface", "menu-panel-0", "menu-panel-1", "submenu-refs", "menu-jump-1"], 1.45),
-            ("settings", None, [act(0.30, "preferences"), act(0.85, "settings-providers")],
-             ["settings-view", "settings-back", "providers-settings-pane", "provider-search", "cfg-preset-open", "service-entry-0", "service-entry-1", "cfg-fetch-models", "cfg-add-model-open"], 1.40),
+            ("settings", None, [act(0.30, "preferences"), act(0.85, "settings-media-models")],
+             ["settings-view", "settings-back", "providers-settings-pane", "provider-list-scroll", "cfg-preset-open", "service-entry-0", "service-entry-1", "cfg-fetch-models", "cfg-add-model-open"], 1.40),
             ("create-image", None, [
                 act(0.30, "nav-create-image"), act(0.62, "create-prompt"),
                 {"t": 0.80, "type": "paste", "text": "雨夜霓虹街道，湿地倒影，35mm 电影镜头"},
@@ -431,6 +434,8 @@ def verify_film(exe: Path, folder: Path, events: list[dict], seconds: int, stage
     for i, (tp, target) in enumerate(stages.items()):
         els = json.loads((folder / f"{out.stem}.{i}.json").read_text(encoding="utf8"))["elements"]
         assert has_match(els, target), (out.name, tp, target)
+        if target == "cfg-toast-2":
+            assert any(e.get("text") == "配置已保存" for e in els), (out.name, tp, "unsaved")
     print(f"OK  {out.name} ({seconds * FPS} frames, {len(stages)} checkpoints)")
 
 
@@ -443,19 +448,20 @@ def film_canvas08(exe: Path, dest: Path, folder: Path, empty_src: Path):
 
     tap(events, glide, 1.00, 685, 488, "start-1", 0.50)
     tap(events, glide, 2.40, 520, 395, "template-card-0", 0.55)
-    tap(events, glide, 4.25, 36, 898, "undo", 0.55)
+    events.append({"t": 4.25, "type": "key", "name": "z", "cmd": True})
     tap(events, glide, 5.80, 36, 360, "add-text", 0.50)
     tap(events, glide, 6.55, 36, 402, "add-image", 0.35)
     tap(events, glide, 7.30, 36, 444, "add-video", 0.35)
     events.append({"t": 8.00, "type": "key", "name": "a", "cmd": True})
     events.append({"t": 8.65, "type": "key", "name": "f", "alt": True, "shift": True})
-    events.append(act(9.35, "fit"))
-    tap(events, glide, 10.65, 36, 570, "select", 0.45)
+    events.append({"t": 9.35, "type": "key", "name": "f"})
+    tap(events, glide, 10.33, 30, 902, "pointer-options", 0.45)
+    events.append(act(10.65, "pointer-select"))
     glide(11.30, 150, 180, 0.42)
     events.append({"t": 11.45, "type": "drag", "x": 150, "y": 180, "dx": 1100, "dy": 560, "dur": 0.65})
     tap(events, glide, 12.95, 620, 210, "tidy-grid", 0.45)
     events.append({"t": 13.95, "type": "key", "name": "g", "cmd": True})
-    events.append(act(14.85, "fit"))
+    events.append({"t": 14.85, "type": "key", "name": "f"})
 
     tf = folder / "film08-probe.json"
     run_script(exe, folder, "dark", 1, events, ["--at", "15.40", "--tree", str(tf)], timeout=90)
@@ -494,7 +500,7 @@ def film_canvas08(exe: Path, dest: Path, folder: Path, empty_src: Path):
     tap(events, glide, 23.95, 1338, 73, "preferences", 0.55)
     tap(events, glide, 25.10, 720, 260, "appearance-day", 0.45)
     tap(events, glide, 26.25, 92, 68, "settings-back", 0.40)
-    events.append(act(26.90, "fit"))
+    events.append({"t": 26.90, "type": "key", "name": "f"})
     glide(27.65, 685, 480, 0.45)
 
     stages = {
@@ -517,22 +523,27 @@ def film_generation09(exe: Path, dest: Path, folder: Path, board_src: Path, base
     glide = make_glider(events, (640.0, 460.0))
 
     tap(events, glide, 1.05, 227, 901, "preferences", 0.50)
-    tap(events, glide, 2.30, 118, 294, "settings-providers", 0.50)
+    tap(events, glide, 2.30, 118, 294, "settings-media-models", 0.50)
     tap(events, glide, 2.95, 1206, 101, "cfg-preset-open", 0.40)
     tap(events, glide, 3.45, 1083, 505, "cfg-add-blank", 0.35)
+    # ADR 0008 derives the name from the local URL. Pull both test models
+    # into the actual catalogue, edit the second entry and save its dialog.
     events += [
-        act(3.90, "cfg-name"), {"t": 4.05, "type": "paste", "text": "本机模拟服务"},
-        act(4.45, "cfg-model"), {"t": 4.60, "type": "paste", "text": "mock-vision-v1"},
-        act(5.00, "cfg-address"), {"t": 5.15, "type": "paste", "text": base_url},
-        act(5.60, "auth-3"), act(5.95, "cap-4"), act(6.30, "cap-5"),
-        act(6.70, "cfg-more"), act(7.00, "cfg-default"),
-        act(7.45, "cfg-test"), act(8.25, "cfg-fetch-models"),
-        {"t": 8.75, "type": "move", "key": "catalog-add-1", "wait_s": 10},
-        act(9.35, "catalog-add-1"), act(9.95, "model-edit-0"),
-        point(10.20, 931, 554, type="scroll", dy=-420, dur=0.25),
-        act(10.65, "model-mod-1"), act(11.10, "model-audio-3"),
+        act(3.95, "cfg-address"), {"t": 4.15, "type": "paste", "text": base_url},
+        # Commit the local fixture URL before the next action. Blurring the
+        # address on the fetch click itself can start an async save first.
+        {"t": 4.29, "type": "key", "name": "Tab"},
+        {"t": 4.62, "type": "move", "key": "cfg-toast-2", "wait_s": 10},
+        act(4.84, "cfg-fetch-models"),
+        {"t": 5.22, "type": "move", "key": "cfg-catalog-row-1", "wait_s": 10},
+        act(5.66, "cfg-catalog-row-0"), act(6.08, "cfg-catalog-row-1"),
+        act(6.60, "cfg-catalog-confirm"), act(7.22, "cfg-test"),
+        act(8.14, "model-edit-1"), act(8.86, "cfg-model-mod-1"),
+        act(9.59, "cfg-model-adv-toggle"),
+        point(10.12, 816, 534, type="scroll", dy=-420, dur=0.28),
+        act(11.10, "cfg-model-audio-3"),
     ]
-    tap(events, glide, 11.80, 1125, 186, "cfg-save", 0.45)
+    tap(events, glide, 11.80, 952, 737, "cfg-model-save", 0.45)
     tap(events, glide, 12.95, 118, 69, "settings-back", 0.40)
     tap(events, glide, 13.60, 227, 22, "project-tab-0", 0.40)
     events.append({"t": 14.05, "type": "move", "key": "surface", "wait_s": 10})
@@ -553,7 +564,7 @@ def film_generation09(exe: Path, dest: Path, folder: Path, board_src: Path, base
     tap(events, glide, 24.85, 227, 22, "current-project", 0.40)
     events += [
         {"t": 25.25, "type": "move", "key": "surface", "wait_s": 10},
-        act(25.75, "fit"),
+        {"t": 25.75, "type": "key", "name": "f"},
     ]
     tap(events, glide, 26.55, 1338, 73, "preferences", 0.45)
     tap(events, glide, 27.10, 118, 224, "settings-sec-appearance", 0.30)
@@ -563,7 +574,8 @@ def film_generation09(exe: Path, dest: Path, folder: Path, board_src: Path, base
 
     stages = {
         0.5: "home-view", 1.6: "settings-view", 2.6: "providers-settings-pane",
-        9.1: "cfg-fetch-models", 10.9: "model-audio-3", 15.7: "creation-page",
+        4.76: "cfg-toast-2", 6.3: "cfg-catalog-confirm", 7.9: "cfg-model-row-1",
+        9.1: "cfg-model-dialog", 10.9: "cfg-model-audio-3", 15.7: "creation-page",
         16.7: "create-popover-model", 18.4: "create-popover-ratio",
         21.9: "create-confirm-dialog", 23.3: "create-to-canvas-1",
         25.5: "surface", 27.0: "settings-view", 28.6: "surface",

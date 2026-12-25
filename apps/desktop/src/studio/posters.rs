@@ -77,6 +77,54 @@ impl Posters {
 }
 
 impl Studio {
+    /// Keep the source pixels attached on error as well. Dropping the last
+    /// handle here would make a broken file get requested on every frame.
+    pub(super) fn flat_image(
+        &self,
+        id: crate::canvas::Id,
+        path: &std::path::Path,
+        [w, h]: [f32; 2],
+        full: bool,
+    ) -> El {
+        let photo = self.source_picture(path, (w.max(h) * 2.).clamp(360., 4096.));
+        let fit = if full {
+            SurfaceFit::Fit
+        } else {
+            SurfaceFit::Fill
+        };
+        let mut layer = el().size(w, h).pixels_fit(photo.pixels(), fit);
+        if full {
+            layer = layer.key("preview-bitmap");
+        }
+        if photo.error().is_none() || w.min(h) < tone::space::MD {
+            return layer;
+        }
+        let mut status = rune::col()
+            .key(format!("image-unavailable-{id}"))
+            .role("status")
+            .label("图片无法读取，可在节点工具栏替换图片")
+            .size(w, h)
+            .center()
+            .gap(tone::space::XS)
+            .child(paida_ui::glyph::scaled(
+                "warning",
+                tone::space::LG.min(w.min(h)),
+                tone::MEDIA_WARNING,
+            ));
+        if w >= 112. && h >= 70. {
+            status = status.child(label("图片无法读取", tone::font::BODY, tone::ON_MEDIA));
+        }
+        if w >= 220. && h >= 102. {
+            let hint = if full {
+                "返回节点后可替换图片"
+            } else {
+                "选中节点后可替换图片"
+            };
+            status = status.child(label(hint, tone::font::CAPTION, tone::MEDIA_DIM));
+        }
+        layer.child(status.absolute(0., 0.))
+    }
+
     pub(super) fn preparing_preview(&self, clip: &Clip) -> bool {
         let posters = &self.posters;
         if !posters.ready.contains(&clip.file)

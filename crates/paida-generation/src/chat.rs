@@ -2,7 +2,8 @@
 pub use paida_kit::ProviderEndpoint;
 pub use paida_kit::chat::{
     ChatEvent, ChatImage, ChatMessage, ChatPart, ChatProtocol, ChatReply, ChatRequest, ChatRole,
-    ChatUsage, DiscoveredModel, FinishReason, ImageMime, ToolCall, ToolDefinition, ToolResult,
+    ChatUsage, DiscoveredModel, FinishReason, ImageMime, ReasoningParams, TextHints, ToolCall,
+    ToolDefinition, ToolResult, resolve_reasoning, validate_levels,
 };
 
 use crate::Profile;
@@ -142,6 +143,7 @@ pub fn probe_model(
         tools: vec![],
         max_output_tokens: Some(budget),
         temperature: None,
+        reasoning: None,
     };
     paida_kit::chat::stream(&endpoint, protocol, &req, stop, &|_| {}).map(|_| ())
 }

@@ -11,9 +11,11 @@ use paida_ui::{appearance::Elevation, menu};
 use rune::{Phase, TextEdit};
 
 mod board;
+mod canvases;
 mod catalog;
 mod drawer;
 mod menus;
+mod picker;
 mod welcome;
 use menus::Menu;
 pub(super) use menus::popover;
@@ -22,6 +24,7 @@ pub(super) use welcome::start;
 #[derive(Default)]
 pub(super) struct State {
     pub active: bool,
+    drafts: std::collections::BTreeMap<Id, canvases::CanvasDraft>,
     pub list: bool,
     pub open: bool,
     slide: Slide,
@@ -31,6 +34,7 @@ pub(super) struct State {
     grip: Slide,
     folders: bool,
     unplayed: bool,
+    local_page: bool,
     grid: bool,
     category: Category,
     group: Option<Id>,
@@ -40,6 +44,7 @@ pub(super) struct State {
     catalog_page: usize,
     page: usize,
     menu: Option<(Menu, Point)>,
+    picker: picker::Picker,
     hot: Option<usize>,
     transition: Slide,
     tools: usize,
@@ -84,11 +89,13 @@ impl State {
         metrics::STUDIO_RAIL + (self.width(w) + space::MD) * self.slide.read(self.open)
     }
     fn show_menu(&mut self, which: Menu, at: Point) {
+        self.picker = picker::Picker::default();
         self.transition.snap(0.);
         self.hot = None;
         self.menu = Some((which, at));
     }
     fn close_menu(&mut self) {
+        self.picker = picker::Picker::default();
         self.hot = None;
         self.menu = None;
     }
@@ -98,6 +105,7 @@ impl State {
         self.category = Category::All;
         self.group = None;
         self.unplayed = false;
+        self.local_page = false;
         self.first_page();
     }
     fn first_page(&mut self) {
@@ -155,7 +163,7 @@ impl Category {
             Self::Role(AssetRole::Prop) => ("道具", "cube"),
             Self::Role(AssetRole::Script) => ("剧本", "book"),
             Self::Role(AssetRole::Dialogue) => ("对白", "audio"),
-            Self::Role(AssetRole::Storyboard) => ("分镜大纲", "board"),
+            Self::Role(AssetRole::Storyboard) => ("分镜故事板", "board"),
             Self::Role(AssetRole::Note) => ("手记", "note"),
             Self::Role(AssetRole::Plain) => ("普通素材", "assets"),
         }
@@ -187,20 +195,23 @@ fn unplayed(s: &Studio, n: &Node) -> bool {
 fn matching(s: &Studio, drawer: bool) -> Vec<&Node> {
     let state = &s.shell.work.production;
     let query = state.query.text.trim().to_lowercase();
+    let group = state
+        .group
+        .filter(|_| drawer)
+        .and_then(|id| s.board.project_groups().find(|group| group.id == id));
     s.board
-        .nodes
-        .values()
-        .rev()
+        .project_nodes()
         .filter(|n| {
             state.category.matches(n)
+                && (drawer || !state.local_page || s.board.get(n.id).is_some())
                 && (!drawer || !state.unplayed || unplayed(s, n))
-                && (!drawer
-                    || state.group.is_none_or(|g| {
-                        !s.board.groups.contains_key(&g) || s.board.group_of(n.id) == Some(g)
-                    }))
+                && group.is_none_or(|g| g.members.contains(&n.id))
                 && (query.is_empty()
                     || n.title.to_lowercase().contains(&query)
-                    || n.prompt.to_lowercase().contains(&query))
+                    || n.prompt.to_lowercase().contains(&query)
+                    || s.board
+                        .source_name(n.id)
+                        .is_some_and(|name| name.to_lowercase().contains(&query)))
         })
         .collect()
 }
@@ -209,10 +220,8 @@ impl Studio {
     /// Only record a local view preference for this project. Opening an asset
     /// catalogue must never write to the project or create another document.
     pub(super) fn set_production_mode(&mut self, next: Stage) {
+        let active = self.board.project_kind() == ProjectKind::Drama;
         let work = &mut self.shell.work.production;
-        // Only the explicit regular-canvas command leaves production. The
-        // script, shots and cut pages all return to this same project's board.
-        let active = next != Stage::Canvas;
         let list = match next {
             Stage::AssetList => true,
             Stage::Canvas | Stage::Assets => false,
@@ -260,6 +269,7 @@ impl Studio {
             pos = [target[0] - nw * 0.5, target[1] - nh * 0.5];
         }
         if self.edit(Operation::Create(Create {
+            square_text: false,
             kind: if kind == Kind::Image {
                 Type::Image
             } else {
@@ -283,9 +293,14 @@ impl Studio {
     }
 
     pub(super) fn mark_asset(&mut self, id: Id, role: AssetRole) {
+        if !self.activate_origin(id) {
+            return;
+        }
         if self.edit(Operation::Text(Text {
             node_id: id,
             asset_role: Some(role),
+            paper: None,
+            tag: None,
             title: None,
             prompt: None,
         })) {
@@ -296,6 +311,9 @@ impl Studio {
     }
 
     fn locate_asset(&mut self, id: Id, w: f32, h: f32) {
+        if !self.activate_origin(id) {
+            return;
+        }
         if self.shell.work.stage == Stage::AssetList {
             self.enter_stage(Stage::Assets);
         }

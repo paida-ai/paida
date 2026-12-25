@@ -333,7 +333,11 @@ fn parse_boolean_capabilities_map(
         return Ok((Some(ModelModality::Audio), None, None));
     }
     if has_chat {
-        return Ok((Some(ModelModality::Text), Some(vec![Capability::Chat]), None));
+        return Ok((
+            Some(ModelModality::Text),
+            Some(vec![Capability::Chat]),
+            None,
+        ));
     }
     Ok((None, None, None))
 }
@@ -460,6 +464,7 @@ fn parse_text_model(
         supports_tools,
         context_window,
         max_output_tokens,
+        advanced: None,
     };
     tm.validate().ok().map(|()| tm)
 }
@@ -521,7 +526,8 @@ fn parse_single_media_object(
             parse_boolean_capabilities_map(cap_map, declared_modality, tela, id)?
         }
         other => {
-            let caps = parse_explicit_capabilities(other, declared_modality.or(default_modality), id)?;
+            let caps =
+                parse_explicit_capabilities(other, declared_modality.or(default_modality), id)?;
             let inferred = if declared_modality.is_none() {
                 caps.as_deref().and_then(infer_modality_from_caps)
             } else {
@@ -582,10 +588,7 @@ fn parse_single_media_object(
 /// Returns `Some(ModelEntry)` only when the server explicitly declared valid
 /// modality and capabilities; never guesses from model names and never blocks
 /// unrelated items when one entry contains unknown vendor fields.
-pub(crate) fn parse_catalog_media_entry(
-    item: &Value,
-    driver: crate::Driver,
-) -> Option<ModelEntry> {
+pub(crate) fn parse_catalog_media_entry(item: &Value, driver: crate::Driver) -> Option<ModelEntry> {
     let obj = item.as_object()?;
     let discovered =
         parse_single_media_object(obj, None, driver == crate::Driver::Tela, true).ok()?;

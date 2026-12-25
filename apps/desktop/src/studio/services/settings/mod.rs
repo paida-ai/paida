@@ -15,6 +15,8 @@ mod model_dialog;
 mod model_dialog_media;
 mod presets;
 pub(super) mod state;
+mod text_dialog;
+mod text_state;
 pub(super) mod toast;
 
 use super::{SettingsAction, Studio, widgets};
@@ -65,7 +67,12 @@ fn add_provider_btn() -> El {
         .press(c(ACTION.pressed))
         .cursor(Cursor::Pointer)
         .child(icon("add", 13., ON_PRIMARY))
-        .child(caption("添加供应商", font::CAPTION, font::MEDIUM, ON_PRIMARY))
+        .child(caption(
+            "添加供应商",
+            font::CAPTION,
+            font::MEDIUM,
+            ON_PRIMARY,
+        ))
         .on_press(|s: &mut Studio, tx: &mut Tx| {
             let next = !s.gen_ui.picking_template;
             if let Some(edit) = s.gen_ui.editor.as_mut() {
@@ -167,11 +174,7 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> El {
         .size(w, h)
         .fill(c(PANEL))
         .child(header::editor_header(f, inner, managed).absolute(pad, pad))
-        .child(if modal_open {
-            content.inert()
-        } else {
-            content
-        })
+        .child(if modal_open { content.inert() } else { content })
 }
 
 struct SplitAnchors {
@@ -351,17 +354,19 @@ pub(in crate::studio) fn providers_pane(s: &Studio, kind: ProviderKind, w: f32, 
         }
     };
 
-    let mut heading_row = row()
-        .items_center()
-        .gap(10.)
-        .child(caption(title_text, font::PAGE, font::BOLD, INK));
+    let mut heading_row =
+        row()
+            .items_center()
+            .gap(10.)
+            .child(caption(title_text, font::PAGE, font::BOLD, INK));
     if managed {
         heading_row = heading_row.child(hints::read_only_badge("cfg-page-readonly"));
     }
 
-    let mut actions = row().items_center().gap(8.).child(compact_refresh_btn(
-        "测试连接（只读检查，不发起生成）",
-    ));
+    let mut actions = row()
+        .items_center()
+        .gap(8.)
+        .child(compact_refresh_btn("测试连接（只读检查，不发起生成）"));
     if !managed {
         actions = actions.child(add_provider_btn());
     }
@@ -413,9 +418,10 @@ pub(in crate::studio) fn settings_view(s: &Studio, w: f32, h: f32) -> El {
         ProviderKind::Text => "文本模型",
         ProviderKind::Media => "媒体模型",
     };
-    let mut actions = row().items_center().gap(8.).child(compact_refresh_btn(
-        "测试连接（只读检查，不发起生成）",
-    ));
+    let mut actions = row()
+        .items_center()
+        .gap(8.)
+        .child(compact_refresh_btn("测试连接（只读检查，不发起生成）"));
     if !managed {
         actions = actions.child(add_provider_btn());
     }
@@ -471,5 +477,7 @@ mod split_tests;
 mod state_regression_tests;
 #[cfg(test)]
 mod state_tests;
+#[cfg(test)]
+mod test_device;
 #[cfg(test)]
 mod tests;

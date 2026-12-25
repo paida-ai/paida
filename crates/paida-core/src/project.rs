@@ -177,7 +177,7 @@ impl Project {
         };
         let board = Board::from_json(&raw)?;
         let canonical_root = self.root.canonicalize()?;
-        for node in board.nodes.values() {
+        for node in board.stored_nodes() {
             if let Some(audio) = &node.audio {
                 let mut current = self.root.clone();
                 for part in &audio.file {

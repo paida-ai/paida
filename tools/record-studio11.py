@@ -13,7 +13,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from studio11_fixture import ROOT, create, environment, stored
+from studio11_fixture import ROOT, create, drama_copy, stored
+import studio12_fixture as dialogue
 
 SIZE = (1370, 932)
 FPS = 24
@@ -31,10 +32,15 @@ def move(time, x, y):
     return {"t": time, "type": "move", "x": x, "y": y}
 
 
+def studio_from_canvas(at=0.1):
+    """Resume an existing drama on its dedicated home page."""
+    return [act(at, "fixed-home"), act(at + .18, "nav-studio"), act(at + .4, "latest-drama")]
+
+
 def scenes(vid, takes):
     board = [move(0.33, 87, 196)]
     start = [act(0.39, "new-canvas"), dict(hover(0.74, "surface"), wait_s=8)]
-    studio = [act(0.45, "join-screen")]
+    studio = studio_from_canvas()
     shots = studio + [act(0.93, "stage-2")]
     shelf = [act(0.44, "open-assets")]
     return {
@@ -66,12 +72,12 @@ def scenes(vid, takes):
         "assistant": (
             False,
             start + [act(1.12, "agent-on"), move(1.62, 92, 227)],
-            ["empty-canvas", "assistant", "agent-splitter", "director-input", "suggestion-0"],
+            ["empty-canvas", "assistant", "agent-splitter", "director-input", "agent-dock", "director-model-picker"],
         ),
         "canvas": (
             True,
             board + [hover(0.78, "add-image")],
-            ["surface", "palette-label-10", "join-screen", "agent-on", "open-history-3"],
+            ["surface", "palette-label-10", "canvas-heading", "agent-on", "open-history-3"],
         ),
         "assets": (
             True,
@@ -101,8 +107,9 @@ def scenes(vid, takes):
                 act(0.86, "script-mention"),
                 act(1.43, "director-input"),
                 {"t": 1.75, "type": "paste", "text": "试两个近景，保留原来的雨声和电车铃。"},
+                act(2.13, "director-send"),
             ],
-            ["assistant", "drop-ref-1", "director-save", "director-note-1"],
+            ["assistant", "drop-ref-1", "director-confirm-card", "director-cancel-send"],
         ),
         "shots": (
             True,
@@ -140,11 +147,12 @@ def run(binary, folder, project, theme, scale, events, options, timeout):
         str(path),
         *options,
     ]
-    subprocess.run(cmd, cwd=ROOT, env=environment(folder, project), check=True, timeout=timeout)
+    subprocess.run(cmd, cwd=ROOT, env=dialogue.isolated_env(folder, project, host=folder / "host"), check=True, timeout=timeout)
 
 
 def verify(tree, required, name):
     entries = {row["key"]: row for row in tree if row.get("key")}
+    assert "join-screen" not in entries, f"{name}: drama shortcut in the canvas"
     for key in required:
         if key not in entries:
             raise AssertionError(f"{name}: {key} is missing")
@@ -161,9 +169,9 @@ def verify(tree, required, name):
     for a, b in [
         ("agent-on", "return-canvas"),
         ("agent-on", "edit-panel"),
-        ("join-screen", "tasks-menu"),
+        ("canvas-heading", "tasks-menu"),
         ("canvas-tools", "view-controls"),
-        ("director-save", "agent-mention"),
+        ("director-send", "agent-mention"),
         ("agent-splitter", "mcp-menu"),
     ]:
         separate(a, b)
@@ -173,13 +181,16 @@ def verify(tree, required, name):
 def capture(binary, folder, project, vid, takes, dest, theme, scale):
     record = {}
     for name, (in_project, events, required) in scenes(vid, takes).items():
-        stored(project, folder, home=not in_project)
+        target = folder / "projects" / "蓝调电车 · 短剧" if name in {
+            "drama", "script", "notes", "shots", "compare", "cut"
+        } else project
+        stored(target, folder, home=not in_project)
         out = dest / (f"dark-{name}.png" if theme == "dark" else f"{name}.png")
         tree = folder / "snap.json"
         run(
             binary,
             folder,
-            project if in_project else None,
+            target if in_project else None,
             theme,
             scale,
             events,
@@ -210,7 +221,8 @@ def film(binary, folder, project, dest):
         act(5.1, "director-input"),
         {"t": 5.5, "type": "paste", "text": "保留车铃，先试两版电车驶近。"},
         hover(6.6, "agent-mention"),
-        act(7.4, "director-save"),
+        act(7.4, "director-send"),
+        act(8.18, "director-cancel-send"),
         act(8.4, "agent-close"),
         act(9.2, "stage-2"),
         hover(10.0, "shot-compare"),
@@ -240,7 +252,7 @@ def film(binary, folder, project, dest):
         1.96: "studio-start",
         3.91: "script-field",
         6.42: "drop-ref-1",
-        8.10: "director-note-4",
+        8.10: "director-confirm-card",
         9.8: "shots-desk",
         11.8: "compare-mode-ab",
         14.66: "cut-desk",
@@ -295,9 +307,11 @@ def main():
     dest = args.destination.resolve()
     dest.mkdir(parents=True, exist_ok=True)
     report = {"scale": args.scale}
-    with tempfile.TemporaryDirectory(prefix="paida-stage-11-") as temp:
+    with tempfile.TemporaryDirectory(prefix="paida-stage-11-") as temp, dialogue.LoopbackDirectorServer() as server:
         folder = Path(temp).resolve()
+        dialogue.write_default_config(folder / "host", server.base_url)
         project, vid, takes = create(binary, folder)
+        drama = drama_copy(project, folder / "projects" / "蓝调电车 · 短剧")
         if not args.only_film:
             for theme in ("light", "dark"):
                 report[theme] = capture(binary, folder, project, vid, takes, dest, theme, args.scale)
@@ -307,7 +321,8 @@ def main():
                             dest / f"{name}.png"
                         ).read_bytes()
         if args.film or args.only_film:
-            report["film"] = film(binary, folder, project, dest)
+            report["film"] = film(binary, folder, drama, dest)
+        assert not server.requests(), "confirmation without approval must not send"
     output = dest / ("film.json" if args.only_film else "frames.json")
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
 

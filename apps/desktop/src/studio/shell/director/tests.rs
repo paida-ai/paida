@@ -143,6 +143,7 @@ fn chat_catalogue(base_url: &str) -> Catalogue {
             supports_tools: false,
             context_window: Some(32_000),
             max_output_tokens: Some(4096),
+            advanced: None,
         }),
         ..ModelEntry::new("basic-chat".into(), ModelModality::Text)
     }];
@@ -159,6 +160,7 @@ fn chat_catalogue(base_url: &str) -> Catalogue {
             supports_tools: true,
             context_window: Some(64_000),
             max_output_tokens: Some(4096),
+            advanced: None,
         }),
         ..ModelEntry::new("director-pro".into(), ModelModality::Text)
     }];
@@ -677,4 +679,78 @@ fn hidden_panel_and_parked_tab_poll_director_without_auto_retry() {
     );
     click(&mut ui, "agent-on");
     assert!(ui.find("director-model-picker").is_some());
+}
+
+mod presentation;
+mod thinking;
+mod writing;
+#[test]
+fn reasoning_pref_survives_selection_until_switch_and_confirmation_does_not_send() {
+    use paida_core::generation::TextAdvanced;
+    let env = TrialEnv::new("levels");
+    for (width, height, dark) in [(840., 560., true), (1370., 932., false)] {
+        let original = chat_catalogue("http://127.0.0.1:9/v1");
+        let mut profiles = original.profiles().to_vec();
+        let extra = TextAdvanced {
+            reasoning_levels: vec!["low".into(), "high".into(), "max".into()],
+            reasoning_mapping: r#"{"reasoning_effort": reasoningLevel}"#.into(),
+            ..Default::default()
+        };
+        profiles[1].models[0].text_model.as_mut().unwrap().advanced = Some(extra);
+        let settings = Settings {
+            services: profiles,
+            defaults: original.default_ids().clone(),
+            ..Default::default()
+        };
+        let size = (width, height);
+        let root = env.project(&format!("reasoning-{width}"));
+        let mut ui = open_studio(root, size, dark, Catalogue::new(settings).unwrap());
+        click(&mut ui, "agent-on");
+        click(&mut ui, "agent-prefs");
+        within(
+            &ui,
+            &[
+                "director-reasoning-0",
+                "director-reasoning-1",
+                "director-reasoning-2",
+                "director-reasoning-3",
+                "director-scope-tools",
+                "director-scope-summary",
+            ],
+            size,
+        );
+        let [_, level_y, _, level_h] = rect(&ui, "director-reasoning-1");
+        let [_, image_y, _, _] = rect(&ui, "director-scope-images");
+        assert!(level_y + level_h <= image_y);
+        let mut previous = image_y;
+        for control in [
+            "director-scope-images",
+            "director-scope-tools",
+            "agent-options",
+            "director-scope-summary",
+        ] {
+            let [_, y, _, height] = rect(&ui, control);
+            assert!(y >= previous, "{control} overlaps the previous row");
+            previous = y + height;
+        }
+        let [_, menu_y, _, menu_h] = rect(&ui, "director-prefs");
+        assert!(previous <= menu_y + menu_h);
+        click(&mut ui, "director-reasoning-1");
+        press_key(&mut ui, Key::Escape);
+        click(&mut ui, "director-input");
+        ui.ime(Ime::Commit("一只纸船慢慢漂过。".into()));
+        step(&mut ui);
+        click(&mut ui, "director-send");
+        within(
+            &ui,
+            &["director-confirm-reasoning", "director-confirm-send"],
+            size,
+        );
+        assert!(!ui.state.session.director_busy() && ui.state.session.director_current().is_none());
+        press_key(&mut ui, Key::Escape);
+        click(&mut ui, "director-model-picker");
+        click(&mut ui, "director-model-opt-0");
+        click(&mut ui, "agent-prefs");
+        assert!(ui.find("director-reasoning-levels").is_none());
+    }
 }

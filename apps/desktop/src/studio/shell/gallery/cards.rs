@@ -192,13 +192,24 @@ fn tile(s: &Studio, i: usize, w: f32, h: f32, full: bool) -> El {
         menu_button.layer_opacity(0.)
     })
 }
-fn create(w: f32, h: f32) -> El {
+fn create(w: f32, h: f32, drama: bool) -> El {
+    let name = if drama {
+        "新建短剧项目"
+    } else {
+        "新建项目"
+    };
     controls::action(
         "library-create",
-        "新建项目",
+        name,
         w + 8.,
         h + 64.,
-        |s: &mut Studio, _| s.create_workspace(),
+        move |s: &mut Studio, _| {
+            if drama {
+                s.launch(None, hub::Intent::Go(Stage::Assets));
+            } else {
+                s.create_workspace();
+            }
+        },
     )
     .radius(radius::MENU)
     .hover_fill(c(PROJECT.hover))
@@ -208,7 +219,7 @@ fn create(w: f32, h: f32) -> El {
             .center()
             .child(icon("add", 26., LESS)),
     )
-    .child(title("新建项目", font::CAPTION, space::MD, h + 14.))
+    .child(title(name, font::CAPTION, space::MD, h + 14.))
 }
 pub(super) fn grid(s: &Studio, rect: [f32; 4], items: Vec<usize>, full: bool, new: bool) -> El {
     let [x, y, width, height] = rect;
@@ -243,7 +254,7 @@ pub(super) fn grid(s: &Studio, rect: [f32; 4], items: Vec<usize>, full: bool, ne
             let mut row = el().size(width + space::XS, row_height).shrink_by(0.);
             for (col, index) in entries.iter().skip(n * cols).take(cols).enumerate() {
                 let cell = match *index {
-                    None => create(cw, ch),
+                    None => create(cw, ch, s.shell.gallery.category == Category::Drama),
                     Some(i) if i < s.shell.recent.len() => tile(s, i, cw, ch, full),
                     Some(_) => continue,
                 };

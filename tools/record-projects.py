@@ -144,8 +144,9 @@ def film(exe, dest, folder):
     events.append(act(11.31, "library-project-0"))
     glide(12.56, 186, 74, 0.76)
     events.append(act(12.75, "project-actions"))
-    glide(13.63, 133, 194)
-    events.append(act(13.88, "visit-project-1"))
+    events.append(key(13.41, "Escape"))
+    glide(13.82, 377, 24, 0.34)
+    events.append(act(13.88, "project-tab-1"))
     glide(15.22, 375, 22, 0.79)
     events.append(
         {
@@ -177,7 +178,7 @@ def film(exe, dest, folder):
         9.84: "filter-stars",
         10.65: "library-project-2",
         12.25: "node-body-1",
-        13.32: "visit-project-1",
+        13.32: "project-menu-home",
         14.61: "current-project",
         16.31: "current-project",
         18.47: "appearance-day",
@@ -225,6 +226,8 @@ def film(exe, dest, folder):
                 "打开 雨夜来电 · 序幕",
                 "打开 林岚 · 角色造型",
             ]
+        if timepoint == 13.32:
+            assert not lookup(tree, "visit-project-1")
         if timepoint == 14.61:
             assert tests["active"](tree) == "末班电车"
         if timepoint == 16.31:

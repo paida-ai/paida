@@ -312,6 +312,7 @@ fn chat_catalogue(
         supports_tools: tools,
         context_window: Some(32_768),
         max_output_tokens: Some(1024),
+        advanced: None,
     });
     profile.models = vec![entry];
     let mut defaults = std::collections::BTreeMap::new();
@@ -474,6 +475,7 @@ fn send(prompt: &str, refs: Vec<Id>) -> SendTurn {
         references: refs,
         include_images: false,
         tools: false,
+        reasoning_level: None,
         confirm: true,
     }
 }
@@ -785,6 +787,7 @@ fn explicit_media_opt_in_excludes_unrelated_nodes_and_raw_paths() {
         model: Some("SECRET_ORIGIN_MODEL".into()),
         capability: Capability::Image,
         references: vec![],
+        text_reference_ids: Vec::new(),
         seed: Some(7),
     });
 

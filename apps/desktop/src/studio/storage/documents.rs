@@ -135,13 +135,7 @@ impl Studio {
         self.gen_ui.handoff_on_switch(&mut next.gen_ui);
         next.session.services = services;
         next.shell.index.sync(&next.session);
-        next.shell.bind(
-            next.session
-                .storage
-                .project
-                .as_ref()
-                .map(|p| p.root.clone()),
-        );
+        next.shell.bind_document(&mut next.session);
         next.session.copy_library = Some(next.shell.library.clone());
         next.covered = self.covered;
         // These resources belong to the window. Keep the existing wake source

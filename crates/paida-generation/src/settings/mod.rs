@@ -2,11 +2,13 @@ mod catalogue;
 mod discovery;
 mod model;
 mod presets;
+mod text;
+pub use text::{TextAdvanced, TextField, text_recommendation};
 mod validate;
 mod video;
 
-pub use catalogue::{Catalogue, Settings, config_path};
 pub(crate) use catalogue::nonce;
+pub use catalogue::{Catalogue, Settings, config_path};
 pub(crate) use discovery::parse_catalog_media_entry;
 pub use discovery::{
     DiscoveredDurationResolution, DiscoveredMediaModel, DiscoveredModelInfo, DiscoveredVoice,
@@ -329,7 +331,11 @@ impl Profile {
             return ProviderKind::Media;
         }
         if !self.models.is_empty() {
-            return if self.models.iter().all(|m| m.modality == ModelModality::Text) {
+            return if self
+                .models
+                .iter()
+                .all(|m| m.modality == ModelModality::Text)
+            {
                 ProviderKind::Text
             } else {
                 ProviderKind::Media
@@ -680,13 +686,29 @@ impl Profile {
                 .iter()
                 .filter(|m| m.enabled)
                 .map(|m| {
-                    json!({
+                    let mut item = json!({
                         "id": m.id,
                         "label": m.display_name(),
                         "modality": m.modality,
                         "capabilities": m.capabilities,
                         "audio_control": m.audio_control,
-                    })
+                    });
+                    if let Some(meta) = &m.text_model {
+                        let extra = meta.effective_advanced(m.source, &self.base_url, &m.id);
+                        item["text_capabilities"] = json!({
+                            "context_window":meta.context_window,
+                            "max_output_tokens":meta.max_output_tokens,
+                            "supports_tools":meta.supports_tools,
+                            "supports_vision":meta.supports_vision,
+                            "supports_video":extra.supports_video,
+                            "supports_pdf":extra.supports_pdf,
+                            "structured_output":extra.structured_output,
+                            "native_search":extra.native_search,
+                            "mid_system_message":extra.mid_system_message,
+                            "reasoning_levels":extra.reasoning_levels,
+                        });
+                    }
+                    item
                 })
                 .collect();
             obj["models"] = Value::Array(safe_models);

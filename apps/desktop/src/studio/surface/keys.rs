@@ -7,6 +7,12 @@ use paida_service::{
 
 impl Studio {
     pub fn editor_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if let Some(picker) = self.editor.tag_picker {
+            return picker.key(self, e, tx);
+        }
+        if let Some(menu) = self.editor.view_menu {
+            return controls::view::key(self, menu, e, tx);
+        }
         if self.editor.group_rename.is_some() {
             if self.group_name_key(e, tx) {
                 return true;
@@ -45,6 +51,9 @@ impl Studio {
         if e.key == Key::Escape && self.editor.selected_link.is_some() {
             self.editor.selected_link = None;
             tx.instant();
+            return true;
+        }
+        if e.key == Key::Escape && self.fold_selection_prompt(tx) {
             return true;
         }
         if matches!(e.key, Key::Delete | Key::Backspace)
@@ -98,6 +107,15 @@ impl Studio {
                     gap: None,
                     columns: None,
                 }));
+            }
+            tx.instant();
+            return true;
+        }
+        if e.is_command('z') && !self.editor_blocking() {
+            if e.mods.shift {
+                self.redo();
+            } else {
+                self.undo();
             }
             tx.instant();
             return true;

@@ -93,7 +93,9 @@ fn escape_is_first_delivered_to_active_filter_or_multi_select() {
 #[test]
 fn script_keeps_line_breaks_on_selection_rebind_and_undo() {
     trial(|ui| {
-        hit(ui, "join-screen");
+        // Editing a script is also available from a regular project's text node.
+        ui.state.enter_stage(Stage::Script);
+        step(ui);
         assert!(ui.state.draft.input.return_inserts_newline());
         hit(ui, "new-page");
         ui.state.undo();

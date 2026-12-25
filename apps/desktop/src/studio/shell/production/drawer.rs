@@ -108,7 +108,7 @@ fn content(s: &Studio, w: f32, h: f32, win: [f32; 2]) -> El {
             .absolute(w - 46., 16.),
         );
     if !state.folders {
-        let count = s.board.nodes.values().filter(|n| unplayed(s, n)).count();
+        let count = s.board.project_nodes().filter(|n| unplayed(s, n)).count();
         let button = controls::action(
             "production-unplayed",
             "只看本次打开后未播放的主视频",
@@ -232,7 +232,7 @@ fn content(s: &Studio, w: f32, h: f32, win: [f32; 2]) -> El {
     );
     let group = state
         .group
-        .and_then(|id| s.board.groups.get(&id))
+        .and_then(|id| s.board.project_groups().find(|g| g.id == id))
         .map(|g| trim(&g.title, 4))
         .unwrap_or_else(|| "全部编组".into());
     for (i, (name, which)) in [
@@ -245,7 +245,7 @@ fn content(s: &Studio, w: f32, h: f32, win: [f32; 2]) -> El {
         let px = space::SM + i as f32 * 82.;
         let key = format!("production-filter-{i}");
         let count = if i == 0 {
-            s.board.groups.len()
+            s.board.project_groups().count()
         } else {
             CATEGORIES.len()
         };

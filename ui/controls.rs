@@ -56,6 +56,44 @@ pub fn tool<S: Window>(
     style: Style,
     run: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
+    tool_with(
+        key,
+        name,
+        [w, h],
+        style,
+        |tone| icon(ic, metrics::TOOL_ICON, tone),
+        run,
+    )
+}
+
+/// Keep the pointer and keyboard target independent of the drawing size.
+pub fn scaled_tool<S: Window>(
+    key: impl Into<String>,
+    ic: &str,
+    name: &str,
+    target: [f32; 2],
+    size: f32,
+    style: Style,
+    run: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    tool_with(
+        key,
+        name,
+        target,
+        style,
+        |tone| crate::glyph::scaled(ic, size, tone),
+        run,
+    )
+}
+
+fn tool_with<S: Window>(
+    key: impl Into<String>,
+    name: &str,
+    [w, h]: [f32; 2],
+    style: Style,
+    drawing: impl FnOnce(Swatch) -> El,
+    run: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
     let key = key.into();
     let enabled = !matches!(style, Style::Disabled);
     let base = if enabled {
@@ -84,10 +122,7 @@ pub fn tool<S: Window>(
             BLUE,
         ),
     };
-    let control = base
-        .radius(radius::ELEMENT)
-        .center()
-        .child(icon(ic, metrics::TOOL_ICON, tone));
+    let control = base.radius(radius::ELEMENT).center().child(drawing(tone));
     hint::<S>(control, &key, name)
 }
 

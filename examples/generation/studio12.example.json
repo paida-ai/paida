@@ -28,7 +28,21 @@
             "supports_vision": true,
             "supports_tools": true,
             "context_window": 128000,
-            "max_output_tokens": 4096
+            "max_output_tokens": 4096,
+            "advanced": {
+              "smart": false,
+              "manual": [],
+              "supports_video": false,
+              "supports_pdf": false,
+              "structured_output": true,
+              "native_search": false,
+              "mid_system_message": false,
+              "reasoning_levels": [
+                "low",
+                "high"
+              ],
+              "reasoning_mapping": "{\"reasoning_effort\": reasoningLevel}"
+            }
           }
         },
         {

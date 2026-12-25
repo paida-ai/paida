@@ -7,13 +7,14 @@ use crate::canvas::Kind;
 pub(super) enum Category {
     #[default]
     Boards,
+    Drama,
     Subjects,
     Notes,
 }
 const TABS: [(&str, &str, Option<Category>); 6] = [
     ("生成历史", "clock", None),
     ("画布", "canvas", Some(Category::Boards)),
-    ("短剧工作室", "clip", None),
+    ("短剧工作室", "clip", Some(Category::Drama)),
     ("主体", "person", Some(Category::Subjects)),
     ("最近手记", "book", Some(Category::Notes)),
     ("本地素材", "folder", None),
@@ -46,7 +47,12 @@ pub(super) fn bar(s: &Studio, x: f32, w: f32) -> El {
         .key("library-nav")
         .label("项目库");
     if w < 229. {
-        return bar.child(title("画布", font::TITLE, space::SM, 4.));
+        let text = if s.shell.gallery.category == Category::Drama {
+            "短剧工作室"
+        } else {
+            "画布"
+        };
+        return bar.child(title(text, font::TITLE, space::SM, 4.));
     }
     let mut at = 0.;
     let compact = w < 455.;

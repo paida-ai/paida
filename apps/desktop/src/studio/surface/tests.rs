@@ -540,8 +540,7 @@ fn left_space_middle_and_select_tool_gestures_remain_intact() {
         "right-drag pans in select tool mode",
     );
 
-    // Regular left-drag on a node still moves it.
-    scene.rt.state.editor.select_tool = false;
+    // A left-drag directly on a node moves it even in the default select mode.
     scene.rt.invalidate();
     scene.rt.frame(0.);
     let (nx, ny) = scene.rt.find(&format!("node-body-{}", scene.b)).unwrap();
@@ -697,3 +696,6 @@ fn right_drag_shows_grabbing_hand_cursor_and_selected_wire_animates_flow() {
     );
     scene.close();
 }
+
+mod overview;
+mod selection;

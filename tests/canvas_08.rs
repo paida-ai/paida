@@ -61,7 +61,15 @@ fn empty_canvas_responsive_grid_and_template_single_undo() {
             assert!(node.roll.is_empty());
         }
         // Single undo clears the entire template.
-        click(&mut app, "undo");
+        assert!(app.find("undo").is_none());
+        send_key(
+            &mut app,
+            Key::Command('z'),
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        );
         assert!(app.state.board.nodes.is_empty());
         assert!(app.state.board.groups.is_empty());
         assert_eq!(app.state.board.link_count(), 0);
@@ -205,7 +213,10 @@ fn context_menus_stay_above_bottom_bar_and_link_unlink_works() {
     assert!(app.find("wire-end-from").is_some());
     assert!(app.find("wire-end-to").is_some());
     // Test dragging wire-end-to onto a third node to reconnect.
-    let c = app.state.create(Kind::Image, [520., 460.], "场景", "").unwrap();
+    let c = app
+        .state
+        .create(Kind::Image, [520., 460.], "场景", "")
+        .unwrap();
     app.invalidate();
     app.frame(0.);
     let (ex, ey) = app.find("wire-end-to").unwrap();
@@ -241,10 +252,10 @@ fn external_file_drop_rejects_bad_ext_and_imports_valid_png_at_drop_point() {
     fs::write(
         &good_file,
         [
-            137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0,
-            4, 8, 6, 0, 0, 0, 169, 241, 158, 126, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 112,
-            104, 56, 240, 31, 25, 51, 144, 46, 0, 0, 58, 135, 39, 241, 177, 107, 143, 10, 0, 0, 0,
-            0, 73, 69, 78, 68, 174, 66, 96, 130,
+            137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 4,
+            8, 6, 0, 0, 0, 169, 241, 158, 126, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 112, 104,
+            56, 240, 31, 25, 51, 144, 46, 0, 0, 58, 135, 39, 241, 177, 107, 143, 10, 0, 0, 0, 0,
+            73, 69, 78, 68, 174, 66, 96, 130,
         ],
     )
     .unwrap();
@@ -276,7 +287,12 @@ fn external_file_drop_rejects_bad_ext_and_imports_valid_png_at_drop_point() {
 
 #[test]
 fn demo_supports_cmd_zero_fit_and_preserves_single_select_keys() {
-    let mut app = Runtime::new(Studio::demo(), test_view, (1360., 850.), Env::new(false, 1.));
+    let mut app = Runtime::new(
+        Studio::demo(),
+        test_view,
+        (1360., 850.),
+        Env::new(false, 1.),
+    );
     app.frame(0.);
     assert!(app.find("shot-tools").is_some());
     assert!(app.find("edit-panel").is_some());

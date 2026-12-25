@@ -6,6 +6,10 @@ use rune::{Drag, MagnifyEvent, PointerButton, WheelEvent};
 // Match Rune's per-axis mouse click slop so right-drag panning begins on the
 // exact same motion that suppresses secondary context menus.
 const RIGHT_DRAG_SLOP: f32 = 4.;
+const WIRE_GESTURE: f32 = -1.;
+const SELECT_MEDIA: f32 = -2.;
+const MARQUEE_GESTURE: f32 = 1.;
+const HAND_GESTURE: f32 = 2.;
 
 impl Studio {
     pub(super) fn initial_layout(&mut self, w: f32, h: f32, tx: &mut Tx) {
@@ -40,7 +44,12 @@ impl Studio {
     }
 
     pub(in crate::studio) fn drag_movie(&mut self, t: Target, d: &mut Drag, tx: &mut Tx) {
-        if self.lab.space {
+        if d.phase != Phase::Down && d.data == WIRE_GESTURE {
+            return;
+        }
+        if self.editor.panning
+            || (d.phase == Phase::Down && (self.lab.space || !self.editor.select_tool))
+        {
             self.pan_drag(d, tx);
             return;
         }
@@ -48,15 +57,27 @@ impl Studio {
         // dragged, even returning to its original point is never a click.
         if d.phase == Phase::Down {
             self.deck.cancel_pending();
-            d.data = 0.;
+            let selected = self.session.selected.as_slice() == [t.node];
+            let on_screen = self.deck.active() == Some(t);
+            // A first press away from the play mark selects the card.
+            // Watching the hover preview or tapping the mark opts into playback.
+            let node = &self.board.nodes[&t.node];
+            let [w, h] = node.size.map(|v| v * self.board.view.zoom);
+            let over_mark =
+                (d.x - w * 0.5).hypot(d.y - h * 0.5) <= (w.min(h) * 0.1).clamp(12., 24.);
+            d.data = if self.ordinary_media(node) && !selected && !on_screen && !over_mark {
+                SELECT_MEDIA
+            } else {
+                0.
+            };
         }
         if d.dx.hypot(d.dy) >= 4. {
             d.data = 1.;
         }
-        if d.data == 0. && d.phase != Phase::Down {
+        if d.data <= 0. && d.phase != Phase::Down {
             if d.phase == Phase::Up {
                 self.editor.drag = None;
-                if !d.cancelled() && !tx.mods().shift {
+                if !d.cancelled() && !tx.mods().shift && d.data != SELECT_MEDIA {
                     self.play(t);
                 }
             }
@@ -74,8 +95,22 @@ impl Studio {
     }
 
     pub(in crate::studio) fn drag_node(&mut self, id: Id, d: &mut Drag, tx: &mut Tx) {
-        if self.lab.space {
+        if d.phase != Phase::Down && d.data == WIRE_GESTURE {
+            return;
+        }
+        if self.editor.panning
+            || (d.phase == Phase::Down && (self.lab.space || !self.editor.select_tool))
+        {
             self.pan_drag(d, tx);
+            return;
+        }
+        if d.phase == Phase::Down
+            && !tx.mods().shift
+            && tx.button() == PointerButton::Primary
+            && self.pick_crossing_wire(id, d.window_point()).is_some()
+        {
+            d.data = WIRE_GESTURE;
+            tx.instant();
             return;
         }
         #[cfg(feature = "verify")]
@@ -90,11 +125,21 @@ impl Studio {
                 self.editor.drag = Some([0., 0.]);
             }
             Phase::Move => {
-                self.editor.drag = Some([d.dx, d.dy]);
+                if d.dx.hypot(d.dy) < 4.
+                    && self.board.get(id).is_some_and(|n| self.ordinary_media(n))
+                {
+                    self.editor.drag = Some([0., 0.]);
+                } else {
+                    self.editor.drag = Some([d.dx, d.dy]);
+                }
             }
             Phase::Up => {
                 self.editor.drag = None;
-                if d.cancelled() || d.dx.abs() + d.dy.abs() < 1. {
+                if d.cancelled()
+                    || d.dx.abs() + d.dy.abs() < 1.
+                    || d.dx.hypot(d.dy) < 4.
+                        && self.board.get(id).is_some_and(|n| self.ordinary_media(n))
+                {
                     return;
                 }
                 let z = self.session.board.view.zoom;
@@ -222,7 +267,9 @@ impl Studio {
             if d.phase == Phase::Up {
                 self.editor.panning = false;
                 tx.set_cursor(None);
-                self.session.changed();
+                if self.session.board.view.offset != d.data_xy {
+                    self.session.changed();
+                }
             }
         }
     }
@@ -235,103 +282,89 @@ impl Studio {
         tx.instant();
         match d.phase {
             Phase::Down => {
-                d.data_xy = self.session.board.view.offset;
                 self.editor.wire = None;
                 self.editor.reconnect = None;
-                let [w, h] = self.editor.viewport.get();
-                let eye = self.session.board.view;
-                if !self.lab.space && tx.button() == PointerButton::Primary {
-                    let visible = self
-                        .session
-                        .board
-                        .in_rect(eye.world([-32., -66.]), eye.world([w + 32., h + 62.]))
-                        .into_iter()
-                        .collect();
-                    if let Some(edge) = hit_test_wire(self, [d.x, d.y], &visible) {
+                self.editor.marquee = None;
+                // Decide once, so releasing Space during a pan cannot start
+                // a selection. Only a plain primary press may pick a wire.
+                if self.lab.space || tx.button() != PointerButton::Primary {
+                    d.data = 0.;
+                    self.pan_drag(d, tx);
+                } else {
+                    if let Some(edge) = hit_test_wire(self, [d.x, d.y]) {
                         self.editor.selected_link = Some(edge);
                         self.session.selected.clear();
                         self.sync_text();
-                        d.data = 2.;
+                        d.data = WIRE_GESTURE;
                         return;
                     }
-                }
-                d.data = 0.;
-                self.editor.selected_link = None;
-                if !self.lab.space
-                    && (self.editor.select_tool || tx.mods().shift)
-                    && tx.button() == PointerButton::Primary
-                {
-                    self.editor.marquee = Some(([d.x, d.y], [d.x, d.y]));
-                } else {
-                    self.editor.panning = true;
-                    tx.set_cursor(Some(Cursor::Grabbing));
-                }
-            }
-            _ => {
-                if d.phase == Phase::Up {
-                    self.editor.panning = false;
-                    tx.set_cursor(None);
-                }
-                if d.data == 2. {
-                    return;
-                }
-                if self.shell.enabled
-                    && d.phase == Phase::Up
-                    && !d.cancelled()
-                    && d.dx.hypot(d.dy) < 3.
-                    && tx.button() == PointerButton::Primary
-                    && !self.lab.space
-                {
-                    self.editor.marquee = None;
-                    self.session.board.view.offset = d.data_xy;
-                    self.session.selected.clear();
-                    if d.clicks == 2 {
-                        self.open_popup([d.x, d.y], true);
-                    }
-                    return;
-                }
-                if let Some((a, _)) = self.editor.marquee {
-                    let b = [d.x, d.y];
-                    self.editor.marquee = Some((a, b));
-                    let (lo, hi) = bounds(a, b);
-                    self.session.selected = self.session.board.in_rect(
-                        self.session.board.view.world(lo),
-                        self.session.board.view.world(hi),
-                    );
-                    if d.phase == Phase::Up {
-                        self.editor.marquee = None;
-                        self.sync_text();
-                    }
-                } else {
-                    self.session.board.view.offset = d.data_xy;
-                    if !d.cancelled() {
-                        self.session.board.view.pan([d.dx, d.dy]);
-                    }
-                    self.release_outside_view();
-                    if d.phase == Phase::Up {
-                        self.session.changed();
-                        if d.dx.abs() + d.dy.abs() < 2. {
-                            self.session.selected.clear();
-                            self.sync_text();
-                        }
+                    if self.editor.select_tool || tx.mods().shift {
+                        d.data = MARQUEE_GESTURE;
+                    } else {
+                        d.data = HAND_GESTURE;
+                        self.pan_drag(d, tx);
                     }
                 }
             }
+            _ if d.data == WIRE_GESTURE => {}
+            _ if d.data == MARQUEE_GESTURE => self.marquee_drag(d, tx),
+            Phase::Up if d.data == HAND_GESTURE && !d.cancelled() && d.dx.hypot(d.dy) < 4. => {
+                self.session.board.view.offset = d.data_xy;
+                self.editor.panning = false;
+                tx.set_cursor(None);
+                self.backdrop_click(d);
+            }
+            _ => self.pan_drag(d, tx),
         }
     }
 
-    pub(super) fn backdrop_context(&mut self, at: Point, w: f32, h: f32, tx: &mut Tx) {
+    fn backdrop_click(&mut self, d: &Drag) {
+        self.editor.selected_link = None;
+        self.session.selected.clear();
+        self.sync_text();
+        if self.shell.enabled && d.clicks == 2 {
+            self.open_popup([d.x, d.y], true);
+        }
+    }
+
+    fn marquee_drag(&mut self, d: &Drag, tx: &mut Tx) {
+        if d.cancelled() {
+            self.editor.marquee = None;
+            return;
+        }
+        if d.dx.hypot(d.dy) < 4. && self.editor.marquee.is_none() {
+            if d.phase == Phase::Up {
+                self.backdrop_click(d);
+            }
+            return;
+        }
+        let a = [d.start_x, d.start_y];
+        let b = [d.x, d.y];
+        if d.phase == Phase::Move {
+            self.editor.marquee = Some((a, b));
+            return;
+        }
+        // As in the 05 sample, selection changes only on release. This keeps
+        // cancellation lossless and avoids a board query on every mouse move.
+        self.editor.marquee = None;
+        let (lo, hi) = bounds(a, b);
+        let view = self.session.board.view;
+        let mut ids = self.session.board.in_rect(view.world(lo), view.world(hi));
+        if tx.mods().shift {
+            ids.extend_from_slice(&self.session.selected);
+            ids.sort_unstable();
+            ids.dedup();
+        }
+        self.editor.selected_link = None;
+        self.session.selected = ids;
+        self.sync_text();
+    }
+
+    pub(super) fn backdrop_context(&mut self, at: Point, tx: &mut Tx) {
         if !self.shell.enabled {
             return;
         }
-        let eye = self.session.board.view;
-        let visible = self
-            .session
-            .board
-            .in_rect(eye.world([-32., -66.]), eye.world([w + 32., h + 62.]))
-            .into_iter()
-            .collect();
-        if let Some((from, to)) = hit_test_wire(self, at, &visible) {
+        if let Some((from, to)) = hit_test_wire(self, at) {
             self.editor.selected_link = Some((from, to));
             self.session.selected.clear();
             self.sync_text();

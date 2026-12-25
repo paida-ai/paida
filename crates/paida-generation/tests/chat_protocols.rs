@@ -241,6 +241,7 @@ fn sample_request(model: &str) -> ChatRequest {
         tools: vec![sample_tool()],
         max_output_tokens: Some(256),
         temperature: Some(0.5),
+        reasoning: None,
     }
 }
 
@@ -325,6 +326,7 @@ fn openai_completions_paths_auth_body_fragmented_utf8_and_tools() {
             output_tokens: 20,
             cache_read_tokens: 30,
             cache_write_tokens: 10,
+            reasoning_tokens: None,
         })
     );
     assert!(events.lock().unwrap().iter().any(|e| matches!(
@@ -350,6 +352,7 @@ fn openai_completions_paths_auth_body_fragmented_utf8_and_tools() {
             tools: vec![],
             max_output_tokens: None,
             temperature: None,
+            reasoning: None,
         },
         &AtomicBool::new(false),
         &|_| {},
@@ -371,6 +374,7 @@ fn openai_completions_paths_auth_body_fragmented_utf8_and_tools() {
             tools: vec![],
             max_output_tokens: None,
             temperature: None,
+            reasoning: None,
         },
         &AtomicBool::new(false),
         &|_| {},
@@ -467,6 +471,7 @@ fn openai_completions_drops_malformed_and_length_cut_tool_calls_and_handles_json
         tools: vec![sample_tool()],
         max_output_tokens: None,
         temperature: None,
+        reasoning: None,
     };
 
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -572,6 +577,7 @@ fn openai_responses_sse_no_duplication_and_final_object() {
     assert_eq!(r1.finish_reason, FinishReason::ToolCalls);
     assert_eq!(r1.usage.unwrap().input_tokens, 30);
     assert_eq!(r1.usage.unwrap().cache_read_tokens, 20);
+    assert_eq!(r1.usage.unwrap().reasoning_tokens, None);
 
     let r2 = chat::stream(
         &p,
@@ -677,6 +683,7 @@ fn anthropic_messages_auth_default_bearer_override_sse_and_nonstream() {
             output_tokens: 18,
             cache_read_tokens: 5,
             cache_write_tokens: 2,
+            reasoning_tokens: None,
         })
     );
 
@@ -697,6 +704,7 @@ fn anthropic_messages_auth_default_bearer_override_sse_and_nonstream() {
     assert_eq!(r2.text, "无法处理");
     assert_eq!(r2.finish_reason, FinishReason::ContentFilter);
     assert_eq!(r2.model.as_deref(), Some("claude-fallback"));
+    assert_eq!(r2.usage.unwrap().reasoning_tokens, None);
 
     let reqs = server.take_requests();
     assert_eq!(reqs[0].target, "/gw/v1/messages");
@@ -817,6 +825,7 @@ fn validation_rejects_bad_images_endpoints_and_insecure_credential_transport() {
         tools: vec![],
         max_output_tokens: None,
         temperature: None,
+        reasoning: None,
     };
     assert!(
         chat::stream(
@@ -839,6 +848,7 @@ fn validation_rejects_bad_images_endpoints_and_insecure_credential_transport() {
         tools: vec![],
         max_output_tokens: None,
         temperature: None,
+        reasoning: None,
     };
     assert!(
         chat::stream(
@@ -858,6 +868,7 @@ fn validation_rejects_bad_images_endpoints_and_insecure_credential_transport() {
         tools: vec![],
         max_output_tokens: None,
         temperature: None,
+        reasoning: None,
     };
     assert!(
         chat::stream(
@@ -877,6 +888,7 @@ fn validation_rejects_bad_images_endpoints_and_insecure_credential_transport() {
         tools: vec![],
         max_output_tokens: None,
         temperature: None,
+        reasoning: None,
     };
     p.base_url = "https://example.invalid/v1/chat/completions".into();
     assert!(
@@ -903,3 +915,6 @@ fn validation_rejects_bad_images_endpoints_and_insecure_credential_transport() {
         .is_err()
     );
 }
+
+#[path = "chat_protocols/usage.rs"]
+mod usage;

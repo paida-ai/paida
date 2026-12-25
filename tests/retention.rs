@@ -6,7 +6,7 @@ mod retention;
 mod soak_scene;
 
 use paida::studio::{Studio, view};
-use rune::{Env, Runtime};
+use rune::{Env, PointerButton, Runtime};
 use serde_json::json;
 use std::{
     fs::File,
@@ -64,26 +64,25 @@ fn private_library_count(mode: &str, round: u64) -> Option<usize> {
 
 fn motion(rt: &mut Runtime<Studio>) {
     for sign in [1., -1.] {
-        for (x, y, dx, dy) in [
+        for (button, x, y, dx, dy) in [
             {
                 let (x, y) = rt.find("node-body-1").expect("actor");
-                (x, y, sign * 1.6, sign * 0.3)
+                (PointerButton::Primary, x, y, sign * 1.6, sign * 0.3)
             },
-            (21., 812., sign * 0.62, -sign),
+            (PointerButton::Middle, 21., 812., sign * 0.62, -sign),
         ] {
-            rt.pointer_down(x, y);
+            rt.button_down(x, y, button);
             rt.frame(0.);
             for step in 1..=24 {
                 rt.pointer_move(x + dx * step as f32, y + dy * step as f32);
                 rt.frame(1. / 60.);
                 sleep(Duration::from_millis(8));
             }
-            rt.pointer_up(x + 24. * dx, y + 24. * dy);
+            rt.button_up(x + 24. * dx, y + 24. * dy, button);
             rt.frame(1. / 60.);
         }
     }
-    soak_scene::hit(rt, "zoom-in");
-    soak_scene::hit(rt, "zoom-out");
+    soak_scene::zoom_round_trip(rt, false);
     assert!(rt.state.deck.active().is_none());
 }
 

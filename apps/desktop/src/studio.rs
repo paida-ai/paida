@@ -234,13 +234,23 @@ impl Studio {
         }
     }
 
-    fn poster(&self, path: &std::path::Path, size: f32) -> rune::Pixels {
-        let img = self.pictures.file(self.session.root.join(path), size, 1.);
+    fn source_picture(&self, path: &std::path::Path, size: f32) -> rune::Image {
+        // Rune decodes raster originals at full resolution, but includes the
+        // requested size in its cache key. Reuse the same handle in the card,
+        // reference strip and enlarged view. Vector artwork still needs a size.
+        let vector = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("svg") || ext.eq_ignore_ascii_case("svgz"));
+        let request = if vector { size } else { 360. };
+        let img = self
+            .pictures
+            .file(self.session.root.join(path), request, 1.);
         // The single-shot render has no event loop in which an async image can wake us.
         if self.snapshot {
             let _ = img.wait();
         }
-        img.pixels().clone()
+        img
     }
     fn now(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
@@ -278,7 +288,11 @@ pub(in crate::studio) fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
     }
     let reduce = s.shell.reduce_motion();
     media_change |= s.title_tick(tx);
-    media_change |= s.shell.poll(clock, tx);
+    let empty_cue = s.board.nodes.is_empty()
+        && s.shell.work.stage == shell::Stage::Canvas
+        && !s.shell.preferences
+        && s.gen_ui.page().is_none();
+    media_change |= s.shell.poll(clock, tx, empty_cue);
     media_change |= s.tick_director(tx);
     media_change |= s.collect_media();
     media_change |= s.session.director_tick();
@@ -395,6 +409,13 @@ fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.project_transition_pending() {
         return true;
     }
+    if s.previewing_still().is_some() {
+        if e.key == Key::Escape {
+            s.close_still(tx);
+            return true;
+        }
+        return !matches!(e.key, Key::Enter | Key::Tab);
+    }
     if let Some(handled) = s.gen_ui_key(e, tx) {
         return handled;
     }
@@ -418,6 +439,40 @@ fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
             tx.instant();
         }
         return !matches!(e.key, Key::Tab | Key::Enter);
+    }
+    if let Some(handled) = s.text_card_keys(e, tx) {
+        return handled;
+    }
+    if s.thinking_menu_key(e, tx) {
+        return true;
+    }
+    if e.key == Key::Escape
+        && (s.draft.popover_open() || s.draft.expanded)
+        && !s.prompt_composing()
+        && !s.draft.model_search.is_composing()
+    {
+        // A floating or pinned conversation can present its own menu above
+        // a canvas popover. Escape dismisses just the foremost layer.
+        if !s.shell.blocking()
+            && !s.editor_blocking()
+            && let Some(handled) = s.director_key(e, tx)
+        {
+            return handled;
+        }
+        if s.draft.popover_open() {
+            s.draft.close_popover();
+        } else {
+            s.draft.expanded = false;
+        }
+        tx.blur();
+        tx.instant();
+        return true;
+    }
+    if panel::duration_key(s, e, tx) {
+        return true;
+    }
+    if tx.focused() == Some("node-model-search") {
+        return false;
     }
     if s.editor_blocking() {
         return s.editor_key(e, tx);
@@ -459,14 +514,6 @@ fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
     tx.instant();
     if !s.deck.expanded() && s.compare.is_none() {
         if s.editor_key(e, tx) {
-            return true;
-        }
-        if e.is_command('z') {
-            if e.mods.shift {
-                s.redo()
-            } else {
-                s.undo()
-            }
             return true;
         }
         if matches!(e.key, Key::Delete | Key::Backspace) {

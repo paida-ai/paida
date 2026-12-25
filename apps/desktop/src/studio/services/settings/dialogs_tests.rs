@@ -1,9 +1,11 @@
 //! Geometry and interaction tests for Task 7 modal dialogs:
 //! 「选择要添加的模型」 (`cfg-catalog-dialog`) and 「添加 / 编辑模型」 (`cfg-model-dialog`)
 //! across Day/Night appearances and 840x560 / 1370x932 viewports.
+mod text;
+
 use super::super::{Field, Form, SettingsSection, Studio};
 use super::state::CatalogModalState;
-use super::state_tests::env_lock;
+use super::test_device::{TestDevice, bind_fixture};
 use super::toast::ToastKind;
 use crate::studio::view;
 use paida_generation::{
@@ -13,59 +15,10 @@ use paida_generation::{
 use paida_ui::tokens::Appearance;
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, TextEdit};
 use std::{
-    fs,
     path::PathBuf,
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-
-struct ConfigEnvGuard {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    prev: Option<std::ffi::OsString>,
-    dir: PathBuf,
-    path: PathBuf,
-}
-
-impl ConfigEnvGuard {
-    fn new(tag: &str) -> Self {
-        let lock = env_lock();
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "paida-dialogs-{tag}-{}-{}",
-            std::process::id(),
-            nanos
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("generation.json");
-        let prev = std::env::var_os("PAIDA_GENERATION_CONFIG");
-        // Safety: serialized by `state_tests::env_lock()`.
-        unsafe {
-            std::env::set_var("PAIDA_GENERATION_CONFIG", &path);
-        }
-        Self {
-            _lock: lock,
-            prev,
-            dir,
-            path,
-        }
-    }
-}
-
-impl Drop for ConfigEnvGuard {
-    fn drop(&mut self) {
-        // Safety: serialized by `state_tests::env_lock()`.
-        unsafe {
-            match self.prev.take() {
-                Some(v) => std::env::set_var("PAIDA_GENERATION_CONFIG", v),
-                None => std::env::remove_var("PAIDA_GENERATION_CONFIG"),
-            }
-        }
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
 
 fn test_view(s: &Studio, cx: &mut rune::Cx<Studio>) -> rune::El {
     let base = view(s, cx);
@@ -97,6 +50,7 @@ fn base_cat(managed: bool) -> Catalogue {
         supports_tools: false,
         context_window: Some(128_000),
         max_output_tokens: Some(4096),
+        advanced: None,
     });
     text_p.models = vec![chat];
     text_p.sync_capabilities_from_models();
@@ -138,8 +92,8 @@ fn boot_section(
     size: (f32, f32),
     dark: bool,
 ) -> Runtime<Studio> {
-    let mut studio = Studio::home(dir);
-    studio.session.services = cat;
+    let mut studio = Studio::home(dir.clone());
+    studio.session.services = bind_fixture(cat, &dir);
     studio.shell.appearance = if dark {
         Appearance::Night
     } else {
@@ -248,7 +202,7 @@ fn sample_catalog_models() -> Vec<CatalogModel> {
 
 #[test]
 fn catalog_dialog_filters_checks_commits_cancels_and_fits_viewports() {
-    let guard = ConfigEnvGuard::new("catalog");
+    let guard = TestDevice::new("catalog");
     for (size, dark) in [
         ((840., 560.), false),
         ((840., 560.), true),
@@ -323,7 +277,14 @@ fn catalog_dialog_filters_checks_commits_cancels_and_fits_viewports() {
         assert!(rt.find("cfg-catalog-dialog").is_none());
         assert!(rt.find("settings-view").is_some());
         assert_eq!(
-            rt.state.gen_ui.editor.as_ref().unwrap().profile.models.len(),
+            rt.state
+                .gen_ui
+                .editor
+                .as_ref()
+                .unwrap()
+                .profile
+                .models
+                .len(),
             1
         );
     }
@@ -492,7 +453,7 @@ fn catalog_dialog_filters_checks_commits_cancels_and_fits_viewports() {
 
 #[test]
 fn model_dialog_add_edit_duplicate_cancel_and_no_autosave_until_save() {
-    let guard = ConfigEnvGuard::new("model-crud");
+    let guard = TestDevice::new("model-crud");
     let mut rt = boot(guard.dir.clone(), base_cat(false), (1110., 680.), false);
 
     // 1. Add mode rejects duplicate ID without closing or writing disk.
@@ -514,6 +475,10 @@ fn model_dialog_add_edit_duplicate_cancel_and_no_autosave_until_save() {
     click(&mut rt, "model-edit-0");
     assert!(rt.find("cfg-model-mod-0").is_none());
     assert!(rt.find("cfg-model-proto-0").is_none());
+    click(&mut rt, "cfg-model-adv-toggle");
+    let (sx, sy) = rt.find("cfg-model-dialog-scroll").unwrap();
+    rt.wheel(sx, sy, -120.);
+    rt.frame(0.04);
     click(&mut rt, "cfg-model-tools");
     click(&mut rt, "cfg-model-vision");
     click(&mut rt, "cfg-model-ctx");
@@ -587,7 +552,7 @@ fn model_dialog_add_edit_duplicate_cancel_and_no_autosave_until_save() {
 
 #[test]
 fn model_dialog_media_advanced_collapse_and_managed_readonly_fit_viewports() {
-    let guard = ConfigEnvGuard::new("model-geo");
+    let guard = TestDevice::new("model-geo");
     for (size, dark) in [
         ((840., 560.), false),
         ((840., 560.), true),
@@ -661,7 +626,7 @@ fn model_dialog_media_advanced_collapse_and_managed_readonly_fit_viewports() {
 
 #[test]
 fn blank_draft_commit_and_queued_resave_preserve_toast_messages() {
-    let guard = ConfigEnvGuard::new("draft-toast");
+    let guard = TestDevice::new("draft-toast");
 
     // 1. Blank draft provider: adding a model shows draft-saved guidance toast instead of silence.
     let mut rt_blank = boot(guard.dir.clone(), base_cat(false), (1110., 680.), false);
@@ -728,7 +693,7 @@ fn blank_draft_commit_and_queued_resave_preserve_toast_messages() {
 
 #[test]
 fn async_catalog_reply_respects_active_model_modal_and_template_picker() {
-    let guard = ConfigEnvGuard::new("catalog-race");
+    let guard = TestDevice::new("catalog-race");
     let mut rt = boot(guard.dir.clone(), base_cat(false), (1110., 680.), false);
 
     // 1. Active `model_modal`: opening clears stale blur tracking, and Finish::Catalog
@@ -773,7 +738,12 @@ fn async_catalog_reply_respects_active_model_modal_and_template_picker() {
     );
 
     // 2. Active `picking_template`: Finish::Catalog does not cover inline template picker.
-    rt.state.gen_ui.editor.as_mut().unwrap().cancel_model_modal();
+    rt.state
+        .gen_ui
+        .editor
+        .as_mut()
+        .unwrap()
+        .cancel_model_modal();
     rt.state.gen_ui.picking_template = true;
     rt.state.gen_ui.toasts = super::toast::ToastQueue::default();
     let (tx2, rx2) = std::sync::mpsc::channel();
@@ -812,10 +782,11 @@ fn async_catalog_reply_respects_active_model_modal_and_template_picker() {
 
 #[test]
 fn chat_catalog_preserves_vision_tools_and_token_limits_on_commit() {
-    let guard = ConfigEnvGuard::new("chat-catalog-meta");
+    let guard = TestDevice::new("chat-catalog-meta");
     let mut rt = boot(guard.dir.clone(), base_cat(false), (1110., 680.), false);
     let discovered = vec![
         paida_generation::chat::DiscoveredModel {
+            hints: Default::default(),
             id: "vision-tool-flash".into(),
             label: "Vision Tool Flash".into(),
             context_window: Some(128_000),
@@ -825,6 +796,7 @@ fn chat_catalog_preserves_vision_tools_and_token_limits_on_commit() {
             owned_by: Some("combo".into()),
         },
         paida_generation::chat::DiscoveredModel {
+            hints: Default::default(),
             id: "text-only-mini".into(),
             label: "text-only-mini".into(),
             context_window: Some(32_000),

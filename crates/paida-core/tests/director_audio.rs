@@ -158,6 +158,7 @@ fn vision_chat_catalogue(base_url: &str) -> Catalogue {
         supports_vision: true,
         context_window: Some(32_000),
         max_output_tokens: Some(1024),
+        advanced: None,
     });
     profile.models = vec![model];
     let mut defaults = BTreeMap::new();
@@ -207,6 +208,7 @@ fn send(prompt: &str, refs: Vec<u64>, include_images: bool) -> SendTurn {
         references: refs,
         include_images,
         tools: false,
+        reasoning_level: None,
         confirm: true,
     }
 }

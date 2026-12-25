@@ -6,6 +6,7 @@ use crate::studio::services::SettingsSection;
 use hub::Source;
 use paida_feature_composer_input::{ComposerEvent, SendAction};
 use paida_feature_mentions::MentionsEvent;
+use paida_ui::controls::ButtonExt;
 use paida_ui::provider_logo::{ProviderBrand, logo as provider_logo};
 
 pub(super) fn provider_mark_for_service(
@@ -39,18 +40,20 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
             EDGE
         }),
     );
-    let mut top = 12.;
+    let tall = h >= 144.;
+    let inset = if w >= 360. { space::MD } else { space::XS };
+    let mut top = if tall { space::MD } else { space::SM };
     if !work.refs.is_empty() {
         let images_on = work
             .slots
             .get(&chat::DIRECTOR_COMPOSER)
             .is_some_and(|c| c.include_images());
-        let (strip, strip_y) = reference_strip(s, w, true, images_on);
-        field = field.child(strip.absolute(14., strip_y));
-        top = 39.;
+        let (strip, strip_h) = reference_strip(s, w, tall, images_on);
+        field = field.child(strip.absolute(space::MD, space::XS));
+        top = space::SM + strip_h;
     }
-    let bottom_reserve = 44.;
-    let input_h = (h - top - bottom_reserve).max(32.);
+    let bar_y = h - metrics::HIT - if tall { space::MD } else { space::XS };
+    let input_h = (bar_y - top - space::XXS).max(24.);
     let input = controls::edit(
         "director-input",
         &work.message,
@@ -60,9 +63,9 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
         } else {
             "请先在「设置 → 文本模型」配置模型后开始对话"
         },
-        w - 28.,
+        w - 2. * space::MD,
         input_h,
-        font::BODY,
+        font::CONTROL,
     )
     .wrap()
     .on_key_preview(|s: &mut Studio, k, tx| {
@@ -89,22 +92,26 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
         }
         false
     });
-    field = field.child(text_viewport("director-text", input, w - 28., input_h).absolute(14., top));
+    field = field.child(
+        text_viewport("director-text", input, w - 2. * space::MD, input_h).absolute(space::MD, top),
+    );
 
     let rt = work.slots.get(&chat::DIRECTOR_RT);
     let skills_open = rt.is_some_and(|r| r.skills_open);
     let prefs_open = rt.is_some_and(|r| r.prefs_open);
     let mentions_open = s.director_mentions_open();
     let comp = work.slots.get(&chat::DIRECTOR_COMPOSER);
-    let prefs_active = comp.is_some_and(|c| c.include_images() || c.tools_enabled());
-    let bar_y = h - 38.;
+    let prefs_active = comp
+        .is_some_and(|c| c.include_images() || c.tools_enabled() || c.reasoning_level().is_some());
+    let tool_gap = if w >= 360. { space::XS } else { space::XXS };
+    let mut left_tools = rune::row().items_center().gap(tool_gap).shrink_by(0.);
 
     for (i, (key, glyph_name, title, style)) in [
         ("agent-attach", "add", "导入并引用本地素材", Style::Plain),
         (
             "agent-prefs",
             "sliders",
-            "对话偏好（附带图片 / 修改建议 / 引用选区）",
+            "对话偏好（推理等级 / 附带图片 / 修改建议 / 引用选区）",
             if prefs_open {
                 Style::Selected
             } else {
@@ -135,12 +142,12 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
     .into_iter()
     .enumerate()
     {
-        let mut tool = controls::tool(
+        let mut tool = controls::scaled_tool(
             key,
             glyph_name,
             title,
-            28.,
-            28.,
+            [28.; 2],
+            metrics::TOOL_ICON,
             style,
             move |s: &mut Studio, tx| match i {
                 0 => s.request_file(Source::Director, None, tx),
@@ -208,7 +215,7 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
                     .absolute(21., 4.),
             );
         }
-        field = field.child(tool.absolute(8. + i as f32 * 30., bar_y + 1.));
+        left_tools = left_tools.child(tool);
     }
 
     let shortcut = if cfg!(target_os = "macos") {
@@ -216,17 +223,62 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
     } else {
         "Ctrl + Enter"
     };
-    let picker_w = (w - 178.).clamp(96., 212.);
-    if configured {
+    let bar_w = (w - 2. * inset).max(200.);
+    let tools_w = 4. * 28. + 3. * tool_gap;
+    let picker_max_w = (bar_w - tools_w - metrics::HIT - space::MD).clamp(88., 200.);
+    let picker_el = if configured {
         let model = comp.and_then(|c| c.active_model());
         let model_name = model.map_or("选择模型", |m| m.display_model());
         let picker_open = comp.is_some_and(|c| c.picker_open());
-        let mut picker_btn = controls::action(
-            "director-model-picker",
-            format!("切换模型（当前：{model_name}）"),
-            picker_w,
-            28.,
-            |s: &mut Studio, tx| {
+        let model_hint = s.text_model_tooltip(
+            "切换模型",
+            model,
+            comp.and_then(|c| c.reasoning_level()),
+            model_name,
+        );
+        let mut inner = rune::row().items_center().gap(5.);
+        if let Some(m) = model {
+            inner = inner
+                .child(provider_mark_for_service(s, &m.service_id, &m.model_id, 14.).shrink_by(0.));
+        }
+        inner = inner
+            .child(
+                caption(model_name, font::CAPTION, font::MEDIUM, INK)
+                    .max_w((picker_max_w - if model.is_some() { 54. } else { 34. }).max(40.))
+                    .single_line()
+                    .truncate_fade(),
+            )
+            .child(
+                paida_ui::glyph::scaled(
+                    if picker_open { "up" } else { "drop" },
+                    font::CAPTION,
+                    LESS,
+                )
+                .shrink_by(0.),
+            );
+        let picker_btn = el()
+            .key("director-model-picker")
+            .cursor(rune::Cursor::Pointer)
+            .button_role()
+            .label(model_hint.clone())
+            .a11y_selected(picker_open)
+            .h(28.)
+            .px(space::XS)
+            .max_w(picker_max_w)
+            .center()
+            .shrink_by(0.)
+            .radius(radius::ELEMENT)
+            .fill(if picker_open {
+                c(SELECTED)
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .hover(c(if picker_open { HOVER } else { ROW.hover }))
+            .press(c(ROW.pressed))
+            .on_press(|s: &mut Studio, tx: &mut Tx| {
+                tx.instant();
+                s.hints().clear();
+                s.before_action();
                 s.shell.work.floating.history = false;
                 if let Some(rt) = s.shell.work.slots.get_mut(&chat::DIRECTOR_RT) {
                     rt.skills_open = false;
@@ -235,67 +287,33 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
                 if let Some(m) = s.shell.work.slots.get_mut(&chat::DIRECTOR_MENTIONS) {
                     m.close();
                 }
+                if s.draft.popover == Some(crate::studio::panel::NodePopover::Model) {
+                    s.draft.close_popover();
+                }
                 s.director_dispatch_composer(ComposerEvent::TogglePicker, tx);
-            },
-        )
-        .radius(radius::ELEMENT)
-        .fill(c(if picker_open { TOOL.active } else { CARD }))
-        .border(
-            space::HAIR,
-            c(if picker_open { EDGE_STRONG } else { EDGE_SOFT }),
-        )
-        .hover(c(ROW.hover))
-        .press(c(ROW.pressed));
-        let mark_x = 7.;
-        if let Some(m) = model {
-            picker_btn = picker_btn
-                .child(
-                    provider_mark_for_service(s, &m.service_id, &m.model_id, 14.)
-                        .absolute(mark_x, 7.),
-                )
-                .child(
-                    caption(model_name, font::CAPTION, font::MEDIUM, INK)
-                        .max_w((picker_w - 44.).max(44.))
-                        .single_line()
-                        .truncate_fade()
-                        .absolute(25., 6.),
-                );
-        } else {
-            picker_btn = picker_btn.child(
-                caption(model_name, font::CAPTION, font::MEDIUM, INK)
-                    .max_w((picker_w - 26.).max(44.))
-                    .single_line()
-                    .truncate_fade()
-                    .absolute(space::XS, 6.),
-            );
-        }
-        picker_btn = picker_btn.child(
-            icon(if picker_open { "up" } else { "drop" }, 11., LESS).absolute(picker_w - 16., 8.5),
-        );
-        field = field.child(
-            paida_ui::hint::<Studio>(
-                picker_btn,
-                "director-model-picker",
-                &format!("切换模型（当前：{model_name}）"),
-            )
-            .absolute(w - 46. - picker_w, bar_y + 1.),
-        );
+            })
+            .child(inner);
+        paida_ui::hint::<Studio>(picker_btn, "director-model-picker", &model_hint)
     } else {
-        let setup_btn = controls::action(
-            "director-model-setup",
-            "配置文本模型",
-            picker_w.min(118.),
-            28.,
-            |s: &mut Studio, _| s.open_settings(SettingsSection::TextModels),
-        )
-        .radius(radius::ELEMENT)
-        .fill(c(CARD))
-        .border(space::HAIR, c(EDGE_SOFT))
-        .hover(c(ROW.hover))
-        .center()
-        .child(caption("配置模型…", font::CAPTION, font::MEDIUM, BLUE));
-        field = field.child(setup_btn.absolute(w - 46. - picker_w.min(118.), bar_y + 1.));
-    }
+        el().key("director-model-setup")
+            .cursor(rune::Cursor::Pointer)
+            .button_role()
+            .label("配置文本模型")
+            .h(28.)
+            .px(space::XS)
+            .center()
+            .shrink_by(0.)
+            .radius(radius::ELEMENT)
+            .hover(c(ROW.hover))
+            .press(c(ROW.pressed))
+            .on_press(|s: &mut Studio, tx: &mut Tx| {
+                tx.instant();
+                s.hints().clear();
+                s.before_action();
+                s.open_settings(SettingsSection::TextModels);
+            })
+            .child(caption("配置模型…", font::CAPTION, font::MEDIUM, BLUE))
+    };
 
     let ready = chat::send_availability(s);
     let tip = if !configured {
@@ -315,15 +333,15 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
         controls::action(
             "director-stop",
             tip.clone(),
-            30.,
-            30.,
+            metrics::HIT,
+            metrics::HIT,
             |s: &mut Studio, tx| s.submit_director_chat(tx),
         )
         .fill(c(DANGER_BG))
         .hover_fill(c(ROW.hover))
         .press_fill(c(ROW.pressed))
         .center()
-        .radius(15.)
+        .radius(radius::TILE)
         .child(el().size(9., 9.).radius(2.).fill(c(DANGER)))
     } else {
         let can_send = configured && ready.enabled;
@@ -331,8 +349,8 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
             controls::action(
                 "director-send",
                 tip.clone(),
-                30.,
-                30.,
+                metrics::HIT,
+                metrics::HIT,
                 |s: &mut Studio, tx| s.submit_director_chat(tx),
             )
             .fill(c(INK))
@@ -343,14 +361,13 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
                 .label(tip.clone())
                 .role("button")
                 .disabled(true)
-                .size(30., 30.)
-                .fill(c(CARD))
-                .border(space::HAIR, c(EDGE_SOFT))
+                .size(metrics::HIT, metrics::HIT)
+                .fill(c(SLOT))
         };
-        control.center().radius(15.).child(icon(
+        control.center().radius(radius::TILE).child(icon(
             "send",
-            16.,
-            if can_send { ON_PRIMARY } else { MUTED },
+            15.,
+            if can_send { ON_PRIMARY } else { DISABLED },
         ))
     };
     let key = if configured && ready.action == SendAction::Stop {
@@ -358,7 +375,16 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
     } else {
         "director-send"
     };
-    field.child(paida_ui::hint::<Studio>(btn, key, &tip).absolute(w - 38., bar_y))
+    let bar = rune::row()
+        .size(bar_w, metrics::HIT)
+        .items_center()
+        .child(left_tools)
+        .child(el().grow(1.))
+        .child(picker_el)
+        .child(el().size(space::XS, 1.).shrink_by(0.))
+        .child(paida_ui::hint::<Studio>(btn, key, &tip).shrink_by(0.))
+        .absolute(inset, bar_y);
+    field.child(bar)
 }
 
 fn is_contained_rel(path: &std::path::Path) -> bool {
@@ -406,7 +432,7 @@ fn ref_badge(s: &Studio, node: Option<&crate::canvas::Node>) -> El {
     }
 }
 
-fn reference_strip(s: &Studio, w: f32, chat_mode: bool, images_on: bool) -> (El, f32) {
+fn reference_strip(s: &Studio, w: f32, two_rows: bool, images_on: bool) -> (El, f32) {
     let strip_w = (w - 32.).max(120.);
     let gap_x = 6.;
     let mut rows: Vec<(f32, Vec<El>)> = Vec::new();
@@ -425,22 +451,19 @@ fn reference_strip(s: &Studio, w: f32, chat_mode: bool, images_on: bool) -> (El,
                         format!("移除图片引用 {title}（路径不可用）")
                     }
                     None => format!("移除图片引用 {title}（暂无图片）"),
-                    Some(_) if chat_mode && images_on => {
+                    Some(_) if images_on => {
                         format!("移除图片引用 {title}（将附带图片）")
                     }
-                    Some(_) if chat_mode => format!("移除图片引用 {title}（当前仅发送文字信息）"),
-                    Some(_) => format!("移除图片引用 {title}"),
+                    Some(_) => format!("移除图片引用 {title}（当前仅发送文字信息）"),
                 },
                 Kind::Video => match n.roll.main() {
                     Some(clip)
                         if is_contained_rel(&clip.file) && !s.missing.contains(&clip.file) =>
                     {
-                        if chat_mode && images_on {
+                        if images_on {
                             format!("移除视频引用 {title}（将附带封面）")
-                        } else if chat_mode {
-                            format!("移除视频引用 {title}（当前仅发送文字信息）")
                         } else {
-                            format!("移除视频引用 {title}")
+                            format!("移除视频引用 {title}（当前仅发送文字信息）")
                         }
                     }
                     Some(_) => format!("移除视频引用 {title}（封面暂不可用）"),
@@ -472,8 +495,9 @@ fn reference_strip(s: &Studio, w: f32, chat_mode: bool, images_on: bool) -> (El,
         )
         .shrink_by(0.)
         .radius(radius::ELEMENT)
-        .fill(c(PAPER))
-        .hover(c(ROW.hover))
+        .fill(c(SURF))
+        .border(space::HAIR, c(EDGE_SOFT))
+        .hover(c(HOVER_SOFT))
         .press(c(ROW.pressed))
         .child(ref_badge(s, node))
         .child(
@@ -503,12 +527,17 @@ fn reference_strip(s: &Studio, w: f32, chat_mode: bool, images_on: bool) -> (El,
         for item in rows.remove(0).1 {
             row = row.child(item);
         }
-        return (row, 9.);
+        return (row, 26.);
     }
 
+    let visible = if two_rows { 2 } else { 1 };
+    let strip_h = if two_rows { 56. } else { 28. };
+    let scrollable = rows.len() > visible;
     let mut list = rune::col()
         .key("reference-strip")
-        .size(strip_w, 28.)
+        .role("group")
+        .label(format!("{} 个引用节点", s.shell.work.refs.len()))
+        .size(strip_w, strip_h)
         .gap(space::XXS)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
@@ -521,5 +550,10 @@ fn reference_strip(s: &Studio, w: f32, chat_mode: bool, images_on: bool) -> (El,
         }
         list = list.child(row);
     }
-    (list, 8.)
+    let strip = if scrollable {
+        paida_ui::hint::<Studio>(list, "reference-strip", "上下滚动查看全部引用")
+    } else {
+        list
+    };
+    (strip, strip_h)
 }

@@ -7,6 +7,7 @@ use crate::{
 };
 use rune::TextEdit;
 use std::collections::VecDeque;
+mod project;
 mod script;
 mod shots;
 
@@ -31,8 +32,11 @@ impl Stage {
 #[derive(Default)]
 pub(in crate::studio) struct Workspace {
     pub stage: Stage,
+    pub(super) window_width: std::cell::Cell<f32>,
     pub(super) production: production::State,
     pub message: TextEdit,
+    // Session-only prompts stay within their tab and canvas.
+    pub(in crate::studio) instructions: std::collections::HashMap<(Id, Id), TextEdit>,
     pub refs: Vec<Id>,
     pub assistant: bool,
     pub(in crate::studio) viewed: std::collections::HashSet<crate::video::Target>,
@@ -42,6 +46,8 @@ pub(in crate::studio) struct Workspace {
     pub offset: usize,
     pub script_id: Option<Id>,
     pub shot_id: Option<Id>,
+    pub(in crate::studio) storyboards: bool,
+    media_bin: bool,
     pub(in crate::studio::shell) incoming: VecDeque<(Id, hub::Arrival)>,
 }
 impl Workspace {
@@ -55,6 +61,9 @@ impl Workspace {
     pub fn suspend(&mut self) {
         self.production.suspend();
         self.message.focused = false;
+        for input in self.instructions.values_mut() {
+            input.focused = false;
+        }
         self.floating.suspend(&mut self.slots);
     }
     pub(super) fn tick(&mut self, clock: f64, reduce: bool) -> bool {
@@ -66,7 +75,17 @@ impl Workspace {
 }
 impl Studio {
     pub(in crate::studio) fn enter_stage(&mut self, next: Stage) {
+        self.show_stage(next, false);
+    }
+
+    pub(super) fn enter_home_stage(&mut self, next: Stage) {
+        self.show_stage(next, true);
+    }
+
+    fn show_stage(&mut self, next: Stage, from_home: bool) {
         self.sync_text();
+        self.editor.view_menu = None;
+        self.editor.tag_picker = None;
         self.dismiss_hub();
         self.shell.reset_hover();
         self.shell.popup = None;
@@ -78,13 +97,27 @@ impl Studio {
         self.deck.stop();
         self.over = None;
         self.reconcile();
-        self.set_production_mode(next);
+        // The project decides which canvas chrome it owns. A document or
+        // timeline opened on a regular canvas never converts the project.
+        let drama = self.board.project_kind() == ProjectKind::Drama;
+        let next = match next {
+            Stage::Canvas if drama => Stage::Assets,
+            stage if stage.in_assets() && !drama => Stage::Canvas,
+            stage => stage,
+        };
+        if from_home || next == Stage::Canvas || next.in_assets() {
+            self.set_production_mode(next);
+        }
         let work = &mut self.shell.work;
         work.stage = next;
         work.production.suspend();
         work.floating.suspend(&mut work.slots);
         if next != Stage::Canvas {
             self.shell.shelf.hide();
+        }
+        if drama && !next.in_assets() {
+            self.prepare_project_stage(next);
+            return;
         }
         let selected = self.session.selected.first().copied();
         let kind = match next {
@@ -121,6 +154,9 @@ impl Studio {
     }
     fn focus_document(&mut self, id: Id) {
         self.sync_text();
+        if !self.activate_origin(id) {
+            return;
+        }
         self.deck.stop();
         self.reconcile();
         let Some(node) = self.board.get(id) else {
@@ -136,7 +172,7 @@ impl Studio {
     }
     pub(in crate::studio::shell) fn return_board(&mut self) {
         let from = self.shell.work.stage;
-        let id = if from == Stage::Script {
+        let id = if from == Stage::Script || (from == Stage::Shots && self.shell.work.storyboards) {
             self.shell.work.script_id
         } else {
             self.shell.work.shot_id
@@ -172,7 +208,9 @@ impl Studio {
             {
                 let active = match field {
                     Some("director-input") => {
-                        if self.shell.work.message.text.is_empty() && matches!(value.as_str(), "/" | "／") {
+                        if self.shell.work.message.text.is_empty()
+                            && matches!(value.as_str(), "/" | "／")
+                        {
                             self.open_director_skills(tx);
                             return Some(true);
                         }
@@ -256,7 +294,9 @@ impl Studio {
     }
 }
 
-pub(super) fn view(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El {
+pub(super) fn view(s: &Studio, window_w: f32, h: f32, insets: rune::ChromeInsets) -> El {
+    s.shell.work.window_width.set(window_w);
+    let w = director::workspace_width(s, window_w);
     if !s.shell.work.stage.on_canvas() {
         // List, script and shot actions can place a node without a preceding canvas draw.
         s.editor.viewport.set([w, h]);
@@ -265,55 +305,27 @@ pub(super) fn view(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El
         production::view(s, w, h, insets)
     } else if s.shell.work.stage == Stage::Canvas {
         let body = crate::studio::workspace(s, w, h, insets);
-        let body = assets::show(s, w, h, body);
-        let x = w - 524.;
-        let compact = if s.shell.left(w) > 0. {
-            x < s.shell.left(w) + space::SM
-        } else {
-            x < 352.
-        };
-        let top = metrics::TITLE_BAR + space::SM;
-        let go = |s: &mut Studio, _: &mut Tx| s.enter_stage(Stage::Script);
-        let launch = if compact {
-            controls::tool(
-                "join-screen",
-                "clip",
-                "进入短剧工作室",
-                metrics::ROW,
-                metrics::ROW,
-                Style::Plain,
-                go,
-            )
-            .fill(c(CANVAS_GLASS))
-            .absolute(w - 421., top)
-        } else {
-            controls::button(
-                "join-screen",
-                "进入短剧工作室",
-                138.,
-                metrics::ROW,
-                false,
-                true,
-                go,
-            )
-            .absolute(x, top)
-        };
-        body.child(launch)
+        assets::show(s, w, h, body)
     } else {
         crate::studio::panel::notice(s, w, h, production(s, w, h))
     };
     room = crate::studio::bridge::menu(s, w, h, room);
-    let main = el().size(w, h).fill(c(BG)).child(room.absolute(0., 0.));
-    director::draw(s, main, w, h)
+    let main = el()
+        .size(window_w, h)
+        .fill(c(CANVAS))
+        .child(room.absolute(0., 0.));
+    director::draw(s, main, window_w, h)
 }
 fn production(s: &Studio, w: f32, h: f32) -> El {
     let bar = metrics::TITLE_BAR;
-    let x = metrics::STUDIO_RAIL;
     let top = bar + metrics::STUDIO_HEAD;
-    let mut page = el()
-        .size(w, h)
-        .fill(c(BG))
-        .child(rail(s, h - bar).absolute(0., bar));
+    let mut page = el().size(w, h).fill(c(BG));
+    let x = if s.shell.work.production.active {
+        page = page.child(rail(s, h - bar).absolute(0., bar));
+        metrics::STUDIO_RAIL
+    } else {
+        0.
+    };
     let room = w - x;
     let stage = s.shell.work.stage;
     // On narrow screens the dock, access menu and return button share one row.

@@ -10,7 +10,7 @@ use std::path::Path;
 enum Command {
     Visit(PathBuf),
     New,
-    Browse,
+    Home,
     Save,
     Reopen,
     Rename(Source),
@@ -111,18 +111,11 @@ impl Studio {
     }
     pub(in crate::studio) fn project_menu(&mut self) {
         self.sync_text();
-        let mut paths = vec![self.session.root.clone()];
-        paths.extend(
-            self.shell
-                .recent
-                .iter()
-                .filter(|p| p != &&self.session.root)
-                .take(4)
-                .cloned(),
-        );
-        let mut rows = self.project_rows(paths);
+        // The project menu is local to this document. Navigation between
+        // projects lives on Home and the application tab strip.
+        let mut rows = self.project_rows(vec![self.session.root.clone()]);
         rows.extend([
-            Row::item("project-open", "打开项目", "folder", Browse).section(),
+            Row::item("project-menu-home", "返回首页", "home", Home).section(),
             Row::item("project-save", "保存项目", "check", Save),
             Row::item("project-close", "关闭项目", "close", Close),
             Row::item("project-new", "新建画布", "add", New).section(),
@@ -255,7 +248,8 @@ impl Studio {
         self.shell.reset_hover();
         match command {
             Visit(target) => self.visit_project(target),
-            Browse => self.choose_folder(tx),
+            Home => self.go_home(),
+            New if self.shell.work.production.active => self.request_project_canvas(None, tx),
             New => self.create_workspace(),
             Reopen => self.reopen(),
             Rename(source) => self.start_title(path, source, tx),

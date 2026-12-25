@@ -116,7 +116,7 @@ impl Studio {
         }
         let mut studio = Self::from_session(session);
         studio.shell = shell::Shell::project(library());
-        studio.shell.bind(Some(studio.session.root.clone()));
+        studio.shell.bind_document(&mut studio.session);
         studio.session.copy_library = Some(studio.shell.library.clone());
         studio.ensure_standalone_journal_loaded();
         studio.index_media();

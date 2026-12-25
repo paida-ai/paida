@@ -63,6 +63,17 @@ impl DirectoryEntry {
         if model.supports_tools == Some(true) {
             tags.push("工具".into());
         }
+        for (flag, name) in [
+            (model.hints.pdf, "PDF"),
+            (model.hints.video, "视频输入"),
+            (model.hints.structured, "结构化输出"),
+            (model.hints.search, "联网搜索"),
+            (model.hints.mid_system, "对话中系统消息"),
+        ] {
+            if flag == Some(true) {
+                tags.push(name.to_owned());
+            }
+        }
         if let Some(ctx) = model.context_window {
             tags.push(format_limit_tag("ctx", ctx));
         }

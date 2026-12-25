@@ -157,6 +157,7 @@ fn parse_model_entry(id: String, item: &Value, secret: Option<&str>) -> Discover
         max_output_tokens,
         supports_tools,
         supports_vision,
+        hints: text_hints(item, secret),
         owned_by,
     }
 }
@@ -238,6 +239,81 @@ fn extract_supports_vision(item: &Value) -> Option<bool> {
         }
     }
     None
+}
+
+fn text_hints(item: &Value, secret: Option<&str>) -> super::TextHints {
+    let declared = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| item.pointer(key).and_then(bool_or_supported))
+    };
+    let has = |feature: &str| {
+        [
+            "/architecture/input_modalities",
+            "/input_modalities",
+            "/modalities/input",
+        ]
+        .iter()
+        .find_map(|key| {
+            let list = item.pointer(key)?.as_array()?;
+            if list.is_empty() || !list.iter().all(Value::is_string) {
+                return None;
+            }
+            Some(
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .any(|v| v.eq_ignore_ascii_case(feature)),
+            )
+        })
+    };
+    let param = |name: &str| {
+        item.get("supported_parameters")?
+            .as_array()?
+            .iter()
+            .any(|value| value.as_str() == Some(name))
+            .then_some(true)
+    };
+    let levels = [
+        "/reasoning_levels",
+        "/reasoning/levels",
+        "/reasoning_efforts",
+        "/capabilities/reasoning_levels",
+    ]
+    .into_iter()
+    .find_map(|key| {
+        let raw = item.pointer(key)?.as_array()?;
+        if raw.len() > super::reasoning::MAX_LEVELS {
+            return None;
+        }
+        let list = raw
+            .iter()
+            .map(|entry| sanitize_label(entry.as_str()?, secret))
+            .collect::<Option<Vec<_>>>()?;
+        super::validate_levels(&list).ok()?;
+        Some(list)
+    });
+    super::TextHints {
+        video: declared(&["/supports_video", "/capabilities/video_input"]).or_else(|| has("video")),
+        pdf: declared(&["/supports_pdf", "/capabilities/pdf_input"]).or_else(|| has("pdf")),
+        structured: declared(&[
+            "/structured_output",
+            "/supports_structured_outputs",
+            "/capabilities/structured_outputs",
+            "/capabilities/json_schema",
+        ])
+        .or_else(|| param("structured_outputs"))
+        .or_else(|| param("json_schema")),
+        search: declared(&[
+            "/native_search",
+            "/supports_web_search",
+            "/capabilities/web_search",
+        ])
+        .or_else(|| param("web_search_options")),
+        mid_system: declared(&[
+            "/supports_mid_system_message",
+            "/capabilities/mid_system_message",
+        ]),
+        levels,
+    }
 }
 
 fn is_non_chat_model(id: &str, item: &Value) -> bool {
@@ -347,4 +423,49 @@ fn is_non_chat_model(id: &str, item: &Value) -> bool {
                 | ("code", "search")
         )
     })
+}
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_import_explicit_capabilities_and_level_labels() {
+        let item = json!({
+            "architecture":{"input_modalities":["text","video","pdf"]},
+            "supported_parameters":["tools","structured_outputs","web_search_options"],
+            "capabilities":{"mid_system_message": true},
+            "reasoning":{"levels":["low","high"]},
+            "reasoning_mapping":"do not trust remote expressions"
+        });
+        let model = parse_model_entry("director".into(), &item, None);
+        assert_eq!(model.supports_vision, Some(false));
+        assert_eq!(model.supports_tools, Some(true));
+        assert_eq!(model.hints.video, Some(true));
+        assert_eq!(model.hints.pdf, Some(true));
+        assert_eq!(model.hints.structured, Some(true));
+        assert_eq!(model.hints.search, Some(true));
+        assert_eq!(model.hints.mid_system, Some(true));
+        assert_eq!(model.hints.levels.unwrap(), ["low", "high"]);
+        let empty = parse_model_entry(
+            "pdf-flash-web".into(),
+            &json!({"reasoning_mapping":"override"}),
+            None,
+        );
+        assert!(empty.hints.is_empty());
+        assert!(!serde_json::to_string(&empty).unwrap().contains("override"));
+    }
+
+    #[test]
+    fn reject_non_identifiers_secrets_and_duplicate_levels_from_discovery() {
+        for hints in [
+            json!(["regular", "secret-key"]),
+            json!(["a", "A"]),
+            json!([1]),
+            json!(["a/b"]),
+        ] {
+            let item = json!({"reasoning_levels":hints});
+            assert!(text_hints(&item, Some("secret-key")).levels.is_none());
+        }
+    }
 }

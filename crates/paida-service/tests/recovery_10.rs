@@ -191,7 +191,11 @@ fn video_catalogue(base_url: String, multi_model: bool) -> Catalogue {
     profile.name = "Mock Video".into();
     profile.base_url = base_url;
     profile.model = "vid-v1".into();
-    profile.capabilities = vec![Capability::Video, Capability::ImageToVideo, Capability::Image];
+    profile.capabilities = vec![
+        Capability::Video,
+        Capability::ImageToVideo,
+        Capability::Image,
+    ];
     profile.poll_ms = 50;
     profile.credential = Some(Credential::Env("PAIDA_MOCK_API_KEY_10".into()));
     if multi_model {
@@ -311,23 +315,47 @@ fn concurrent_video_candidates_complete_out_of_order_and_reject_duplicate_key() 
         json!({"node_id": node_id, "prompt": "shot-one", "model": "vid-v1", "confirm": true}),
     )
     .unwrap_err();
-    assert!(dup.contains("相同参数的任务正在执行"), "unexpected dup err: {dup}");
+    assert!(
+        dup.contains("相同参数的任务正在执行"),
+        "unexpected dup err: {dup}"
+    );
 
-    let node_busy = call(&mut s, Access::default(), "node_get", json!({"node_id": node_id})).unwrap();
+    let node_busy = call(
+        &mut s,
+        Access::default(),
+        "node_get",
+        json!({"node_id": node_id}),
+    )
+    .unwrap();
     assert_eq!(node_busy["pending_tasks"], 2);
 
     // Release take 1 only after take 2 is actually committed to node.roll.
     let start = Instant::now();
     while s.node(node_id).unwrap().roll.is_empty() {
         s.collect_media();
-        assert!(start.elapsed() < Duration::from_secs(15), "take 2 timed out");
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "take 2 timed out"
+        );
         thread::sleep(Duration::from_millis(15));
     }
     take2_served.store(true, Ordering::Release);
     wait_idle(&mut s);
 
-    let r1 = call(&mut s, Access::default(), "task_get", json!({"task_id": t1})).unwrap();
-    let r2 = call(&mut s, Access::default(), "task_get", json!({"task_id": t2})).unwrap();
+    let r1 = call(
+        &mut s,
+        Access::default(),
+        "task_get",
+        json!({"task_id": t1}),
+    )
+    .unwrap();
+    let r2 = call(
+        &mut s,
+        Access::default(),
+        "task_get",
+        json!({"task_id": t2}),
+    )
+    .unwrap();
     assert_eq!(r1["status"], "completed", "{r1}");
     assert_eq!(r2["status"], "completed", "{r2}");
 
@@ -338,11 +366,25 @@ fn concurrent_video_candidates_complete_out_of_order_and_reject_duplicate_key() 
     // Take 2 finished first, so main_take stays take2 when take1 arrives later.
     assert_eq!(node.roll.main().unwrap().id, take2);
     assert_eq!(
-        node.roll.clip(take1).unwrap().generation.as_ref().unwrap().model.as_deref(),
+        node.roll
+            .clip(take1)
+            .unwrap()
+            .generation
+            .as_ref()
+            .unwrap()
+            .model
+            .as_deref(),
         Some("vid-v1")
     );
     assert_eq!(
-        node.roll.clip(take2).unwrap().generation.as_ref().unwrap().model.as_deref(),
+        node.roll
+            .clip(take2)
+            .unwrap()
+            .generation
+            .as_ref()
+            .unwrap()
+            .model
+            .as_deref(),
         Some("vid-v1")
     );
 
@@ -415,7 +457,13 @@ fn restart_recovery_uses_get_only_isolates_projects_and_guards_secrets() {
         .unwrap();
     wait_idle(&mut s_a);
     assert_eq!(posts.load(Ordering::SeqCst), 1);
-    let status_a = call(&mut s_a, Access::default(), "task_get", json!({"task_id": orig_task})).unwrap();
+    let status_a = call(
+        &mut s_a,
+        Access::default(),
+        "task_get",
+        json!({"task_id": orig_task}),
+    )
+    .unwrap();
     assert_eq!(status_a["status"], "needs_reconciliation", "{status_a}");
     assert_eq!(status_a["recoverable"], true);
     s_a.flush().unwrap();
@@ -425,7 +473,11 @@ fn restart_recovery_uses_get_only_isolates_projects_and_guards_secrets() {
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            fs::metadata(&env.journal_path).unwrap().permissions().mode() & 0o777,
+            fs::metadata(&env.journal_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o600
         );
     }
@@ -493,7 +545,13 @@ fn restart_recovery_uses_get_only_isolates_projects_and_guards_secrets() {
         .as_u64()
         .unwrap();
     wait_idle(&mut s_a2);
-    let poll_res = call(&mut s_a2, Access::default(), "task_get", json!({"task_id": poll_task})).unwrap();
+    let poll_res = call(
+        &mut s_a2,
+        Access::default(),
+        "task_get",
+        json!({"task_id": poll_task}),
+    )
+    .unwrap();
     assert_eq!(poll_res["status"], "pending", "{poll_res}");
     assert!(poll_res["node_id"].is_null());
     assert_eq!(poll_res["recoverable"], true);
@@ -511,21 +569,45 @@ fn restart_recovery_uses_get_only_isolates_projects_and_guards_secrets() {
         .as_u64()
         .unwrap();
     wait_idle(&mut s_a2);
-    let done_res = call(&mut s_a2, Access::default(), "task_get", json!({"task_id": done_task})).unwrap();
+    let done_res = call(
+        &mut s_a2,
+        Access::default(),
+        "task_get",
+        json!({"task_id": done_task}),
+    )
+    .unwrap();
     assert_eq!(done_res["status"], "completed", "{done_res}");
     assert_eq!(done_res["node_id"], node_a);
     assert_eq!(posts.load(Ordering::SeqCst), 1, "reconcile must never POST");
     assert_eq!(s_a2.node(node_a).unwrap().roll.len(), 2);
     assert_eq!(s_a2.node(node_a).unwrap().roll.main().unwrap().id, 42);
-    let src_after = call(&mut s_a2, Access::default(), "task_get", json!({"task_id": orig_task})).unwrap();
+    let src_after = call(
+        &mut s_a2,
+        Access::default(),
+        "task_get",
+        json!({"task_id": orig_task}),
+    )
+    .unwrap();
     assert_eq!(src_after["status"], "completed");
     assert_eq!(src_after["recoverable"], false);
 
     // Verify no URL, API key, or host path leaks anywhere.
-    let canvas_json = fs::read_to_string(dir_a.join("episodes/ep01/canvases/main.canvas.json")).unwrap();
-    let canvas_state = call(&mut s_a2, Access::default(), "canvas_state", json!({})).unwrap().to_string();
-    let task_list = call(&mut s_a2, Access::default(), "task_list", json!({})).unwrap().to_string();
-    let task_get = call(&mut s_a2, Access::default(), "task_get", json!({"task_id": orig_task})).unwrap().to_string();
+    let canvas_json =
+        fs::read_to_string(dir_a.join("episodes/ep01/canvases/main.canvas.json")).unwrap();
+    let canvas_state = call(&mut s_a2, Access::default(), "canvas_state", json!({}))
+        .unwrap()
+        .to_string();
+    let task_list = call(&mut s_a2, Access::default(), "task_list", json!({}))
+        .unwrap()
+        .to_string();
+    let task_get = call(
+        &mut s_a2,
+        Access::default(),
+        "task_get",
+        json!({"task_id": orig_task}),
+    )
+    .unwrap()
+    .to_string();
     let journal_raw = fs::read_to_string(&env.journal_path).unwrap();
     let receipts_raw = fs::read_to_string(&env.receipts_path).unwrap();
     let host_marker = env.base.to_string_lossy().to_string();
@@ -538,336 +620,13 @@ fn restart_recovery_uses_get_only_isolates_projects_and_guards_secrets() {
         ("receipts.json", receipts_raw),
     ] {
         assert!(!blob.contains(&mock_url), "{name} leaked mock URL");
-        assert!(!blob.contains("sk-test-secret-paida-10"), "{name} leaked API key");
+        assert!(
+            !blob.contains("sk-test-secret-paida-10"),
+            "{name} leaked API key"
+        );
         assert!(!blob.contains(&host_marker), "{name} leaked host path");
     }
 }
 
-#[test]
-fn drift_refuses_overwrite_then_attach_as_new_creates_undoable_node() {
-    let env = IsolatedEnv::new("drift");
-    let mp4 = Arc::new(sample_mp4());
-    let mp4_c = mp4.clone();
-    let mock_url = spawn_mock(move |head, _| {
-        let line = head.lines().next().unwrap_or("");
-        if line.starts_with("GET /v1/videos/job_del ")
-            || line.starts_with("GET /v1/videos/job_ref ")
-        {
-            (
-                200,
-                "application/json",
-                vec![],
-                br#"{"status":"succeeded"}"#.to_vec(),
-            )
-        } else if line.starts_with("GET /v1/videos/") && line.contains("/content") {
-            (200, "video/mp4", vec![], mp4_c.as_ref().clone())
-        } else {
-            (404, "application/json", vec![], br#"{}"#.to_vec())
-        }
-    });
-
-    let (dir, mut s) = env.open_project("proj");
-    s.services = video_catalogue(mock_url.clone(), false);
-    let ref_img_a = PathBuf::from(paida_core::project::MEDIA).join("ref-a.jpg");
-    let ref_img_b = PathBuf::from(paida_core::project::MEDIA).join("ref-b.jpg");
-    fs::write(dir.join(&ref_img_a), sample_png()).unwrap();
-    fs::write(dir.join(&ref_img_b), sample_png()).unwrap();
-
-    let img_node = s.create(Kind::Image, [0., 0.], "参考", "").unwrap();
-    s.board.nodes.get_mut(&img_node).unwrap().image = Some(ref_img_a.clone());
-    let vid_ref = s.create(Kind::Video, [300., 0.], "引用变动", "").unwrap();
-    s.link(img_node, vid_ref, true).unwrap();
-    let vid_del = s.create(Kind::Video, [300., 350.], "待删除", "").unwrap();
-    s.flush().unwrap();
-
-    let acct = account_hash(
-        &mock_url,
-        "Authorization",
-        &paida_core::generation::sha256_hex(b"sk-test-secret-paida-10"),
-    );
-    let mut rstore = ReceiptStore::load(&env.receipts_path);
-    let mut journal = TaskJournal::default();
-    let pkey = project_key(&dir);
-    for (task_id, ext_id, node_id, cap, originals) in [
-        (
-            1001u64,
-            "job_ref",
-            vid_ref,
-            Capability::ImageToVideo,
-            vec![paida_core::jobs::OriginalRef {
-                node_id: img_node,
-                path: ref_img_a.clone(),
-            }],
-        ),
-        (1002u64, "job_del", vid_del, Capability::Video, vec![]),
-    ] {
-        rstore.upsert(paida_core::generation::Receipt {
-            external_id: ext_id.into(),
-            service_id: "mock-svc".into(),
-            model: "vid-v1".into(),
-            driver: Driver::Openai,
-            account_hash: acct.clone(),
-            idempotency_key: format!("k-{task_id}"),
-            status: ReceiptStatus::NeedsReconciliation,
-            attempts: 1,
-            consecutive_unknown: 3,
-            needs_reconciliation: true,
-            created_epoch_s: 1,
-            updated_epoch_s: 1,
-        });
-        journal.upsert(JournalEntry {
-            task_id,
-            project_key: Some(pkey.clone()),
-            scope: TaskScope::CanvasNode,
-            node_id: Some(node_id),
-            kind: Some("video".into()),
-            capability: Some(cap),
-            service_id: "mock-svc".into(),
-            model_id: Some("vid-v1".into()),
-            external_id: Some(ext_id.into()),
-            account_hash: Some(acct.clone()),
-            idempotency_key: Some(format!("k-{task_id}")),
-            prompt: "drifted".into(),
-            seed: None,
-            originals,
-            prior: None,
-            previous_prompt: String::new(),
-            status: "needs_reconciliation".into(),
-            result_node_id: None,
-            result_take_id: None,
-            message: String::new(),
-            created_epoch_s: 1,
-            updated_epoch_s: 1,
-        });
-    }
-    rstore.save(&env.receipts_path).unwrap();
-    journal.save(&env.journal_path).unwrap();
-    drop(s);
-
-    // Mutate reference image and delete second video node, then reopen.
-    let mut s = Session::open(dir).unwrap();
-    s.services = video_catalogue(mock_url, false);
-    s.board.nodes.get_mut(&img_node).unwrap().image = Some(ref_img_b);
-    s.delete(&[vid_del]).unwrap();
-    let rev_before = s.revision;
-    let access = full_gen_access();
-
-    for tid in [1001u64, 1002u64] {
-        let rt = call(
-            &mut s,
-            access,
-            "task_reconcile",
-            json!({"task_id": tid, "attach_as_new": false}),
-        )
-        .unwrap()["task_id"]
-            .as_u64()
-            .unwrap();
-        wait_idle(&mut s);
-        let res = call(&mut s, Access::default(), "task_get", json!({"task_id": rt})).unwrap();
-        assert_eq!(res["status"], "failed", "{res}");
-        assert!(res["message"].as_str().unwrap().contains("作为新节点导入"));
-        assert_eq!(s.revision, rev_before, "drift must not dirty canvas");
-    }
-
-    // Reconciling with attach_as_new=true succeeds and is undoable.
-    let before_count = s.board.nodes.len();
-    let ok_t = call(
-        &mut s,
-        access,
-        "task_reconcile",
-        json!({"task_id": 1002, "attach_as_new": true}),
-    )
-    .unwrap()["task_id"]
-        .as_u64()
-        .unwrap();
-    wait_idle(&mut s);
-    let ok_res = call(&mut s, Access::default(), "task_get", json!({"task_id": ok_t})).unwrap();
-    assert_eq!(ok_res["status"], "completed", "{ok_res}");
-    assert_eq!(s.board.nodes.len(), before_count + 1);
-    assert!(s.undo());
-    assert_eq!(s.board.nodes.len(), before_count);
-}
-
-#[test]
-fn account_hash_mismatch_dismiss_rules_and_model_validation() {
-    let env = IsolatedEnv::new("guards");
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits_c = hits.clone();
-    let mock_url = spawn_mock(move |_, _| {
-        hits_c.fetch_add(1, Ordering::SeqCst);
-        (200, "application/json", vec![], br#"{"status":"succeeded"}"#.to_vec())
-    });
-
-    let (dir, mut s) = env.open_project("proj");
-    let pkey = project_key(&dir);
-    let vid = s.create(Kind::Video, [0., 0.], "V", "").unwrap();
-    s.flush().unwrap();
-    drop(s);
-
-    // Seed: (1) account_hash mismatch, (2) running+external_id -> interrupted, (3) running+no ext -> failed.
-    let mut rstore = ReceiptStore::load(&env.receipts_path);
-    rstore.upsert(paida_core::generation::Receipt {
-        external_id: "job_bad_acct".into(),
-        service_id: "mock-svc".into(),
-        model: "vid-v1".into(),
-        driver: Driver::Openai,
-        account_hash: "0000000000000000".into(),
-        idempotency_key: "k-bad".into(),
-        status: ReceiptStatus::NeedsReconciliation,
-        attempts: 1,
-        consecutive_unknown: 3,
-        needs_reconciliation: true,
-        created_epoch_s: 1,
-        updated_epoch_s: 1,
-    });
-    rstore.upsert(paida_core::generation::Receipt {
-        external_id: "job_int".into(),
-        service_id: "mock-svc".into(),
-        model: "vid-v1".into(),
-        driver: Driver::Openai,
-        account_hash: "1111111111111111".into(),
-        idempotency_key: "k-int".into(),
-        status: ReceiptStatus::Polling,
-        attempts: 1,
-        consecutive_unknown: 0,
-        needs_reconciliation: false,
-        created_epoch_s: 2,
-        updated_epoch_s: 2,
-    });
-    rstore.save(&env.receipts_path).unwrap();
-
-    let mut journal = TaskJournal::default();
-    for (tid, ext, status, acct) in [
-        (2001u64, Some("job_bad_acct"), "needs_reconciliation", Some("0000000000000000")),
-        (2002u64, Some("job_int"), "running", Some("1111111111111111")),
-        (2003u64, None, "running", None),
-    ] {
-        journal.upsert(JournalEntry {
-            task_id: tid,
-            project_key: Some(pkey.clone()),
-            scope: TaskScope::CanvasNode,
-            node_id: Some(vid),
-            kind: Some("video".into()),
-            capability: Some(Capability::Video),
-            service_id: "mock-svc".into(),
-            model_id: Some("vid-v1".into()),
-            external_id: ext.map(str::to_owned),
-            account_hash: acct.map(str::to_owned),
-            idempotency_key: None,
-            prompt: "p".into(),
-            seed: None,
-            originals: vec![],
-            prior: None,
-            previous_prompt: String::new(),
-            status: status.into(),
-            result_node_id: None,
-            result_take_id: None,
-            message: String::new(),
-            created_epoch_s: tid,
-            updated_epoch_s: tid,
-        });
-    }
-    journal.save(&env.journal_path).unwrap();
-
-    let mut s = Session::open(dir).unwrap();
-    s.services = video_catalogue(mock_url, true);
-    let access = full_gen_access();
-
-    // Restart transition checks.
-    let t_int = call(&mut s, Access::default(), "task_get", json!({"task_id": 2002})).unwrap();
-    assert_eq!(t_int["status"], "interrupted");
-    assert_eq!(t_int["recoverable"], true);
-    let t_lost = call(&mut s, Access::default(), "task_get", json!({"task_id": 2003})).unwrap();
-    assert_eq!(t_lost["status"], "failed");
-    assert_eq!(t_lost["recoverable"], false);
-    assert!(t_lost["message"].as_str().unwrap().contains("尚未取得外部任务号"));
-
-    // Account hash mismatch must reject with 0 HTTP hits.
-    let rec_bad = call(&mut s, access, "task_reconcile", json!({"task_id": 2001})).unwrap()["task_id"]
-        .as_u64()
-        .unwrap();
-    wait_idle(&mut s);
-    let res_bad = call(&mut s, Access::default(), "task_get", json!({"task_id": rec_bad})).unwrap();
-    assert_eq!(res_bad["status"], "failed");
-    assert!(res_bad["message"].as_str().unwrap().contains("凭据或服务地址已变更"));
-    assert_eq!(hits.load(Ordering::SeqCst), 0);
-
-    // Model validation via generation_plan.
-    assert!(
-        call(
-            &mut s,
-            access,
-            "generation_plan",
-            json!({"node_id": vid, "prompt": "hi", "model": "vid-v1"})
-        )
-        .is_ok()
-    );
-    for bad_model in ["img-only", "nonexistent"] {
-        let err = call(
-            &mut s,
-            access,
-            "generation_plan",
-            json!({"node_id": vid, "prompt": "hi", "model": bad_model}),
-        )
-        .unwrap_err();
-        assert!(err.contains("服务未声明此模型或不支持该能力"), "{bad_model}: {err}");
-    }
-
-    // Dismissing interrupted task succeeds and removes from journal & receipts.
-    assert!(Request::parse(Access::default(), "task_dismiss", json!({"task_id": 2002})).is_err());
-    let dis = call(&mut s, access, "task_dismiss", json!({"task_id": 2002})).unwrap();
-    assert_eq!(dis["dismissed"], true);
-    assert!(call(&mut s, Access::default(), "task_get", json!({"task_id": 2002})).is_err());
-    assert!(TaskJournal::load(&env.journal_path).get(2002).is_none());
-    assert!(ReceiptStore::load(&env.receipts_path).get("mock-svc", "job_int").is_none());
-
-    // Running task cannot be dismissed (block mock POST until assertion finishes).
-    let release = Arc::new(AtomicBool::new(false));
-    let rel_c = release.clone();
-    let slow_url = spawn_mock(move |head, _| {
-        let line = head.lines().next().unwrap_or("");
-        if line.starts_with("POST /v1/videos") {
-            let start = Instant::now();
-            while !rel_c.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(3) {
-                thread::sleep(Duration::from_millis(10));
-            }
-            (
-                400,
-                "application/json",
-                vec![],
-                br#"{"error":{"code":"cancelled","message":"stopped"}}"#.to_vec(),
-            )
-        } else {
-            (404, "application/json", vec![], br#"{}"#.to_vec())
-        }
-    });
-    s.services = video_catalogue(slow_url, true);
-    let running_task = call(
-        &mut s,
-        access,
-        "video_generate",
-        json!({"node_id": vid, "prompt": "slow-job", "confirm": true}),
-    )
-    .unwrap()["task_id"]
-        .as_u64()
-        .unwrap();
-    let dis_err = call(
-        &mut s,
-        access,
-        "task_dismiss",
-        json!({"task_id": running_task}),
-    )
-    .unwrap_err();
-    assert!(dis_err.contains("仍在执行中"), "unexpected err: {dis_err}");
-    release.store(true, Ordering::Release);
-    wait_idle(&mut s);
-
-    // Unknown fields rejected on new operations.
-    for (name, bad) in [
-        ("task_list", json!({"host_path": "/tmp"})),
-        ("task_reconcile", json!({"task_id": 2001, "extra": true})),
-        ("task_dismiss", json!({"task_id": 2001, "extra": true})),
-    ] {
-        assert!(Request::parse(access, name, bad).is_err(), "{name}");
-    }
-}
+#[path = "recovery_10/persisted.rs"]
+mod persisted;

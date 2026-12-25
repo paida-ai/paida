@@ -2,7 +2,7 @@ use paida::{
     studio::{Studio, view},
     video::Mode,
 };
-use rune::{Env, Runtime};
+use rune::{Env, PointerButton, Runtime};
 use std::{
     fs,
     path::Path,
@@ -79,9 +79,9 @@ fn taking_the_playing_card_out_of_view_releases_the_decoder() {
     rt.frame(0.);
     click(&mut rt, "play-3");
     assert_eq!(rt.state.deck.mode(), Mode::Playing);
-    rt.pointer_down(1250., 600.);
+    rt.button_down(1250., 600., PointerButton::Middle);
     rt.pointer_move(15., 550.);
-    rt.pointer_up(15., 550.);
+    rt.button_up(15., 550., PointerButton::Middle);
     rt.frame(0.);
     assert!(!rt.state.board.visible([1360., 850.]).contains(&3));
     assert_eq!(rt.state.deck.active(), None);
@@ -172,7 +172,14 @@ fn ffv1_portrait_produces_a_playable_preview_and_an_untouched_master() {
     );
     let mut rt = Runtime::new(s, view, (1360., 850.), Env::new(true, 1.));
     rt.frame(0.);
+    let (x, y) = rt.find("play-4").unwrap();
+    let [left, top, width, height] = rt.presented("edit-panel").unwrap().0;
+    assert!(
+        x < left || x >= left + width || y < top || y >= top + height,
+        "the composer must not obscure the portrait video playback target"
+    );
     click(&mut rt, "play-4");
+    assert_eq!(rt.state.deck.mode(), Mode::Playing);
     for _ in 0..5 {
         rt.frame(0.1);
     }

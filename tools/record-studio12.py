@@ -11,8 +11,6 @@ import argparse
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
-import shutil
-import struct
 import subprocess
 import sys
 import tempfile
@@ -25,8 +23,10 @@ if str(HERE) not in sys.path:
 
 import studio12_fixture as fix  # noqa: E402
 
-SIZE = (1370, 932)
-FPS = 24
+from studio12_capture import (  # noqa: E402
+    SIZE, FPS, _rect_valid, rect_inside, check_png, scroll_center, _tail_text, _run_rune, _probe_video,
+)
+
 THEMES = ("dark", "light")
 SCENE_NAMES = (
     "services",
@@ -46,6 +46,17 @@ SCENE_NAMES = (
 )
 
 
+HISTORY_PROMPTS = (
+    "整理角色服装和雨夜造型要点。",
+    "把电车进站这场戏拆成镜头。",
+)
+LEGACY_DIRECTOR_FORBIDDEN = [
+    "director-mode-chat",
+    "director-mode-notes",
+    "director-save",
+]
+
+
 @dataclass(frozen=True)
 class SceneSpec:
     name: str
@@ -57,6 +68,10 @@ class SceneSpec:
     min_messages: int = 0
     expect_requests: str = "zero"
     description: str = ""
+    timeline_text: list[str] = field(default_factory=list)
+    timeline_forbidden_text: list[str] = field(default_factory=list)
+    active_thread_key: str | None = None
+    inactive_thread_keys: list[str] = field(default_factory=list)
 
 
 def act(t: float, key: str, *, wait_s: float | None = None) -> dict[str, Any]:
@@ -118,32 +133,41 @@ def build_scenes(
         act(0.85, "settings-text-models", wait_s=8),
     ]
     open_chat = [act(0.45, "agent-on")]
-    mention_ref = [
-        act(1.00, "director-input", wait_s=8),
-        paste(1.15, "@剧本"),
-        act(1.45, f"mention-{sid}", wait_s=8),
-        act(1.75, "director-input", wait_s=8),
+
+    def mention_ref_at(t0: float) -> list[dict[str, Any]]:
+        return [
+            act(round(t0, 2), "director-input", wait_s=8),
+            paste(round(t0 + 0.15, 2), "@剧本"),
+            act(round(t0 + 0.45, 2), f"mention-{sid}", wait_s=8),
+            act(round(t0 + 0.75, 2), "director-input", wait_s=8),
+        ]
+
+    enable_tools = [
+        act(0.75, "agent-prefs", wait_s=8),
+        act(0.95, "director-scope-tools", wait_s=8),
+        act(1.15, "agent-prefs", wait_s=8),
     ]
-    send_turn = (
-        open_chat
-        + mention_ref
-        + [
-            paste(1.90, "把车站等车这场戏拆成两个镜头。"),
-            act(2.15, "director-send", wait_s=8),
-        ]
-    )
-    propose_turn = (
-        open_chat
-        + [act(0.82, "director-scope-tools", wait_s=8)]
-        + mention_ref
-        + [
-            paste(1.90, "请提议新建远景和近景两个分镜草稿。"),
-            act(2.15, "director-send", wait_s=8),
-            act(2.45, "director-confirm-send", wait_s=8),
-            hover(2.75, f"proposal-approve-{call_id}", wait_s=15),
-        ]
-    )
+    send_turn = open_chat + mention_ref_at(1.00) + [
+        paste(1.90, "把车站等车这场戏拆成两个镜头。"),
+        act(2.15, "director-send", wait_s=8),
+    ]
+    propose_turn = open_chat + enable_tools + mention_ref_at(1.40) + [
+        paste(2.30, "请提议新建远景和近景两个分镜草稿。"),
+        act(2.55, "director-send", wait_s=8),
+        act(2.85, "director-confirm-send", wait_s=8),
+        hover(3.15, f"proposal-approve-{call_id}", wait_s=15),
+    ]
     thread_keys = [f"director-thread-{tid}" for tid in (history_thread_ids or [])]
+    switch_history = len(thread_keys) >= 2
+    history_events = open_chat + [act(0.88, "list-conversations", wait_s=8)]
+    if switch_history:
+        history_events += [
+            act(1.22, thread_keys[0], wait_s=8),
+            act(1.60, "list-conversations", wait_s=8),
+            hover(1.94, "director-history", wait_s=8),
+        ]
+    else:
+        history_events.append(hover(1.22, "director-history", wait_s=8))
     return {
         "services": SceneSpec(
             name="services",
@@ -175,7 +199,8 @@ def build_scenes(
             events=open_text_settings
             + [
                 act(1.25, "model-edit-0", wait_s=8),
-                hover(1.60, "cfg-model-id", wait_s=8),
+                act(1.60, "cfg-model-adv-toggle", wait_s=8),
+                hover(1.97, "cfg-model-ctx", wait_s=8),
             ],
             required=[
                 "cfg-model-dialog",
@@ -184,6 +209,13 @@ def build_scenes(
                 "cfg-model-max-out",
                 "cfg-model-vision",
                 "cfg-model-tools",
+                "cfg-model-smart",
+                "cfg-model-video",
+                "cfg-model-pdf",
+                "cfg-model-structured",
+                "cfg-model-web-search",
+                "cfg-model-mid-system",
+                "cfg-level-add",
                 "cfg-model-save",
                 "cfg-model-cancel",
             ],
@@ -276,18 +308,21 @@ def build_scenes(
         "chat": SceneSpec(
             name="chat",
             mode="readonly",
-            events=open_chat + [hover(0.90, "director-input", wait_s=8)],
+            events=open_chat
+            + [act(0.85, "agent-prefs", wait_s=8), hover(1.20, "director-prefs", wait_s=8)],
             required=[
-                "assistant",
-                "director-mode-chat",
-                "director-mode-notes",
-                "director-model-picker",
-                "director-scope-images",
-                "director-scope-tools",
-                "director-input",
-                "director-send",
+                "assistant", "agent-attach", "agent-prefs", "agent-skill", "agent-mention",
+                "director-prefs", "director-model-picker", "director-scope-images",
+                "director-scope-tools", "director-scope-summary", "agent-options",
+                "director-input", "director-send",
             ],
-            description="导演浮窗默认进入对话模式，展示范围与提案工具开关。",
+            forbidden=list(LEGACY_DIRECTOR_FORBIDDEN),
+            bounds_checks=[
+                ("director-prefs", "assistant"), ("director-scope-images", "director-prefs"),
+                ("director-scope-tools", "director-prefs"), ("director-scope-summary", "director-prefs"),
+                ("agent-options", "director-prefs"),
+            ],
+            description="导演浮窗纯对话模式，打开偏好浮层展示范围与提案工具开关。",
         ),
         "model": SceneSpec(
             name="model",
@@ -298,14 +333,19 @@ def build_scenes(
                 hover(1.25, "director-models", wait_s=8),
             ],
             required=[
+                "assistant",
                 "director-models",
                 "director-model-opt-0",
                 "director-model-opt-1",
                 "director-model-opt-2",
                 "director-open-settings",
-                "director-models-close",
+                "director-model-picker",
             ],
-            bounds_checks=[("director-model-opt-0", "director-models")],
+            bounds_checks=[
+                ("director-models", "assistant"),
+                ("director-open-settings", "director-models"),
+                *[(f"director-model-opt-{i}", "director-models") for i in range(3)],
+            ],
             description="导演对话模型选择器（含三种协议与能力声明标记）。",
         ),
         "mentions": SceneSpec(
@@ -358,15 +398,16 @@ def build_scenes(
             events=propose_turn,
             required=[
                 "director-timeline",
+                "agent-prefs",
                 f"proposal-{call_id}",
                 f"proposal-approve-{call_id}",
                 f"proposal-reject-{call_id}",
                 f"proposal-toggle-{call_id}",
             ],
-            forbidden=["director-error", "director-stop-inline", "director-stop-header"],
+            forbidden=["director-error", "director-stop-inline", "director-stop-header", *LEGACY_DIRECTOR_FORBIDDEN],
             min_messages=2,
             expect_requests="tool_draft",
-            description="启用提案工具与引用节点后，回环 SSE 返回 draft_nodes 待确认提案卡。",
+            description="在对话偏好开启提案工具并引用节点后，回环 SSE 返回 draft_nodes 待确认提案卡。",
         ),
         "approved": SceneSpec(
             name="approved",
@@ -389,65 +430,28 @@ def build_scenes(
         "history": SceneSpec(
             name="history",
             mode="history",
-            events=open_chat
-            + [
-                act(0.88, "director-mode-notes", wait_s=8),
-                act(1.12, "director-input", wait_s=8),
-                paste(1.26, "电车铃声提前半拍进入，雨声压低。"),
-                act(1.52, "director-save", wait_s=8),
-                act(1.86, "list-conversations", wait_s=8),
-                hover(2.20, "director-history", wait_s=8),
-            ],
+            events=history_events,
             required=[
-                "director-history",
-                "history-tab-threads",
-                "history-tab-notes",
-                "director-history-search",
+                "assistant", "list-conversations", "director-timeline",
+                "director-history", "director-history-search", "director-history-back",
                 *thread_keys,
             ],
+            forbidden=["history-tab-threads", "history-tab-notes", *LEGACY_DIRECTOR_FORBIDDEN],
+            bounds_checks=[
+                ("director-history", "assistant"),
+                ("director-history-search", "director-history"),
+                ("director-history-back", "director-history"),
+                *[(k, "director-history") for k in thread_keys],
+            ],
+            min_messages=2 if switch_history else 0,
             expect_requests="zero",
-            description="项目级历史记录弹窗，同时呈现 MCP 预置对话线程与本地手记页签。",
+            description="项目级纯对话历史下拉菜单，真实切换预置会话并核对当前激活项。",
+            timeline_text=[HISTORY_PROMPTS[0]] if switch_history else [],
+            timeline_forbidden_text=[HISTORY_PROMPTS[1]] if switch_history else [],
+            active_thread_key=thread_keys[0] if switch_history else None,
+            inactive_thread_keys=thread_keys[1:] if switch_history else [],
         ),
     }
-
-
-def _rect_valid(rect: list[float], bounds: tuple[int, int] = SIZE) -> bool:
-    x, y, w, h = rect
-    return min(w, h) > 0 and x >= -0.6 and y >= -0.6 and x + w <= bounds[0] + 0.6 and y < bounds[1]
-
-
-def rect_inside(inner: list[float], outer: list[float], tol: float = 1.5) -> bool:
-    ix, iy, iw, ih = inner
-    ox, oy, ow, oh = outer
-    return (
-        iw > 0
-        and ih > 0
-        and ix >= ox - tol
-        and iy >= oy - tol
-        and ix + iw <= ox + ow + tol
-        and iy + ih <= oy + oh + tol
-    )
-
-
-def scroll_center(rect: list[float]) -> tuple[float, float]:
-    x, y, w, h = rect
-    return (x + w * 0.5, y + h * 0.5)
-
-
-def check_png(path: Path, scale: int) -> tuple[int, int]:
-    if not path.is_file():
-        raise AssertionError(f"missing PNG: {path}")
-    with path.open("rb") as fh:
-        header = fh.read(24)
-    if header[:8] != b"\x89PNG\r\n\x1a\n" or len(header) < 24:
-        raise AssertionError(f"invalid PNG header: {path}")
-    width, height = struct.unpack(">II", header[16:24])
-    expected = (SIZE[0] * scale, SIZE[1] * scale)
-    if (width, height) != expected:
-        raise AssertionError(f"{path.name}: PNG size {(width, height)} != {expected}")
-    if path.stat().st_size <= 5000:
-        raise AssertionError(f"{path.name}: suspiciously small PNG ({path.stat().st_size} bytes)")
-    return width, height
 
 
 def verify_scene(
@@ -478,6 +482,26 @@ def verify_scene(
     msg_count = sum(1 for k in by_key if k.startswith("timeline-msg-"))
     if msg_count < spec.min_messages:
         raise AssertionError(f"{spec.name}: expected >= {spec.min_messages} messages, got {msg_count}")
+    if spec.timeline_text or spec.timeline_forbidden_text:
+        tl_text = "".join(
+            e.get("text") or "" for e in elements if "/director-timeline/" in e.get("path", "")
+        )
+        for snippet in spec.timeline_text:
+            if snippet not in tl_text:
+                raise AssertionError(f"{spec.name}: active timeline missing {snippet!r}")
+        for snippet in spec.timeline_forbidden_text:
+            if snippet in tl_text:
+                raise AssertionError(f"{spec.name}: stale thread text {snippet!r} still in timeline")
+    if spec.active_thread_key:
+        active_fill = by_key[spec.active_thread_key].get("fill", "#00000000")
+        if active_fill in ("", "#00000000"):
+            raise AssertionError(f"{spec.name}: {spec.active_thread_key!r} is not highlighted active")
+        for other_key in spec.inactive_thread_keys:
+            other_fill = by_key[other_key].get("fill", "#00000000")
+            if other_fill == active_fill:
+                raise AssertionError(
+                    f"{spec.name}: {other_key!r} shares active fill {active_fill!r} with {spec.active_thread_key!r}"
+                )
     if spec.expect_requests == "zero":
         if requests_delta:
             raise AssertionError(
@@ -515,58 +539,6 @@ def verify_scene(
         "message_count": msg_count,
         "requests_seen": len(requests_delta),
     }
-
-
-def _tail_text(path: Path, limit: int = 8) -> str:
-    if not path.is_file():
-        return ""
-    lines = path.read_text(encoding="utf8", errors="replace").splitlines()
-    return " | ".join(lines[-limit:])
-
-
-def _run_rune(
-    binary: Path,
-    folder: Path,
-    host: Path,
-    project: Path,
-    theme: str,
-    scale: int,
-    events: list[dict[str, Any]],
-    out_png: Path,
-    out_tree: Path,
-    out_log: Path,
-    timeout_s: int = 90,
-) -> list[dict[str, Any]]:
-    recipe = folder / "events.json"
-    recipe.write_text(json.dumps({"events": events}, ensure_ascii=False), encoding="utf8")
-    env = fix.isolated_env(folder, project, host=host)
-    if "PAIDA_GENERATION_CONFIG" in env:
-        raise RuntimeError("Refusing to run Studio 12 with managed PAIDA_GENERATION_CONFIG")
-    cmd = [
-        str(binary),
-        "--size",
-        f"{SIZE[0]}x{SIZE[1]}",
-        "--scale",
-        str(scale),
-        "--theme",
-        theme,
-        "--fps",
-        str(FPS),
-        "--settle",
-        "--script",
-        str(recipe),
-        "--at",
-        str(round(events[-1]["t"] + 0.58, 2)),
-        "--snap",
-        str(out_png),
-        "--tree",
-        str(out_tree),
-    ]
-    with out_log.open("w", encoding="utf8") as log_file:
-        proc = subprocess.run(cmd, cwd=fix.ROOT, env=env, stdout=log_file, stderr=log_file, timeout=timeout_s)
-    if proc.returncode != 0:
-        raise RuntimeError(f"exit {proc.returncode}: {_tail_text(out_log)}")
-    return json.loads(out_tree.read_text(encoding="utf8"))["elements"]
 
 
 def _verify_approved_state(
@@ -691,12 +663,8 @@ def run_theme(
                         host,
                         target_project,
                         [
-                            {"prompt": "整理角色服装和雨夜造型要点。", "references": [], "tools": False},
-                            {
-                                "prompt": "把电车进站这场戏拆成镜头。",
-                                "references": [seeded.script_id],
-                                "tools": False,
-                            },
+                            {"prompt": HISTORY_PROMPTS[0], "references": [], "tools": False},
+                            {"prompt": HISTORY_PROMPTS[1], "references": [seeded.script_id], "tools": False},
                         ],
                     )
                     spec = build_scenes(
@@ -714,35 +682,62 @@ def run_theme(
     return report
 
 
-def _probe_video(video: Path) -> dict[str, Any]:
-    ffprobe = shutil.which("ffprobe")
-    if not ffprobe:
-        return {"ffprobe": "missing"}
-    proc = subprocess.run(
-        [
-            ffprobe,
-            "-v",
-            "error",
-            "-show_entries",
-            "stream=codec_type,width,height,nb_frames",
-            "-of",
-            "json",
-            str(video),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffprobe failed: {proc.stderr.strip()}")
-    streams = json.loads(proc.stdout).get("streams", [])
-    video_streams = [s for s in streams if s.get("codec_type") == "video"]
-    audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
-    if not video_streams:
-        raise AssertionError(f"{video.name}: no video stream")
-    if audio_streams:
-        raise AssertionError(f"{video.name}: expected silent recording, found {len(audio_streams)} audio streams")
-    return {"video_streams": len(video_streams), "audio_streams": len(audio_streams), "width": video_streams[0].get("width"), "height": video_streams[0].get("height")}
+def film_events_and_checks(
+    sid: int, aid: int, call_id: str
+) -> tuple[list[dict[str, Any]], dict[float, str]]:
+    events = [
+        move(0.25, 420, 420),
+        hover(0.75, f"audio-wave-{aid}", wait_s=8),
+        act(1.35, f"audio-gen-open-{aid}", wait_s=8),
+        act(2.10, "audio-cap-music", wait_s=8),
+        act(2.60, "audio-dur-15", wait_s=8),
+        act(3.00, "audio-gen-prompt", wait_s=8),
+        paste(3.25, "雨夜车站电车铃氛围"),
+        act(3.85, "audio-gen-plan", wait_s=8),
+        hover(4.45, "audio-gen-preview", wait_s=8),
+        act(5.05, "audio-gen-close", wait_s=8),
+        act(5.75, "service-settings", wait_s=8),
+        hover(6.45, "cfg-plugin-import", wait_s=8),
+        act(7.05, "settings-text-models", wait_s=8),
+        act(7.70, "model-edit-0", wait_s=8),
+        act(8.30, "cfg-model-close-x", wait_s=8),
+        act(8.85, "settings-media-models", wait_s=8),
+        act(9.35, "cfg-preset-open", wait_s=8),
+        act(10.05, "template-back", wait_s=8),
+        act(10.60, "settings-back", wait_s=8),
+        act(11.15, "agent-on", wait_s=8),
+        act(11.95, "director-model-picker", wait_s=8),
+        {"t": 12.75, "type": "key", "name": "Escape"},
+        act(13.20, "agent-prefs", wait_s=8),
+        act(13.55, "director-scope-tools", wait_s=8),
+        act(13.90, "agent-prefs", wait_s=8),
+        act(14.25, "director-input", wait_s=8),
+        paste(14.50, "@剧本"),
+        act(14.95, f"mention-{sid}", wait_s=8),
+        act(15.40, "director-input", wait_s=8),
+        paste(15.65, "请提议新建两个分镜草稿。"),
+        act(16.30, "director-send", wait_s=8),
+        act(17.10, "director-confirm-send", wait_s=8),
+        hover(17.85, f"proposal-approve-{call_id}", wait_s=15),
+        act(18.80, f"proposal-approve-{call_id}", wait_s=12),
+        act(19.30, f"proposal-locate-{call_id}", wait_s=8),
+        act(19.80, "list-conversations", wait_s=8),
+        hover(20.60, "director-history", wait_s=8),
+        move(21.75, 420, 420),
+    ]
+    expected = {
+        1.0: f"audio-wave-{aid}",
+        4.6: "audio-gen-preview",
+        6.6: "cfg-plugin-import",
+        8.0: "cfg-model-dialog",
+        9.6: "provider-template-picker",
+        12.3: "director-models",
+        13.4: "director-prefs",
+        16.7: "director-confirm-card",
+        19.2: f"proposal-{call_id}",
+        21.1: "director-history",
+    }
+    return events, expected
 
 
 def record_film(binary: Path, out_dir: Path, server: fix.LoopbackDirectorServer) -> dict[str, Any]:
@@ -760,57 +755,7 @@ def record_film(binary: Path, out_dir: Path, server: fix.LoopbackDirectorServer)
             seeded.project,
             [{"prompt": "整理雨夜车站的镜头节奏。", "references": [], "tools": False}],
         )
-        sid = seeded.script_id
-        aid = seeded.audio_id
-        call_id = server.call_id
-        events = [
-            move(0.25, 420, 420),
-            hover(0.75, f"audio-wave-{aid}", wait_s=8),
-            act(1.35, f"audio-gen-open-{aid}", wait_s=8),
-            act(2.10, "audio-cap-music", wait_s=8),
-            act(2.60, "audio-dur-15", wait_s=8),
-            act(3.00, "audio-gen-prompt", wait_s=8),
-            paste(3.25, "雨夜车站电车铃氛围"),
-            act(3.85, "audio-gen-plan", wait_s=8),
-            hover(4.45, "audio-gen-preview", wait_s=8),
-            act(5.05, "audio-gen-close", wait_s=8),
-            act(5.75, "service-settings", wait_s=8),
-            act(6.65, "model-edit-0", wait_s=8),
-            act(7.25, "cfg-model-close-x", wait_s=8),
-            act(7.55, "service-entry-1", wait_s=8),
-            hover(8.25, "cfg-plugin-import", wait_s=8),
-            act(8.95, "cfg-preset-open", wait_s=8),
-            act(9.85, "template-back", wait_s=8),
-            act(10.45, "settings-back", wait_s=8),
-            act(11.15, "agent-on", wait_s=8),
-            act(11.95, "director-model-picker", wait_s=8),
-            act(12.75, "director-models-close", wait_s=8),
-            act(13.35, "director-scope-tools", wait_s=8),
-            act(13.90, "director-input", wait_s=8),
-            paste(14.15, "@剧本"),
-            act(14.65, f"mention-{sid}", wait_s=8),
-            act(15.10, "director-input", wait_s=8),
-            paste(15.35, "请提议新建两个分镜草稿。"),
-            act(16.05, "director-send", wait_s=8),
-            act(16.95, "director-confirm-send", wait_s=8),
-            hover(17.70, f"proposal-approve-{call_id}", wait_s=15),
-            act(18.65, f"proposal-approve-{call_id}", wait_s=12),
-            act(19.15, f"proposal-locate-{call_id}", wait_s=8),
-            act(19.65, "list-conversations", wait_s=8),
-            hover(20.45, "director-history", wait_s=8),
-            move(21.60, 420, 420),
-        ]
-        expected = {
-            1.0: f"audio-wave-{aid}",
-            4.6: "audio-gen-preview",
-            7.0: "cfg-model-dialog",
-            8.4: "cfg-plugin-import",
-            9.3: "provider-template-picker",
-            12.3: "director-models",
-            16.5: "director-confirm-card",
-            19.1: f"proposal-{call_id}",
-            20.9: "director-history",
-        }
+        events, expected = film_events_and_checks(seeded.script_id, seeded.audio_id, server.call_id)
         recipe = folder / "film.json"
         recipe.write_text(json.dumps({"events": events}, ensure_ascii=False), encoding="utf8")
         fix.stored(seeded.project, folder, home=False)

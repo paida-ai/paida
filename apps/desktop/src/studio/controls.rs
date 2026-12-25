@@ -1,10 +1,11 @@
 //! The same actions are available on the production canvas and the media probe.
 use super::*;
+pub(super) mod view;
 pub(super) use paida_ui::glyph::icon as glyph;
 use paida_ui::{
     appearance::Elevation,
     controls::{self as kit, Style},
-    paint::mark,
+    paint::{icon_label, mark},
     tokens::{font, metrics, radius, space},
 };
 use rune::{col, row};
@@ -41,17 +42,27 @@ pub(super) fn icon(
 impl Studio {
     pub(super) fn add_node(&mut self, kind: Kind) {
         let [w, h] = self.editor.viewport.get();
+        // On the first blank writing card, leave room for the two fixed-size
+        // toolbars on small windows. Never refit an existing composition.
+        if self.shell.enabled && self.board.nodes.is_empty() && kind == Kind::Text {
+            let height = kind.blank_size()[1];
+            let limit = ((h - 328.) / height).max(0.4);
+            if self.board.view.zoom > limit && self.board.view == crate::canvas::Viewport::default()
+            {
+                self.zoom(limit);
+            }
+        }
         let p = self
             .session
             .board
             .view
             .world([(w + self.shell.left(w)) * 0.5, h / 2.]);
-        let (position, title) = self.session.centered_placement(
+        let (position, title) = self.session.blank_placement(
             kind,
             p,
             match kind {
                 Kind::Image => "参考图",
-                Kind::Text => "灵感",
+                Kind::Text => "文本",
                 Kind::Video => "视频",
                 Kind::Audio => "音频",
             },
@@ -64,6 +75,15 @@ impl Studio {
         position: crate::canvas::Point,
         title: String,
     ) {
+        self.create_node_with_input(kind, position, title, None);
+    }
+    pub(super) fn create_node_with_input(
+        &mut self,
+        kind: Kind,
+        position: crate::canvas::Point,
+        title: String,
+        source: Option<crate::canvas::Id>,
+    ) {
         use paida_service::operations::{Create, Type};
         let kind = match kind {
             Kind::Image => Type::Image,
@@ -72,12 +92,13 @@ impl Studio {
             Kind::Audio => Type::Audio,
         };
         self.edit(paida_service::Operation::Create(Create {
+            square_text: matches!(kind, Type::Text),
             asset_role: None,
             kind,
             position,
             title: Some(title),
             prompt: None,
-            inputs: vec![],
+            inputs: source.into_iter().collect(),
         }));
     }
     pub(super) fn zoom(&mut self, factor: f32) {
@@ -198,7 +219,7 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
     let actions = if full { STUDIO_ACTIONS } else { MEDIA_ACTIONS };
     let (side, rh, y) = if full {
         let top = start + 58.;
-        let bottom = if h < 700. { h - 120. } else { h - 62. };
+        let bottom = h - metrics::VIEW_CONTROLS[1] - 2. * space::SM;
         let side = ((bottom - top - 46.) / 12.).clamp(24., 40.);
         let rh = 12. * side + 46.;
         (side, rh, top + ((bottom - top - rh) / 2.).max(0.))
@@ -297,16 +318,15 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
 
 /// The prompt and view controls share the same exclusion area, including
 /// during drawer transitions. Coordinates are in logical window points.
-pub(super) fn view_controls_rect(left: f32, w: f32, h: f32) -> [f32; 4] {
-    let [width, height] = if w - left < metrics::VIEW_CONTROLS_BREAKPOINT {
-        metrics::VIEW_CONTROLS_COMPACT
-    } else {
-        metrics::VIEW_CONTROLS
-    };
-    [left + space::SM, h - height - 14., width, height]
+pub(super) fn view_controls_rect(left: f32, h: f32) -> [f32; 4] {
+    let [width, height] = metrics::VIEW_CONTROLS;
+    [left + space::SM, h - height - space::SM, width, height]
 }
 
 fn zoom_bar(s: &Studio, left: f32, w: f32, h: f32) -> El {
+    if s.shell.enabled {
+        return view::bar(s, left, w, h);
+    }
     let history = |key, name, allowed: bool, redo| {
         kit::tool(
             key,
@@ -322,7 +342,7 @@ fn zoom_bar(s: &Studio, left: f32, w: f32, h: f32) -> El {
             move |s: &mut Studio, _| if redo { s.redo() } else { s.undo() },
         )
     };
-    let [x, y, width, height] = view_controls_rect(left, w, h);
+    let [x, _, _, _] = view_controls_rect(left, h);
     let undo = history("undo", "撤销", s.can_undo(), false);
     let redo = history("redo", "重做", s.can_redo(), true);
     let zoom = row()
@@ -373,38 +393,19 @@ fn zoom_bar(s: &Studio, left: f32, w: f32, h: f32) -> El {
         Style::Plain,
         |s: &mut Studio, _| s.fit(),
     );
-    let mut modes = row().key("pointer-actions").gap(2.).items_center();
-    if s.shell.enabled {
-        for &(key, ic, name) in &MEDIA_ACTIONS[6..] {
-            modes = modes.child(kit::tool(
-                key,
-                ic,
-                name,
-                30.,
-                30.,
-                tool_style(s, key),
-                move |s: &mut Studio, tx| toggle_tool(key, s, tx),
-            ));
-        }
-    }
-    let tools = if w - left < metrics::VIEW_CONTROLS_BREAKPOINT {
+    let compact = w - left < 780.;
+    let tools = if compact {
         let actions = row()
             .key("history-actions")
             .gap(12.)
             .child(undo)
             .child(redo)
             .child(fit);
-        col()
-            .gap(2.)
-            .items_center()
-            .child(modes)
-            .child(actions)
-            .child(zoom)
+        col().gap(2.).items_center().child(actions).child(zoom)
     } else {
         row()
             .items_center()
             .gap(2.)
-            .child(modes)
             .child(
                 el().key("history-divider")
                     .size(1., 14.)
@@ -416,14 +417,8 @@ fn zoom_bar(s: &Studio, left: f32, w: f32, h: f32) -> El {
             .child(zoom)
             .child(fit)
     };
-    let (width, height) = if s.shell.enabled {
-        (width, height)
-    } else if w - left < metrics::VIEW_CONTROLS_BREAKPOINT {
-        (122., 72.)
-    } else {
-        (226., height)
-    };
-    let y = if s.shell.enabled { y } else { h - height - 14. };
+    let (width, height) = if compact { (122., 72.) } else { (226., 38.) };
+    let y = h - height - 14.;
     tools
         .key("view-controls")
         .size(width, height)
@@ -443,70 +438,20 @@ pub(super) fn chrome(s: &Studio, w: f32, h: f32, root: El) -> El {
     } else {
         18.
     };
-    let name = if s.session.storage.project.is_some() {
-        s.project_title()
-    } else {
-        "雨夜来电".into()
-    };
-    let tw = (w - 640.).clamp(100., 242.);
-    let header = row()
-        .items_center()
-        .gap(space::XS)
-        .absolute(space::LG, y)
-        .h(metrics::ROW)
-        .radius(radius::CONTROL)
-        .fill(c(tone::CANVAS_GLASS).alpha(0.95))
-        .hit()
-        .child(mark(24.))
-        .child(if s.shell.enabled {
-            s.canvas_heading(tw)
-        } else {
-            kit::action(
-                "project-actions",
-                "打开项目",
-                tw,
-                metrics::ROW,
-                |s: &mut Studio, tx| s.choose_folder(tx),
-            )
-            .child(
-                label(name, font::BODY, tone::INK)
-                    .absolute(7., 8.)
-                    .max_w(tw - 18.)
-                    .single_line()
-                    .truncate_fade(),
-            )
-            .child(glyph("drop", 15., tone::LESS).absolute(tw - 16., 10.))
-        })
-        .child(el().size(1., 14.).fill(c(tone::EDGE)))
-        .child(kit::tool(
-            "open-project",
-            "folder",
-            "打开项目文件夹",
-            metrics::HIT,
-            metrics::HIT,
-            Style::Plain,
-            |s: &mut Studio, tx| s.choose_folder(tx),
-        ));
     let left = s.shell.left(w);
+    let root = if s.shell.enabled {
+        root.child(
+            el().key("canvas-header-shade")
+                .absolute(0., metrics::TITLE_BAR)
+                .size(w, metrics::STUDIO_HEAD)
+                .gradient(c(tone::CANVAS), c(tone::CANVAS).alpha(0.04)),
+        )
+    } else {
+        root
+    };
     let mut page = rail(s, left, h, root).child(zoom_bar(s, left, w, h));
     if left <= 0. {
-        if s.shell.enabled {
-            let open = kit::action(
-                "open-assets",
-                "资产管理",
-                105.,
-                metrics::HIT,
-                |s: &mut Studio, _| s.shell.open_assets(),
-            )
-            .radius(radius::ELEMENT)
-            .hover_fill(c(tone::ROW.hover))
-            .press_fill(c(tone::ROW.pressed))
-            .child(glyph("list", 17., tone::INK).absolute(9., 7.5))
-            .child(label("资产管理", font::BODY, tone::INK).absolute(31., 6.));
-            page = page.child(header.child(open));
-        } else {
-            page = page.child(header)
-        }
+        page = page.child(heading(s, w).absolute(space::LG, y));
     }
     if s.shell.enabled {
         page = page.child(
@@ -524,4 +469,162 @@ pub(super) fn chrome(s: &Studio, w: f32, h: f32, root: El) -> El {
         );
     }
     page
+}
+
+fn heading(s: &Studio, w: f32) -> El {
+    let name = if s.session.storage.project.is_some() {
+        s.project_title()
+    } else {
+        "雨夜来电".into()
+    };
+    let compact = s.shell.enabled && w < metrics::CANVAS_HEADER_COMPACT;
+    let room = if !s.shell.enabled {
+        w - 421.
+    } else if compact {
+        w - metrics::CANVAS_ACTIONS_COMPACT - space::SM
+    } else {
+        w - metrics::TASKS_RIGHT - metrics::TASKS_MAX_WIDTH - space::SM
+    };
+    let title_w = (room - 246.).clamp(44., 242.);
+    let mut header = row()
+        .key("canvas-heading")
+        .items_center()
+        .gap(space::XS)
+        .h(metrics::ROW)
+        .radius(radius::CONTROL)
+        .fill(c(tone::CANVAS_GLASS).alpha(0.95))
+        .hit()
+        .child(mark(space::XL));
+    if !s.shell.enabled {
+        return header
+            .child(
+                kit::action(
+                    "project-actions",
+                    "打开项目",
+                    title_w,
+                    metrics::ROW,
+                    |s: &mut Studio, tx| s.choose_folder(tx),
+                )
+                .child(
+                    row()
+                        .size(title_w, metrics::ROW)
+                        .items_center()
+                        .gap(space::XS)
+                        .child(
+                            label(name, font::BODY, tone::INK)
+                                .single_line()
+                                .max_w(title_w - space::XL)
+                                .truncate_fade(),
+                        )
+                        .child(glyph("drop", font::LEAD, tone::LESS)),
+                ),
+            )
+            .child(open_folder(None));
+    }
+    let asset_width = 96.;
+    let assets = kit::action(
+        "open-assets",
+        "资产管理",
+        asset_width,
+        metrics::ROW,
+        |s: &mut Studio, _| s.shell.open_assets(),
+    )
+    .radius(radius::ELEMENT)
+    .hover_fill(c(tone::ROW.hover))
+    .press_fill(c(tone::ROW.pressed))
+    .child(icon_label(
+        "list",
+        "资产管理",
+        metrics::LABEL_ICON,
+        font::BODY,
+        tone::INK,
+        asset_width,
+        metrics::ROW,
+    ));
+    let divider = || el().size(space::HAIR, space::XS).fill(c(tone::EDGE));
+    header = header
+        .child(s.canvas_heading(title_w))
+        .child(divider())
+        .child(assets);
+    // Keep the button targets intact at small sizes. Metadata yields before
+    // the project title and asset manager need to compete with the right rail.
+    let (state, ink) = if s.session.storage.error.is_some() {
+        ("保存失败", tone::DANGER)
+    } else if s.session.storage.project.is_none() {
+        ("未保存", tone::MUTED)
+    } else if s.session.is_saving() {
+        ("保存中", tone::MUTED)
+    } else {
+        ("已保存", tone::MUTED)
+    };
+    let count = format!("节点 {}", s.session.board.nodes.len());
+    let title_width = s.canvas_title_width(&name, title_w);
+    let status_width = 80.
+        + 6.5 * (count.chars().count() - 4) as f32
+        + if state.chars().count() > 3 {
+            font::DETAIL
+        } else {
+            0.
+        };
+    let occupied =
+        space::LG + space::XL + title_width + 26. + space::HAIR + asset_width + 6. * space::XS;
+    let free = room - occupied - status_width;
+    if free < metrics::HIT {
+        return header.child(open_folder(None));
+    }
+    let status = row()
+        .key("canvas-status")
+        .role("status")
+        .label(format!("{count}，{state}"))
+        .size(status_width, metrics::ROW)
+        .items_center()
+        .gap(space::XS)
+        .child(label(count, font::DETAIL, tone::MUTED).single_line())
+        .child(divider())
+        .child(label(state, font::DETAIL, ink).single_line());
+    let folder = (free >= 72.).then(|| {
+        let width = (paida_ui::tabs::measure(&name) + space::LG).clamp(72., free.min(208.));
+        (name, width)
+    });
+    header.child(status).child(open_folder(folder))
+}
+
+fn open_folder(folder: Option<(String, f32)>) -> El {
+    let key = "open-project";
+    let title = "打开项目文件夹";
+    let Some((name, width)) = folder else {
+        return kit::tool(
+            key,
+            "folder",
+            title,
+            metrics::HIT,
+            metrics::HIT,
+            Style::Plain,
+            |s: &mut Studio, tx| s.choose_folder(tx),
+        );
+    };
+    let btn = kit::action(key, title, width, metrics::ROW, |s: &mut Studio, tx| {
+        s.choose_folder(tx)
+    })
+    .radius(radius::ELEMENT)
+    .hover_fill(c(tone::ROW.hover))
+    .press_fill(c(tone::ROW.pressed))
+    .child(
+        row()
+            .size(width, metrics::ROW)
+            .gap(space::XXS)
+            .items_center()
+            .child(paida_ui::glyph::scaled(
+                "folder",
+                metrics::LABEL_ICON,
+                tone::MUTED,
+            ))
+            .child(
+                label(name, font::DETAIL, tone::MUTED)
+                    .max_w(width - space::LG)
+                    .single_line()
+                    .truncate_fade(),
+            ),
+    );
+    paida_ui::hint::<Studio>(btn, key, title)
 }

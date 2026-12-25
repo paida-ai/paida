@@ -24,6 +24,7 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "refresh" => {
             "M19.7 9A8.2 8.2 0 0 0 5 7.7L3.4 10M3.4 5V10H8.5M4.3 15A8.2 8.2 0 0 0 19 16.3L20.6 14M20.6 19V14H15.5"
         }
+        "text-ref" => "M4 6H20M4 12H20M4 18H11",
         "remove-item" => "M4 5.5H19.5M4 12H13M4 18.5H10M15 15L21 21M15 21L21 15",
         "project-mark" => "M6.5 3V20.7M17.4 3V12M3 6.5H20.8M3 17.4H12.5",
         "pano" => {
@@ -68,12 +69,19 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
             "M11.3 3.12Q12 2.78 12.7 3.12L20.9 7.16Q21.76 7.6 20.9 8.04L12.7 12.08Q12 12.42 11.3 12.08L3.1 8.04Q2.24 7.6 3.1 7.16ZM3 12L11.3 16.12Q12 16.46 12.7 16.12L21 12M3 16.4L11.3 20.53Q12 20.86 12.7 20.53L21 16.4"
         }
         "sparkle" => "M11 3q1 8 9 9-8 1-9 9-1-8-9-9 8-1 9-9ZM19 2v5m-2.5-2.5h5M5 17v4m-2-2h4",
+        "picture-spark" => {
+            "M10 5c.9 5.2 2.8 7.1 8 8-5.2.9-7.1 2.8-8 8-.9-5.2-2.8-7.1-8-8 5.2-.9 7.1-2.8 8-8Z M19 3v5m-2.5-2.5h5"
+        }
+        "fold-prompt" => "M4 5.5h16M6 11l6 6 6-6",
         "prompt" => "M4 19 17 6l2 2L6 21zM5 3v6M2 6h6m11 6v7m-3.5-3.5h7M12 2v3",
         "search" => {
             "M17.96 10.45A7.35 7.35 0 1 1 3.26 10.45A7.35 7.35 0 1 1 17.96 10.45ZM16.2 16.1L21.12 21.1"
         }
         "clock" => "M21.2 12A9.2 9.2 0 1 1 2.8 12A9.2 9.2 0 1 1 21.2 12ZM12.05 6.7V12L15.76 14",
         "task" => "M9 6h12M9 12h12M9 18h12M2 5l1.5 1.5L6 3M2 11l1.5 1.5L6 9m-4 8 1.5 1.5L6 15",
+        "task-compact" => {
+            "M10 6H21M10 12H21M10 18H21M2.5 6L4.2 8L7 4M2.5 12L4.2 14L7 10M2.5 18L4.2 20L7 16"
+        }
         "sliders" => {
             "M3.4 6H7.8M12.2 6H20.6M3.4 17.9H11.8M16.2 17.9H20.6M12.2 6A2.2 2.2 0 1 1 7.8 6A2.2 2.2 0 1 1 12.2 6ZM16.2 17.9A2.2 2.2 0 1 1 11.8 17.9A2.2 2.2 0 1 1 16.2 17.9Z"
         }
@@ -88,6 +96,9 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
             "M3 13 5.5 5h13l2.5 8v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 13h18m-5 3h.1m2.8 0h.1"
         }
         "laptop" => "M4 5h16v12H4zM2 20h20",
+        "thinking" => {
+            "M9 17h6c.15-2.65 4.1-3.8 4.1-8.1a7.1 7.1 0 0 0-14.2 0c0 4.3 3.95 5.45 4.1 8.1ZM9.8 20.1h4.4M11.2 22.1h1.6"
+        }
         "check" => "M4.5 12 10 17.5 20 7",
         "done" => "M12 3a9 9 0 1 0 .1 0M8 12l3 3 5-6",
         "drop" => "m6 9 6 6 6-6",
@@ -102,6 +113,7 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         }
         "import" => "M12 3v12m-5-5 5 5 5-5M4 14v5q0 2 2 2h12q2 0 2-2v-5",
         "download" => "M12 3v12m-5-5 5 5 5-5M4 14v5q0 2 2 2h12q2 0 2-2v-5",
+        "save-file" => "M12 3v12m-5-5 5 5 5-5M4 20h16",
         "swap" => "M3 8h17l-4-4M21 16H4l4 4",
         "add" => "M5 12h14M12 5v14",
         "minus" => "M5 12h14",
@@ -129,12 +141,16 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "focus" => "M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M8 12h8m-4-4v8",
         "frame" => "M6 2v20M18 2v20M2 6h20M2 18h20",
         "expand" => "M4 9V4h5M15 4h5v5M4 15v5h5m6 0h5v-5",
+        "dock-panel" => "M3 11V6Q3 3 6 3h12q3 0 3 3v12q0 3-3 3h-5M3 15h6v6H3zM11 13l6-6m-5 0h5v5",
+        "float-panel" => "M3 10V6Q3 3 6 3h12q3 0 3 3v12q0 3-3 3h-4M3 13h8v8H3zM17 7l-5 5m0-5v5h5",
         "float-hide" => "M4 20l6-6M4.6 14H10v5.4M20 4l-6 6m5.4 0H14V4.6",
+        "float-expand" => "M10 14l-6 6m0-6v6h6M14 10l6-6m-6 0h6v6",
         "collapse" => "M9 4v5H4m11-5v5h5m-11 11v-5H4m11 5v-5h5",
         "compare" => "M12 2v20M9 5H4a1 1 0 0 0-1 1v12q0 1 1 1h5M15 5h5a1 1 0 0 1 1 1v12q0 1-1 1h-5",
         "play" => {
             "M7 5.4C7 3.9 8.08 3.5 9.34 4.22L19.34 10.53Q21.54 12 19.34 13.47L9.34 19.78C8.08 20.5 7 20.1 7 18.6Z"
         }
+        "stop" => "M7 5H17Q19 5 19 7V17Q19 19 17 19H7Q5 19 5 17V7Q5 5 7 5Z",
         "pause" => "M7.2 5V19M16.8 5V19",
         "prev" => "M5 5v14M19 5 9 12l10 7z",
         "next" => "M19 5v14M5 5l10 7-10 7z",
@@ -174,6 +190,7 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "reset" => "M3 5v6h6M3 11a9 9 0 1 1 2 7",
         "warning" => "m12 3 10 18H2zM12 10v4M12 17h.1",
         "merge" => "M3 6h5v12H3zM16 6h5v12h-5zM8 12h8m-5-3-3 3 3 3m2-6 3 3-3 3",
+        "canvas-grip" => "M8 5h.12M16 5h.12M8 12h.12M16 12h.12M8 19h.12M16 19h.12",
         "sort" => "M8 5v15M4 9l4-4 4 4M16 19V4m-4 11 4 4 4-4",
         "compass" => {
             "M21.2 12A9.2 9.2 0 1 1 2.8 12A9.2 9.2 0 1 1 21.2 12ZM15.9 7.94L13.55 13.49L8.1 16.06L10.45 10.5Z"
@@ -285,10 +302,20 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
     Some(d)
 }
 pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
+    draw(name, size, tone, 1.)
+}
+
+/// Rune scales coordinates in a view box, but keeps strokes in logical points.
+/// Scale the pen too on canvas captions and compact, mixed text/icon controls.
+pub fn scaled(name: &str, size: f32, tone: Swatch) -> El {
+    draw(name, size, tone, (size / 24.).clamp(0.30, 1.))
+}
+
+fn draw(name: &str, size: f32, tone: Swatch, pen: f32) -> El {
     let name = icon_name(name);
     let d = icon_path(name).unwrap_or("M5 12h.2M12 12h.2M19 12h.2");
     let weight = match name {
-        "more" | "pause" => 3.3,
+        "more" | "pause" | "canvas-grip" => 3.3,
         "sound" | "audio" | "wave" => 2.25,
         "hand" | "cubes" | "list" | "rows" | "filter" | "settings" | "layers" | "cube"
         | "model" | "ungroup" | "tidy" | "template" => 1.78,
@@ -296,6 +323,7 @@ pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
         | "export" => 1.88,
         _ => 1.86,
     };
+    let weight = weight * pen;
     let mut path = Shape::new();
     // The corner radius, insets, and stroke are shared by the canvas family.
     if matches!(name, "person" | "video" | "filmstrip" | "image" | "table") {
@@ -317,7 +345,7 @@ pub fn icon(name: &str, size: f32, tone: Swatch) -> El {
         path.fill_svg("M9.8 8.95Q9.8 8.05 10.65 8.5L15.7 11.38Q16.65 12 15.7 12.62L10.65 15.5Q9.8 15.95 9.8 15.05Z",c(tone))
     } else if matches!(
         name,
-        "homeOn" | "favorite-solid" | "play" | "stars" | "arrowtip" | "assistant"
+        "homeOn" | "favorite-solid" | "play" | "stop" | "stars" | "arrowtip" | "assistant"
     ) {
         path.fill_svg(d, c(tone))
     } else {

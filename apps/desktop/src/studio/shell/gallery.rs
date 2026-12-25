@@ -99,6 +99,9 @@ impl Gallery {
             .iter()
             .enumerate()
             .filter_map(|(i, path)| {
+                if s.drama_project(path) != (self.category == Category::Drama) {
+                    return None;
+                }
                 if self.filter == Filter::Favorites && !s.shell.favorites.contains(path) {
                     return None;
                 }
@@ -141,8 +144,14 @@ impl Studio {
             self.shell.index.request(path.clone());
         }
     }
-    pub(super) fn search_library(&mut self, tx: &mut Tx) {
+    pub(super) fn show_drama_library(&mut self) {
         self.show_library();
+        self.shell.gallery.category = Category::Drama;
+    }
+    pub(super) fn search_library(&mut self, tx: &mut Tx) {
+        if !self.shell.gallery.open {
+            self.show_library();
+        }
         self.shell.gallery.search = true;
         tx.focus("project-search", false);
     }
@@ -240,7 +249,7 @@ fn filter_bar(s: &Studio, left: f32, w: f32) -> El {
 }
 pub(super) fn view(s: &Studio, page: El, left: f32, width: f32, h: f32) -> El {
     let gallery = &s.shell.gallery;
-    if gallery.category != Category::Boards {
+    if !matches!(gallery.category, Category::Boards | Category::Drama) {
         return categories::secondary(s, page, left, width, h, gallery.category);
     }
     let progress = gallery.reveal.at();
@@ -341,7 +350,13 @@ pub(super) fn view(s: &Studio, page: El, left: f32, width: f32, h: f32) -> El {
                 } else {
                     Style::Plain
                 },
-                |s: &mut Studio, _| s.show_library(),
+                |s: &mut Studio, _| {
+                    if s.shell.gallery.category == Category::Drama {
+                        s.show_drama_library()
+                    } else {
+                        s.show_library()
+                    }
+                },
             )
             .absolute(right - 147., 64.),
         )
@@ -378,6 +393,7 @@ pub(super) fn view(s: &Studio, page: El, left: f32, width: f32, h: f32) -> El {
                         |s: &mut Studio, _| {
                             s.shell.gallery = Gallery {
                                 open: true,
+                                category: s.shell.gallery.category,
                                 ..Default::default()
                             };
                         },
@@ -400,7 +416,12 @@ pub(super) fn recent_height(s: &Studio, w: f32) -> f32 {
     }
     let cols = ((w + space::MD) / (180. + space::MD)).floor().max(2.) as usize;
     let cw = (w - space::MD * (cols - 1) as f32) / cols as f32;
-    60. + s.shell.recent.len().clamp(1, 10).div_ceil(cols) as f32
+    60. + s
+        .recent_indices(false)
+        .take(10)
+        .count()
+        .max(1)
+        .div_ceil(cols) as f32
         * ((cw / metrics::COVER_ASPECT).round() + 54.)
 }
 pub(super) fn recent(s: &Studio, page: El, left: f32, y: f32, w: f32, h: f32) -> El {
@@ -445,7 +466,8 @@ pub(super) fn recent(s: &Studio, page: El, left: f32, y: f32, w: f32, h: f32) ->
     if s.shell.hub.history {
         return page.child(hub::recent_notes(s, w, h - top).absolute(left, top));
     }
-    if s.shell.recent.is_empty() {
+    let projects: Vec<_> = s.recent_indices(false).take(10).collect();
+    if projects.is_empty() {
         return page.child(
             controls::action(
                 "browse-project",
@@ -479,7 +501,7 @@ pub(super) fn recent(s: &Studio, page: El, left: f32, y: f32, w: f32, h: f32) ->
     page.child(cards::grid(
         s,
         [left, top, w, h - top],
-        (0..s.shell.recent.len().min(10)).collect(),
+        projects,
         false,
         false,
     ))

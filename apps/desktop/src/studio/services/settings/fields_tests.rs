@@ -2,7 +2,7 @@
 //! single API Key input with eye/clear/legacy note, driver-required protocol cards,
 //! bottom collapsible "高级设置", and inline validation errors.
 use super::super::{Field, SettingsSection, Studio};
-use super::state_tests::env_lock;
+use super::test_device::{TestDevice, bind_fixture};
 use crate::studio::view;
 use paida_generation::{
     Capability, Catalogue, Credential, Driver, ModelEntry, ModelModality, Profile, Settings,
@@ -13,53 +13,8 @@ use std::{
     fs,
     path::PathBuf,
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-
-struct ConfigEnvGuard {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    prev: Option<std::ffi::OsString>,
-    dir: PathBuf,
-}
-
-impl ConfigEnvGuard {
-    fn new(tag: &str) -> Self {
-        let lock = env_lock();
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "paida-settings-fields-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("generation.json");
-        let prev = std::env::var_os("PAIDA_GENERATION_CONFIG");
-        // Safety: serialized by `state_tests::env_lock()`.
-        unsafe {
-            std::env::set_var("PAIDA_GENERATION_CONFIG", &path);
-        }
-        Self {
-            _lock: lock,
-            prev,
-            dir,
-        }
-    }
-}
-
-impl Drop for ConfigEnvGuard {
-    fn drop(&mut self) {
-        // Safety: serialized by `state_tests::env_lock()`.
-        unsafe {
-            match self.prev.take() {
-                Some(v) => std::env::set_var("PAIDA_GENERATION_CONFIG", v),
-                None => std::env::remove_var("PAIDA_GENERATION_CONFIG"),
-            }
-        }
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
 
 fn test_view(s: &Studio, cx: &mut rune::Cx<Studio>) -> rune::El {
     let base = view(s, cx);
@@ -84,8 +39,8 @@ fn boot_section(
     managed: bool,
     dark: bool,
 ) -> Runtime<Studio> {
-    let mut studio = Studio::home(dir);
-    studio.session.services = cat;
+    let mut studio = Studio::home(dir.clone());
+    studio.session.services = bind_fixture(cat, &dir);
     studio.session.services.managed = managed;
     studio.shell.appearance = if dark {
         Appearance::Night
@@ -147,11 +102,19 @@ fn scroll_card_to(rt: &mut Runtime<Studio>, key: &str) {
             if item.0[1] >= st && item.0[1] + item.0[3] <= sb {
                 return;
             }
-            let dy = if item.0[1] + item.0[3] > sb { -160. } else { 160. };
+            let dy = if item.0[1] + item.0[3] > sb {
+                -160.
+            } else {
+                160.
+            };
             rt.wheel(scroll.0[0] + scroll.0[2] * 0.5, st + scroll.0[3] * 0.5, dy);
             rt.frame(0.04);
         } else {
-            rt.wheel(scroll.0[0] + scroll.0[2] * 0.5, scroll.0[1] + scroll.0[3] * 0.5, -200.);
+            rt.wheel(
+                scroll.0[0] + scroll.0[2] * 0.5,
+                scroll.0[1] + scroll.0[3] * 0.5,
+                -200.,
+            );
             rt.frame(0.04);
         }
     }
@@ -187,7 +150,7 @@ fn preset_cat(cred: Option<Credential>) -> Catalogue {
 
 #[test]
 fn openai_default_view_is_minimal_and_has_no_auth_tabs_or_driver_card() {
-    let guard = ConfigEnvGuard::new("minimal");
+    let guard = TestDevice::new("minimal");
     for (size, dark) in [((840., 560.), false), ((1370., 932.), true)] {
         let mut rt = boot(guard.dir.clone(), preset_cat(None), size, false, dark);
         for key in [
@@ -226,7 +189,7 @@ fn openai_default_view_is_minimal_and_has_no_auth_tabs_or_driver_card() {
 
 #[test]
 fn single_api_key_eye_toggle_clear_autosave_and_legacy_env_note() {
-    let guard = ConfigEnvGuard::new("apikey");
+    let guard = TestDevice::new("apikey");
     // 1. Legacy env credential displays note, typing hides note and sets save password.
     let mut rt = boot(
         guard.dir.clone(),
@@ -237,11 +200,35 @@ fn single_api_key_eye_toggle_clear_autosave_and_legacy_env_note() {
     );
     assert_fully_visible(&rt, "cfg-secret-legacy-note", (1110., 680.));
     assert_fully_visible(&rt, "cfg-secret-clear", (1110., 680.));
-    assert!(!rt.state.gen_ui.editor.as_ref().unwrap().password.is_revealed());
+    assert!(
+        !rt.state
+            .gen_ui
+            .editor
+            .as_ref()
+            .unwrap()
+            .password
+            .is_revealed()
+    );
     click(&mut rt, "cfg-secret-toggle");
-    assert!(rt.state.gen_ui.editor.as_ref().unwrap().password.is_revealed());
+    assert!(
+        rt.state
+            .gen_ui
+            .editor
+            .as_ref()
+            .unwrap()
+            .password
+            .is_revealed()
+    );
     click(&mut rt, "cfg-secret-toggle");
-    assert!(!rt.state.gen_ui.editor.as_ref().unwrap().password.is_revealed());
+    assert!(
+        !rt.state
+            .gen_ui
+            .editor
+            .as_ref()
+            .unwrap()
+            .password
+            .is_revealed()
+    );
 
     click(&mut rt, "cfg-secret");
     rt.key(KeyEvent {
@@ -271,15 +258,25 @@ fn single_api_key_eye_toggle_clear_autosave_and_legacy_env_note() {
     assert_fully_visible(&rt2, "cfg-secret-clear", (1110., 680.));
     click(&mut rt2, "cfg-secret-clear");
     wait_for_idle(&mut rt2, Duration::from_secs(3));
-    assert!(rt2.state.session.services.profiles()[0].credential.is_none());
+    assert!(
+        rt2.state.session.services.profiles()[0]
+            .credential
+            .is_none()
+    );
     assert!(rt2.find("cfg-secret-clear").is_none());
 }
 
 #[test]
 fn preset_base_url_and_driver_editable_while_managed_locks_fields() {
-    let guard = ConfigEnvGuard::new("managed");
+    let guard = TestDevice::new("managed");
     // Editable preset opens crisp 28px driver menu rows.
-    let mut rt = boot(guard.dir.clone(), preset_cat(None), (1110., 680.), false, false);
+    let mut rt = boot(
+        guard.dir.clone(),
+        preset_cat(None),
+        (1110., 680.),
+        false,
+        false,
+    );
     click(&mut rt, "cfg-address");
     rt.ime(Ime::Commit("/extra".into()));
     rt.frame(0.02);
@@ -297,7 +294,13 @@ fn preset_base_url_and_driver_editable_while_managed_locks_fields() {
     assert!((rect_of(&rt, "driver-0")[3] - 28.).abs() < 0.5);
 
     // Managed mode locks Base URL, API Format, and API Key.
-    let mut rt_m = boot(guard.dir.clone(), preset_cat(None), (1110., 680.), true, true);
+    let mut rt_m = boot(
+        guard.dir.clone(),
+        preset_cat(None),
+        (1110., 680.),
+        true,
+        true,
+    );
     assert_fully_visible(&rt_m, "cfg-address", (1110., 680.));
     assert_fully_visible(&rt_m, "cfg-driver-select", (1110., 680.));
     assert_fully_visible(&rt_m, "cfg-secret", (1110., 680.));
@@ -325,8 +328,14 @@ fn media_preset_cat(cred: Option<Credential>) -> Catalogue {
 
 #[test]
 fn driver_switch_renders_driver_card_directly_below_api_key() {
-    let guard = ConfigEnvGuard::new("driver-switch");
-    let mut rt = boot(guard.dir.clone(), media_preset_cat(None), (1110., 680.), false, false);
+    let guard = TestDevice::new("driver-switch");
+    let mut rt = boot(
+        guard.dir.clone(),
+        media_preset_cat(None),
+        (1110., 680.),
+        false,
+        false,
+    );
     assert!(rt.find("cfg-driver-section").is_none());
 
     // Custom HTTP (driver-1 in Media)
@@ -336,7 +345,13 @@ fn driver_switch_renders_driver_card_directly_below_api_key() {
     let key_bottom = rect_of(&rt, "cfg-key-block")[1] + rect_of(&rt, "cfg-key-block")[3];
     let card_top = rect_of(&rt, "cfg-driver-section")[1];
     assert!(card_top >= key_bottom - 0.5);
-    for k in ["cfg-post", "cfg-poll", "cfg-body", "cfg-result-url", "cfg-result-b64"] {
+    for k in [
+        "cfg-post",
+        "cfg-poll",
+        "cfg-body",
+        "cfg-result-url",
+        "cfg-result-b64",
+    ] {
         scroll_card_to(&mut rt, k);
         assert_fully_visible(&rt, k, (1110., 680.));
     }
@@ -346,7 +361,14 @@ fn driver_switch_renders_driver_card_directly_below_api_key() {
     click(&mut rt, "cfg-driver-select");
     click(&mut rt, "driver-2");
     assert!(rt.find("cfg-driver-section").is_some());
-    for k in ["load-mapping", "cfg-prompt", "cfg-seed", "cfg-image", "cfg-mask", "cfg-output"] {
+    for k in [
+        "load-mapping",
+        "cfg-prompt",
+        "cfg-seed",
+        "cfg-image",
+        "cfg-mask",
+        "cfg-output",
+    ] {
         scroll_card_to(&mut rt, k);
         assert_fully_visible(&rt, k, (1110., 680.));
     }
@@ -368,20 +390,43 @@ fn driver_switch_renders_driver_card_directly_below_api_key() {
 
 #[test]
 fn advanced_collapse_toggles_fields_caps_and_header_chips_with_autosave() {
-    let guard = ConfigEnvGuard::new("advanced");
+    let guard = TestDevice::new("advanced");
     // 1. Text models: advanced collapse shows ONLY custom auth header + footer note.
-    let mut rt = boot(guard.dir.clone(), preset_cat(None), (1110., 680.), false, true);
+    let mut rt = boot(
+        guard.dir.clone(),
+        preset_cat(None),
+        (1110., 680.),
+        false,
+        true,
+    );
     assert!(rt.find("cfg-advanced-section").is_none());
 
     scroll_card_to(&mut rt, "cfg-advanced-toggle");
     click(&mut rt, "cfg-advanced-toggle");
     assert!(rt.find("cfg-advanced-section").is_some());
-    for k in ["header-0", "header-1", "header-2", "cfg-auth-header", "cfg-footer-note"] {
+    for k in [
+        "header-0",
+        "header-1",
+        "header-2",
+        "cfg-auth-header",
+        "cfg-footer-note",
+    ] {
         scroll_card_to(&mut rt, k);
         assert_fully_visible(&rt, k, (1110., 680.));
     }
-    for hidden in ["cfg-origins", "cfg-width", "cfg-height", "cfg-seconds", "cfg-limit", "cfg-options", "cfg-cap-grid"] {
-        assert!(rt.find(hidden).is_none(), "text advanced must omit {hidden}");
+    for hidden in [
+        "cfg-origins",
+        "cfg-width",
+        "cfg-height",
+        "cfg-seconds",
+        "cfg-limit",
+        "cfg-options",
+        "cfg-cap-grid",
+    ] {
+        assert!(
+            rt.find(hidden).is_none(),
+            "text advanced must omit {hidden}"
+        );
     }
 
     // Header preset chip sets auth header and autosaves.
@@ -394,10 +439,21 @@ fn advanced_collapse_toggles_fields_caps_and_header_chips_with_autosave() {
     );
 
     // 2. Media provider WITH models: shows origins + options, hides model-less fallback grid & dimensions.
-    let mut rt_media = boot(guard.dir.clone(), media_preset_cat(None), (1110., 680.), false, false);
+    let mut rt_media = boot(
+        guard.dir.clone(),
+        media_preset_cat(None),
+        (1110., 680.),
+        false,
+        false,
+    );
     scroll_card_to(&mut rt_media, "cfg-advanced-toggle");
     click(&mut rt_media, "cfg-advanced-toggle");
-    for k in ["cfg-auth-header", "cfg-origins", "cfg-options", "cfg-footer-note"] {
+    for k in [
+        "cfg-auth-header",
+        "cfg-origins",
+        "cfg-options",
+        "cfg-footer-note",
+    ] {
         scroll_card_to(&mut rt_media, k);
         assert_fully_visible(&rt_media, k, (1110., 680.));
     }
@@ -419,11 +475,21 @@ fn advanced_collapse_toggles_fields_caps_and_header_chips_with_autosave() {
     let mut rt_cap = boot(guard.dir.clone(), cap_cat, (1110., 680.), false, false);
     scroll_card_to(&mut rt_cap, "cfg-advanced-toggle");
     click(&mut rt_cap, "cfg-advanced-toggle");
-    for k in ["cfg-width", "cfg-height", "cfg-seconds", "cfg-limit", "cfg-cap-grid", "cap-0"] {
+    for k in [
+        "cfg-width",
+        "cfg-height",
+        "cfg-seconds",
+        "cfg-limit",
+        "cfg-cap-grid",
+        "cap-0",
+    ] {
         scroll_card_to(&mut rt_cap, k);
         assert_fully_visible(&rt_cap, k, (1110., 680.));
     }
-    assert!(rt_cap.find("cap-11").is_none(), "media grid has 11 capabilities (no Chat)");
+    assert!(
+        rt_cap.find("cap-11").is_none(),
+        "media grid has 11 capabilities (no Chat)"
+    );
     scroll_card_to(&mut rt_cap, "cap-4");
     let had_cap4 = rt_cap.state.session.services.profiles()[0]
         .capabilities
@@ -443,7 +509,7 @@ fn advanced_collapse_toggles_fields_caps_and_header_chips_with_autosave() {
 
 #[test]
 fn inline_field_errors_render_for_address_and_api_key() {
-    let guard = ConfigEnvGuard::new("errors");
+    let guard = TestDevice::new("errors");
     let mut rt = boot(
         guard.dir.clone(),
         preset_cat(Some(Credential::Env("PAIDA_ERR_TEST_VAR".into()))),
@@ -453,8 +519,10 @@ fn inline_field_errors_render_for_address_and_api_key() {
     );
     let ed = rt.state.gen_ui.editor.as_mut().unwrap();
     ed.fields[Field::Address as usize] = TextEdit::new("https://api.example.com/v1");
-    ed.field_errors
-        .insert(Field::Address, "更改服务地址后请重新填写或清除 API Key".into());
+    ed.field_errors.insert(
+        Field::Address,
+        "更改服务地址后请重新填写或清除 API Key".into(),
+    );
     ed.field_errors.insert(Field::Key, "密钥格式无效".into());
     rt.invalidate();
     rt.frame(0.05);
@@ -478,7 +546,7 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
     use super::toast::ToastKind;
     use paida_generation::Encoding;
 
-    let guard = ConfigEnvGuard::new("switch-persist");
+    let guard = TestDevice::new("switch-persist");
     let mut rt = boot(
         guard.dir.clone(),
         preset_cat(Some(Credential::Env("PAIDA_LEGACY_SWITCH_VAR".into()))),
@@ -486,7 +554,10 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
         false,
         false,
     );
-    assert_eq!(rt.state.session.services.profiles()[0].driver, Driver::Openai);
+    assert_eq!(
+        rt.state.session.services.profiles()[0].driver,
+        Driver::Openai
+    );
     assert!(rt.state.session.services.profiles()[0].enabled);
 
     // 0. OpenAI Chat -> OpenAI Responses -> Anthropic Messages syncs protocol, header, and autosaves.
@@ -516,8 +587,9 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
     );
 
     // 1. Media domain: OpenAI Media -> Tela (driver-3) preserves credential/models/enabled and autosaves.
+    let media_device = TestDevice::new("media-switch-persist");
     let mut rt_m = boot(
-        guard.dir.clone(),
+        media_device.dir.clone(),
         media_preset_cat(Some(Credential::Env("PAIDA_LEGACY_SWITCH_VAR".into()))),
         (1110., 680.),
         false,
@@ -565,7 +637,7 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
             .encoding,
         Encoding::Multipart
     ));
-    let disk_json = fs::read_to_string(guard.dir.join("generation.json")).unwrap();
+    let disk_json = fs::read_to_string(&media_device.path).unwrap();
     assert!(
         disk_json.contains("multipart"),
         "expected persisted multipart encoding in generation.json, got: {disk_json}"
@@ -599,7 +671,7 @@ fn driver_switch_preserves_state_autosaves_encoding_and_skips_incomplete_comfyui
 
 #[test]
 fn driver_menu_tracks_scrolled_plugin_card_and_dismisses_from_sidebar() {
-    let guard = ConfigEnvGuard::new("driver-anchor-scroll");
+    let guard = TestDevice::new("driver-anchor-scroll");
     let mut p = Profile::new(Driver::Plugin, "plugin-scroll-1".into());
     p.kind = Some(paida_generation::ProviderKind::Media);
     p.name = "测试受限插件".into();
@@ -674,7 +746,11 @@ fn driver_menu_tracks_scrolled_plugin_card_and_dismisses_from_sidebar() {
     // 3. Scroll cfg-card-scroll down by ~64px (matching Screenshot 1 where 接入方式 sits near top),
     //    then reopen driver-menu and verify it tracks the scrolled trigger instead of dropping onto API Key.
     let scroll = rect_of(&rt, "cfg-card-scroll");
-    rt.wheel(scroll[0] + scroll[2] * 0.5, scroll[1] + scroll[3] * 0.5, -64.);
+    rt.wheel(
+        scroll[0] + scroll[2] * 0.5,
+        scroll[1] + scroll[3] * 0.5,
+        -64.,
+    );
     rt.frame(0.04);
     let trig1 = rect_of(&rt, "cfg-driver-select");
     assert!(

@@ -256,7 +256,11 @@ fn step_until(
         "timed out waiting for async UI completion; busy={} msg={:?} receipts={:?}",
         rt.state.busy(),
         rt.state.media_message(),
-        rt.state.jobs.receipts().map(|r| (r.task_id, r.status, r.recoverable, r.message.as_str())).collect::<Vec<_>>()
+        rt.state
+            .jobs
+            .receipts()
+            .map(|r| (r.task_id, r.status, r.recoverable, r.message.as_str()))
+            .collect::<Vec<_>>()
     );
 }
 
@@ -368,7 +372,10 @@ fn concurrent_video_batch_out_of_order_compare_choose_and_undo() {
         !rt.state.busy() && rt.state.board.get(vid).unwrap().roll.len() == 2
     });
     assert_eq!(posts.load(Ordering::SeqCst), 2);
-    assert_eq!(seen_models.lock().unwrap().as_slice(), &["motion-b", "motion-b"]);
+    assert_eq!(
+        seen_models.lock().unwrap().as_slice(),
+        &["motion-b", "motion-b"]
+    );
 
     let takes: Vec<u64> = rt
         .state
@@ -530,6 +537,7 @@ fn restart_recovery_zero_post_reconcile_original_and_attach_as_new() {
         prompt: "霓虹倒影".into(),
         seed: Some(1),
         originals: vec![],
+        text_sources: Vec::new(),
         prior: None,
         previous_prompt: String::new(),
         status: "needs_reconciliation".into(),
@@ -554,6 +562,7 @@ fn restart_recovery_zero_post_reconcile_original_and_attach_as_new() {
         prompt: "已删节点片段".into(),
         seed: Some(2),
         originals: vec![],
+        text_sources: Vec::new(),
         prior: None,
         previous_prompt: String::new(),
         status: "interrupted".into(),
@@ -653,9 +662,10 @@ fn compare_and_tasks_render_cleanly_in_day_and_night_across_viewports() {
             // Also verify ChromeInsets avoidance when production shell is enabled.
             let tmp_lib = tmp_dir(&format!("insets-{}-{}", size.0 as u32, u8::from(dark)));
             let mut shell_studio = Studio::home(tmp_lib.clone());
-            let vid = shell_studio
-                .board
-                .add(paida::canvas::Kind::Video, [120., 120.], "窗口避让测试");
+            let vid =
+                shell_studio
+                    .board
+                    .add(paida::canvas::Kind::Video, [120., 120.], "窗口避让测试");
             shell_studio.board.receive(
                 vid,
                 paida::video::Clip::new(1, "samples/window.mp4".into(), [512, 288], 2.),
@@ -670,7 +680,10 @@ fn compare_and_tasks_render_cleanly_in_day_and_night_across_viewports() {
             let [bx, _, _, _] = shell_rt.presented("close-history").unwrap().0;
             let [rx, _, rw, _] = shell_rt.presented("compare-retake").unwrap().0;
             if cfg!(target_os = "macos") {
-                assert!(bx >= 90., "macOS close-history overlapped traffic lights: {bx}");
+                assert!(
+                    bx >= 90.,
+                    "macOS close-history overlapped traffic lights: {bx}"
+                );
             }
             if cfg!(target_os = "windows") {
                 assert!(

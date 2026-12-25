@@ -1,5 +1,5 @@
 use paida::studio::{Studio, view};
-use rune::{Env, Runtime};
+use rune::{Env, PointerButton, Runtime};
 
 #[test]
 fn a_high_reference_toolbar_does_not_cover_the_project_name() {
@@ -42,9 +42,9 @@ fn a_compact_window_opens_on_the_whole_shot_and_resize_keeps_a_manual_pan() {
             "clipped {key}: {x}, {y}, {w}, {h}"
         );
     }
-    rt.pointer_down(790., 420.);
+    rt.button_down(790., 420., PointerButton::Middle);
     rt.pointer_move(748., 443.);
-    rt.pointer_up(748., 443.);
+    rt.button_up(748., 443., PointerButton::Middle);
     rt.frame(0.);
     let eye = rt.state.board.view;
     rt.set_viewport((1240., 820.), 1.);
@@ -103,9 +103,9 @@ fn pan_an_empty_area_drag_a_card_and_undo_only_the_edit() {
     let mut rt = Runtime::new(Studio::demo(), view, (1360., 850.), Env::new(true, 1.));
     rt.frame(0.);
     let start = rt.state.board.view;
-    rt.pointer_down(1200., 655.);
+    rt.button_down(1200., 655., PointerButton::Middle);
     rt.pointer_move(1240., 671.);
-    rt.pointer_up(1240., 671.);
+    rt.button_up(1240., 671., PointerButton::Middle);
     rt.frame(0.);
     assert_eq!(
         rt.state.board.view.offset,

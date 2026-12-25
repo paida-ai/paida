@@ -15,6 +15,18 @@ impl Window for TestApp {
 }
 
 impl TimelineHost for TestApp {
+    fn completed_reply(&self, thread_id: u64, message_id: u64) -> Option<&str> {
+        self.vm
+            .messages
+            .iter()
+            .find(|m| {
+                self.vm.thread_id == Some(thread_id)
+                    && m.id == message_id
+                    && crate::view::can_copy_message(m)
+            })
+            .map(|m| m.text.as_str())
+    }
+
     fn on_timeline(&mut self, action: TimelineAction) -> TimelineOutcome {
         self.actions.push(action);
         TimelineOutcome::REDRAW
@@ -364,4 +376,245 @@ fn executed_locate_button_respects_enabled_state_across_themes_and_sizes() {
             }
         }
     }
+}
+
+#[test]
+fn transcript_measures_jimeng_bubble_spacing_refs_and_copy_control_across_widths_and_themes() {
+    use paida_ui::tokens::{radius, space};
+
+    let vm = TimelineVm {
+        thread_id: Some(11),
+        heading: "即梦对齐测试".into(),
+        stage_name: "画布创作".into(),
+        empty_suggestions: Vec::new(),
+        messages: vec![
+            TimelineMessageVm {
+                id: 1,
+                role: TimelineRole::User,
+                text: "你好".into(),
+                delivery: TimelineDelivery::Complete,
+                refs: Vec::new(),
+                proposals: Vec::new(),
+            },
+            TimelineMessageVm {
+                id: 2,
+                role: TimelineRole::Assistant,
+                text: "第一段：先拍雨夜站台的水洼倒影。\n\n第二段：再切林岚侧脸近景，保留留白。"
+                    .into(),
+                delivery: TimelineDelivery::Complete,
+                refs: vec![TimelineRefVm {
+                    node_id: 7,
+                    title: "雨夜站台".into(),
+                    kind_label: "图片".into(),
+                    alive: true,
+                }],
+                proposals: Vec::new(),
+            },
+            TimelineMessageVm {
+                id: 3,
+                role: TimelineRole::User,
+                text: "请结合引用把这一场拆成两个镜头，并保持冷暖反差与清晰节奏。".into(),
+                delivery: TimelineDelivery::Complete,
+                refs: vec![TimelineRefVm {
+                    node_id: 8,
+                    title: "角色林岚".into(),
+                    kind_label: "图片".into(),
+                    alive: true,
+                }],
+                proposals: Vec::new(),
+            },
+        ],
+        visible_limit: DEFAULT_WINDOW_LIMIT,
+        stick_bottom: true,
+        busy: false,
+        show_stop_control: false,
+        error: None,
+        can_continue: false,
+        show_settings_cta: false,
+        input_focus_key: "director-input".into(),
+        model_badge: None,
+    };
+
+    for dark in [true, false] {
+        for size in [(360., 520.), (284., 420.)] {
+            let mut ui = Runtime::new(
+                TestApp {
+                    vm: vm.clone(),
+                    actions: Vec::new(),
+                    hints: paida_ui::Hints::default(),
+                },
+                draw,
+                size,
+                Env::new(!dark, 1.),
+            );
+            ui.frame(0.);
+
+            let [lx, _, lw, _] = ui.presented("timeline-messages").unwrap().0;
+            let [ux, uy, uw, uh] = ui.presented("timeline-msg-1").unwrap().0;
+            let [ax, ay, aw, _] = ui.presented("timeline-msg-2").unwrap().0;
+            let [gx, _, gw, _] = ui.presented("timeline-msg-3").unwrap().0;
+
+            // Short user bubble hugs content on the right with ~46pt height and 16pt radius.
+            assert!(((ux + uw) - (lx + lw)).abs() <= 1.0);
+            assert!(uw < lw * 0.45, "short bubble too wide: {uw} vs {lw}");
+            assert!(
+                (uh - 46.).abs() <= 5.0,
+                "single-line user bubble height drifted from ~46pt: {uh}"
+            );
+            let elements = ui.elements();
+            let user_el = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("timeline-msg-1"))
+                .expect("missing user bubble element");
+            assert_eq!(user_el.radius, radius::TILE);
+
+            // ~20pt turn spacing between user bubble and full-width borderless assistant reply.
+            assert!(
+                ((ay - (uy + uh)) - space::LG).abs() <= 1.0,
+                "expected ~20pt gap between user and assistant, got {}",
+                ay - (uy + uh)
+            );
+            assert!((ax - lx).abs() <= 1.0 && (aw - lw).abs() <= 1.0);
+
+            // Long user bubble wraps within max width and aligns its ref chip with inner prose.
+            assert!(((gx + gw) - (lx + lw)).abs() <= 1.0);
+            assert!(gw <= lw * 0.82);
+            let [urx, _, urw, _] = ui.presented("msg-ref-3-8").unwrap().0;
+            assert!(
+                (urx - (gx + space::MD)).abs() <= 1.0,
+                "user ref chip not aligned with bubble inner left: {urx} vs {}",
+                gx + space::MD
+            );
+            assert!(urx + urw <= gx + gw - space::MD + 1.0);
+
+            // Assistant ref chip and copy icon align flush-left with assistant prose.
+            let [arx, _, _, _] = ui.presented("msg-ref-2-7").unwrap().0;
+            assert!((arx - ax).abs() <= 1.0);
+
+            assert!(ui.find("timeline-copy-1").is_none());
+            assert!(ui.find("timeline-copy-3").is_none());
+            let copy_el = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("timeline-copy-2"))
+                .expect("missing assistant copy button");
+            assert_eq!(copy_el.role, "button");
+            assert!((copy_el.rect[0] - ax).abs() <= 1.0);
+            assert!((copy_el.rect[2] - 26.).abs() <= 0.5 && (copy_el.rect[3] - 26.).abs() <= 0.5);
+            assert!(copy_el.rect[0] + copy_el.rect[2] <= lx + lw + 0.5);
+
+            // Clicking copy must only invoke tx.copy and never emit host timeline actions.
+            let (cx, cy) = ui.find("timeline-copy-2").unwrap();
+            ui.pointer_down(cx, cy);
+            ui.pointer_up(cx, cy);
+            ui.frame(0.);
+            assert!(ui.state.actions.is_empty());
+
+            // Ref selection remains wired to SelectRef.
+            let (rx, ry) = ui.find("msg-ref-3-8").unwrap();
+            ui.pointer_down(rx, ry);
+            ui.pointer_up(rx, ry);
+            ui.frame(0.);
+            assert_eq!(ui.state.actions.last(), Some(&TimelineAction::SelectRef(8)));
+        }
+    }
+}
+
+#[test]
+fn copy_only_complete_assistant_replies_in_the_active_thread() {
+    let msg = |id, role, delivery, text: &str| TimelineMessageVm {
+        id,
+        role,
+        text: text.into(),
+        delivery,
+        refs: Vec::new(),
+        proposals: Vec::new(),
+    };
+    let vm = TimelineVm {
+        thread_id: Some(19),
+        heading: "复制可见性".into(),
+        stage_name: "画布创作".into(),
+        empty_suggestions: Vec::new(),
+        messages: vec![
+            msg(1, TimelineRole::User, TimelineDelivery::Complete, "提问"),
+            msg(
+                2,
+                TimelineRole::Assistant,
+                TimelineDelivery::Complete,
+                "完整回复正文",
+            ),
+            msg(
+                3,
+                TimelineRole::Assistant,
+                TimelineDelivery::Streaming,
+                "流式输出中",
+            ),
+            msg(
+                4,
+                TimelineRole::Assistant,
+                TimelineDelivery::Stopped,
+                "已停止回复",
+            ),
+            msg(
+                5,
+                TimelineRole::Assistant,
+                TimelineDelivery::Failed,
+                "失败回复",
+            ),
+            msg(
+                6,
+                TimelineRole::Assistant,
+                TimelineDelivery::Interrupted,
+                "中断回复",
+            ),
+            msg(
+                7,
+                TimelineRole::Assistant,
+                TimelineDelivery::Complete,
+                "   \n\t  ",
+            ),
+        ],
+        visible_limit: DEFAULT_WINDOW_LIMIT,
+        stick_bottom: false,
+        busy: false,
+        show_stop_control: false,
+        error: None,
+        can_continue: false,
+        show_settings_cta: false,
+        input_focus_key: "director-input".into(),
+        model_badge: None,
+    };
+
+    let mut ui = Runtime::new(
+        TestApp {
+            vm,
+            actions: Vec::new(),
+            hints: paida_ui::Hints::default(),
+        },
+        draw,
+        (360., 600.),
+        Env::new(true, 1.),
+    );
+    ui.frame(0.);
+    assert!(ui.find("timeline-copy-2").is_some());
+    for absent in [
+        "timeline-copy-1",
+        "timeline-copy-3",
+        "timeline-copy-4",
+        "timeline-copy-5",
+        "timeline-copy-6",
+        "timeline-copy-7",
+    ] {
+        assert!(ui.find(absent).is_none(), "unexpected copy key {absent}");
+    }
+
+    assert_eq!(
+        crate::view::split_paragraphs("第一段\r\n\r\n第二段\n  \n第三段"),
+        vec!["第一段", "第二段", "第三段"]
+    );
+    assert!(crate::view::split_paragraphs(" \n\t ").is_empty());
+
+    assert_eq!(ui.state.completed_reply(19, 2), Some("完整回复正文"));
+    assert_eq!(ui.state.completed_reply(18, 2), None);
+    assert_eq!(ui.state.completed_reply(19, 3), None);
+    assert_eq!(ui.state.completed_reply(19, 1), None);
 }

@@ -27,6 +27,30 @@ pub fn center(v: impl Into<String>, size: f32, tone: Swatch, w: f32, h: f32) -> 
     el().size(w, h).center().child(label(v, size, tone))
 }
 
+/// A single line box keeps the glyph and CJK/Latin label on one optical axis.
+/// Only the text may shrink. The hit area and row height belong to the control.
+pub fn icon_label(
+    drawing: &str,
+    title: impl Into<String>,
+    size: f32,
+    text_size: f32,
+    tone: Swatch,
+    width: f32,
+    height: f32,
+) -> El {
+    rune::row()
+        .size(width, height)
+        .center()
+        .gap(space::XXS)
+        .child(crate::glyph::scaled(drawing, size, tone).shrink_by(0.))
+        .child(
+            label(title, text_size, tone)
+                .max_w((width - size - space::XXS).max(1.))
+                .single_line()
+                .truncate_fade(),
+        )
+}
+
 pub fn border(x: f32, y: f32, w: f32, h: f32) -> El {
     rect(x, y, w, h, 0., EDGE)
 }

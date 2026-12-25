@@ -455,7 +455,10 @@ impl Form {
         } else {
             self.profile.chat_protocol = None;
             self.settings_state.discovery_protocol = None;
-            if self.value(Field::AuthHeader).eq_ignore_ascii_case("x-api-key") {
+            if self
+                .value(Field::AuthHeader)
+                .eq_ignore_ascii_case("x-api-key")
+            {
                 self.set_auth_header("Authorization");
             }
             if driver == Driver::Custom && self.profile.http.is_none() {
@@ -608,13 +611,12 @@ impl Form {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect();
-        p.options = if !matches!(p.driver, Driver::Openai | Driver::Tela)
-            || self.value(Extra).is_empty()
-        {
-            Default::default()
-        } else {
-            serde_json::from_str(self.value(Extra)).map_err(|_| "扩展参数需为 JSON 对象")?
-        };
+        p.options =
+            if !matches!(p.driver, Driver::Openai | Driver::Tela) || self.value(Extra).is_empty() {
+                Default::default()
+            } else {
+                serde_json::from_str(self.value(Extra)).map_err(|_| "扩展参数需为 JSON 对象")?
+            };
         if p.driver == Driver::Custom {
             let mut mapping = p
                 .http
@@ -773,6 +775,16 @@ impl Form {
     pub fn close_transient(&mut self) -> bool {
         if self.catalog_modal.take().is_some() {
             return true;
+        }
+        if let Some(m) = self.model_modal.as_mut() {
+            if m.language.help.take().is_some() {
+                return true;
+            }
+            if m.language.level_slot.is_some() {
+                m.language.stop_level_edit();
+                m.error = None;
+                return true;
+            }
         }
         if self.model_modal.take().is_some() {
             return true;

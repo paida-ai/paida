@@ -91,7 +91,7 @@ fn both_themes_keep_the_full_navigation_and_reach_the_workspaces() {
             assert!(!trial.ui.state.busy());
             trial.click("new-canvas");
             assert!(trial.ui.find("agent-on").is_some());
-            assert!(trial.ui.find("join-screen").is_some());
+            assert!(trial.ui.find("join-screen").is_none());
             assert!(trial.ui.state.session.board.nodes.is_empty());
             trial.close();
         }
@@ -227,7 +227,8 @@ fn director_panel_does_not_respond_to_clicks_behind_the_narrow_drawer() {
     t.click("agent-close");
     t.click("open-assets");
     t.separate("canvas-tools", "view-controls");
-    t.separate("join-screen", "tasks-menu");
+    assert!(t.ui.find("join-screen").is_none());
+    t.separate("tasks-menu", "service-settings");
     t.separate("agent-on", "edit-panel");
     t.close();
 }

@@ -51,6 +51,7 @@ fn safe_thread_json(t: &Thread) -> Value {
                 .collect();
             json!({
                 "id": m.id,
+                "canvas_id": m.canvas_id,
                 "role": m.role,
                 "text": m.text,
                 "refs": refs,

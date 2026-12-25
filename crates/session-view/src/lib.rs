@@ -64,6 +64,9 @@ impl TimelineOutcome {
 
 /// Object-safe boundary implemented by embedders hosting the timeline view.
 pub trait TimelineHost {
+    /// Resolve a completed assistant reply in the current conversation at
+    /// click time. No copy of the transcript is held in the view callbacks.
+    fn completed_reply(&self, thread_id: u64, message_id: u64) -> Option<&str>;
     fn on_timeline(&mut self, action: TimelineAction) -> TimelineOutcome;
 }
 

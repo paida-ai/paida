@@ -286,6 +286,14 @@ impl Studio {
         }
         self.deck.cancel_pending();
         let Some(t) = self.deck.active() else { return };
+        if matches!(
+            self.shell.work.stage,
+            shell::Stage::Shots | shell::Stage::Edit
+        ) && self.shell.work.shot_id == Some(t.node)
+            && self.board.get(t.node).is_some()
+        {
+            return;
+        }
         let [w, h] = self.editor.viewport.get();
         let z = self.session.board.view.zoom;
         let visible = self.session.board.get(t.node).is_some_and(|n| {

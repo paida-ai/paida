@@ -18,7 +18,10 @@ impl Tools {
             let read = matches!(s.permission, Permission::Read | Permission::Media)
                 || matches!(
                     s.name,
-                    "director_history" | "director_thread" | "director_current"
+                    "director_history"
+                        | "director_thread"
+                        | "director_current"
+                        | "text_generation_status"
                 );
             Tool::new(s.name, s.description, model::object(s.input_schema.clone()))
                 .with_annotations(

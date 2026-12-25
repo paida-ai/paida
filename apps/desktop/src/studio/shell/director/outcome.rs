@@ -301,8 +301,11 @@ pub(super) fn locate_proposal_nodes(
         return;
     }
 
-    let [w, h] = s.editor.viewport.get();
+    let [canvas_w, h] = s.editor.viewport.get();
+    let window_w = s.shell.work.window_width.get().max(canvas_w);
     s.enter_stage(s.shell.work.canvas());
+    // A stage change can restore a temporarily floating pinned panel.
+    let w = super::dock::workspace_width(s, window_w);
     let rects: Vec<Rect> = live
         .iter()
         .filter_map(|id| s.board.get(*id))
@@ -312,11 +315,7 @@ pub(super) fn locate_proposal_nodes(
         return;
     }
 
-    let bottom_pad = if w < metrics::VIEW_CONTROLS_BREAKPOINT {
-        118.
-    } else {
-        76.
-    };
+    let bottom_pad = metrics::VIEW_CONTROLS[1] + 2. * space::SM + space::MD;
     let work_bounds = Bounds::new(
         s.shell.left(w) + 68.,
         metrics::TITLE_BAR + metrics::STUDIO_HEAD + space::XS,
@@ -327,7 +326,8 @@ pub(super) fn locate_proposal_nodes(
         .shell
         .work
         .assistant
-        .then(|| super::floating::panel_rect(s, w, h));
+        .then(|| super::floating::panel_rect(s, window_w, h))
+        .filter(|_| !s.shell.work.floating.dock.pinned || !super::dock::available(s, window_w));
     let safe = safe_canvas_bounds(Size::new(w, h), work_bounds, overlay, space::MD);
     let Some((offset, zoom)) =
         fit_viewport_for_rects(&rects, safe, s.board.view.zoom, space::MD, 0.05, 1.5)

@@ -1,6 +1,14 @@
 use super::*;
 
 pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
+    let storyboard = s.shell.work.stage == Stage::Shots;
+    let drama = s.shell.work.production.active;
+    let documents = project::documents(s, storyboard);
+    let new_title = if storyboard {
+        "新建分镜故事板"
+    } else {
+        "新建剧本"
+    };
     let nav = if w > 760. { 188. } else { 146. };
     let x = nav + 26.;
     let width = (w - x - 32.).min(823.);
@@ -9,12 +17,18 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
         .key("manuscript")
         .clip_rounded(0.)
         .child(icon("side", 15., LESS).absolute(23., 24.))
-        .child(txt("目录", font::BODY, INK, 45., 22.))
+        .child(txt(
+            if storyboard { "故事板" } else { "目录" },
+            font::BODY,
+            INK,
+            45.,
+            22.,
+        ))
         .child(
             controls::tool(
                 "new-page",
                 "add",
-                "新建剧本",
+                new_title,
                 32.,
                 32.,
                 Style::Plain,
@@ -31,33 +45,58 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
         })
         .clip_rounded(radius::SMALL);
     let mut found = false;
-    for node in s.board.nodes.values().filter(|n| n.kind == Kind::Text) {
+    let multi = drama && s.board.has_multiple_canvases();
+    let height = if multi {
+        metrics::CANVAS_LIST_ROW
+    } else {
+        metrics::ROW
+    };
+    for &node in &documents {
         let id = node.id;
         let active = s.draft.owner == Some(id);
         found |= active;
-        index = index.child(
-            controls::action(
-                format!("chapter-{id}"),
-                node.title.clone(),
-                nav - 22.,
-                metrics::ROW,
-                move |s: &mut Studio, _| {
-                    s.focus_document(id);
-                },
-            )
-            .radius(radius::ELEMENT)
-            .a11y_selected(active)
-            .fill(c(if active { MENU } else { BG }))
-            .hover(c(ROW.hover))
-            .press(c(ROW.pressed))
-            .child(txt(
+        let source = s.board.source_name(id).unwrap_or_default();
+        let name = if multi {
+            format!("{} · {source}", node.title)
+        } else {
+            node.title.clone()
+        };
+        let mut item = controls::action(
+            format!("chapter-{id}"),
+            name,
+            nav - 22.,
+            height,
+            move |s: &mut Studio, _| {
+                s.focus_document(id);
+            },
+        )
+        .shrink_by(0.)
+        .radius(radius::ELEMENT)
+        .a11y_selected(active)
+        .fill(c(if active { MENU } else { BG }))
+        .hover(c(ROW.hover))
+        .press(c(ROW.pressed))
+        .child(
+            txt(
                 trim(&node.title, ((nav - 46.) / font::BODY) as usize),
                 font::BODY,
                 if active { INK } else { LESS },
                 10.,
-                8.,
-            )),
+                if multi { 11. } else { 8. },
+            )
+            .max_w(nav - 42.)
+            .single_line()
+            .truncate_fade(),
         );
+        if multi {
+            item = item.child(
+                txt(source, font::MICRO, MUTED, 10., 32.)
+                    .max_w(nav - 42.)
+                    .single_line()
+                    .truncate_fade(),
+            );
+        }
+        index = index.child(item);
     }
     let main = header.child(index.absolute(12., 56.));
     let y = 10.;
@@ -73,7 +112,11 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
             "script-field",
             &s.draft.input,
             |s: &mut Studio| &mut s.draft.input,
-            "输入剧本、对白或场景描述…",
+            if storyboard {
+                "输入分镜、景别和镜头说明…"
+            } else {
+                "输入剧本、对白或场景描述…"
+            },
             field_width,
             field_height,
             font::LEAD,
@@ -122,10 +165,12 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 high - 36.,
             ));
     } else {
-        let label = if s.board.nodes.values().any(|n| n.kind == Kind::Text) {
-            "从目录选择一份剧本"
-        } else {
-            "从第一场戏开始"
+        let label = match (storyboard, documents.is_empty()) {
+            (true, true) => "暂无分镜故事板",
+            (true, false) => "从目录选择一份故事板",
+            (false, true) if drama => "暂无剧本",
+            (false, true) => "从第一场戏开始",
+            (false, false) => "从目录选择一份剧本",
         };
         page = page.center().child(
             rune::col()
@@ -135,8 +180,8 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .child(caption(label, font::TITLE, font::MEDIUM, INK))
                 .child(controls::button(
                     "write-script",
-                    "新建剧本",
-                    114.,
+                    new_title,
+                    if storyboard { 146. } else { 114. },
                     metrics::ROW,
                     true,
                     true,
@@ -148,7 +193,12 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32) -> El {
 }
 
 fn add_page(s: &mut Studio, tx: &mut Tx) {
-    if let Some(id) = s.save_writing("剧本", "", vec![]) {
+    let name = if s.shell.work.stage == Stage::Shots {
+        "分镜故事板"
+    } else {
+        "剧本"
+    };
+    if let Some(id) = s.save_writing(name, "", vec![]) {
         s.focus_document(id);
         tx.focus("script-field", false);
         tx.instant();

@@ -105,7 +105,7 @@ fn synth_bytes(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
 #[test]
 fn catalogue_count_and_audio_permissions_remain_unchanged() {
     let all = catalogue(full_access());
-    assert_eq!(all.len(), 51);
+    assert_eq!(all.len(), 61);
     let ro = catalogue(Access::default());
     assert_eq!(ro.len(), 4);
     assert!(ro.iter().all(|s| s.permission == Permission::Read));
@@ -117,8 +117,8 @@ fn catalogue_count_and_audio_permissions_remain_unchanged() {
         .len(),
         5
     );
-    assert_eq!(catalogue(write_only()).len(), 34);
-    assert_eq!(catalogue(write_and_media()).len(), 35);
+    assert_eq!(catalogue(write_only()).len(), 42);
+    assert_eq!(catalogue(write_and_media()).len(), 43);
 
     let create_spec = all.iter().find(|s| s.name == "node_create").unwrap();
     assert_eq!(create_spec.input_schema["additionalProperties"], false);

@@ -235,8 +235,17 @@ fn validate_message(
     }
 
     let refs_json = serde_json::to_string(&msg.refs).map_err(|_| "引用序列化失败")?;
-    let proposals_json =
-        serde_json::to_string(&msg.proposals).map_err(|_| "待确认操作序列化失败")?;
+    let actions = match msg.canvas_id {
+        None => super::StoredActions::Main(&msg.proposals),
+        Some(canvas_id) if canvas_id > 0 && msg.role == super::Role::Assistant => {
+            super::StoredActions::Canvas {
+                canvas_id,
+                proposals: &msg.proposals,
+            }
+        }
+        Some(_) => return Err("对话画布编号无效".into()),
+    };
+    let proposals_json = serde_json::to_string(&actions).map_err(|_| "待确认操作序列化失败")?;
     *total_bytes = total_bytes
         .saturating_add(msg.text.len())
         .saturating_add(refs_json.len())

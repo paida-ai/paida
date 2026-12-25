@@ -42,6 +42,7 @@ fn synthetic_mixed_catalogue() -> Catalogue {
         supports_tools: false,
         context_window: Some(128_000),
         max_output_tokens: Some(4096),
+        advanced: None,
     });
 
     let mut chat_r = ModelEntry::new("script-advisor".into(), ModelModality::Text);
@@ -52,6 +53,7 @@ fn synthetic_mixed_catalogue() -> Catalogue {
         supports_tools: true,
         context_window: None,
         max_output_tokens: None,
+        advanced: None,
     });
 
     let mut chat_m = ModelEntry::new("dialogue-polish".into(), ModelModality::Text);
@@ -62,6 +64,7 @@ fn synthetic_mixed_catalogue() -> Catalogue {
         supports_tools: true,
         context_window: None,
         max_output_tokens: None,
+        advanced: None,
     });
 
     director.models = vec![chat_c, chat_r, chat_m];
@@ -252,7 +255,10 @@ fn discovery_bar_and_presets_fit_all_target_sizes_day_and_night() {
             "cfg-discover-chat",
             "model-default-0",
         ] {
-            assert!(rt.find(removed).is_none(), "unexpected removed key {removed}");
+            assert!(
+                rt.find(removed).is_none(),
+                "unexpected removed key {removed}"
+            );
         }
 
         // Open inline template picker in Text Models: chat presets + blank custom only
@@ -291,6 +297,12 @@ fn discovery_bar_and_presets_fit_all_target_sizes_day_and_night() {
 
         let _ = std::fs::remove_dir_all(lib);
     }
+}
+
+fn scroll_text_options(rt: &mut Runtime<Studio>) {
+    let (sx, sy) = rt.find("cfg-model-dialog-scroll").unwrap();
+    rt.wheel(sx, sy, -850.);
+    rt.frame(0.04);
 }
 
 #[test]
@@ -351,6 +363,9 @@ fn model_modals_open_centered_scroll_and_discard_on_cancel_at_840x560() {
     scroll_into_card_view(&mut rt, "model-edit-0");
     click(&mut rt, "model-edit-0");
     assert!(rt.find("cfg-model-proto-0").is_none());
+    assert!(rt.find("cfg-model-adv-body").is_none());
+    click(&mut rt, "cfg-model-adv-toggle");
+    scroll_text_options(&mut rt);
     for k in [
         "cfg-model-dialog",
         "cfg-model-make-default",
@@ -373,6 +388,9 @@ fn model_modals_open_centered_scroll_and_discard_on_cancel_at_840x560() {
     rt.frame(0.02);
     assert_fully_visible(&rt, "cfg-model-save", size);
     assert_fully_visible(&rt, "cfg-model-cancel", size);
+    assert_fully_visible(&rt, "cfg-reasoning-map", size);
+    rt.wheel(sx, sy, 800.);
+    rt.frame(0.04);
     assert_fully_visible(&rt, "cfg-model-ctx", size);
     press_esc(&mut rt);
     assert!(rt.find("cfg-model-dialog").is_none());
@@ -389,13 +407,23 @@ fn model_modals_open_centered_scroll_and_discard_on_cancel_at_840x560() {
 
     // Reopen, toggle tools, click Cancel -> discards cleanly
     click(&mut rt, "model-edit-0");
+    click(&mut rt, "cfg-model-adv-toggle");
+    scroll_text_options(&mut rt);
     click(&mut rt, "cfg-model-tools");
     click(&mut rt, "cfg-model-cancel");
     let ed = rt.state.gen_ui.editor.as_ref().unwrap();
-    assert!(!ed.profile.models[0].text_model.as_ref().unwrap().supports_tools);
+    assert!(
+        !ed.profile.models[0]
+            .text_model
+            .as_ref()
+            .unwrap()
+            .supports_tools
+    );
 
     // Reopen, toggle tools, click Save -> commits into profile
     click(&mut rt, "model-edit-0");
+    click(&mut rt, "cfg-model-adv-toggle");
+    scroll_text_options(&mut rt);
     click(&mut rt, "cfg-model-tools");
     click(&mut rt, "cfg-model-save");
     let ed = rt.state.gen_ui.editor.as_ref().unwrap();

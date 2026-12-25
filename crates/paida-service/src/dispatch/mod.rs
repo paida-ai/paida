@@ -47,6 +47,14 @@ impl Request {
                 return Err("未提交。向导演模型发送内容需要显式传入 confirm=true".into());
             }
         }
+        if let Operation::TextGenerate(a) = &operation {
+            if a.include_images && !access.read_media {
+                return Err("附带图片或视频封面进行文本生成需要同时授权 --read-media".into());
+            }
+            if !a.confirm {
+                return Err("未提交。向文本模型发送内容需要显式传入 confirm=true".into());
+            }
+        }
         let consent = match &operation {
             Operation::Generate(a) | Operation::ImageGenerate(a) => Some(a.confirm),
             Operation::AudioGenerate(a) => Some(a.confirm),
@@ -109,6 +117,8 @@ fn node(session: &Session, id: Id) -> Result<Value> {
     Ok(
         json!({"node_id":id,"group_id":session.board.group_of(id),"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image",Kind::Audio=>"audio"}},
         "asset_role":n.role(),
+        "paper": (n.kind == Kind::Text).then_some(n.paper),
+        "tag": n.tag,
         "title":n.title,"position":n.pos,"size":n.size,"prompt":n.prompt,"inputs":session.board.inputs(id),
         "outputs":session.board.outputs(id),"main_take":n.roll.main().map(|t|t.id),"takes":clips,
         "has_image":n.image.is_some(),"image_available":n.image.as_ref().is_some_and(|f|session.root.join(f).is_file()),
@@ -128,15 +138,16 @@ fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
         .map(|&id| node(s, id))
         .collect::<Result<Vec<_>>>()?;
     let total = s.board.nodes.len();
-    Ok(
-        json!({"project_title":s.board.project_title,"selected":s.selected,"view":s.board.view,"total":total,
+    Ok(json!({"project_title":s.board.project_title,
+        "project_kind":s.board.project_kind(), "canvases":s.board.canvas_pages(),"active_canvas":s.board.active_canvas_id(),
+        "deleted_canvases":s.board.deleted_canvases(), "cut_node_ids":s.board.cut_ids(),
+        "selected":s.selected,"view":s.board.view,"total":total,
         "next_offset":(offset.saturating_add(nodes.len())<total).then(||offset+nodes.len()),
         "nodes":nodes,"groups":canvas::groups_json(s),"links":s.board.link_count(),"undo":s.can_undo(),"redo":s.can_redo(),
         "tasks":s.jobs.receipts().map(task).collect::<Vec<_>>(),
         "capabilities":{"write":access.write,"duplicate":access.permits(Permission::CopyProject) && s.copy_library.is_some(),"desktop":access.desktop,"read_media":access.read_media,
         "generation":access.permits(Permission::Generation),"generation_ready":access.permits(Permission::Generation)&&s.services.profiles().iter().any(|p|p.enabled),
-        "director":access.permits(Permission::Director),"director_images":access.permits(Permission::Director)&&access.read_media}}),
-    )
+        "director":access.permits(Permission::Director),"director_images":access.permits(Permission::Director)&&access.read_media}}))
 }
 fn task(r: &paida_core::jobs::Receipt) -> Value {
     let mut result = json!(r);
@@ -163,25 +174,28 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
             if a.inputs.len() > 32 {
                 return Err("单次最多连接 32 个输入".into());
             }
-            let id = s.create_with_role(
-                kind,
-                a.position,
-                a.title.as_deref().unwrap_or(match kind {
-                    Kind::Text => "灵感",
-                    Kind::Image => "参考图",
-                    Kind::Video => "视频",
-                    Kind::Audio => "音频",
-                }),
-                a.prompt.as_deref().unwrap_or(""),
-                a.asset_role,
-            )?;
+            let title = a.title.as_deref().unwrap_or(match kind {
+                Kind::Text => "灵感",
+                Kind::Image => "参考图",
+                Kind::Video => "视频",
+                Kind::Audio => "音频",
+            });
+            let prompt = a.prompt.as_deref().unwrap_or("");
+            let id = if a.square_text {
+                if kind != Kind::Text {
+                    return Err("方形文本卡仅适用于文本节点".into());
+                }
+                s.create_writing_card(a.position, title, prompt, a.asset_role)?
+            } else {
+                s.create_with_role(kind, a.position, title, prompt, a.asset_role)?
+            };
             for src in a.inputs {
                 s.link(src, id, true)?;
             }
             json!({"node_id":id})
         }
         GraphEdit::Text(a) => {
-            s.edit_text_with_role(a.node_id, a.title, a.prompt, a.asset_role)?;
+            s.update_node(a.node_id, a.title, a.prompt, a.asset_role, a.paper, a.tag)?;
             json!({"node_id":a.node_id})
         }
         GraphEdit::Move(a) => {
@@ -308,6 +322,38 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             json!({"project_title":s.board.project_title})
         }
         Op::State(page) => state(s, page, access)?,
+        Op::CanvasCreate(a) => {
+            let id = s.create_canvas(&a.name)?;
+            json!({"canvas_id":id, "name":s.board.active_canvas_name()})
+        }
+        Op::CanvasRename(a) => {
+            s.rename_listed_canvas(a.canvas_id, &a.name, a.expected_name.as_deref())?;
+            json!({"canvas_id":a.canvas_id, "name":s.board.canvas_name(a.canvas_id)})
+        }
+        Op::CanvasPin(a) => {
+            s.pin_canvas(a.canvas_id, a.pinned)?;
+            json!({"canvas_id":a.canvas_id, "pinned":a.pinned})
+        }
+        Op::CanvasMove(a) => {
+            s.move_canvas(a.canvas_id, a.target_id, a.after)?;
+            json!({"canvas_id":a.canvas_id, "canvases":s.board.canvas_pages()})
+        }
+        Op::CanvasDelete(a) => {
+            s.delete_canvas(a.canvas_id, &a.confirm_name)?;
+            json!({"canvas_id":a.canvas_id, "active_canvas":s.board.active_canvas_id()})
+        }
+        Op::CanvasRestore(a) => {
+            s.restore_canvas(a.canvas_id)?;
+            json!({"canvas_id":a.canvas_id, "name":s.board.canvas_name(a.canvas_id)})
+        }
+        Op::ProjectCut(a) => {
+            s.set_project_cut(a.node_ids)?;
+            json!({"cut_node_ids":s.board.cut_ids()})
+        }
+        Op::CanvasSwitch(a) => {
+            s.switch_canvas(a.canvas_id)?;
+            json!({"canvas_id":a.canvas_id, "name":s.board.active_canvas_name()})
+        }
         Op::Node(a) => node(s, a.node_id)?,
         Op::Create(a) => s.transaction(|s| edit(s, GraphEdit::Create(a)))?,
         Op::Duplicate(a) => edit(s, GraphEdit::Duplicate(a))?,
@@ -477,6 +523,7 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                 && cap.mask()
             {
                 if a.reference_ids.is_some()
+                    || !a.text_reference_ids.is_empty()
                     || a.size.is_some()
                     || a.seconds.is_some()
                     || a.aspect_ratio.is_some()
@@ -497,6 +544,7 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                     service_id: a.service_id,
                     model: a.model,
                     references: a.reference_ids,
+                    text_reference_ids: a.text_reference_ids,
                     size: a.size,
                     seconds: a.seconds,
                     seed: a.seed,
@@ -548,6 +596,8 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         Op::DirectorThread(a) => director::thread(s, a)?,
         Op::DirectorDecide(a) => director::decide(s, a)?,
         Op::DirectorCurrent(_) => director::current(s),
+        Op::TextGenerate(a) => queued(s.generate_text(a)?),
+        Op::TextGenerationStatus(a) => json!(s.text_generation_status(a.task_id)?),
         Op::Player(_) | Op::AudioPlayer(_) => return Err("未连接桌面播放器".into()),
     };
     output["revision"] = json!(s.revision);

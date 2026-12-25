@@ -40,11 +40,14 @@ pub(super) fn group_screen_rect(s: &Studio, gid: Id) -> Option<[f32; 4]> {
     if l == f32::MAX {
         return None;
     }
+    let z = zoom.clamp(0.12, 1.3);
+    let px = PAD_X * z;
+    let top = (PAD_TOP * z).max(28. * zoom.sqrt().clamp(0.48, 1.18));
     Some([
-        l - PAD_X,
-        t - PAD_TOP,
-        (r - l) + PAD_X * 2.,
-        (b - t) + PAD_TOP + PAD_BOTTOM,
+        l - px,
+        t - top,
+        (r - l) + px * 2.,
+        (b - t) + top + PAD_BOTTOM * z,
     ])
 }
 
@@ -53,10 +56,7 @@ pub(super) fn hit_test_group(s: &Studio, screen_pt: Point) -> Option<Id> {
         let Some([x, y, w, h]) = group_screen_rect(s, gid) else {
             continue;
         };
-        if screen_pt[0] >= x
-            && screen_pt[0] <= x + w
-            && screen_pt[1] >= y
-            && screen_pt[1] <= y + h
+        if screen_pt[0] >= x && screen_pt[0] <= x + w && screen_pt[1] >= y && screen_pt[1] <= y + h
         {
             return Some(gid);
         }
@@ -174,24 +174,29 @@ pub(super) fn draw_frames(s: &Studio, w: f32, h: f32, mut page: El) -> El {
             el().key(format!("group-frame-{gid}"))
                 .size(gw, gh)
                 .absolute(x, y)
-                .radius(radius::TILE)
-                .fill(c(swatch).alpha(if all_selected { 0.11 } else { 0.06 }))
+                .radius(3.)
+                .fill(c(tone::INK).alpha(if all_selected { 0.065 } else { 0.035 }))
                 .border(
-                    if all_selected { 1.6 } else { 1.0 },
-                    c(swatch).alpha(if all_selected { 0.85 } else { 0.48 }),
+                    space::HAIR,
+                    if all_selected {
+                        c(swatch)
+                    } else {
+                        c(tone::EDGE_SOFT)
+                    },
                 ),
         );
     }
     page
 }
 
-pub(super) fn draw_headers(s: &Studio, w: f32, h: f32, mut page: El) -> El {
+pub(super) fn draw_headers(s: &Studio, w: f32, h: f32, mut page: El) -> (El, Vec<[f32; 4]>) {
+    let mut obstacles = Vec::new();
     let selected_set: std::collections::BTreeSet<Id> = s.session.selected.iter().copied().collect();
     for (&gid, group) in &s.session.board.groups {
         let Some([x, y, gw, gh]) = group_screen_rect(s, gid) else {
             continue;
         };
-        if x + gw < -16. || x > w + 16. || y + gh < -16. || y > h + 16. {
+        if gw < 24. || gh < 12. || x + gw < -16. || x > w + 16. || y + gh < -16. || y > h + 16. {
             continue;
         }
         let swatch = group
@@ -199,63 +204,68 @@ pub(super) fn draw_headers(s: &Studio, w: f32, h: f32, mut page: El) -> El {
             .and_then(|idx| tone::TAGS.get(idx as usize).copied())
             .unwrap_or(tone::SUBTLE);
         let all_selected = group.members.iter().all(|id| selected_set.contains(id));
-        let pill_w = (gw - 16.).clamp(120., 280.);
+        let extra = if all_selected { 26. } else { 0. };
+        let pill_w = (paida_ui::tabs::measure(&group.title) + 30. + extra).clamp(52. + extra, 222.);
+        let top = y - 27.;
+        if s.session.selected.len() == 1 {
+            obstacles.push([x, top, pill_w, 22.]);
+        }
         let mut header = row()
             .key(format!("group-header-{gid}"))
-            .size(pill_w, 28.)
-            .absolute(x + 10., y + 8.)
-            .px(8.)
-            .gap(6.)
+            .size(pill_w, 22.)
+            .absolute(x, top)
+            .px(space::XXS)
+            .gap(space::XXS)
             .items_center()
-            .radius(radius::ELEMENT)
-            .fill(c(tone::SURF).alpha(0.92))
-            .border(
-                space::HAIR,
-                if all_selected {
-                    c(swatch)
+            .radius(radius::CHIP)
+            .fill(c(tone::SURF))
+            .hover(c(tone::ROW.hover))
+            .press(c(tone::ROW.pressed))
+            .cursor(Cursor::Grab)
+            .label(format!(
+                "编组 {}，{} 个节点",
+                group.title,
+                group.members.len()
+            ))
+            .help("拖动编组，双击修改名称和颜色")
+            .child(paida_ui::glyph::scaled(
+                "group",
+                font::LEAD,
+                if group.color.is_some() {
+                    swatch
                 } else {
-                    c(tone::EDGE_SOFT)
+                    tone::INK
                 },
-            )
-            .cursor(Cursor::Pointer)
-            .label(format!("编组 {}", group.title))
-            .child(el().size(8., 8.).radius(4.).fill(c(swatch)))
+            ))
             .child(
                 label(&group.title, font::CAPTION, tone::INK)
-                    .max_w(pill_w - 86.)
+                    .max_w(pill_w - 27. - extra)
                     .single_line()
-                    .truncate(),
+                    .truncate_fade(),
             )
-            .child(label(
-                format!("{}", group.members.len()),
-                font::MICRO,
-                tone::MUTED,
-            ))
             .on_drag(move |s: &mut Studio, d, tx| s.drag_group(gid, d, tx))
             .on_secondary_press_local(move |s: &mut Studio, p, tx| {
                 if s.shell.enabled {
-                    s.open_group_popup(gid, [x + 10. + p.x, y + 8. + p.y]);
+                    s.open_group_popup(gid, [x + p.x, top + p.y]);
                     tx.instant();
                 }
             });
         if all_selected {
-            header = header.child(
-                kit::tool(
-                    format!("group-ungroup-{gid}"),
-                    "ungroup",
-                    "解组 · ⇧⌘G",
-                    22.,
-                    22.,
-                    Style::Plain,
-                    move |s: &mut Studio, _| {
-                        s.edit(Operation::Ungroup(Ungroup { group_id: gid }));
-                    },
-                ),
-            );
+            header = header.child(kit::tool(
+                format!("group-ungroup-{gid}"),
+                "ungroup",
+                "解组 · ⇧⌘G",
+                22.,
+                22.,
+                Style::Plain,
+                move |s: &mut Studio, _| {
+                    s.edit(Operation::Ungroup(Ungroup { group_id: gid }));
+                },
+            ));
         }
         page = page.child(header);
     }
-    page
+    (page, obstacles)
 }
 
 pub(super) fn rename_overlay(rename: &GroupRename, w: f32, h: f32) -> El {
@@ -344,16 +354,20 @@ pub(super) fn rename_overlay(rename: &GroupRename, w: f32, h: f32) -> El {
     }
     dialog = dialog.child(swatches);
     if let Some(err) = &rename.error {
-        dialog = dialog.child(
-            label(err, font::CAPTION, tone::DANGER).absolute(space::LG, 132.),
-        );
+        dialog = dialog.child(label(err, font::CAPTION, tone::DANGER).absolute(space::LG, 132.));
     }
     let btn_y = dh - 48.;
     dialog = dialog
         .child(
-            kit::action("group-rename-cancel", "取消", 72., 32., |s: &mut Studio, _| {
-                s.editor.group_rename = None;
-            })
+            kit::action(
+                "group-rename-cancel",
+                "取消",
+                72.,
+                32.,
+                |s: &mut Studio, _| {
+                    s.editor.group_rename = None;
+                },
+            )
             .center()
             .radius(radius::ELEMENT)
             .fill(c(tone::PAPER))
@@ -362,9 +376,15 @@ pub(super) fn rename_overlay(rename: &GroupRename, w: f32, h: f32) -> El {
             .absolute(dw - space::LG - 154., btn_y),
         )
         .child(
-            kit::action("group-rename-save", "保存", 72., 32., |s: &mut Studio, tx| {
-                s.commit_group_rename(tx);
-            })
+            kit::action(
+                "group-rename-save",
+                "保存",
+                72.,
+                32.,
+                |s: &mut Studio, tx| {
+                    s.commit_group_rename(tx);
+                },
+            )
             .center()
             .radius(radius::ELEMENT)
             .fill(c(tone::BLUE))

@@ -85,7 +85,7 @@ pub(super) fn badge_counts(s: &Studio) -> (usize, usize) {
 pub(super) fn menu_button(s: &Studio, right_x: f32, header_y: f32) -> El {
     let (running, recoverable) = badge_counts(s);
     let bw = if recoverable >= 10 {
-        106.
+        tone::metrics::TASKS_MAX_WIDTH
     } else if recoverable > 0 {
         98.
     } else if running > 0 {
@@ -125,9 +125,9 @@ pub(super) fn menu_button(s: &Studio, right_x: f32, header_y: f32) -> El {
         .hover(c(tone::ACCENT_ACTIVE))
         .radius(16.)
         .cursor(Cursor::Pointer)
-        .child(glyph(
-            "task",
-            14.,
+        .child(paida_ui::glyph::scaled(
+            "task-compact",
+            tone::metrics::LABEL_ICON,
             if recoverable > 0 {
                 tone::WARNING
             } else if running > 0 {
@@ -136,7 +136,7 @@ pub(super) fn menu_button(s: &Studio, right_x: f32, header_y: f32) -> El {
                 tone::SECONDARY
             },
         ))
-        .child(label("任务", 13., tone::SECONDARY));
+        .child(label("任务", tone::font::BODY, tone::SECONDARY));
     if recoverable > 0 {
         btn = btn
             .child(el().size(6., 6.).radius(3.).fill(c(tone::WARNING)))
@@ -150,17 +150,21 @@ pub(super) fn menu_button(s: &Studio, right_x: f32, header_y: f32) -> El {
         btn = btn.child(el().size(6., 6.).radius(3.).fill(c(tone::BLUE)));
     }
     btn.on_press(|s: &mut Studio, tx: &mut Tx| {
-        s.bridge.menu = false;
-        s.tasks_menu = !s.tasks_menu;
-        if s.tasks_menu {
-            s.tasks_filter_node = None;
-            s.ensure_standalone_journal_loaded();
-        }
+        s.toggle_task_menu();
         tx.instant();
     })
 }
 
 impl Studio {
+    pub(super) fn toggle_task_menu(&mut self) {
+        self.bridge.menu = false;
+        self.tasks_menu = !self.tasks_menu;
+        if self.tasks_menu {
+            self.tasks_filter_node = None;
+            self.ensure_standalone_journal_loaded();
+        }
+    }
+
     pub(super) fn reconcile_task_ui(&mut self, task_id: u64, attach_as_new: bool) {
         let op = Operation::TaskReconcile(TaskReconcile {
             task_id,
@@ -263,6 +267,7 @@ fn task_title(s: &Studio, r: &Receipt) -> String {
         return node.title.clone();
     }
     match r.kind {
+        Some("text") => "文本节点（已删除）".into(),
         Some("video")
         | Some("image_to_video")
         | Some("first_last_frame")
@@ -583,12 +588,12 @@ fn finished_card(
     card.child(actions)
 }
 
-pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, root: El) -> El {
+pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, right: f32, root: El) -> El {
     let filter = s.tasks_filter_node;
-    let pw = 420_f32.min(w - 32.);
+    let pw = 420_f32.min(right - 32.);
     let top = header_y + 43.;
     let ph = (h - top - 20.).clamp(240., 560.);
-    let px = (w - pw - 20.).max(16.);
+    let px = (right - pw - 20.).max(16.);
     let inner_w = pw - 32.;
 
     let all = s.session.list_tasks(true, false);

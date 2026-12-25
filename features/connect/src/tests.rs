@@ -238,6 +238,7 @@ fn directory_preview_skips_manual_overrides_and_missing_caps() {
         max_output_tokens: Some(8192),
         supports_tools: Some(true),
         supports_vision: Some(false),
+        hints: Default::default(),
         owned_by: Some("acme".into()),
     };
     dir.replace(

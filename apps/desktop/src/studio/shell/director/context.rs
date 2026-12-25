@@ -34,9 +34,16 @@ pub(super) fn chat_models(s: &Studio) -> (Vec<ModelChoice>, Option<String>) {
                     profile.name.clone()
                 },
                 model_id: model.id.clone(),
+                provider_default: profile.model.trim() == model.id,
                 model_label: model.display_name().to_owned(),
                 supports_vision: meta.is_some_and(|m| m.supports_vision),
                 supports_tools: meta.is_some_and(|m| m.supports_tools),
+                reasoning_levels: meta
+                    .map(|m| {
+                        m.effective_advanced(model.source, &profile.base_url, &model.id)
+                            .reasoning_levels
+                    })
+                    .unwrap_or_default(),
             });
         }
     }

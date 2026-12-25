@@ -200,6 +200,18 @@ pub fn preview_proposal(
     user_refs: &[Reference],
     proposal: &Proposal,
 ) -> ProposalPreview {
+    preview_on_canvas(board, root, user_refs, proposal, board.active_canvas_id())
+}
+
+/// The project conversation list is shared. An approval must still land on
+/// the originating canvas, even when the proposal has no node references.
+pub fn preview_on_canvas(
+    board: &Board,
+    root: &Path,
+    user_refs: &[Reference],
+    proposal: &Proposal,
+    canvas_id: Id,
+) -> ProposalPreview {
     let mut preview = ProposalPreview {
         call_id: proposal.call_id.clone(),
         name: proposal.name.clone(),
@@ -211,6 +223,18 @@ pub fn preview_proposal(
         issue: None,
     };
 
+    if board.active_canvas_id() != canvas_id {
+        let name = board
+            .canvas_pages()
+            .into_iter()
+            .find(|c| c.id == canvas_id)
+            .map(|c| c.name);
+        preview.issue = Some(match name {
+            Some(name) => format!("请切回「{name}」查看和应用这条提案"),
+            None => "提案所属画布已不可用".into(),
+        });
+        return preview;
+    }
     let mut ref_ids = BTreeSet::new();
     for r in user_refs {
         if r.node_id == 0 || r.node_id > MAX_NODE_ID || !ref_ids.insert(r.node_id) {

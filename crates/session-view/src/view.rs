@@ -4,8 +4,67 @@ use crate::{
     model::{MAX_SEGMENT_CHARS, split_unicode_chunks, truncate_chars, visible_window},
     proposal::render_proposal,
 };
-use paida_ui::{Window, controls, glyph::icon, paint::*, tokens::*};
+use paida_ui::{
+    Window,
+    controls::{self, Style},
+    glyph::icon,
+    paint::*,
+    tokens::*,
+};
 use rune::{El, el};
+
+/// Jimeng-calibrated transcript metrics inside the host's 20pt side margins
+/// (default panel 400pt -> 360pt message column).
+const BODY_FONT: f32 = font::CONTROL;
+const USER_PAD_X: f32 = space::MD;
+const USER_PAD_Y: f32 = metrics::CHAT_BUBBLE_PAD;
+const USER_RADIUS: f32 = radius::TILE;
+const TURN_GAP: f32 = space::LG;
+const PARAGRAPH_GAP: f32 = space::SM;
+const LINE_GROUP_GAP: f32 = 6.;
+const COPY_HIT: f32 = metrics::CHAT_COPY_TARGET;
+const COPY_ICON_SIZE: f32 = metrics::LABEL_ICON;
+const COPY_ICON_OPACITY: f32 = 0.68;
+const MAX_PARAGRAPH_NODES: usize = 64;
+const MAX_INLINE_LINE_NODES: usize = 16;
+
+pub(crate) fn can_copy_message(msg: &TimelineMessageVm) -> bool {
+    msg.role == TimelineRole::Assistant
+        && msg.delivery == TimelineDelivery::Complete
+        && !msg.text.trim().is_empty()
+}
+
+/// Splits text into borrowed paragraph slices separated by blank lines without
+/// copying or allocating per-paragraph `String` buffers.
+pub(crate) fn split_paragraphs(text: &str) -> Vec<&str> {
+    let mut paragraphs = Vec::new();
+    let mut para_start: Option<usize> = None;
+    let mut para_end = 0usize;
+    let mut offset = 0usize;
+
+    for raw_line in text.split('\n') {
+        let line_len = raw_line.len();
+        let line_no_cr = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line_no_cr.trim().is_empty() {
+            if let Some(start) = para_start.take() {
+                paragraphs.push(&text[start..para_end]);
+                if paragraphs.len() > MAX_PARAGRAPH_NODES {
+                    return paragraphs;
+                }
+            }
+        } else {
+            if para_start.is_none() {
+                para_start = Some(offset);
+            }
+            para_end = offset + line_no_cr.len();
+        }
+        offset += line_len + 1;
+    }
+    if let Some(start) = para_start {
+        paragraphs.push(&text[start..para_end]);
+    }
+    paragraphs
+}
 
 /// Renders the timeline snapshot inside a `(w, h)` logical-point container.
 pub fn view<H: Window + TimelineHost + 'static>(vm: &TimelineVm, w: f32, h: f32) -> El {
@@ -40,18 +99,19 @@ pub fn view<H: Window + TimelineHost + 'static>(vm: &TimelineVm, w: f32, h: f32)
                         }
                     },
                 )
-                .absolute(right_x, 2.),
+                .absolute(right_x.max(0.), 2.),
             );
             right_x -= space::XXS;
         }
         if vm.can_continue && vm.error.is_none() {
             let target_key = continue_focus.clone();
-            right_x -= 72.;
+            let btn_w = 72_f32.min(right_x.max(48.));
+            right_x -= btn_w;
             header = header.child(
                 controls::button(
                     "director-continue",
                     "继续本轮",
-                    72.,
+                    btn_w,
                     24.,
                     false,
                     true,
@@ -65,7 +125,7 @@ pub fn view<H: Window + TimelineHost + 'static>(vm: &TimelineVm, w: f32, h: f32)
                         }
                     },
                 )
-                .absolute(right_x, 2.),
+                .absolute(right_x.max(0.), 2.),
             );
         }
         root = root.child(header.absolute(0., 0.));
@@ -103,20 +163,18 @@ pub fn view<H: Window + TimelineHost + 'static>(vm: &TimelineVm, w: f32, h: f32)
         .role("log")
         .label("导演对话消息")
         .size(safe_w, list_h)
-        .gap(space::SM)
+        .gap(TURN_GAP)
         .scroll(rune::ScrollSpec {
             stick_bottom: vm.stick_bottom,
         })
-        .clip_rounded(radius::CONTROL);
+        .clip_rounded(0.);
 
     let thread_id = vm.thread_id.unwrap_or(0);
     for msg in shown {
-        if msg.role == TimelineRole::Tool {
-            continue;
+        if msg.role != TimelineRole::Tool {
+            list = list.child(render_message::<H>(thread_id, msg, safe_w));
         }
-        list = list.child(render_message::<H>(thread_id, msg, safe_w));
     }
-
     let last_is_empty_streaming = shown
         .iter()
         .rev()
@@ -207,20 +265,183 @@ fn render_empty<H: Window + TimelineHost + 'static>(vm: &TimelineVm, w: f32, h: 
     panel
 }
 
-fn estimate_line_width(text: &str, font_size: f32) -> f32 {
-    text.lines()
-        .map(|line| {
-            line.chars()
-                .map(|ch| {
-                    if ch.is_ascii() {
-                        font_size * 0.62
-                    } else {
-                        font_size * 1.05
-                    }
-                })
-                .sum::<f32>()
+fn render_refs<H: Window + TimelineHost + 'static>(
+    msg: &TimelineMessageVm,
+    max_inner_w: f32,
+) -> El {
+    let mut refs_row = rune::row()
+        .max_w(max_inner_w)
+        .gap(space::XXS)
+        .clip_rounded(radius::CHIP)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
         })
-        .fold(0_f32, f32::max)
+        .shrink_by(0.);
+    for r in &msg.refs {
+        let node_id = r.node_id;
+        let text_label = format!("@{}", truncate_chars(&r.title, 10));
+        let ref_aria = if !r.alive {
+            format!("{}（已删除）", r.title)
+        } else if r.kind_label == "音频" {
+            format!("定位音频引用 {}（仅文字信息）", r.title)
+        } else {
+            format!("定位引用 {}", r.title)
+        };
+        let label_w = text_label.chars().fold(0_f32, |acc, ch| {
+            acc + if ch.is_ascii() {
+                font::MICRO * 0.62
+            } else {
+                font::MICRO * 1.05
+            }
+        });
+        let chip_w = (label_w.ceil() + space::MD)
+            .clamp(48., 152.)
+            .min(max_inner_w);
+        let chip_key = format!("msg-ref-{}-{node_id}", msg.id);
+        let chip = if r.alive {
+            let btn = controls::action(
+                chip_key.clone(),
+                ref_aria.clone(),
+                chip_w,
+                22.,
+                move |host: &mut H, tx| {
+                    let out = crate::dispatch_action(host, TimelineAction::SelectRef(node_id));
+                    if out.redraw {
+                        tx.instant();
+                    }
+                },
+            )
+            .hover(c(ROW.hover))
+            .press(c(ROW.pressed));
+            paida_ui::hint::<H>(btn, &chip_key, &ref_aria)
+        } else {
+            el().key(chip_key)
+                .size(chip_w, 22.)
+                .label(ref_aria)
+                .disabled(true)
+        };
+        refs_row = refs_row.child(
+            chip.radius(radius::CHIP)
+                .fill(c(SURF))
+                .border(space::HAIR, c(EDGE_SOFT))
+                .center()
+                .shrink_by(0.)
+                .child(
+                    caption(
+                        text_label,
+                        font::MICRO,
+                        font::NORMAL,
+                        if r.alive { LESS } else { DISABLED },
+                    )
+                    .max_w((chip_w - space::XS).max(16.))
+                    .single_line()
+                    .truncate_fade(),
+                ),
+        );
+    }
+    refs_row
+}
+
+fn append_text_chunks(mut parent: El, text: &str, max_inner_w: f32) -> El {
+    for chunk in split_unicode_chunks(text, MAX_SEGMENT_CHARS) {
+        parent = parent.child(
+            label(chunk, BODY_FONT, INK)
+                .max_w(max_inner_w)
+                .wrap()
+                .shrink_by(0.),
+        );
+    }
+    parent
+}
+
+fn append_message_text(mut parent: El, text: &str, max_inner_w: f32, is_user: bool) -> El {
+    let paragraphs = split_paragraphs(text);
+    if paragraphs.is_empty() {
+        return parent;
+    }
+    if paragraphs.len() > MAX_PARAGRAPH_NODES {
+        return append_text_chunks(parent, text, max_inner_w);
+    }
+    if is_user {
+        if paragraphs.len() == 1 {
+            return append_text_chunks(parent, paragraphs[0], max_inner_w);
+        }
+        let mut body = rune::col().gap(space::XS).shrink_by(0.);
+        for para in paragraphs {
+            body = append_text_chunks(body, para, max_inner_w);
+        }
+        return parent.child(body);
+    }
+
+    let render_para = |para: &str| -> El {
+        let lines: Vec<&str> = para
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .filter(|line| !line.is_empty())
+            .take(MAX_INLINE_LINE_NODES + 1)
+            .collect();
+        if lines.len() > 1 && lines.len() <= MAX_INLINE_LINE_NODES {
+            let mut group = rune::col().w(max_inner_w).gap(LINE_GROUP_GAP).shrink_by(0.);
+            for line in lines {
+                group = append_text_chunks(group, line, max_inner_w);
+            }
+            group
+        } else {
+            let chunks = split_unicode_chunks(para, MAX_SEGMENT_CHARS);
+            if chunks.len() == 1 {
+                label(chunks[0], BODY_FONT, INK)
+                    .max_w(max_inner_w)
+                    .wrap()
+                    .shrink_by(0.)
+            } else {
+                let mut group = rune::col().w(max_inner_w).gap(LINE_GROUP_GAP).shrink_by(0.);
+                for chunk in chunks {
+                    group = group.child(
+                        label(chunk, BODY_FONT, INK)
+                            .max_w(max_inner_w)
+                            .wrap()
+                            .shrink_by(0.),
+                    );
+                }
+                group
+            }
+        }
+    };
+
+    if paragraphs.len() == 1 {
+        parent = parent.child(render_para(paragraphs[0]));
+    } else {
+        let mut body = rune::col().w(max_inner_w).gap(PARAGRAPH_GAP).shrink_by(0.);
+        for para in paragraphs {
+            body = body.child(render_para(para));
+        }
+        parent = parent.child(body);
+    }
+    parent
+}
+
+fn render_copy_button<H: Window + TimelineHost + 'static>(
+    message_id: u64,
+    thread_id: u64,
+    w: f32,
+) -> El {
+    let key = format!("timeline-copy-{message_id}");
+    let button = controls::scaled_tool::<H>(
+        key,
+        "copy",
+        "复制回复",
+        [COPY_HIT, COPY_HIT],
+        COPY_ICON_SIZE,
+        Style::Plain,
+        move |host: &mut H, tx| {
+            if let Some(text) = host.completed_reply(thread_id, message_id) {
+                tx.copy(text.to_owned());
+            }
+        },
+    )
+    .layer_opacity(COPY_ICON_OPACITY)
+    .shrink_by(0.);
+    rune::row().w(w).shrink_by(0.).child(button)
 }
 
 fn render_message<H: Window + TimelineHost + 'static>(
@@ -229,22 +450,19 @@ fn render_message<H: Window + TimelineHost + 'static>(
     w: f32,
 ) -> El {
     let is_user = msg.role == TimelineRole::User;
-    let pad = if is_user { space::SM } else { space::XXS };
-    let max_bubble_w = if is_user { (w * 0.82).max(96.) } else { w };
-    let bubble_w = if is_user {
-        let est = estimate_line_width(&msg.text, font::BODY) + pad * 2. + 6.;
-        let refs_min = if msg.refs.is_empty() { 0. } else { 148. };
-        est.max(refs_min).clamp(52., max_bubble_w)
+    let pad_x = if is_user { USER_PAD_X } else { 0. };
+    let max_bubble_w = if is_user {
+        (w * 0.80).clamp(112., (w - space::SM).max(112.)).min(w)
     } else {
         w
     };
-    let inner_w = (bubble_w - pad * 2.).max(32.);
+    let max_inner_w = (max_bubble_w - pad_x * 2.).max(40.);
 
-    let mut card = rune::col()
-        .w(inner_w)
-        .gap(space::XS)
-        .shrink_by(0.)
-        .child(el().size(inner_w, if is_user { 6. } else { 4. }).shrink_by(0.));
+    let mut body = if is_user {
+        rune::col().gap(space::XS).shrink_by(0.)
+    } else {
+        rune::col().w(max_inner_w).gap(space::XS).shrink_by(0.)
+    };
 
     // Keep Jimeng's clean borderless assistant stream: show a quiet status badge
     // only when non-complete (Streaming / Stopped / Failed / Interrupted).
@@ -256,109 +474,61 @@ fn render_message<H: Window + TimelineHost + 'static>(
             TimelineDelivery::Failed | TimelineDelivery::Interrupted => DANGER,
             TimelineDelivery::Complete => MUTED,
         };
-        card = card.child(caption(status, font::DETAIL, font::MEDIUM, tone).shrink_by(0.));
+        body = body.child(caption(status, font::MICRO, font::MEDIUM, tone).shrink_by(0.));
     }
 
     if !msg.refs.is_empty() {
-        let mut refs_row = rune::row()
-            .w(inner_w)
-            .gap(space::XXS)
-            .clip_rounded(radius::CHIP)
-            .scroll(rune::ScrollSpec {
-                stick_bottom: false,
-            });
-        for r in &msg.refs {
-            let node_id = r.node_id;
-            let text_label = format!("@{}", truncate_chars(&r.title, 10));
-            let ref_aria = if r.kind_label == "音频" {
-                format!("定位音频引用 {}（仅文字信息）", r.title)
-            } else {
-                format!("定位引用 {}", r.title)
-            };
-            let chip_w = (text_label.chars().count() as f32 * font::DETAIL + 20.).clamp(48., 136.);
-            let chip = if r.alive {
-                controls::action(
-                    format!("msg-ref-{}-{node_id}", msg.id),
-                    ref_aria,
-                    chip_w,
-                    22.,
-                    move |host: &mut H, tx| {
-                        let out = crate::dispatch_action(host, TimelineAction::SelectRef(node_id));
-                        if out.redraw {
-                            tx.instant();
-                        }
-                    },
-                )
-                .hover(c(ROW.hover))
-                .press(c(ROW.pressed))
-            } else {
-                el().size(chip_w, 22.)
-                    .label(format!("{}（已删除）", r.title))
-                    .disabled(true)
-            };
-            refs_row = refs_row.child(
-                chip.radius(radius::CHIP)
-                    .fill(c(SURF))
-                    .center()
-                    .shrink_by(0.)
-                    .child(
-                        caption(
-                            text_label,
-                            font::DETAIL,
-                            font::NORMAL,
-                            if r.alive { LESS } else { DISABLED },
-                        )
-                        .max_w(chip_w - 8.)
-                        .single_line()
-                        .truncate_fade(),
-                    ),
-            );
-        }
-        card = card.child(refs_row);
+        body = body.child(render_refs::<H>(msg, max_inner_w));
     }
 
     if msg.text.is_empty() && msg.delivery == TimelineDelivery::Streaming {
-        card = card.child(label("正在思考…", font::BODY, MUTED).shrink_by(0.));
+        body = body.child(label("正在思考…", BODY_FONT, MUTED).shrink_by(0.));
     } else {
-        for chunk in split_unicode_chunks(&msg.text, MAX_SEGMENT_CHARS) {
-            card = card.child(
-                label(chunk.to_owned(), font::BODY, INK)
-                    .max_w(inner_w)
-                    .wrap()
-                    .shrink_by(0.),
-            );
-        }
+        body = append_message_text(body, &msg.text, max_inner_w, is_user);
     }
 
     for proposal in &msg.proposals {
-        card = card.child(render_proposal::<H>(thread_id, msg.id, proposal, inner_w));
+        body = body.child(render_proposal::<H>(
+            thread_id,
+            msg.id,
+            proposal,
+            max_inner_w,
+        ));
     }
 
-    card = card.child(el().size(inner_w, if is_user { 6. } else { 4. }).shrink_by(0.));
-    let bubble = rune::row()
-        .key(format!("timeline-msg-{}", msg.id))
-        .role("article")
-        .label(if is_user {
-            "我的提问"
-        } else {
-            "导演回复"
-        })
-        .w(bubble_w)
-        .radius(radius::MENU)
-        .shrink_by(0.)
-        .child(el().size(pad, 1.).shrink_by(0.))
-        .child(card)
-        .child(el().size(pad, 1.).shrink_by(0.));
-
+    let msg_key = format!("timeline-msg-{}", msg.id);
     if is_user {
-        let spacer = (w - bubble_w).max(0.);
+        let bubble = body
+            .key(msg_key)
+            .role("article")
+            .label("我的提问")
+            .px(USER_PAD_X)
+            .py(USER_PAD_Y)
+            .max_w(max_bubble_w)
+            .radius(USER_RADIUS)
+            .fill(c(PAPER))
+            .shrink_by(0.);
         rune::row()
             .w(w)
             .shrink_by(0.)
-            .child(el().size(spacer, 1.).shrink_by(0.))
-            .child(bubble.fill(c(CARD)).border(space::HAIR, c(EDGE_SOFT)))
+            .child(el().grow(1.))
+            .child(bubble)
+    } else if can_copy_message(msg) {
+        rune::col()
+            .key(msg_key)
+            .role("article")
+            .label("导演回复")
+            .w(w)
+            .gap(space::XXS)
+            .shrink_by(0.)
+            .child(body)
+            .child(render_copy_button::<H>(msg.id, thread_id, w))
     } else {
-        bubble
+        body.key(msg_key)
+            .role("article")
+            .label("导演回复")
+            .w(w)
+            .shrink_by(0.)
     }
 }
 
@@ -377,7 +547,7 @@ fn render_busy<H: Window + TimelineHost + 'static>(thread_id: u64, show_stop: bo
         .child(caption("正在回复…", font::CAPTION, font::MEDIUM, BLUE).absolute(26., 8.));
     if show_stop {
         bar = bar.child(
-            stop_pill::<H>(thread_id, "director-stop-inline").absolute((w - 76.).max(80.), 4.),
+            stop_pill::<H>(thread_id, "director-stop-inline").absolute((w - 72.).max(0.), 4.),
         );
     }
     bar
@@ -433,13 +603,23 @@ fn render_error<H: Window + TimelineHost + 'static>(
                 .wrap(),
         );
     if can_continue || show_settings {
+        let continue_w = if show_settings {
+            ((inner_w - space::XS) * 0.45).clamp(56., 84.)
+        } else {
+            inner_w.min(84.)
+        };
+        let settings_w = if can_continue {
+            (inner_w - space::XS - continue_w).clamp(64., 100.)
+        } else {
+            inner_w.min(100.)
+        };
         let mut row = rune::row().w(inner_w).gap(space::XS).shrink_by(0.);
         if can_continue {
             let target_key = focus_key.to_owned();
             row = row.child(controls::button(
                 "director-continue",
                 "继续本轮",
-                84.,
+                continue_w,
                 26.,
                 false,
                 true,
@@ -458,7 +638,7 @@ fn render_error<H: Window + TimelineHost + 'static>(
             row = row.child(controls::button(
                 "director-error-settings",
                 "检查服务设置",
-                100.,
+                settings_w,
                 26.,
                 false,
                 true,

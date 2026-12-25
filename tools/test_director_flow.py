@@ -129,6 +129,28 @@ class DirectorFlowTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             flow.select_image_refs({"nodes": broken})
 
+    def test_phase_events_wrap_scope_toggles_in_prefs_popover(self) -> None:
+        for name, spec in self.specs.items():
+            times = [ev["t"] for ev in spec.events]
+            self.assertEqual(times, sorted(times), f"{name}: non-monotonic timestamps: {times}")
+            self.assertEqual(len(times), len(set(times)), f"{name}: duplicate timestamps: {times}")
+            keys = [ev.get("key") for ev in spec.events if ev.get("key")]
+            for stale in ("director-mode-chat", "director-mode-notes", "director-save"):
+                self.assertNotIn(stale, keys)
+                self.assertIn(stale, spec.forbidden)
+            self.assertEqual(keys[0], "agent-on")
+            self.assertEqual(keys[1], "agent-prefs")
+            self.assertEqual(keys[2], "director-scope-images")
+            if name == "answer":
+                self.assertNotIn("director-scope-tools", keys)
+                self.assertEqual(keys[3], "agent-prefs")
+            else:
+                self.assertEqual(keys[3], "director-scope-tools")
+                self.assertEqual(keys[4], "agent-prefs")
+        cancel_keys = [ev.get("key") for ev in self.specs["cancelled"].events if ev.get("key")]
+        self.assertEqual(cancel_keys[-2:], ["agent-prefs", "director-prefs"])
+        self.assertIn(("director-scope-tools", "director-prefs"), self.specs["cancelled"].bounds_checks)
+
     def test_inspecting_server_delegates_same_stream_and_sanitizes(self) -> None:
         base = fix.LoopbackDirectorServer()
         sub = flow.InspectingDirectorServer()
@@ -226,8 +248,7 @@ class DirectorFlowTests(unittest.TestCase):
                 {"key": "director-timeline", "rect": [975, 210, 358, 430]},
                 {"key": f"proposal-{fix.DEFAULT_CALL_ID}", "rect": [980, 260, 340, 140]},
                 {"key": f"proposal-locate-{fix.DEFAULT_CALL_ID}", "rect": [990, 320, 120, 32]},
-                {"key": "undo", "rect": [128, 884, 30, 30]},
-                {"key": "redo", "rect": [162, 884, 30, 30]},
+                {"key": "zoom-palette", "rect": [12, 884, 158, 36]},
                 {"key": "node-body-7", "rect": [140, 220, 260, 180]},
                 {"key": "node-body-8", "rect": [460, 220, 260, 180]},
             ]
@@ -265,6 +286,35 @@ class DirectorFlowTests(unittest.TestCase):
                 flow.verify_phase_tree(
                     self.specs["undo"],
                     undo_els + [{"key": "node-body-7", "rect": [140, 220, 260, 180]}],
+                    png_path=png,
+                    scale=1,
+                    original_ids=orig_ids,
+                )
+
+            # Cancelled phase checks prefs popover bounds and forbids legacy mode keys.
+            cancel_els = [
+                {"key": "assistant", "rect": [958, 280, 400, 640]},
+                {"key": "director-send", "rect": [1312, 858, 30, 30]},
+                {"key": "agent-prefs", "rect": [1004, 859, 28, 28]},
+                {"key": "director-prefs", "rect": [966, 590, 312, 186]},
+                {"key": "director-scope-images", "rect": [974, 622, 296, 40]},
+                {"key": "director-scope-tools", "rect": [974, 666, 296, 40]},
+                {"key": "director-scope-summary", "rect": [978, 752, 296, 14]},
+                {"key": "drop-ref-2", "rect": [974, 790, 80, 26]},
+                {"key": "drop-ref-4", "rect": [1060, 790, 80, 26]},
+                {"text": "附带 2 张图片/封面"},
+            ]
+            flow.verify_phase_tree(self.specs["cancelled"], cancel_els, png_path=png, scale=1, original_ids=orig_ids)
+            clipped = [
+                dict(e, rect=[974, 790, 296, 40]) if e.get("key") == "director-scope-tools" else e
+                for e in cancel_els
+            ]
+            with self.assertRaises(AssertionError):
+                flow.verify_phase_tree(self.specs["cancelled"], clipped, png_path=png, scale=1, original_ids=orig_ids)
+            with self.assertRaises(AssertionError):
+                flow.verify_phase_tree(
+                    self.specs["cancelled"],
+                    cancel_els + [{"key": "director-mode-chat", "rect": [980, 300, 60, 24]}],
                     png_path=png,
                     scale=1,
                     original_ids=orig_ids,

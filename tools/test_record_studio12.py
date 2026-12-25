@@ -264,6 +264,64 @@ class RecorderLogicTests(unittest.TestCase):
         self.assertIn("director-thread-11", scenes["history"].required)
         self.assertIn("mention-6", scenes["mentions"].forbidden)
 
+        for name, spec in scenes.items():
+            times = [ev["t"] for ev in spec.events]
+            self.assertEqual(times, sorted(times), f"{name}: timestamps not monotonic: {times}")
+            self.assertEqual(len(times), len(set(times)), f"{name}: duplicate timestamps: {times}")
+            keys = [ev.get("key") for ev in spec.events if ev.get("key")]
+            for stale in (
+                "director-mode-chat",
+                "director-mode-notes",
+                "director-save",
+                "history-tab-threads",
+                "history-tab-notes",
+            ):
+                self.assertNotIn(stale, keys, f"{name}: stale key in events: {stale}")
+
+        # Chat opens prefs popover before asserting scope controls.
+        self.assertEqual(
+            [ev.get("key") for ev in scenes["chat"].events],
+            ["agent-on", "agent-prefs", "director-prefs"],
+        )
+        self.assertIn("director-mode-chat", scenes["chat"].forbidden)
+        self.assertIn("director-mode-notes", scenes["chat"].forbidden)
+        self.assertIn("director-save", scenes["chat"].forbidden)
+        self.assertIn(("director-scope-tools", "director-prefs"), scenes["chat"].bounds_checks)
+
+        # Propose opens prefs popover, enables tools, and closes popover before @mention input.
+        prop_keys = [ev.get("key") for ev in scenes["propose"].events if ev.get("key")]
+        idx_tool = prop_keys.index("director-scope-tools")
+        self.assertEqual(prop_keys[idx_tool - 1], "agent-prefs")
+        self.assertEqual(prop_keys[idx_tool + 1], "agent-prefs")
+
+        # History switches from latest thread (12) to earlier thread (11), then reopens dropdown.
+        hist_keys = [ev.get("key") for ev in scenes["history"].events]
+        self.assertEqual(
+            hist_keys,
+            ["agent-on", "list-conversations", "director-thread-11", "list-conversations", "director-history"],
+        )
+        self.assertEqual(scenes["history"].active_thread_key, "director-thread-11")
+        self.assertEqual(scenes["history"].inactive_thread_keys, ["director-thread-12"])
+        self.assertIn("history-tab-threads", scenes["history"].forbidden)
+        self.assertIn("history-tab-notes", scenes["history"].forbidden)
+        self.assertIn("director-mode-notes", scenes["history"].forbidden)
+        self.assertIn("director-save", scenes["history"].forbidden)
+
+        # Film sequence uses split Text/Media settings and wraps director-scope-tools in agent-prefs.
+        film_events, film_checks = rec.film_events_and_checks(1, 6, fix.DEFAULT_CALL_ID)
+        film_times = [ev["t"] for ev in film_events]
+        self.assertEqual(film_times, sorted(film_times))
+        self.assertEqual(len(film_times), len(set(film_times)))
+        film_keys = [ev.get("key") for ev in film_events if ev.get("key")]
+        self.assertNotIn("service-entry-1", film_keys)
+        self.assertIn("settings-text-models", film_keys)
+        self.assertIn("settings-media-models", film_keys)
+        ft = film_keys.index("director-scope-tools")
+        self.assertEqual(film_keys[ft - 1], "agent-prefs")
+        self.assertEqual(film_keys[ft + 1], "agent-prefs")
+        self.assertIn("director-prefs", film_checks.values())
+        self.assertIn("director-history", film_checks.values())
+
     def test_verify_scene_catches_regressions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             png = Path(tmp) / "dark-presets.png"
@@ -332,6 +390,7 @@ class RecorderLogicTests(unittest.TestCase):
             prop_spec = rec.build_scenes(self.seeded)["propose"]
             prop_els = [
                 {"key": "director-timeline", "rect": [900, 100, 360, 500]},
+                {"key": "agent-prefs", "rect": [1004, 859, 28, 28]},
                 {"key": "timeline-msg-1", "rect": [910, 120, 320, 60]},
                 {"key": "timeline-msg-2", "rect": [910, 190, 320, 200]},
                 {"key": f"proposal-{fix.DEFAULT_CALL_ID}", "rect": [910, 210, 320, 160]},
@@ -370,6 +429,64 @@ class RecorderLogicTests(unittest.TestCase):
                     ],
                     script_id=1,
                 )
+
+            # Chat scene catches clipped prefs toggle and legacy mode keys.
+            chat_spec = rec.build_scenes(self.seeded)["chat"]
+            chat_els = [
+                {"key": "assistant", "rect": [958, 280, 400, 640]},
+                {"key": "agent-attach", "rect": [974, 859, 28, 28]},
+                {"key": "agent-prefs", "rect": [1004, 859, 28, 28]},
+                {"key": "agent-skill", "rect": [1034, 859, 28, 28]},
+                {"key": "agent-mention", "rect": [1064, 859, 28, 28]},
+                {"key": "director-prefs", "rect": [966, 590, 312, 186]},
+                {"key": "director-model-picker", "rect": [1098, 859, 206, 28]},
+                {"key": "director-scope-images", "rect": [974, 622, 296, 40]},
+                {"key": "director-scope-tools", "rect": [974, 666, 296, 40]},
+                {"key": "director-scope-summary", "rect": [978, 752, 296, 14]},
+                {"key": "agent-options", "rect": [974, 714, 296, 34]},
+                {"key": "director-input", "rect": [980, 782, 356, 70]},
+                {"key": "director-send", "rect": [1312, 858, 30, 30]},
+            ]
+            rec.verify_scene(chat_spec, chat_els, png_path=png, scale=1, requests_delta=[])
+            clipped_tool = [
+                dict(e, rect=[974, 790, 296, 40]) if e["key"] == "director-scope-tools" else e
+                for e in chat_els
+            ]
+            with self.assertRaises(AssertionError):
+                rec.verify_scene(chat_spec, clipped_tool, png_path=png, scale=1, requests_delta=[])
+            with self.assertRaises(AssertionError):
+                rec.verify_scene(
+                    chat_spec,
+                    chat_els + [{"key": "director-mode-chat", "rect": [980, 300, 60, 24]}],
+                    png_path=png,
+                    scale=1,
+                    requests_delta=[],
+                )
+
+            # History scene verifies pure threads, real switch text, and active highlight.
+            hist_spec = rec.build_scenes(self.seeded, history_thread_ids=[11, 12])["history"]
+            hist_els = [
+                {"key": "assistant", "rect": [958, 280, 400, 640]},
+                {"key": "list-conversations", "rect": [966, 289, 160, 30]},
+                {"key": "director-timeline", "rect": [974, 330, 368, 430]},
+                {"key": "timeline-msg-1", "rect": [980, 340, 260, 40], "path": "#0/assistant/director-timeline/timeline-msg-1"},
+                {"key": "timeline-msg-2", "rect": [980, 390, 300, 60], "path": "#0/assistant/director-timeline/timeline-msg-2"},
+                {"text": rec.HISTORY_PROMPTS[0], "path": "#0/assistant/director-timeline/timeline-msg-1/t"},
+                {"key": "director-history", "rect": [970, 324, 312, 174]},
+                {"key": "director-history-search", "rect": [986, 368, 280, 26]},
+                {"key": "director-history-back", "rect": [1246, 331, 28, 28]},
+                {"key": "director-thread-11", "rect": [978, 398, 296, 46], "fill": "#2d2d30ff"},
+                {"key": "director-thread-12", "rect": [978, 444, 296, 46], "fill": "#00000000"},
+            ]
+            rec.verify_scene(hist_spec, hist_els, png_path=png, scale=1, requests_delta=[])
+            for bad_hist in (
+                hist_els + [{"key": "history-tab-threads", "rect": [980, 350, 80, 24]}],
+                [e for e in hist_els if e.get("text") != rec.HISTORY_PROMPTS[0]],
+                hist_els + [{"text": rec.HISTORY_PROMPTS[1], "path": "#0/assistant/director-timeline/timeline-msg-9/t"}],
+                [dict(e, fill="#00000000") if e.get("key") == "director-thread-11" else e for e in hist_els],
+            ):
+                with self.assertRaises(AssertionError):
+                    rec.verify_scene(hist_spec, bad_hist, png_path=png, scale=1, requests_delta=[])
 
     def test_verify_approved_state(self) -> None:
         good_state = {

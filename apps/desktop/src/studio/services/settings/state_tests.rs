@@ -3,6 +3,7 @@
 //! Base URL credential guard, and model-level connectivity probes.
 use super::super::{Auth, Field, Form, SettingsAction, SettingsSection, Studio};
 use super::state::{CatalogModalState, ModelModalState, TemplateChoice};
+use super::test_device::{TestDevice, bind_fixture};
 use super::toast::{ToastKind, ToastQueue, ToastRetry};
 use paida_feature_settings::PluginPreview;
 use paida_generation::{
@@ -11,79 +12,31 @@ use paida_generation::{
 };
 use rune::{Env, Runtime, TextEdit};
 use std::{
-    fs,
     io::{Read, Write},
     net::TcpListener,
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-pub(super) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-}
-
-struct ConfigEnvGuard {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    prev: Option<std::ffi::OsString>,
-    dir: PathBuf,
-    path: PathBuf,
-}
-
-impl ConfigEnvGuard {
-    fn new(tag: &str) -> Self {
-        let lock = env_lock();
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("paida-s12-state-{tag}-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("generation.json");
-        let prev = std::env::var_os("PAIDA_GENERATION_CONFIG");
-        // Safety: serialized by `env_lock()` for test isolation.
-        unsafe {
-            std::env::set_var("PAIDA_GENERATION_CONFIG", &path);
-        }
-        Self {
-            _lock: lock,
-            prev,
-            dir,
-            path,
-        }
-    }
-}
-
-impl Drop for ConfigEnvGuard {
-    fn drop(&mut self) {
-        // Safety: serialized by `env_lock()` for test isolation.
-        unsafe {
-            match self.prev.take() {
-                Some(v) => std::env::set_var("PAIDA_GENERATION_CONFIG", v),
-                None => std::env::remove_var("PAIDA_GENERATION_CONFIG"),
-            }
-        }
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
 fn boot_runtime(dir: PathBuf, catalogue: Catalogue) -> Runtime<Studio> {
-    let mut studio = Studio::home(dir);
+    let mut studio = Studio::home(dir.clone());
     let section = match catalogue.profiles().first().map(Profile::effective_kind) {
         Some(paida_generation::ProviderKind::Media) => SettingsSection::MediaModels,
         _ => SettingsSection::TextModels,
     };
-    studio.session.services = catalogue;
+    studio.session.services = bind_fixture(catalogue, &dir);
     studio.open_settings(section);
-    let mut rt = Runtime::new(studio, crate::studio::view, (1280., 800.), Env::new(true, 1.));
+    let mut rt = Runtime::new(
+        studio,
+        crate::studio::view,
+        (1280., 800.),
+        Env::new(true, 1.),
+    );
     for _ in 0..3 {
         rt.frame(0.02);
     }
@@ -147,18 +100,23 @@ fn dispatch_tx(
     setup: impl FnOnce(&mut Studio),
     action: impl FnOnce(&mut Studio, &mut rune::Tx) + 'static,
 ) -> Runtime<Studio> {
-    let mut studio = Studio::home(dir);
+    let mut studio = Studio::home(dir.clone());
     let section = match catalogue.profiles().first().map(Profile::effective_kind) {
         Some(paida_generation::ProviderKind::Media) => SettingsSection::MediaModels,
         _ => SettingsSection::TextModels,
     };
-    studio.session.services = catalogue;
+    studio.session.services = bind_fixture(catalogue, &dir);
     studio.open_settings(section);
     setup(&mut studio);
     NEXT_TEST_ACTION.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(action));
     });
-    let mut rt = Runtime::new(studio, test_dispatch_view, (1280., 800.), Env::new(true, 1.));
+    let mut rt = Runtime::new(
+        studio,
+        test_dispatch_view,
+        (1280., 800.),
+        Env::new(true, 1.),
+    );
     rt.frame(0.02);
     rt.pointer_move(4., 4.);
     rt.pointer_down(4., 4.);
@@ -240,6 +198,7 @@ fn openai_chat_profile(id: &str, url: &str) -> Profile {
         supports_tools: false,
         context_window: Some(64_000),
         max_output_tokens: Some(4096),
+        advanced: None,
     });
     p.models = vec![m];
     p
@@ -254,7 +213,14 @@ fn toast_queue_expiry_and_dismiss_rules() {
     let id_conn = q.push(ToastKind::ConnectivitySuccess, "测试通过", None, t0);
     let id_err = q.push(ToastKind::Error, "失败", Some(ToastRetry::Save), t0);
 
-    assert!(q.items().iter().find(|t| t.id == id_pending).unwrap().expires_at.is_none());
+    assert!(
+        q.items()
+            .iter()
+            .find(|t| t.id == id_pending)
+            .unwrap()
+            .expires_at
+            .is_none()
+    );
     let next = q.prune_expired(t0 + Duration::from_millis(1000)).unwrap();
     assert!(next <= Duration::from_millis(2500));
     assert_eq!(q.items().len(), 4);
@@ -336,7 +302,7 @@ fn single_input_api_key_semantics_and_legacy_notes() {
 
 #[test]
 fn base_url_change_with_saved_credential_blocks_disk_write() {
-    let guard = ConfigEnvGuard::new("baseurl-guard");
+    let guard = TestDevice::new("baseurl-guard");
     let mut prof = openai_chat_profile("guarded", "https://one.example/v1");
     prof.credential = Some(Credential::Env("PAIDA_GUARDED_ENV".into()));
     let cat = Catalogue::new(Settings {
@@ -359,7 +325,10 @@ fn base_url_change_with_saved_credential_blocks_disk_write() {
         },
     );
     wait_for_idle(&mut rt, Duration::from_secs(2));
-    assert!(!guard.path.exists(), "must not write to disk on guard block");
+    assert!(
+        !guard.path.exists(),
+        "must not write to disk on guard block"
+    );
     let ed = rt.state.gen_ui.editor.as_ref().unwrap();
     assert!(
         ed.field_errors
@@ -378,16 +347,24 @@ fn base_url_change_with_saved_credential_blocks_disk_write() {
 
 #[test]
 fn template_selection_persists_valid_presets_and_keeps_incomplete_as_draft() {
-    let guard = ConfigEnvGuard::new("templates");
+    let guard = TestDevice::new("templates");
 
     // Valid preset (`openai`) persists immediately.
-    let mut rt = dispatch_tx(guard.dir.clone(), Catalogue::default(), |_| {}, |s, tx| {
-        s.select_template(TemplateChoice::MediaPreset("openai"), tx);
-    });
+    let mut rt = dispatch_tx(
+        guard.dir.clone(),
+        Catalogue::default(),
+        |_| {},
+        |s, tx| {
+            s.select_template(TemplateChoice::MediaPreset("openai"), tx);
+        },
+    );
     wait_for_idle(&mut rt, Duration::from_secs(3));
     assert!(guard.path.exists());
     assert_eq!(rt.state.session.services.profiles().len(), 1);
-    assert_eq!(rt.state.session.services.profiles()[0].preset_id.as_deref(), Some("openai"));
+    assert_eq!(
+        rt.state.session.services.profiles()[0].preset_id.as_deref(),
+        Some("openai")
+    );
     assert!(rt.state.gen_ui.editor.as_ref().unwrap().existing);
     assert!(
         rt.state
@@ -399,12 +376,20 @@ fn template_selection_persists_valid_presets_and_keeps_incomplete_as_draft() {
     );
 
     // Valid `tela` preset persists immediately.
-    let mut rt_tela = dispatch_tx(guard.dir.clone(), Catalogue::default(), |_| {}, |s, tx| {
-        s.select_template(TemplateChoice::MediaPreset("tela"), tx);
-    });
+    let mut rt_tela = dispatch_tx(
+        guard.dir.clone(),
+        Catalogue::default(),
+        |_| {},
+        |s, tx| {
+            s.select_template(TemplateChoice::MediaPreset("tela"), tx);
+        },
+    );
     wait_for_idle(&mut rt_tela, Duration::from_secs(3));
     assert_eq!(rt_tela.state.session.services.profiles().len(), 1);
-    assert_eq!(rt_tela.state.session.services.profiles()[0].driver, Driver::Tela);
+    assert_eq!(
+        rt_tela.state.session.services.profiles()[0].driver,
+        Driver::Tela
+    );
 
     // Incomplete templates stay unsaved draft with NO error toast.
     for choice in [
@@ -414,10 +399,14 @@ fn template_selection_persists_valid_presets_and_keeps_incomplete_as_draft() {
         TemplateChoice::ChatPreset("custom-chat"),
         TemplateChoice::MediaPreset("comfyui"),
     ] {
-        let mut rt_draft =
-            dispatch_tx(guard.dir.clone(), Catalogue::default(), |_| {}, move |s, tx| {
+        let mut rt_draft = dispatch_tx(
+            guard.dir.clone(),
+            Catalogue::default(),
+            |_| {},
+            move |s, tx| {
                 s.select_template(choice, tx);
-            });
+            },
+        );
         wait_for_idle(&mut rt_draft, Duration::from_secs(1));
         assert!(rt_draft.state.session.services.profiles().is_empty());
         assert!(!rt_draft.state.gen_ui.editor.as_ref().unwrap().existing);
@@ -467,7 +456,7 @@ fn template_selection_persists_valid_presets_and_keeps_incomplete_as_draft() {
 
 #[test]
 fn autosave_triggers_on_blur_and_rename_and_persists_changes() {
-    let guard = ConfigEnvGuard::new("autosave-blur");
+    let guard = TestDevice::new("autosave-blur");
     let prof = openai_chat_profile("auto-1", "https://api.example.com/v1");
     let cat = Catalogue::new(Settings {
         version: 1,
@@ -493,7 +482,10 @@ fn autosave_triggers_on_blur_and_rename_and_persists_changes() {
         },
     );
     wait_for_idle(&mut rt, Duration::from_secs(3));
-    assert_eq!(rt.state.session.services.profiles()[0].name, "重命名后的供应商");
+    assert_eq!(
+        rt.state.session.services.profiles()[0].name,
+        "重命名后的供应商"
+    );
     assert!(!rt.state.gen_ui.editor.as_ref().unwrap().is_dirty());
 
     // 2. Blur transition detected by `poll_blur()` triggers autosave via `services_tick`.
@@ -512,12 +504,15 @@ fn autosave_triggers_on_blur_and_rename_and_persists_changes() {
         },
     );
     wait_for_idle(&mut rt_blur, Duration::from_secs(3));
-    assert_eq!(rt_blur.state.session.services.profiles()[0].name, "失焦自动保存");
+    assert_eq!(
+        rt_blur.state.session.services.profiles()[0].name,
+        "失焦自动保存"
+    );
 }
 
 #[test]
 fn catalog_modal_filters_disables_existing_and_imports_with_inferred_modality() {
-    let guard = ConfigEnvGuard::new("catalog-modal");
+    let guard = TestDevice::new("catalog-modal");
     let mut chat_prof = openai_chat_profile("cat-chat", "https://api.example.com/v1");
     chat_prof.models[0].text_model.as_mut().unwrap().protocol = ChatProtocol::Responses;
     let mut form = Form::from(chat_prof, true, false);
@@ -563,7 +558,10 @@ fn catalog_modal_filters_disables_existing_and_imports_with_inferred_modality() 
     assert_eq!(imported.id, "claude-sonnet-4");
     assert_eq!(imported.label, "Claude Sonnet 4");
     assert_eq!(imported.modality, ModelModality::Text);
-    assert_eq!(imported.text_model.as_ref().unwrap().protocol, ChatProtocol::Responses);
+    assert_eq!(
+        imported.text_model.as_ref().unwrap().protocol,
+        ChatProtocol::Responses
+    );
     assert_eq!(imported.source, ModelSource::Catalog);
 
     // Pure video profile infers Video modality.
@@ -589,7 +587,10 @@ fn catalog_modal_filters_disables_existing_and_imports_with_inferred_modality() 
     // Autosave persists batch import & emits toast.
     let init_cat = Catalogue::new(Settings {
         version: 1,
-        services: vec![openai_chat_profile("cat-save", "https://api.example.com/v1")],
+        services: vec![openai_chat_profile(
+            "cat-save",
+            "https://api.example.com/v1",
+        )],
         defaults: Default::default(),
     })
     .unwrap();
@@ -676,7 +677,7 @@ fn model_modal_add_edit_duplicate_cancel_default_and_reset() {
 
 #[test]
 fn test_model_probes_text_via_chat_and_media_via_catalog_only() {
-    let guard = ConfigEnvGuard::new("test-model");
+    let guard = TestDevice::new("test-model");
     let chat_hits = Arc::new(AtomicUsize::new(0));
     let media_gen_hits = Arc::new(AtomicUsize::new(0));
     let catalog_hits = Arc::new(AtomicUsize::new(0));
@@ -728,9 +729,14 @@ fn test_model_probes_text_via_chat_and_media_via_catalog_only() {
     .unwrap();
 
     // 1. Text probe succeeds -> green ConnectivitySuccess toast.
-    let mut rt_ok = dispatch_tx(guard.dir.clone(), cat.clone(), |_| {}, |s, tx| {
-        s.apply_connection(SettingsAction::TestModel("gpt-test".into()), tx);
-    });
+    let mut rt_ok = dispatch_tx(
+        guard.dir.clone(),
+        cat.clone(),
+        |_| {},
+        |s, tx| {
+            s.apply_connection(SettingsAction::TestModel("gpt-test".into()), tx);
+        },
+    );
     wait_for_idle(&mut rt_ok, Duration::from_secs(5));
     assert_eq!(chat_hits.load(Ordering::SeqCst), 1);
     assert!(
@@ -744,9 +750,14 @@ fn test_model_probes_text_via_chat_and_media_via_catalog_only() {
     );
 
     // 2. Text probe error -> red Error toast with Retry(TestModel("gpt-test")).
-    let mut rt_err = dispatch_tx(guard.dir.clone(), cat.clone(), |_| {}, |s, tx| {
-        s.apply_connection(SettingsAction::TestModel("gpt-test".into()), tx);
-    });
+    let mut rt_err = dispatch_tx(
+        guard.dir.clone(),
+        cat.clone(),
+        |_| {},
+        |s, tx| {
+            s.apply_connection(SettingsAction::TestModel("gpt-test".into()), tx);
+        },
+    );
     wait_for_idle(&mut rt_err, Duration::from_secs(5));
     assert_eq!(chat_hits.load(Ordering::SeqCst), 2);
     assert!(rt_err.state.gen_ui.toasts.items().iter().any(|t| {
@@ -779,7 +790,7 @@ fn test_model_probes_text_via_chat_and_media_via_catalog_only() {
 
 #[test]
 fn switch_provider_flushes_dirty_edit_and_escape_closes_transients() {
-    let guard = ConfigEnvGuard::new("switch-and-esc");
+    let guard = TestDevice::new("switch-and-esc");
     let p1 = openai_chat_profile("sw-1", "https://one.example/v1");
     let mut p2 = openai_chat_profile("sw-2", "https://two.example/v1");
     p2.name = "第二个供应商".into();
@@ -804,10 +815,7 @@ fn switch_provider_flushes_dirty_edit_and_escape_closes_transients() {
     );
     wait_for_idle(&mut rt, Duration::from_secs(3));
     assert_eq!(rt.state.session.services.profiles()[0].name, "切换前已保存");
-    assert_eq!(
-        rt.state.gen_ui.editor.as_ref().unwrap().profile.id,
-        "sw-2"
-    );
+    assert_eq!(rt.state.gen_ui.editor.as_ref().unwrap().profile.id, "sw-2");
 
     // 2. ModelModalState modality stays locked to Text in Text domain, and switches among media in Media domain.
     let ed = rt.state.gen_ui.editor.as_mut().unwrap();
@@ -836,9 +844,25 @@ fn switch_provider_flushes_dirty_edit_and_escape_closes_transients() {
     assert!(rt.state.close_settings_transient());
     assert!(!rt.state.gen_ui.picking_template);
     assert!(rt.state.close_settings_transient());
-    assert!(rt.state.gen_ui.editor.as_ref().unwrap().catalog_modal.is_none());
+    assert!(
+        rt.state
+            .gen_ui
+            .editor
+            .as_ref()
+            .unwrap()
+            .catalog_modal
+            .is_none()
+    );
     assert!(rt.state.close_settings_transient());
-    assert!(rt.state.gen_ui.editor.as_ref().unwrap().model_modal.is_none());
+    assert!(
+        rt.state
+            .gen_ui
+            .editor
+            .as_ref()
+            .unwrap()
+            .model_modal
+            .is_none()
+    );
     assert!(rt.state.close_settings_transient());
     assert!(!rt.state.gen_ui.editor.as_ref().unwrap().renaming);
 

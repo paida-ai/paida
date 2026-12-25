@@ -13,14 +13,20 @@ pub(super) fn header_label(s: &Studio) -> String {
     if s.shell.work.floating.fresh {
         "新会话".into()
     } else if let Some(thread) = s.session.director_current() {
-        trim(&thread.title, 14)
+        let title = thread.title.trim();
+        if title.is_empty() {
+            "未命名对话".into()
+        } else {
+            title.to_owned()
+        }
     } else {
         "对话历史".into()
     }
 }
 
 pub(super) fn title_button_width(s: &Studio, panel_w: f32) -> f32 {
-    let max_w = (panel_w - 130.).clamp(88., 220.);
+    // Keep a draggable strip between long titles and the four actions.
+    let max_w = (panel_w - metrics::DIRECTOR_ACTIONS - space::SM - space::XXL).clamp(76., 238.);
     let text = header_label(s);
     let est = text.chars().fold(0_f32, |acc, ch| {
         acc + if ch.is_ascii() {
@@ -29,45 +35,75 @@ pub(super) fn title_button_width(s: &Studio, panel_w: f32) -> f32 {
             font::CONTROL * 1.05
         }
     });
-    (est + 32.).clamp(76., max_w)
+    (est + 36.).clamp(72., max_w)
+}
+
+fn reset_history_search(s: &mut Studio) {
+    if let Some(rt) = s.shell.work.slots.get_mut(&DIRECTOR_RT) {
+        rt.history_search = rune::TextEdit::new("");
+        rt.last_history_query.clear();
+    }
+    if let Some(hs) = s.shell.work.slots.get_mut(&DIRECTOR_HISTORY) {
+        hs.reset_filter();
+    }
 }
 
 pub(super) fn title_button(s: &Studio, panel_w: f32) -> El {
     if !has_any_history(s) {
-        return caption("新会话", font::CONTROL, font::MEDIUM, INK)
+        return el()
             .key("director-empty")
-            .absolute(space::MD, 15.);
+            .h(30.)
+            .px(space::XXS)
+            .center()
+            .child(caption("新会话", font::CONTROL, font::MEDIUM, INK))
+            .absolute(space::SM, (metrics::DIRECTOR_HEADER - 30.) / 2.);
     }
+    let open = s.shell.work.floating.history;
     let label_text = header_label(s);
     let btn_w = title_button_width(s, panel_w);
-    let tip = "切换历史对话";
+    let tip = format!("切换历史对话 · {}", label_text);
     let btn = controls::action(
         "list-conversations",
-        tip,
+        &tip,
         btn_w,
         30.,
         |s: &mut Studio, tx| {
-            let float = &mut s.shell.work.floating;
-            float.history = !float.history;
-            if float.history {
+            let next = !s.shell.work.floating.history;
+            s.shell.work.floating.history = next;
+            reset_history_search(s);
+            if next {
                 if let Some(rt) = s.shell.work.slots.get_mut(&DIRECTOR_RT) {
                     rt.skills_open = false;
                     rt.prefs_open = false;
+                    rt.history_dirty = true;
+                } else {
+                    s.shell
+                        .work
+                        .slots
+                        .get_or_default(&DIRECTOR_RT)
+                        .history_dirty = true;
                 }
-                s.shell
-                    .work
-                    .slots
-                    .get_or_default(&DIRECTOR_RT)
-                    .history_dirty = true;
+                if let Some(m) = s.shell.work.slots.get_mut(&super::chat::DIRECTOR_MENTIONS) {
+                    m.close();
+                }
+                if let Some(c) = s.shell.work.slots.get_mut(&super::chat::DIRECTOR_COMPOSER) {
+                    c.suspend_overlays();
+                }
                 super::chat::sync_director_state(s);
             }
             tx.blur();
+            tx.instant();
         },
     )
     .radius(radius::ELEMENT)
-    .hover(c(ROW.hover))
+    .fill(if open {
+        c(SELECTED)
+    } else {
+        rune::Color::TRANSPARENT
+    })
+    .hover(c(if open { HOVER } else { ROW.hover }))
     .press(c(ROW.pressed))
-    .a11y_selected(s.shell.work.floating.history)
+    .a11y_selected(open)
     .child(
         rune::row()
             .size(btn_w, 30.)
@@ -76,21 +112,18 @@ pub(super) fn title_button(s: &Studio, panel_w: f32) -> El {
             .items_center()
             .child(
                 caption(label_text, font::CONTROL, font::MEDIUM, INK)
-                    .max_w((btn_w - 30.).max(32.))
+                    .max_w((btn_w - 36.).max(32.))
                     .single_line()
                     .truncate_fade(),
             )
-            .child(icon(
-                if s.shell.work.floating.history {
-                    "up"
-                } else {
-                    "drop"
-                },
-                13.,
-                LESS,
-            )),
+            .child(el().grow(1.))
+            .child(
+                paida_ui::glyph::scaled(if open { "up" } else { "drop" }, font::BODY, LESS)
+                    .shrink_by(0.),
+            ),
     );
-    paida_ui::hint::<Studio>(btn, "list-conversations", tip).absolute(space::XS, 9.)
+    paida_ui::hint::<Studio>(btn, "list-conversations", &tip)
+        .absolute(space::XS, (metrics::DIRECTOR_HEADER - 30.) / 2.)
 }
 
 pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
@@ -99,26 +132,47 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
     if (!float.history && t <= 0.) || !has_any_history(s) {
         return None;
     }
-    let width = (w - space::XL).min(312.);
+    let width = (w - space::MD).clamp(200., 268.);
+    let pad = 5.;
+    let list_w = width - pad * 2.;
     let rt = s.shell.work.slots.get(&DIRECTOR_RT);
     let hist = s.shell.work.slots.get(&DIRECTOR_HISTORY);
     let empty_threads = Vec::new();
     let thread_src = rt.map_or(empty_threads.as_slice(), |r| r.history_cache.as_slice());
     let filtered_threads = match hist {
         Some(hs) => hs.filter_threads(thread_src),
-        None => thread_src.iter().collect(),
+        None => {
+            let mut items: Vec<_> = thread_src.iter().collect();
+            items.sort_by(|a, b| {
+                b.updated_ms
+                    .cmp(&a.updated_ms)
+                    .then_with(|| b.id.cmp(&a.id))
+            });
+            items
+        }
     };
+    let query = rt.map_or("", |r| r.history_search.text.as_str());
+    let show_search = rt.is_some() && (thread_src.len() > 1 || !query.is_empty());
     let row_count = filtered_threads.len().max(1);
-    let row_h = 46.;
-    let show_search = rt.is_some();
-    let list_y = if show_search { 74. } else { 42. };
-    let height = (list_y + row_count as f32 * row_h + space::XS)
-        .min(h - 76.)
-        .min(368.);
-    let list_h = (height - list_y - space::XS).max(40.);
+    let row_h = metrics::ROW;
+    let row_gap = 2.;
+    let list_y = if show_search {
+        metrics::HIT + 2. * pad
+    } else {
+        pad
+    };
+    let natural_list_h = row_count as f32 * row_h + row_count.saturating_sub(1) as f32 * row_gap;
+    let max_h = (h - 68.)
+        .min(320.)
+        .max(list_y + row_h + pad)
+        .min((h - 52.).max(44.));
+    let height = (list_y + natural_list_h + pad).min(max_h);
+    let list_h = (height - list_y - pad).max(row_h.min(height - pad * 2.));
 
     let mut log = rune::col()
-        .size(width - space::MD, list_h)
+        .key("director-history-list")
+        .size(list_w, list_h)
+        .gap(row_gap)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
@@ -129,53 +183,100 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
             "暂无匹配的对话记录",
             font::CAPTION,
             MUTED,
-            width - space::MD,
+            list_w,
             row_h,
         ));
     } else {
         let active_tid = s.session.director_current().map(|t| t.id);
+        let busy = s.session.director_busy();
         for item in filtered_threads {
             let id = item.id;
-            let selected = active_tid == Some(id);
-            let busy = s.session.director_busy();
-            let row = controls::action(
-                format!("director-thread-{id}"),
-                format!("打开对话 {}", item.title),
-                width - space::MD,
-                row_h,
-                move |s: &mut Studio, tx| {
-                    s.director_dispatch_history(HistoryEvent::OpenThread { id, busy }, tx);
-                },
-            )
-            .shrink_by(0.)
-            .radius(radius::ELEMENT)
-            .a11y_selected(selected)
-            .hover(c(ROW.hover))
-            .press(c(ROW.pressed))
-            .child(
-                txt(trim(&item.title, 18), font::BODY, INK, space::SM, 6.)
-                    .max_w(width - 54.)
-                    .single_line()
-                    .truncate_fade(),
-            )
-            .child(
-                txt(trim(&item.model, 24), font::DETAIL, LESS, space::SM, 25.)
-                    .max_w(width - 54.)
-                    .single_line()
-                    .truncate_fade(),
-            );
-            log = log.child(if selected {
-                row.fill(c(TOOL.active))
-                    .child(icon("check", 14., BLUE).absolute(width - 42., 16.))
+            let title_text = if item.title.trim().is_empty() {
+                "未命名对话"
             } else {
-                row
-            });
+                item.title.as_str()
+            };
+            let selected = !float.fresh && active_tid == Some(id);
+            let disabled = busy && !selected;
+            let tip = if disabled {
+                format!("回复中，请先停止后再切换：{title_text}")
+            } else if item.model.trim().is_empty() {
+                title_text.to_owned()
+            } else {
+                format!("{title_text} · {}", item.model)
+            };
+            let key = format!("director-thread-{id}");
+            let base = if disabled {
+                el().key(key.clone())
+                    .role("menuitem")
+                    .disabled(true)
+                    .label(tip.clone())
+                    .size(list_w, row_h)
+            } else if selected && busy {
+                controls::action(
+                    key.clone(),
+                    tip.clone(),
+                    list_w,
+                    row_h,
+                    |s: &mut Studio, tx| {
+                        s.director_dispatch_history(HistoryEvent::Close, tx);
+                    },
+                )
+                .role("menuitem")
+                .fill(c(SELECTED))
+                .hover(c(HOVER))
+                .press(c(ROW.pressed))
+                .a11y_selected(true)
+            } else {
+                let row = controls::action(
+                    key.clone(),
+                    tip.clone(),
+                    list_w,
+                    row_h,
+                    move |s: &mut Studio, tx| {
+                        let busy = s.session.director_busy();
+                        s.director_dispatch_history(HistoryEvent::OpenThread { id, busy }, tx);
+                    },
+                )
+                .role("menuitem")
+                .a11y_selected(selected);
+                if selected {
+                    row.fill(c(SELECTED)).hover(c(HOVER)).press(c(ROW.pressed))
+                } else {
+                    row.hover(c(ROW.hover)).press(c(ROW.pressed))
+                }
+            };
+            let title_max_w = (list_w - if selected { 50. } else { 24. }).max(40.);
+            let mut inner = rune::row()
+                .size(list_w, row_h)
+                .px(space::XS)
+                .gap(space::XS)
+                .items_center()
+                .child(
+                    caption(
+                        trim(title_text, 48),
+                        font::BODY,
+                        if selected { font::MEDIUM } else { font::NORMAL },
+                        if disabled { LABEL.disabled } else { INK },
+                    )
+                    .max_w(title_max_w)
+                    .single_line()
+                    .truncate_fade(),
+                )
+                .child(el().grow(1.));
+            if selected {
+                inner = inner.child(
+                    paida_ui::glyph::scaled("check", metrics::LABEL_ICON, INK).shrink_by(0.),
+                );
+            }
+            let row = base.shrink_by(0.).radius(radius::ELEMENT).child(inner);
+            log = log.child(paida_ui::hint::<Studio>(row, &key, &tip));
         }
     }
 
     let mut menu = rect(
-        space::SM,
-        44. - space::XS * (1. - t),
+        space::XS,
+        metrics::DIRECTOR_HEADER - space::XS - space::XS * (1. - t),
         width,
         height,
         radius::MENU,
@@ -183,27 +284,14 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
     )
     .key("director-history")
     .role("menu")
-    .label("对话历史")
+    .label("会话列表")
     .border(space::HAIR, c(EDGE_SOFT))
     .elevation(POPOVER_SHADOW)
     .on_wheel_any(|_, _| true)
     .on_magnify(|_: &mut Studio, _, _| true)
-    .child(super::super::panel_backing(width, height))
-    .child(title("对话历史", font::BODY, space::MD, 12.))
-    .child(
-        controls::tool(
-            "director-history-back",
-            "close",
-            "关闭对话历史",
-            28.,
-            28.,
-            Style::Plain,
-            |s: &mut Studio, tx| s.director_dispatch_history(HistoryEvent::Close, tx),
-        )
-        .absolute(width - 36., 7.),
-    );
+    .child(super::super::panel_backing(width, height));
 
-    if let Some(rt) = rt {
+    if show_search && let Some(rt) = rt {
         let search = rune::text_input(
             &rt.history_search,
             rune::TextStyle::new(font::CAPTION, font::NORMAL),
@@ -213,7 +301,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
         .placeholder("搜索对话或模型…", c(PLACEHOLDER))
         .color(c(INK))
         .caret(c(BLUE), c(SELECTION))
-        .size(width - space::MD * 2., 26.)
+        .size((list_w - 66.).max(80.), 20.)
         .on_edit(|s: &mut Studio| {
             &mut s
                 .shell
@@ -223,16 +311,40 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> Option<El> {
                 .history_search
         });
         menu = menu.child(
-            el().size(width - space::MD, 28.)
+            rune::row()
+                .size(list_w, metrics::HIT)
+                .px(space::XS)
+                .gap(6.)
+                .items_center()
                 .radius(radius::ELEMENT)
                 .fill(c(INPUT))
-                .border(space::HAIR, c(EDGE))
-                .child(search.absolute(space::XS, 4.))
-                .absolute(space::XS, 40.),
+                .border(
+                    space::HAIR,
+                    c(if rt.history_search.focused {
+                        FIELD.focus
+                    } else {
+                        EDGE_SOFT
+                    }),
+                )
+                .child(paida_ui::glyph::scaled("search", metrics::LABEL_ICON, MUTED).shrink_by(0.))
+                .child(search)
+                .child(controls::tool(
+                    "director-history-back",
+                    "close",
+                    "关闭会话列表",
+                    24.,
+                    24.,
+                    Style::Plain,
+                    |s: &mut Studio, tx| {
+                        s.director_dispatch_history(HistoryEvent::Close, tx);
+                        tx.focus("list-conversations", false);
+                    },
+                ))
+                .absolute(pad, pad),
         );
     }
 
-    let menu = menu.child(log.absolute(space::XS, list_y)).layer_opacity(t);
+    let menu = menu.child(log.absolute(pad, list_y)).layer_opacity(t);
     let layer = box_at(0., 0., w, h)
         .child(
             super::super::scrim(w, h).on_press(|s: &mut Studio, tx: &mut Tx| {

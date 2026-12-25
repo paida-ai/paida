@@ -5,10 +5,10 @@ use paida_service::{
     operations::{Link, Reconnect},
 };
 use rune::{Color, Drag, Shape, canvas};
-use std::collections::BTreeSet;
 
 pub(super) const HIT_RADIUS: f32 = 7.;
-const SEGMENTS: usize = 32;
+const RETURN_BOUNDS: f32 = 180.;
+const DRAG_THRESHOLD: f32 = 4.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WireEnd {
@@ -24,168 +24,232 @@ pub(super) struct ReconnectDrag {
     pub cursor: Point,
 }
 
-pub(super) fn port_pos(s: &Studio, id: Id, output: bool) -> Point {
+fn node_edge(s: &Studio, id: Id, output: bool) -> Point {
     let p = s.location(id);
     let zoom = s.session.board.view.zoom;
     let size = s.session.board.nodes[&id].size;
     [
-        p[0] + if output {
-            zoom * size[0] + 12.
-        } else {
-            -12.
-        },
+        p[0] + if output { zoom * size[0] } else { 0. },
         p[1] + zoom * size[1] * 0.5,
     ]
 }
 
+fn port_scale(zoom: f32) -> f32 {
+    (zoom * 1.65).clamp(0.6, 1.)
+}
+
+pub(super) fn port_pos(s: &Studio, id: Id, output: bool) -> Point {
+    let [x, y] = node_edge(s, id, output);
+    let offset = 18. * port_scale(s.board.view.zoom);
+    [x + if output { offset } else { -offset }, y]
+}
+
+struct Edge {
+    ids: (Id, Id),
+    start: Point,
+    end: Point,
+    active: bool,
+}
+
+/// Share culling between paint, animation and both mouse buttons. Endpoints
+/// outside the window do not imply the curve is outside the window.
+fn visible_edge(s: &Studio, (a, b): (Id, Id), active: bool) -> Option<Edge> {
+    if s.editor
+        .reconnect
+        .is_some_and(|r| r.old_from == a && r.old_to == b)
+    {
+        return None;
+    }
+    let [w, h] = s.editor.viewport.get();
+    let start = node_edge(s, a, true);
+    let end = node_edge(s, b, false);
+    let pad = if end[0] < start[0] {
+        RETURN_BOUNDS
+    } else {
+        HIT_RADIUS
+    };
+    if start[0].max(end[0]) < -pad
+        || start[0].min(end[0]) > w + pad
+        || start[1].max(end[1]) < -pad
+        || start[1].min(end[1]) > h + pad
+    {
+        return None;
+    }
+    Some(Edge {
+        ids: (a, b),
+        start,
+        end,
+        active,
+    })
+}
+
+fn visible_edges(s: &Studio) -> impl Iterator<Item = Edge> + '_ {
+    let selected: std::collections::BTreeSet<_> = s.session.selected.iter().copied().collect();
+    s.board.links().filter_map(move |(a, b)| {
+        let active = s.editor.selected_link == Some((a, b))
+            || selected.contains(&a)
+            || selected.contains(&b);
+        visible_edge(s, (a, b), active)
+    })
+}
+
+/// Animation polling uses the board's forward and reverse indexes. It must
+/// not walk the entire project for each tick of a single selected edge.
+pub(super) fn animated_edge_visible(s: &Studio) -> bool {
+    if s.editor.hide_wires || s.board.view.zoom < 0.05 {
+        return false;
+    }
+    if let Some((a, b)) = s.editor.selected_link
+        && s.board.has_link(a, b)
+        && visible_edge(s, (a, b), true).is_some()
+    {
+        return true;
+    }
+    if s.session.selected.is_empty() {
+        return false;
+    }
+    let ids = s.session.selected.iter().copied().collect();
+    s.board
+        .touching(&ids)
+        .any(|edge| visible_edge(s, edge, true).is_some())
+}
+
 pub(super) fn curve_points(a: Point, b: Point) -> Vec<Point> {
-    if (a[1] - b[1]).abs() < 0.5 && a[0] < b[0] {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    if dy.abs() < 0.5 && dx >= 0. {
         return vec![a, b];
     }
-    let bend = (0.51 * (b[0] - a[0]).abs()).clamp(45., 280.);
-    (0..=SEGMENTS)
+    let bend = if dx >= 0. {
+        (dx * 0.52).max(8.).min(dx * 0.85)
+    } else {
+        (dx.abs() * 0.32 + dy.abs() * 0.25).clamp(40., 164.)
+    };
+    // Route a reverse link around the cards, including level nodes where a
+    // symmetric cubic would otherwise double back through the source.
+    let reverse = dx < 0. && dy.abs() < 140.;
+    // The visible curve is measured in screen points. Use short polylines
+    // around thumbnails and more detail on magnified arcs. Even subdivision
+    // keeps the reconnect grip exactly at t = 0.5 at every zoom.
+    let span = dx.abs().max(dy.abs()).max(bend);
+    let minimum = if reverse { 32. } else { 8. };
+    let segments = 2 * span.sqrt().ceil().clamp(minimum, 64.) as usize;
+    (0..=segments)
         .map(|i| {
-            let t = i as f32 / SEGMENTS as f32;
+            let t = i as f32 / segments as f32;
             let u = 1. - t;
+            let weight = t * t * (1. + 2. * u);
+            let bow = if reverse {
+                let side = 4. * u * t;
+                side * side * (140. - dy.abs())
+            } else {
+                0.
+            };
             [
-                a[0] * u * u * u
-                    + 3. * u * u * t * (a[0] + bend)
-                    + 3. * u * t * t * (b[0] - bend)
-                    + b[0] * t * t * t,
-                a[1] * (u * u * u + 3. * u * u * t) + b[1] * (3. * u * t * t + t * t * t),
+                a[0] + dx * weight + 3. * bend * t * u * (u - t),
+                a[1] + dy * weight + bow,
             ]
         })
         .collect()
 }
 
 pub(super) fn curve_midpoint(a: Point, b: Point) -> Point {
-    if (a[1] - b[1]).abs() < 0.5 && a[0] < b[0] {
+    let pts = curve_points(a, b);
+    if pts.len() == 2 {
         return [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
     }
-    let bend = (0.51 * (b[0] - a[0]).abs()).clamp(45., 280.);
-    let t = 0.5f32;
-    let u = 0.5f32;
-    [
-        a[0] * u * u * u
-            + 3. * u * u * t * (a[0] + bend)
-            + 3. * u * t * t * (b[0] - bend)
-            + b[0] * t * t * t,
-        a[1] * (u * u * u + 3. * u * u * t) + b[1] * (3. * u * t * t + t * t * t),
-    ]
+    pts[pts.len() / 2]
 }
 
-fn seg_distance(p: Point, a: Point, b: Point) -> f32 {
-    let abx = b[0] - a[0];
-    let aby = b[1] - a[1];
-    let len_sq = abx * abx + aby * aby;
-    let t = if len_sq <= f32::EPSILON {
-        0.
-    } else {
-        (((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / len_sq).clamp(0., 1.)
-    };
-    let qx = a[0] + abx * t;
-    let qy = a[1] + aby * t;
-    (p[0] - qx).hypot(p[1] - qy)
+fn interpolate(a: Point, b: Point, t: f32) -> Point {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 }
 
-pub(super) fn hit_test_wire(
-    s: &Studio,
-    screen_pt: Point,
-    visible: &BTreeSet<Id>,
-) -> Option<(Id, Id)> {
-    let mut best: Option<((Id, Id), f32)> = None;
-    for (a, b) in s.session.board.touching(visible) {
-        let pts = curve_points(port_pos(s, a, true), port_pos(s, b, false));
-        let dist = pts
-            .windows(2)
-            .map(|seg| seg_distance(screen_pt, seg[0], seg[1]))
-            .fold(f32::MAX, f32::min);
-        if dist <= HIT_RADIUS && best.is_none_or(|(_, d)| dist < d) {
-            best = Some(((a, b), dist));
-        }
+fn distance(a: Point, b: Point) -> f32 {
+    (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
+pub(super) fn hit_test_wire(s: &Studio, p: Point) -> Option<(Id, Id)> {
+    hit_test(s, p, None)
+}
+
+fn hit_test(s: &Studio, p: Point, over: Option<Id>) -> Option<(Id, Id)> {
+    if s.editor.hide_wires {
+        return None;
     }
-    best.map(|(edge, _)| edge)
-}
-
-pub(super) fn curve_at(a: Point, b: Point, t: f32) -> Point {
-    let t = t.clamp(0., 1.);
-    if (a[1] - b[1]).abs() < 0.5 && a[0] < b[0] {
-        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-    }
-    let bend = (0.51 * (b[0] - a[0]).abs()).clamp(45., 280.);
-    let u = 1. - t;
-    [
-        a[0] * u * u * u
-            + 3. * u * u * t * (a[0] + bend)
-            + 3. * u * t * t * (b[0] - bend)
-            + b[0] * t * t * t,
-        a[1] * (u * u * u + 3. * u * u * t) + b[1] * (3. * u * t * t + t * t * t),
-    ]
-}
-
-fn curve_tangent(a: Point, b: Point, t: f32) -> Point {
-    let p0 = curve_at(a, b, (t - 0.01).max(0.));
-    let p1 = curve_at(a, b, (t + 0.01).min(1.));
-    let dx = p1[0] - p0[0];
-    let dy = p1[1] - p0[1];
-    let len = dx.hypot(dy).max(1e-4);
-    [dx / len, dy / len]
-}
-
-fn stroke_flow_pulse(mut shape: Shape, a: Point, b: Point, head: f32, animated: bool) -> Shape {
-    let dark = paida_ui::appearance::dark();
-    if !animated {
-        // Under Reduce Motion, render a crisp static directional arrow at midpoint.
-        let tip = curve_at(a, b, 0.52);
-        let [tx, ty] = curve_tangent(a, b, 0.52);
-        let [nx, ny] = [-ty, tx];
-        let back = [tip[0] - tx * 7., tip[1] - ty * 7.];
-        let wing_l = [back[0] + nx * 4.5, back[1] + ny * 4.5];
-        let wing_r = [back[0] - nx * 4.5, back[1] - ny * 4.5];
-        return shape.stroke(vec![wing_l, tip, wing_r], 1.8, c(tone::BLUE));
-    }
-    // Draw a glowing directional energy comet sweeping smoothly from `a` -> `b`
-    // (upstream -> downstream) so data flow direction is unmistakable.
-    let tail_len = 0.20_f32;
-    let steps = 8usize;
-    for i in 0..steps {
-        let f0 = i as f32 / steps as f32;
-        let f1 = (i + 1) as f32 / steps as f32;
-        let t0 = head - tail_len * (1. - f0);
-        let t1 = head - tail_len * (1. - f1);
-        if t1 <= 0. || t0 >= 1. {
+    let mut best = None;
+    // Over a card, reserve only the center of the foreground stroke. The
+    // wider background target should not steal a card drag or movie click.
+    let mut min_d = if over.is_some() { 3. } else { HIT_RADIUS };
+    for edge in visible_edges(s) {
+        if over.is_some_and(|id| !edge.active || id == edge.ids.0 || id == edge.ids.1) {
             continue;
         }
-        let s0 = t0.clamp(0., 1.);
-        let s1 = t1.clamp(0., 1.);
-        if (s1 - s0).abs() < 1e-4 {
+        // In a dense graph most visible links are far from the pointer.
+        // A forward cubic lies between its endpoints. Backward curves can
+        // loop outside that box, so retain their complete return envelope.
+        let [a, b] = [edge.start, edge.end];
+        let pad = if b[0] < a[0] { RETURN_BOUNDS } else { min_d };
+        if p[0] < a[0].min(b[0]) - pad
+            || p[0] > a[0].max(b[0]) + pad
+            || p[1] < a[1].min(b[1]) - pad
+            || p[1] > a[1].max(b[1]) + pad
+        {
             continue;
         }
-        let pts = vec![
-            curve_at(a, b, s0),
-            curve_at(a, b, (s0 + s1) * 0.5),
-            curve_at(a, b, s1),
-        ];
-        let glow_alpha = (f1 * f1) * if dark { 0.34 } else { 0.24 };
-        shape = shape.stroke(pts.clone(), 5.8 * (0.45 + 0.55 * f1), c(tone::BLUE).alpha(glow_alpha));
-        let core_col = if f1 > 0.65 {
-            if dark { c(tone::SKY) } else { c(tone::BRAND) }
-        } else {
-            c(tone::LINK)
-        };
-        let core_alpha = (f1 * 0.95).clamp(0.08, 0.98);
-        shape = shape.stroke(pts, 2.2 + 1.1 * f1, core_col.alpha(core_alpha));
+        let points = curve_points(a, b);
+        for seg in points.windows(2) {
+            let [a, b] = [seg[0], seg[1]];
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let t =
+                ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy).max(f32::EPSILON);
+            let d = distance(p, interpolate(a, b, t.clamp(0., 1.)));
+            if d <= min_d {
+                min_d = d;
+                best = Some(edge.ids);
+            }
+        }
     }
-    // Crisp directional chevron & bright head tip at `head`.
-    if (0.04..=0.98).contains(&head) {
-        let tip = curve_at(a, b, head);
-        let [tx, ty] = curve_tangent(a, b, head);
-        let [nx, ny] = [-ty, tx];
-        let back = [tip[0] - tx * 6.5, tip[1] - ty * 6.5];
-        let wing_l = [back[0] + nx * 4., back[1] + ny * 4.];
-        let wing_r = [back[0] - nx * 4., back[1] - ny * 4.];
-        let head_col = if dark { c(tone::SKY) } else { c(tone::BLUE) };
-        shape = shape.stroke(vec![wing_l, tip, wing_r], 1.9, head_col.alpha(0.95));
+    best
+}
+
+/// A short, soft glint travels at uniform distance along the *drawn* line.
+/// Sampling by Bézier parameter makes steep sections visibly accelerate.
+fn flow(mut shape: Shape, pts: &[Point], phase: f32, width: f32) -> Shape {
+    let length = pts.windows(2).map(|v| distance(v[0], v[1])).sum::<f32>();
+    if length < 3. {
+        return shape;
+    }
+    let half = (length * 0.14).clamp(6., 46.).min(length * 0.45);
+    let head = phase * (length + half * 2.) - half;
+    let from = (head - half).max(0.);
+    let to = (head + half).min(length);
+    let mut walked = 0.;
+    for pair in pts.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let span = distance(a, b);
+        let lo = from.max(walked);
+        let hi = to.min(walked + span);
+        if hi > lo {
+            let steps = ((hi - lo) / (half * 0.25)).ceil() as usize;
+            let mut start = interpolate(a, b, (lo - walked) / span);
+            for i in 1..=steps {
+                let d = lo + (hi - lo) * i as f32 / steps as f32;
+                let end = interpolate(a, b, (d - walked) / span);
+                let k = ((d - head) / half).abs().min(1.);
+                let light = 1. - k * k;
+                let ink = c(tone::WIRE_GLEAM.mix(tone::BLUE, k));
+                shape = shape
+                    .stroke(vec![start, end], width * 3.8, ink.alpha(0.17 * light))
+                    .stroke(vec![start, end], width * 1.45, ink.alpha(0.94 * light));
+                start = end;
+            }
+        }
+        walked += span;
+        if walked >= to {
+            break;
+        }
     }
     shape
 }
@@ -195,6 +259,36 @@ fn stroke_link(shape: Shape, a: Point, b: Point, col: Color, width: f32) -> Shap
 }
 
 impl Studio {
+    fn open_port(&mut self, id: Id, output: bool, anchor: Point, tx: &mut Tx) {
+        if !self.shell.enabled || self.editor.hide_wires || self.board.get(id).is_none() {
+            return;
+        }
+        tx.blur();
+        if output {
+            self.downstream_menu(id, anchor, false);
+        } else {
+            self.sync_text();
+            self.editor.selected_link = None;
+            self.session.selected = vec![id];
+            self.after_edit();
+            self.draft.close_popover();
+            self.draft
+                .toggle_popover(super::super::panel::NodePopover::InputPort);
+        }
+        tx.instant();
+    }
+
+    pub(in crate::studio) fn pick_crossing_wire(&mut self, id: Id, p: Point) -> Option<(Id, Id)> {
+        if self.editor.selected_link.is_none() && self.session.selected.is_empty() {
+            return None;
+        }
+        let edge = hit_test(self, p, Some(id))?;
+        self.editor.selected_link = Some(edge);
+        self.session.selected.clear();
+        self.sync_text();
+        Some(edge)
+    }
+
     pub(super) fn wire_drag(
         &mut self,
         id: Id,
@@ -208,10 +302,14 @@ impl Studio {
         self.editor.wire = Some((id, from_output, p));
         if d.phase == Phase::Up {
             self.editor.wire = None;
-            if d.cancelled() {
+            if d.cancelled() || self.editor.hide_wires || self.board.get(id).is_none() {
                 return;
             }
-            if let Some(other) = self.find_drop_node(p, Some(id)) {
+            if d.dx.hypot(d.dy) < DRAG_THRESHOLD {
+                self.open_port(id, from_output, anchor, tx);
+                return;
+            }
+            if let Some(other) = self.find_drop_node(p, id) {
                 let (from, to) = if from_output {
                     (id, other)
                 } else {
@@ -224,6 +322,14 @@ impl Studio {
                 } else {
                     Operation::Disconnect(link)
                 });
+            } else if from_output && self.shell.enabled {
+                let [w, h] = self.editor.viewport.get();
+                if (self.shell.left(w)..w).contains(&p[0])
+                    && (tone::metrics::TITLE_BAR..h).contains(&p[1])
+                    && !near_card(self, id, p)
+                {
+                    self.downstream_menu(id, p, true);
+                }
             }
         }
     }
@@ -247,14 +353,14 @@ impl Studio {
         });
         if d.phase == Phase::Up {
             self.editor.reconnect = None;
-            if d.cancelled() || d.dx.hypot(d.dy) < 2. {
+            if d.cancelled() || d.dx.hypot(d.dy) < DRAG_THRESHOLD || self.editor.hide_wires {
                 return;
             }
             let fixed = match end {
                 WireEnd::From => old_to,
                 WireEnd::To => old_from,
             };
-            if let Some(target) = self.find_drop_node(p, Some(fixed)) {
+            if let Some(target) = self.find_drop_node(p, fixed) {
                 let (new_from, new_to) = match end {
                     WireEnd::From => (target, old_to),
                     WireEnd::To => (old_from, target),
@@ -278,83 +384,98 @@ impl Studio {
         }
     }
 
-    fn find_drop_node(&self, screen_pt: Point, exclude: Option<Id>) -> Option<Id> {
-        let at = self.session.board.view.world(screen_pt);
-        let pad = 24. / self.session.board.view.zoom;
-        self.session
-            .board
-            .in_rect([at[0] - pad, at[1] - pad], [at[0] + pad, at[1] + pad])
+    pub(super) fn find_drop_node(&self, screen_pt: Point, exclude: Id) -> Option<Id> {
+        let view = self.board.view;
+        let [x, y] = view.world(screen_pt);
+        let pad = 24. * port_scale(view.zoom) / view.zoom;
+        // At overview scale several cards can share one port's hit region.
+        // Prefer the nearest card, using paint order only for overlapping cards.
+        self.board
+            .in_rect([x - pad, y - pad], [x + pad, y + pad])
             .into_iter()
-            .rev()
-            .find(|id| Some(*id) != exclude)
+            .filter(|&id| id != exclude)
+            .filter_map(|id| {
+                let node = &self.board.nodes[&id];
+                let [l, t] = node.pos;
+                let dx = x - x.clamp(l, l + node.size[0]);
+                let dy = y - y.clamp(t, t + node.size[1]);
+                let d = dx.hypot(dy);
+                (d <= pad).then_some((d, self.session.selected.contains(&id), id))
+            })
+            .min_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| b.2.cmp(&a.2))
+            })
+            .map(|(_, _, id)| id)
     }
 }
 
-pub(super) fn draw_wires(
-    s: &Studio,
-    ids: &BTreeSet<Id>,
-    w: f32,
-    h: f32,
-    mut page: El,
-) -> El {
-    let mut shape = Shape::new();
-    let reconnecting = s.editor.reconnect;
-    let active_link = s.editor.selected_link;
-    let animated = !s.shell.reduce_motion();
-    let phase = s.editor.wire_phase;
-    for (a, b) in s.session.board.touching(ids) {
-        if reconnecting.is_some_and(|r| r.old_from == a && r.old_to == b) {
-            continue;
-        }
-        let is_picked = active_link == Some((a, b));
-        let highlighted =
-            is_picked || s.session.selected.contains(&a) || s.session.selected.contains(&b);
-        let p_from = port_pos(s, a, true);
-        let p_to = port_pos(s, b, false);
-        shape = stroke_link(
-            shape,
-            p_from,
-            p_to,
-            if highlighted {
-                c(tone::BLUE)
+/// Paint quiet lines behind the nodes. Keep the active paths on a separate
+/// layer so they can be followed across a crowded board.
+pub(super) fn wire_layers(s: &Studio, w: f32, h: f32) -> (El, El) {
+    let mut quiet = Shape::new();
+    let mut active = Shape::new();
+    let animated = !s.shell.reduce_motion() && !s.snapshot && s.board.view.zoom >= 0.05;
+    let scale = (s.board.view.zoom * 1.6).clamp(0.62, 1.);
+    let width = 1.05 * scale;
+    if !s.editor.hide_wires {
+        for edge in visible_edges(s) {
+            let pts = curve_points(edge.start, edge.end);
+            if edge.active {
+                let picked = s.editor.selected_link == Some(edge.ids);
+                let stroke = if picked { 1.8 } else { 1.32 } * scale;
+                if animated {
+                    active = active.stroke(pts.clone(), stroke, c(tone::WIRE_FLOW));
+                    active = flow(active, &pts, s.editor.wire_phase, stroke);
+                } else {
+                    active = active.stroke(pts, stroke, c(tone::WIRE_FLOW));
+                }
             } else {
-                c(tone::CONNECTOR)
-            },
-            if is_picked {
-                2.6
-            } else if highlighted {
-                1.85
-            } else {
-                1.55
-            },
-        );
-        if highlighted {
-            // Stagger dual pulses slightly on long wires for smooth continuous motion.
-            shape = stroke_flow_pulse(shape, p_from, p_to, phase, animated);
-            let span = (p_to[0] - p_from[0]).hypot(p_to[1] - p_from[1]);
-            if animated && span > 260. {
-                let second = (phase + 0.5) % 1.0;
-                shape = stroke_flow_pulse(shape, p_from, p_to, second, true);
+                let hovered = s
+                    .editor
+                    .hovered_node
+                    .is_some_and(|id| id == edge.ids.0 || id == edge.ids.1);
+                let ink = c(tone::WIRE).alpha(if hovered { 0.86 } else { 0.45 });
+                quiet = quiet.stroke(pts, width, ink);
             }
         }
     }
-    if let Some((id, from_output, p)) = s.editor.wire {
+    if let Some((id, from_output, p)) = s.editor.wire.or_else(|| s.wire_preview())
+        && !s.editor.hide_wires
+        && s.board.get(id).is_some()
+    {
         let (start, end) = if from_output {
             (port_pos(s, id, true), p)
         } else {
             (p, port_pos(s, id, false))
         };
-        shape = stroke_link(shape, start, end, c(tone::BLUE), 2.0);
+        active = stroke_link(active, start, end, c(tone::WIRE_FLOW), 1.5);
     }
-    if let Some(drag) = reconnecting {
+    if let Some(drag) = s.editor.reconnect
+        && s.board.has_link(drag.old_from, drag.old_to)
+    {
         let (start, end) = match drag.end {
             WireEnd::From => (drag.cursor, port_pos(s, drag.old_to, false)),
             WireEnd::To => (port_pos(s, drag.old_from, true), drag.cursor),
         };
-        shape = stroke_link(shape, start, end, c(tone::BLUE), 2.2);
+        active = stroke_link(active, start, end, c(tone::WIRE_FLOW), 1.5);
     }
-    page = page.child(canvas(shape).size(w, h).absolute(0., 0.));
+    (
+        canvas(quiet).key("wires").size(w, h).absolute(0., 0.),
+        canvas(active)
+            .key("active-wires")
+            .size(w, h)
+            .absolute(0., 0.),
+    )
+}
 
+pub(super) fn wire_handles(s: &Studio, mut page: El) -> El {
+    if s.editor.hide_wires {
+        return page;
+    }
+    let reconnecting = s.editor.reconnect;
+    let active_link = s.editor.selected_link;
     let port_cursor = if s.editor.right_pan.is_some() || s.editor.panning {
         Cursor::Grabbing
     } else {
@@ -368,7 +489,7 @@ pub(super) fn draw_wires(
     {
         let start = port_pos(s, a, true);
         let end = port_pos(s, b, false);
-        let mid = curve_midpoint(start, end);
+        let mid = curve_midpoint(node_edge(s, a, true), node_edge(s, b, false));
         let unlink_btn = controls::icon(
             "wire-unlink",
             "unlink",
@@ -414,11 +535,32 @@ pub(super) fn draw_wires(
     page
 }
 
+fn near_card(s: &Studio, id: Id, [x, y]: Point) -> bool {
+    let [l, t] = s.location(id);
+    let [w, h] = s.board.nodes[&id].size;
+    let z = s.board.view.zoom;
+    let margin = 36. * port_scale(z);
+    (l - margin..=l + w * z + margin).contains(&x) && (t - margin..=t + h * z + margin).contains(&y)
+}
+
 pub(super) fn draw_ports(s: &Studio, id: Id, selected: bool, mut page: El) -> El {
     let hovered = s.editor.hovered_node == Some(id);
     let wiring = s.editor.wire.is_some() || s.editor.reconnect.is_some();
-    let show_port = selected || hovered || wiring;
-    let active_port = selected || hovered;
+    let z = s.board.view.zoom;
+    let near_drag = if let Some((source, _, cursor)) = s.editor.wire {
+        source == id || near_card(s, id, cursor)
+    } else {
+        s.editor
+            .reconnect
+            .is_some_and(|r| near_card(s, id, r.cursor))
+    };
+    let show_port = selected || hovered || near_drag;
+    if s.editor.hide_wires || (!show_port && z < 0.4) || z < 0.06 {
+        return page;
+    }
+    let scale = port_scale(z);
+    let diameter = 18. * scale;
+    let hit = (diameter + 8.).min(36. * scale);
     let port_cursor = if s.editor.right_pan.is_some() || s.editor.panning {
         Cursor::Grabbing
     } else {
@@ -434,35 +576,44 @@ pub(super) fn draw_ports(s: &Studio, id: Id, selected: bool, mut page: El) -> El
         }
         let anchor = port_pos(s, id, output);
         let badge = el()
-            .size(18., 18.)
-            .radius(9.)
+            .size(diameter, diameter)
+            .radius(diameter * 0.5)
             .center()
-            .fill(c(tone::SURF).alpha(if active_port { 0.98 } else { 0.88 }))
+            .fill(c(tone::CANVAS_PORT))
             .border(
-                1.3,
-                if active_port {
-                    c(tone::BLUE)
+                scale,
+                c(if wiring {
+                    tone::WIRE_FLOW
                 } else {
-                    c(tone::EDGE_STRONG)
-                },
+                    tone::SUBTLE
+                }),
             )
-            .child(controls::glyph(
+            .child(paida_ui::glyph::scaled(
                 "plus",
-                10.,
-                if active_port { tone::BLUE } else { tone::MUTED },
+                11. * scale,
+                if wiring { tone::WIRE_FLOW } else { tone::LESS },
             ))
             .layer_opacity(if show_port { 1. } else { 0. });
+        let key = format!("port-{id}-{output}");
+        let label = if output {
+            "拖动连线或点击创建下游节点"
+        } else {
+            "拖动连线或点击选择输入参考"
+        };
         let port = el()
-            .key(format!("port-{id}-{output}"))
-            .size(22., 22.)
-            .absolute(anchor[0] - 11., anchor[1] - 11.)
+            .key(key)
+            .size(hit, hit)
+            .absolute(anchor[0] - hit * 0.5, anchor[1] - hit * 0.5)
             .center()
             .cursor(port_cursor)
-            .label(if output {
-                "拖动引出连线"
-            } else {
-                "拖动连接输入"
-            })
+            .button_role()
+            .focusable(selected)
+            .radius(hit * 0.5)
+            .hover(c(tone::ROW.hover))
+            .press(c(tone::ROW.pressed))
+            .label(label)
+            .help(label)
+            .on_press(move |s: &mut Studio, tx: &mut Tx| s.open_port(id, output, anchor, tx))
             .on_hover_change(move |s: &mut Studio, over, tx| {
                 if over {
                     s.editor.hovered_node = Some(id);

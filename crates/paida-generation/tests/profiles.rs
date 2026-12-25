@@ -7,6 +7,32 @@ use paida_generation::{
 use serde_json::json;
 use std::{path::Path, sync::atomic::AtomicBool};
 
+struct TestFile(std::path::PathBuf);
+
+impl TestFile {
+    fn new() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "paida-profile-{}-{nanos}-{serial}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir.join("generation.json"))
+    }
+}
+
+impl Drop for TestFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+
 fn examples() -> Catalogue {
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/generation/generation.example.json");
@@ -221,9 +247,11 @@ fn disabled_model_is_hidden_from_effective_models_and_rejected_by_select() {
     profile.base_url = "https://api.openai.com/v1".into();
     profile.capabilities = vec![Chat];
 
-    let mut m_on = paida_generation::ModelEntry::new("m-on".into(), paida_generation::ModelModality::Text);
+    let mut m_on =
+        paida_generation::ModelEntry::new("m-on".into(), paida_generation::ModelModality::Text);
     m_on.enabled = true;
-    let mut m_off = paida_generation::ModelEntry::new("m-off".into(), paida_generation::ModelModality::Text);
+    let mut m_off =
+        paida_generation::ModelEntry::new("m-off".into(), paida_generation::ModelModality::Text);
     m_off.enabled = false;
     profile.models = vec![m_on.clone(), m_off];
     validate_profile(&profile).unwrap();
@@ -270,7 +298,12 @@ fn disabled_model_is_hidden_from_effective_models_and_rejected_by_select() {
     }))
     .unwrap();
     assert!(legacy.enabled);
-    assert!(serde_json::to_value(&legacy).unwrap().get("enabled").is_none());
+    assert!(
+        serde_json::to_value(&legacy)
+            .unwrap()
+            .get("enabled")
+            .is_none()
+    );
     let mut off = legacy;
     off.enabled = false;
     assert_eq!(serde_json::to_value(&off).unwrap()["enabled"], json!(false));
@@ -319,45 +352,14 @@ fn openai_profile_without_models_passes_validation() {
 
 #[test]
 fn catalogue_save_make_default_only_inserts_supported_capabilities() {
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    struct EnvGuard<'a> {
-        _lock: std::sync::MutexGuard<'a, ()>,
-        prev: Option<std::ffi::OsString>,
-        dir: std::path::PathBuf,
-    }
-    impl Drop for EnvGuard<'_> {
-        fn drop(&mut self) {
-            unsafe {
-                match &self.prev {
-                    Some(val) => std::env::set_var("PAIDA_GENERATION_CONFIG", val),
-                    None => std::env::remove_var("PAIDA_GENERATION_CONFIG"),
-                }
-            }
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-    let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("paida-profiles-save-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let prev = std::env::var_os("PAIDA_GENERATION_CONFIG");
-    let _guard = EnvGuard {
-        _lock: lock,
-        prev,
-        dir: dir.clone(),
-    };
-    unsafe {
-        std::env::set_var("PAIDA_GENERATION_CONFIG", dir.join("generation.json"));
-    }
-
+    let fixture = TestFile::new();
     let mut mixed = Profile::new(Driver::Openai, "svc-mixed".into());
     mixed.name = "混合服务".into();
     mixed.base_url = "https://api.openai.com/v1".into();
-    let chat_on = paida_generation::ModelEntry::new("m-chat".into(), paida_generation::ModelModality::Text);
-    let mut img_off = paida_generation::ModelEntry::new("m-img".into(), paida_generation::ModelModality::Image);
+    let chat_on =
+        paida_generation::ModelEntry::new("m-chat".into(), paida_generation::ModelModality::Text);
+    let mut img_off =
+        paida_generation::ModelEntry::new("m-img".into(), paida_generation::ModelModality::Image);
     img_off.enabled = false;
     mixed.models = vec![chat_on, img_off];
     mixed.sync_capabilities_from_models();
@@ -365,7 +367,7 @@ fn catalogue_save_make_default_only_inserts_supported_capabilities() {
     assert!(mixed.supports(Chat));
     assert!(!mixed.supports(Image));
 
-    let mut cat = Catalogue::default();
+    let mut cat = Catalogue::default().for_new_file(&fixture.0).unwrap();
     cat.save(mixed, None, Some(true)).unwrap();
     let defaults = cat.default_ids();
     assert_eq!(defaults.get(&Chat).map(String::as_str), Some("svc-mixed"));
@@ -378,7 +380,10 @@ fn catalogue_save_make_default_only_inserts_supported_capabilities() {
     empty.base_url = "https://api.openai.com/v1".into();
     empty.capabilities = vec![Chat];
     cat.save(empty, None, Some(true)).unwrap();
-    assert_eq!(cat.default_ids().get(&Chat).map(String::as_str), Some("svc-mixed"));
+    assert_eq!(
+        cat.default_ids().get(&Chat).map(String::as_str),
+        Some("svc-mixed")
+    );
 }
 
 #[test]
@@ -390,7 +395,10 @@ fn profile_chat_protocol_syncs_models_effective_models_and_serde() {
     profile.base_url = "https://api.example.com/v1".into();
     let json_none = serde_json::to_value(&profile).unwrap();
     assert!(json_none.get("chat_protocol").is_none());
-    assert_eq!(profile.effective_chat_protocol(), ChatProtocol::ChatCompletions);
+    assert_eq!(
+        profile.effective_chat_protocol(),
+        ChatProtocol::ChatCompletions
+    );
 
     let m1 = ModelEntry::new("m-one".into(), ModelModality::Text);
     let mut m2 = ModelEntry::new("m-two".into(), ModelModality::Text);
@@ -451,7 +459,12 @@ fn provider_kind_classification_serde_and_strict_validation() {
     legacy_text.base_url = "https://api.example.com/v1".into();
     legacy_text.capabilities = vec![Chat];
     assert_eq!(legacy_text.effective_kind(), ProviderKind::Text);
-    assert!(serde_json::to_value(&legacy_text).unwrap().get("kind").is_none());
+    assert!(
+        serde_json::to_value(&legacy_text)
+            .unwrap()
+            .get("kind")
+            .is_none()
+    );
 
     let mut legacy_media = Profile::new(Driver::Openai, "legacy-media".into());
     legacy_media.name = "旧媒体服务".into();
@@ -514,4 +527,84 @@ fn provider_kind_classification_serde_and_strict_validation() {
         .models
         .push(ModelEntry::new("llm-1".into(), ModelModality::Text));
     assert!(validate_profile(&bad_media_model).is_err());
+}
+
+#[test]
+fn fresh_catalog_never_overwrites_the_device_and_stale_windows_must_reload() {
+    let file = TestFile::new();
+    let mut initial = Catalogue::default().for_new_file(&file.0).unwrap();
+    let mut another_blank = initial.clone();
+    let profile = examples()
+        .resolve(Video, Some("studio-video"))
+        .unwrap()
+        .clone();
+    initial.save(profile.clone(), None, None).unwrap();
+    assert!(
+        another_blank
+            .save(profile.clone(), None, None)
+            .unwrap_err()
+            .contains("未覆盖")
+    );
+    assert!(Catalogue::default().for_new_file(&file.0).is_err());
+    let mut stale = Catalogue::from_path(&file.0, false).unwrap();
+    let mut next = profile.clone();
+    next.name = "新窗口保存的模型".into();
+    initial.save(next, None, None).unwrap();
+    let actual = std::fs::read(&file.0).unwrap();
+    assert!(
+        stale
+            .save(profile.clone(), None, None)
+            .unwrap_err()
+            .contains("未覆盖")
+    );
+    assert!(stale.remove(&profile.id).unwrap_err().contains("未覆盖"));
+    assert_eq!(std::fs::read(&file.0).unwrap(), actual);
+    let mut memory = Catalogue::new(serde_json::from_slice(&actual).unwrap()).unwrap();
+    assert!(
+        memory
+            .save(profile.clone(), None, None)
+            .unwrap_err()
+            .contains("未绑定")
+    );
+    assert!(memory.remove(&profile.id).is_err());
+    let mut reloaded = Catalogue::from_path(&file.0, false).unwrap();
+    assert_eq!(reloaded.profiles()[0].name, "新窗口保存的模型");
+    reloaded.save(profile.clone(), None, None).unwrap();
+    std::fs::remove_file(&file.0).unwrap();
+    assert!(
+        reloaded
+            .save(profile, None, None)
+            .unwrap_err()
+            .contains("未覆盖")
+    );
+    assert!(!file.0.exists());
+}
+
+#[test]
+fn concurrent_save_holds_one_lock_and_preserves_invalid_replacement() {
+    use std::fs::{self, OpenOptions};
+    let file = TestFile::new();
+    let mut catalog = Catalogue::default().for_new_file(&file.0).unwrap();
+    let profile = examples()
+        .resolve(Video, Some("studio-video"))
+        .unwrap()
+        .clone();
+    catalog.save(profile.clone(), None, None).unwrap();
+    let lock = OpenOptions::new()
+        .write(true)
+        .read(true)
+        .open(file.0.with_extension("json.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert!(
+        catalog
+            .remove(&profile.id)
+            .unwrap_err()
+            .contains("其他窗口")
+    );
+    drop(lock);
+    let external = b"interrupted external write";
+    fs::write(&file.0, external).unwrap();
+    assert!(catalog.save(profile, None, None).is_err());
+    assert_eq!(fs::read(&file.0).unwrap(), external);
 }

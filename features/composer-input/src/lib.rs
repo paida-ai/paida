@@ -20,11 +20,28 @@ pub struct ModelChoice {
     pub service_name: String,
     pub model_id: String,
     pub model_label: String,
+    pub provider_default: bool,
     pub supports_vision: bool,
     pub supports_tools: bool,
+    pub reasoning_levels: Vec<String>,
 }
 
 impl ModelChoice {
+    /// Choose the declared model inside the default provider. Keep catalog
+    /// order intact for both the canvas picker and the director.
+    pub fn preferred_index(models: &[Self], service_id: Option<&str>) -> Option<usize> {
+        let first = service_id
+            .and_then(|sid| models.iter().position(|m| m.service_id == sid))
+            .unwrap_or(0);
+        let service = &models.get(first)?.service_id;
+        Some(
+            models
+                .iter()
+                .position(|m| &m.service_id == service && m.provider_default)
+                .unwrap_or(first),
+        )
+    }
+
     pub fn matches(&self, service_id: &str, model_id: &str) -> bool {
         self.service_id == service_id && self.model_id == model_id
     }
@@ -57,6 +74,7 @@ pub struct SendScope {
     pub catalog_rev: Option<u64>,
     pub include_images: bool,
     pub tools_enabled: bool,
+    pub reasoning_level: Option<String>,
     pub ref_count: usize,
     pub image_count: usize,
 }
@@ -137,8 +155,10 @@ pub struct ComposerState {
     context: ThreadContext,
     selected_service: Option<String>,
     selected_model: Option<String>,
+    model_chosen_by_user: bool,
     include_images: bool,
     tools_enabled: bool,
+    reasoning_level: Option<String>,
     picker_open: bool,
     confirm_open: bool,
     suppress_draft: bool,
@@ -170,6 +190,31 @@ impl ComposerState {
 
     pub fn tools_enabled(&self) -> bool {
         self.active_model().is_some_and(|m| m.supports_tools) && self.tools_enabled
+    }
+
+    pub fn reasoning_level(&self) -> Option<&str> {
+        self.reasoning_level.as_deref().filter(|name| {
+            self.active_model()
+                .is_some_and(|m| m.reasoning_levels.iter().any(|v| v == name))
+        })
+    }
+
+    pub fn choose_reasoning(&mut self, level: Option<String>) -> bool {
+        let Some(model) = self.active_model() else {
+            return false;
+        };
+        if level
+            .as_ref()
+            .is_some_and(|v| !model.reasoning_levels.contains(v))
+        {
+            return false;
+        }
+        if self.reasoning_level != level {
+            self.reasoning_level = level;
+            self.clear_consent();
+            self.confirm_open = false;
+        }
+        true
     }
 
     pub fn picker_open(&self) -> bool {
@@ -234,6 +279,8 @@ impl ComposerState {
             self.mode = ComposerMode::Notes;
             self.selected_service = None;
             self.selected_model = None;
+            self.model_chosen_by_user = false;
+            self.reasoning_level = None;
             self.include_images = false;
             self.tools_enabled = false;
             self.picker_open = false;
@@ -241,22 +288,37 @@ impl ComposerState {
             self.clear_consent();
             return;
         }
-        let still_valid = self.active_model().is_some();
-        if !still_valid {
-            let pick = self
-                .default_service_id
-                .as_deref()
-                .and_then(|sid| self.models.iter().find(|m| m.service_id == sid))
-                .unwrap_or(&self.models[0]);
-            self.selected_service = Some(pick.service_id.clone());
-            self.selected_model = Some(pick.model_id.clone());
-            self.clear_consent();
-            self.confirm_open = false;
+        if self.active_model().is_none()
+            || (self.context.thread_id.is_none() && !self.model_chosen_by_user)
+        {
+            self.follow_default_model();
         }
         self.clamp_capabilities();
         if !self.user_pinned_mode {
             self.mode = ComposerMode::Chat;
         }
+    }
+
+    /// A provider change may supply a new default without removing the old
+    /// model. Only follow it in an unbound composer with no explicit choice.
+    fn follow_default_model(&mut self) {
+        self.model_chosen_by_user = false;
+        let Some(index) =
+            ModelChoice::preferred_index(&self.models, self.default_service_id.as_deref())
+        else {
+            return;
+        };
+        let pick = &self.models[index];
+        if self.active_model() == Some(pick) {
+            return;
+        }
+        self.selected_service = Some(pick.service_id.clone());
+        self.selected_model = Some(pick.model_id.clone());
+        self.reasoning_level = None;
+        self.include_images = false;
+        self.tools_enabled = false;
+        self.clear_consent();
+        self.confirm_open = false;
     }
 
     /// Synchronizes catalog entries alongside an opaque revision digest so
@@ -278,6 +340,10 @@ impl ComposerState {
     /// Updates the bound project/thread context and clears suppression on any change.
     pub fn sync_context(&mut self, context: ThreadContext) {
         if self.context != context {
+            if self.context.thread_id.is_some() && context.thread_id.is_none() {
+                self.follow_default_model();
+            }
+            self.reasoning_level = None;
             self.context = context;
             self.clear_consent();
             self.confirm_open = false;
@@ -331,10 +397,12 @@ impl ComposerState {
         };
         let changed = self.selected_service.as_deref() != Some(&found.service_id)
             || self.selected_model.as_deref() != Some(&found.model_id);
+        self.model_chosen_by_user = true;
         self.selected_service = Some(found.service_id);
         self.selected_model = Some(found.model_id);
         self.picker_open = false;
         if changed {
+            self.reasoning_level = None;
             self.clear_consent();
             self.confirm_open = false;
         }
@@ -347,9 +415,11 @@ impl ComposerState {
         if self.models.iter().any(|m| m.matches(service_id, model_id)) {
             let changed = self.selected_service.as_deref() != Some(service_id)
                 || self.selected_model.as_deref() != Some(model_id);
+            self.model_chosen_by_user = false;
             self.selected_service = Some(service_id.to_owned());
             self.selected_model = Some(model_id.to_owned());
             if changed {
+                self.reasoning_level = None;
                 self.clear_consent();
                 self.confirm_open = false;
             }
@@ -388,6 +458,7 @@ impl ComposerState {
             catalog_rev: self.catalog_rev,
             include_images,
             tools_enabled: self.tools_enabled(),
+            reasoning_level: self.reasoning_level().map(str::to_owned),
             ref_count: draft.ref_count,
             image_count: if include_images {
                 draft.image_ref_count
@@ -493,6 +564,9 @@ impl ComposerState {
     }
 
     fn clamp_capabilities(&mut self) {
+        if self.reasoning_level().is_none() {
+            self.reasoning_level = None;
+        }
         let Some((supports_vision, supports_tools)) = self
             .active_model()
             .map(|m| (m.supports_vision, m.supports_tools))
@@ -522,6 +596,7 @@ pub enum ComposerEvent {
     },
     ToggleImages,
     ToggleTools,
+    ChooseReasoning(Option<String>),
     ToggleSuppressPlainText(DraftSnapshot),
     Submit(DraftSnapshot),
     ConfirmSend(DraftSnapshot),
@@ -537,6 +612,7 @@ pub enum ComposerEffect {
         model_id: String,
         include_images: bool,
         tools_enabled: bool,
+        reasoning_level: Option<String>,
     },
     StopActive,
     ShowBlocked(String),
@@ -577,6 +653,13 @@ pub fn step(host: &mut dyn ComposerHost, event: ComposerEvent) -> Vec<ComposerEf
                 effects.push(ComposerEffect::ShowBlocked("当前模型不支持读取图片".into()));
             }
         }
+        ComposerEvent::ChooseReasoning(level) => {
+            if !state.choose_reasoning(level) {
+                effects.push(ComposerEffect::ShowBlocked(
+                    "当前模型不支持这个推理等级".into(),
+                ));
+            }
+        }
         ComposerEvent::ToggleTools => {
             if !state.toggle_tools() {
                 effects.push(ComposerEffect::ShowBlocked("当前模型不支持修改建议".into()));
@@ -614,6 +697,7 @@ pub fn step(host: &mut dyn ComposerHost, event: ComposerEvent) -> Vec<ComposerEf
                                 model_id: scope.model_id,
                                 include_images: scope.include_images,
                                 tools_enabled: scope.tools_enabled,
+                                reasoning_level: scope.reasoning_level,
                             });
                         }
                     }
@@ -638,6 +722,7 @@ pub fn step(host: &mut dyn ComposerHost, event: ComposerEvent) -> Vec<ComposerEf
                         model_id: scope.model_id,
                         include_images: scope.include_images,
                         tools_enabled: scope.tools_enabled,
+                        reasoning_level: scope.reasoning_level,
                     });
                 }
             }

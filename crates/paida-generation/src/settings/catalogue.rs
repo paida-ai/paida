@@ -90,8 +90,17 @@ pub fn config_path() -> Result<PathBuf> {
         .join("generation.json"))
 }
 
+#[derive(Clone)]
+struct Origin {
+    path: PathBuf,
+    revision: Option<String>,
+}
+
+const CONFIG_CHANGED: &str = "模型配置已在其他窗口或程序中更新，本次未覆盖。请重新加载后再编辑。";
+
 #[derive(Clone, Default)]
 pub struct Catalogue {
+    origin: Option<Origin>,
     settings: Settings,
     pub issue: Option<String>,
     pub managed: bool,
@@ -103,7 +112,7 @@ impl Catalogue {
         let load = || {
             let p = config_path()?;
             if !p.exists() && !managed {
-                return Ok(Self::default());
+                return Self::default().for_new_file(&p);
             }
             Self::from_path(&p, managed)
         };
@@ -129,15 +138,35 @@ impl Catalogue {
         })?;
         let mut c = Self::new(settings)?;
         c.managed = managed;
+        c.origin = Some(Origin {
+            path: std::path::absolute(file).map_err(|_| "配置路径无效")?,
+            revision: Some(crate::sha256_hex(&bytes)),
+        });
         Ok(c)
     }
 
+    /// An in-memory catalog never implicitly owns the user's settings file.
+    /// Use read() for the device or explicitly bind a new, absent destination.
     pub fn new(settings: Settings) -> Result<Self> {
         settings.validate()?;
         Ok(Self {
             settings,
             ..Default::default()
         })
+    }
+
+    pub fn for_new_file(mut self, path: &Path) -> Result<Self> {
+        if self.origin.is_some() || self.managed || self.issue.is_some() || !path.is_absolute() {
+            return Err("无法设定新的配置路径".into());
+        }
+        if path.try_exists().map_err(|_| "无法检查配置路径")? {
+            return Err(CONFIG_CHANGED.into());
+        }
+        self.origin = Some(Origin {
+            path: path.to_owned(),
+            revision: None,
+        });
+        Ok(self)
     }
 
     pub fn profiles(&self) -> &[Profile] {
@@ -205,14 +234,50 @@ impl Catalogue {
             .collect()
     }
 
-    fn writable(&self) -> Result<()> {
+    fn verify_origin(&self) -> Result<()> {
+        let origin = self.origin.as_ref().ok_or("此模型目录未绑定配置文件")?;
+        match (fs::metadata(&origin.path), &origin.revision) {
+            (Err(e), None) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            (Ok(md), Some(digest)) if md.is_file() && md.len() <= 8 * 1024 * 1024 => {
+                let bytes = fs::read(&origin.path).map_err(|_| "无法核对模型配置文件")?;
+                if crate::sha256_hex(&bytes) == *digest {
+                    Ok(())
+                } else {
+                    Err(CONFIG_CHANGED.into())
+                }
+            }
+            _ => Err(CONFIG_CHANGED.into()),
+        }
+    }
+
+    /// Serialize check + replace across windows and processes. Keep a stable
+    /// sidecar inode because the settings file itself is atomically replaced.
+    fn begin_write(&self) -> Result<fs::File> {
         if self.managed {
             return Err("服务由部署配置管理，无法在桌面修改".into());
         }
         if self.issue.is_some() {
             return Err("请先修复服务设置文件，再保存修改".into());
         }
-        Ok(())
+        let path = &self.origin.as_ref().ok_or("此模型目录未绑定配置文件")?.path;
+        let dir = path.parent().ok_or("配置路径无效")?;
+        fs::create_dir_all(dir).map_err(|_| "无法创建服务设置目录")?;
+        let mut name = path.file_name().ok_or("配置路径无效")?.to_owned();
+        name.push(".lock");
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options
+            .open(dir.join(name))
+            .map_err(|_| "无法打开模型配置锁")?;
+        lock.try_lock()
+            .map_err(|_| "其他窗口正在保存模型配置，请稍后重试")?;
+        self.verify_origin()?;
+        Ok(lock)
     }
 
     pub fn save(
@@ -221,7 +286,7 @@ impl Catalogue {
         new_key: Option<&str>,
         make_default: Option<bool>,
     ) -> Result<()> {
-        self.writable()?;
+        let _lock = self.begin_write()?;
         let mut next = self.settings.clone();
         let index = next.services.iter().position(|p| p.id == profile.id);
         let old = index.and_then(|i| next.services[i].credential.clone());
@@ -264,7 +329,7 @@ impl Catalogue {
     }
 
     pub fn remove(&mut self, id: &str) -> Result<()> {
-        self.writable()?;
+        let _lock = self.begin_write()?;
         let mut next = self.settings.clone();
         let i = next
             .services
@@ -291,9 +356,9 @@ impl Catalogue {
 
     fn commit(&mut self, next: Settings) -> Result<()> {
         next.validate()?;
-        let path = config_path()?;
+        let origin = self.origin.as_ref().ok_or("此模型目录未绑定配置文件")?;
+        let path = &origin.path;
         let dir = path.parent().ok_or("配置路径无效")?;
-        fs::create_dir_all(dir).map_err(|_| "无法创建服务设置目录")?;
         let temp = dir.join(format!("generation-{}.tmp", nonce()?));
         let raw = serde_json::to_vec_pretty(&next).map_err(|_| "服务设置无法序列化")?;
         if raw.len() > 8 * 1024 * 1024 {
@@ -312,10 +377,17 @@ impl Catalogue {
                 file.write_all(&raw)?;
                 file.sync_all()
             })
-            .and_then(|_| fs::rename(&temp, &path));
-        if result.is_err() {
+            .map_err(|_| String::from("无法写入服务设置，原配置保留"))
+            .and_then(|_| self.verify_origin())
+            .and_then(|_| {
+                fs::rename(&temp, path).map_err(|_| "无法替换服务设置，原配置保留".into())
+            });
+        if let Err(error) = result {
             let _ = fs::remove_file(temp);
-            return Err("无法写入服务设置，原配置保留".into());
+            return Err(error);
+        }
+        if let Some(origin) = self.origin.as_mut() {
+            origin.revision = Some(crate::sha256_hex(&raw));
         }
         self.settings = next;
         Ok(())

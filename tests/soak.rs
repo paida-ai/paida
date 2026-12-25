@@ -6,9 +6,9 @@ mod frame_time;
 mod soak_scene;
 
 use paida::studio::{Studio, view};
-use rune::{Env, Runtime};
+use rune::{Env, PointerButton, Runtime};
 use serde_json::json;
-use soak_scene::{hit, project, switch_takes};
+use soak_scene::{project, switch_takes, zoom_round_trip};
 use std::{
     fs::{self, File},
     io::Write,
@@ -131,7 +131,8 @@ fn run_repeated_interaction_sequence() {
             release.push(now.elapsed().as_micros());
             trace.end("release", mark, point, t0);
             let (x, y) = (21., 812.);
-            rt.pointer_down(x, y);
+            let before = rt.state.board.view.offset;
+            rt.button_down(x, y, PointerButton::Middle);
             rt.frame(0.);
             for j in 1..=24 {
                 let mark = trace.stamp();
@@ -143,11 +144,13 @@ fn run_repeated_interaction_sequence() {
                 trace.end("pan", mark, point, t0);
                 sleep(Duration::from_millis(8));
             }
-            rt.pointer_up(x + sign * 14.88, y - sign * 24.);
+            rt.button_up(x + sign * 14.88, y - sign * 24., PointerButton::Middle);
             rt.frame(1. / 60.);
+            let after = rt.state.board.view.offset;
+            assert!((after[0] - before[0] - sign * 14.88).abs() < 0.1);
+            assert!((after[1] - before[1] + sign * 24.).abs() < 0.1);
         }
-        hit(&mut rt, "zoom-in");
-        hit(&mut rt, "zoom-out");
+        zoom_round_trip(&mut rt, production);
         switch_takes(&mut rt, loops);
         presented += 2;
         loops += 1;

@@ -1,7 +1,8 @@
 """Record the regular and short-drama canvases with local, synthetic projects.
 
 The screenshots, movie and semantic trees all come from Paida's native renderer.
-References and video candidates are already in the repo. No generation grant.
+References and video candidates are already in the repo. Conversation history
+is seeded over loopback in a disposable home, without a real provider.
 """
 
 import argparse
@@ -12,7 +13,8 @@ from pathlib import Path
 import struct
 import tempfile
 
-from studio11_fixture import ROOT, START, create, environment, stored
+from studio11_fixture import ROOT, START, create, drama_copy, environment, stored
+import studio12_fixture as dialogue
 
 desktop = runpy.run_path(str(ROOT / "tools/record-studio11.py"))
 act, hover, move = (desktop[name] for name in ("act", "hover", "move"))
@@ -53,9 +55,20 @@ def drag(t, key, dx, dy):
     return {"t": t, "type": "drag", "key": key, "dx": dx, "dy": dy, "dur": 0.48}
 
 
-def scenes():
+def conversations(binary, folder, project, server):
+    host = folder / "host"
+    dialogue.write_default_config(host, server.base_url)
+    threads = dialogue.prepare_director_threads(binary, folder, host, project, [
+        {"prompt": "窗边的人在看什么？", "references": [4]},
+        {"prompt": "下一镜切到哪里？", "references": [2]},
+    ])
+    server.reset_requests()
+    return [f"director-thread-{t['id']}" for t in threads]
+
+
+def scenes(threads):
     ordinary = [act(0.38, "new-canvas"), dict(hover(0.75, "surface"), wait_s=8)]
-    script = [act(0.4, "join-screen")]
+    script = desktop["studio_from_canvas"]()
     production = script + [act(0.84, "stage-1")]
     drawer = production + [act(1.22, "production-library")]
     intro = [
@@ -84,10 +97,11 @@ def scenes():
         "character": (True, production + [act(1.28, "production-list"), act(1.66, "production-type-1"),
                       act(2.1, "production-asset-menu-4")],
                       ["production-catalog", "production-asset-4", "production-menu", "production-choice-1"]),
-        "history": (True, production + [act(1.28, "agent-on"), act(1.82, "agent-options"),
-                    act(2.25, "director-input"), {"t": 2.58, "type": "paste", "text": "再拍两版车窗近景，保留雨声和电车铃。"},
-                    act(3.02, "director-save"), act(3.58, "list-conversations"), move(4., 156, 180)],
-                    labels + floating + ["director-history", "director-history-7"]),
+        "history": (True, production + [act(1.28, "agent-on"), act(1.82, "list-conversations"),
+                    move(2.41, 156, 180)],
+                    labels + floating + ["director-history", "director-history-search", *threads]),
+        "pinned": (True, production + [act(1.28, "agent-on"), act(1.82, "agent-dock")],
+                   labels + ["surface", "assistant", "agent-splitter", "director-input", "agent-dock"]),
     }
 
 
@@ -101,17 +115,32 @@ def check_scene(name, elements, required, target):
         assert "surface" not in keys
     if name == "character":
         assert "production-asset-2" not in keys
+    rects = {e["key"]: e["rect"] for e in elements if e.get("key")}
     if name == "history":
         assert "home-view" not in keys
-        rects = {e["key"]: e["rect"] for e in elements if e.get("key")}
+        assert rects["director-history"][0] >= rects["assistant"][0]
+    if name == "pinned":
+        assert "agent-move" not in keys
+        assert rects["surface"][2] + 12 <= rects["assistant"][0]
+    if "toast" in rects and "production-dock" in rects:
         _, y, _, height = rects["toast"]
         assert y + height <= rects["production-dock"][1], "notice covered by production dock"
-    return verify(elements, required, target)
+    result = verify(elements, required, target)
+    if name in ("catalog", "cards"):
+        # Use the rendered media plate. The column count can change with the
+        # available width and the asset filters above the row.
+        for node in (5, 4, 3, 2):
+            key = f"production-asset-{node}"
+            plates = [e["rect"] for e in elements
+                      if e["role"] == "group" and f"/{key}/" in e["path"]]
+            assert key in rects and plates, (name, key)
+            result[f"thumbnail-{node}"] = max(plates, key=lambda r: r[2] * r[3])
+    return result
 
 
-def capture(binary, folder, project, dest, theme, scale):
+def capture(binary, folder, project, dest, theme, scale, threads):
     report = {}
-    for name, (existing, events, required) in scenes().items():
+    for name, (existing, events, required) in scenes(threads).items():
         stored(project, folder, home=not existing)
         out = dest / f"{theme}-{name}.png"
         tree = folder / "elements.json"
@@ -132,32 +161,33 @@ def capture(binary, folder, project, dest, theme, scale):
     return report
 
 
-def film(binary, folder, project, dest):
+def film(binary, folder, project, dest, threads):
     stored(project, folder, home=False)
     events = [
         move(0.25, 250, 480),
-        hover(0.7, "join-screen"), act(1.22, "join-screen"),
+        hover(0.58, "fixed-home"), act(.83, "fixed-home"),
+        act(1.08, "nav-studio"), act(1.39, "latest-drama"),
         hover(1.91, "stage-1"), act(2.54, "stage-1"),
         act(3.38, "production-list"), act(4.31, "production-type-1"),
         act(5.25, "production-asset-4"), act(6.04, "production-library"),
         act(6.85, "production-grid"), act(7.58, "production-filter-1"),
         act(8.21, "production-choice-0"), act(8.97, "production-hide"),
         act(9.74, "agent-on"), drag(10.61, "agent-move", -230, -93),
-        drag(11.71, "agent-splitter", -48, 0), act(12.55, "agent-options"),
-        act(13.13, "director-input"),
+        drag(11.71, "agent-splitter", -48, 0), act(12.55, "agent-mention"),
+        act(13.13, "mention-4"), act(13.44, "director-input"),
         {"t": 13.62, "type": "paste", "text": "窗边的近景保留雨声，人物的视线转向画外。"},
-        act(14.8, "director-save"), act(15.74, "list-conversations"),
-        act(16.73, "director-history-7"), act(17.72, "agent-close"),
+        act(14.8, "agent-dock"), act(15.74, "list-conversations"),
+        act(16.73, threads[0]), act(17.72, "agent-close"),
         {"t": 18.55, "x": 263, "y": 216, "button": "secondary"},
         hover(19.12, "submenu-create"), hover(20.01, "drama-create-scene"),
         move(20.7, 500, 300),
     ]
     expected = {
-        0.5: "canvas-tools", 1.72: "script-field", 3.1: "production-dock",
+        0.5: "production-switch", 1.72: "script-field", 3.1: "production-dock",
         4.93: "production-type-1", 5.86: "production-dock", 7.36: "production-grid",
         8.08: "production-menu", 10.37: "assistant", 12.38: "agent-splitter",
-        14.2: "drop-ref-4", 15.54: "director-note-7", 16.4: "director-history",
-        17.39: "director-reading", 18.18: "agent-on", 20.41: "drama-create-scene",
+        14.2: "drop-ref-4", 15.54: "agent-splitter", 16.4: "director-history",
+        17.39: "timeline-messages", 18.18: "agent-on", 20.41: "drama-create-scene",
     }
     target = dest / "production.mp4"
     run(binary, folder, project, "dark", 1, events,
@@ -166,16 +196,25 @@ def film(binary, folder, project, dest):
     for index, (ts, key) in enumerate(expected.items()):
         elements = json.loads((folder / f"frame.{index}.json").read_text(encoding="utf8"))["elements"]
         verify(elements, [key], f"recording {ts}")
+        if ts in (15.54, 17.39):
+            keys = {e.get("key") for e in elements}
+            assert "agent-move" not in keys and "drop-ref-4" in keys
+        if ts == 17.39:
+            assert "director-history" not in keys
+            assert "窗边的人在看什么" in json.dumps(elements, ensure_ascii=False)
     return {"seconds": 21, "fps": fps, "checks": expected}
 
 
 def gestures(binary, folder, project, theme, production):
     # The renderer receives real pointer-button, wheel and modifier events.
     # Measure both cards to detect confusing a node move with a camera pan.
-    events = [act(0.3, "join-screen"), act(0.70, "stage-1")] if production else []
+    # The fixed-size writing panel scrolls its own text. Use a canvas point
+    # above it, and check the pivot stays clear in both workspaces.
+    pivot_x, pivot_y = 746, 173
+    events = desktop["studio_from_canvas"]() + [act(.79, "stage-1")] if production else []
     events += [
-        dict(t=1.12, x=735, y=550, type="wheel", dy=-58),
-        dict(t=1.61, x=735, y=550, type="wheel", dy=65, ctrl=True),
+        dict(t=1.12, x=pivot_x, y=pivot_y, type="wheel", dy=-58),
+        dict(t=1.61, x=pivot_x, y=pivot_y, type="wheel", dy=65, ctrl=True),
         dict(drag(2.18, "node-body-2", -54, 42), button="secondary"),
         dict(t=3.2, x=890, y=763, button="secondary"),
         hover(3.69, "submenu-create"),
@@ -189,6 +228,10 @@ def gestures(binary, folder, project, theme, production):
         rows = json.loads((folder / f"wheel.{index}.json").read_text(encoding="utf8"))["elements"]
         states.append({x["key"]: x["rect"] for x in rows if x.get("key")})
     assert all(("production-rail" in frame) == production for frame in states)
+    for frame in states[:2]:
+        if "edit-panel" in frame:
+            x, y, w, h = frame["edit-panel"]
+            assert not (x <= pivot_x < x + w and y <= pivot_y < y + h)
     assert all("canvas-popover" not in frame for frame in states[:4])
     assert all(k in states[-1] for k in ("menu-panel-0", "menu-panel-1", "create-video"))
     assert ("drama-create-scene" in states[-1]) == production
@@ -199,7 +242,7 @@ def gestures(binary, folder, project, theme, production):
         assert all(abs(scrolled[i] - original[i]) < 1.5 for i in (0, 2, 3))
         ratio = scaled[2] / scrolled[2]
         assert ratio > 1.05, ("no zoom", scaled, scrolled)
-        for i, pivot in enumerate((735, 550)):
+        for i, pivot in enumerate((pivot_x, pivot_y)):
             assert abs(scaled[i] - pivot - (scrolled[i] - pivot) * ratio) < 3, ("pointer drift", key)
         assert abs(panned[0] - scaled[0] + 54) < 1.5 and abs(panned[1] - scaled[1] - 42) < 1.5
         assert panned[2:] == scaled[2:]
@@ -207,14 +250,22 @@ def gestures(binary, folder, project, theme, production):
     return result
 
 
-def compare_thumbnails(out, scale):
+def compare_thumbnails(out, scale, report):
     """Include the non-opaque PNG, not just JPEGs and video posters."""
     read = runpy.run_path(str(ROOT / "tools/record-studio10.py"))["read_png_rgb"]
     checks = {}
-    for scene, areas in {
-        "catalog": [(x, 308, 160, 92) for x in (162, 397, 632, 867)],
-        "cards": [(x, y, 125, 77) for x in (90, 248) for y in (315, 460)],
-    }.items():
+    for scene, width, height in (("catalog", 160, 92), ("cards", 125, 77)):
+        areas = []
+        for node in (5, 4, 3, 2):
+            key = f"thumbnail-{node}"
+            plate = report["dark"][scene][key]
+            assert plate == report["light"][scene][key], (scene, key, "theme moved thumbnail")
+            x, y, w, h = plate
+            assert w >= width + 4 and h >= height + 4, (scene, key, plate)
+            left, top = round(x + (w - width) / 2), round(y + (h - height) / 2)
+            assert 0 <= left <= BASE[0] - width and 0 <= top <= BASE[1] - height
+            areas.append((left, top, width, height))
+        assert len(set(areas)) == 4
         images = {}
         for theme in ("light", "dark"):
             w, h, channels, raw = read(out / f"{theme}-{scene}.png")
@@ -246,20 +297,27 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     report = {"scale": args.scale}
     for theme in ("dark", "light"):
-        with tempfile.TemporaryDirectory(prefix="paida-production-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="paida-production-") as tmp, dialogue.LoopbackDirectorServer() as server:
             folder = Path(tmp).resolve()
-            project = seed(binary, folder)
-            report[theme] = capture(binary, folder, project, out, theme, args.scale)
+            project = drama_copy(seed(binary, folder), folder / "projects" / "蓝调电车 · 短剧")
+            threads = conversations(binary, folder, project, server)
+            report[theme] = capture(binary, folder, project, out, theme, args.scale, threads)
+            assert not server.requests(), "browsing history must not send"
         for mode in ("regular", "production"):
             with tempfile.TemporaryDirectory(prefix="paida-pointer-") as tmp:
                 folder = Path(tmp).resolve()
                 project = seed(binary, folder)
+                if mode == "production":
+                    project = drama_copy(project, folder / "projects" / "蓝调电车 · 短剧")
                 report[f"{theme}-{mode}-input"] = gestures(binary, folder, project, theme, mode == "production")
-    report["media"] = compare_thumbnails(out, args.scale)
+    report["media"] = compare_thumbnails(out, args.scale, report)
     if args.film:
-        with tempfile.TemporaryDirectory(prefix="paida-drama-film-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="paida-drama-film-") as tmp, dialogue.LoopbackDirectorServer() as server:
             folder = Path(tmp).resolve()
-            report["film"] = film(binary, folder, seed(binary, folder), out)
+            project = drama_copy(seed(binary, folder), folder / "projects" / "蓝调电车 · 短剧")
+            threads = conversations(binary, folder, project, server)
+            report["film"] = film(binary, folder, project, out, threads)
+            assert not server.requests(), "switching sessions must not send"
     (out / "frames.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
 
 

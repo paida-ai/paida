@@ -76,6 +76,7 @@ fn chat_catalogue(base_url: &str) -> Catalogue {
             supports_tools: true,
             context_window: Some(64_000),
             max_output_tokens: Some(4096),
+            advanced: None,
         }),
         ..ModelEntry::new("director-pro".into(), ModelModality::Text)
     }];

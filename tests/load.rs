@@ -4,7 +4,7 @@ use paida::{
     canvas::Kind,
     studio::{Studio, view},
 };
-use rune::{Env, Runtime};
+use rune::{Env, PointerButton, Runtime};
 use std::time::Instant;
 
 fn busy_studio(count: u64) -> Studio {
@@ -88,16 +88,26 @@ fn repeatable_interaction_cost() {
         let mut release = vec![];
         for i in 0..8 {
             let sign = if i % 2 == 0 { 1. } else { -1. };
-            let (x, y) = (1405., 750.);
-            rt.pointer_down(x, y);
+            // Use the same empty strip below the rail as the soak replay.
+            // The seventh column covers the old start position at this zoom.
+            let (x, y) = (21., 812.);
+            let before = rt.state.board.view.offset;
+            rt.button_down(x, y, PointerButton::Middle);
+            rt.frame(0.);
             for j in 1..=30 {
                 let t = Instant::now();
                 rt.pointer_move(x + sign * j as f32 * 0.75, y + sign * j as f32 * 0.4);
                 rt.frame(1. / 60.);
                 pan.push(t.elapsed().as_micros());
             }
-            rt.pointer_up(x + sign * 22.5, y + sign * 12.);
+            rt.button_up(x + sign * 22.5, y + sign * 12., PointerButton::Middle);
             rt.frame(1. / 60.);
+            let after = rt.state.board.view.offset;
+            assert!(
+                (after[0] - before[0] - sign * 22.5).abs() < 0.1
+                    && (after[1] - before[1] - sign * 12.).abs() < 0.1,
+                "camera did not pan on {total} nodes, pass {i}: {before:?} → {after:?}"
+            );
             let (x, y) = rt.find("node-body-2").unwrap();
             rt.pointer_down(x, y);
             rt.frame(1. / 60.);

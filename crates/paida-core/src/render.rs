@@ -1,5 +1,9 @@
 //! Snapshot project inputs before dispatch. Adapters never see a filesystem path.
 //! Returned bytes pass through the same validation as imported media.
+pub(crate) mod mentions;
+mod texts;
+pub use mentions::{has_image_mentions, image_mention, image_mentions, mentioned_images};
+
 use crate::{
     Session,
     canvas::{Id, Kind},
@@ -25,6 +29,8 @@ pub struct Options {
     pub service_id: Option<String>,
     pub model: Option<String>,
     pub references: Option<Vec<Id>>,
+    /// Explicit, ordered text references. Empty never implies all linked texts.
+    pub text_reference_ids: Vec<Id>,
     pub size: Option<Dimensions>,
     pub seconds: Option<u32>,
     pub seed: Option<u32>,
@@ -39,6 +45,10 @@ pub struct Origin {
     pub model: Option<String>,
     pub capability: Capability,
     pub references: Vec<Id>,
+    /// Ordered IDs actually used by this result. Never store a copy of the
+    /// source bodies or the derived wire prompt in the project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_reference_ids: Vec<Id>,
     pub seed: Option<u32>,
 }
 pub(crate) struct Plan {
@@ -47,6 +57,8 @@ pub(crate) struct Plan {
     pub active_model: String,
     pub capability: Capability,
     pub prompt: String,
+    wire_prompt: String,
+    text_reference_chars: usize,
     pub originals: Vec<(Id, PathBuf)>,
     pub prior: Option<PathBuf>,
     pub previous_prompt: String,
@@ -73,6 +85,8 @@ pub struct Estimate {
     pub service_id: String,
     pub model: Option<String>,
     pub reference_ids: Vec<Id>,
+    pub text_reference_ids: Vec<Id>,
+    pub text_reference_chars: usize,
     pub size: Option<Dimensions>,
     pub seconds: Option<u32>,
     pub aspect_ratio: Option<String>,
@@ -189,7 +203,7 @@ impl Session {
             .unwrap_or_else(|| self.linked_images(id));
         let mut seen = BTreeSet::new();
         let mut originals = Vec::new();
-        for i in ids {
+        for &i in &ids {
             if !seen.insert(i) {
                 return Err("请勿重复引用同一张图片".into());
             }
@@ -217,10 +231,17 @@ impl Session {
             generate_audio: options.generate_audio,
             ..RequestExtras::default()
         };
+        let text = self.media_prompt(
+            id,
+            prompt,
+            &options.text_reference_ids,
+            &ids,
+            profile.driver,
+        )?;
         generation::validate_inputs_with(
             profile,
             cap,
-            prompt,
+            &text.wire,
             originals.len(),
             options.size,
             options.seconds,
@@ -238,6 +259,8 @@ impl Session {
             prior: n.image.clone(),
             previous_prompt: n.prompt.clone(),
             prompt: prompt.into(),
+            wire_prompt: text.wire,
+            text_reference_chars: text.source_chars,
             options: normalized,
         })
     }
@@ -277,6 +300,8 @@ impl Session {
             service_id: p.profile.id,
             model: (!p.active_model.is_empty()).then_some(p.active_model),
             reference_ids: p.originals.iter().map(|(id, _)| *id).collect(),
+            text_reference_ids: p.options.text_reference_ids,
+            text_reference_chars: p.text_reference_chars,
             size,
             seconds,
             aspect_ratio: p.options.aspect_ratio,
@@ -367,6 +392,8 @@ impl Session {
             service_id: profile.id.clone(),
             model: model_override,
             reference_ids: vec![id],
+            text_reference_ids: vec![],
+            text_reference_chars: 0,
             size: Some(size),
             seconds: None,
             aspect_ratio: None,
@@ -420,6 +447,7 @@ impl Session {
                     let pos = self.beside(id, size)?;
                     let sibling = self.board.add(Kind::Image, pos, "生成结果");
                     self.board.connect(id, sibling);
+                    self.inherit_text_links(id, sibling, &data.origin.text_reference_ids);
                     for (source, _) in &data.originals {
                         if *source != id {
                             self.board.connect(*source, sibling);
@@ -491,6 +519,7 @@ impl Session {
             .0
         });
         let new_id = self.board.add(kind, pos, "恢复结果");
+        let intact = self.inherit_text_links(data.node, new_id, &data.origin.text_reference_ids);
         let mut n = self.node(new_id)?.clone();
         n.size = size;
         n.prompt = data.prompt;
@@ -512,7 +541,12 @@ impl Session {
         };
         self.board.put(n);
         self.record(Change::Remove(vec![new_id]));
-        Ok((new_id, take_id, "已作为新节点导入恢复结果"))
+        let message = if intact {
+            "已作为新节点导入恢复结果"
+        } else {
+            "已导入恢复结果，未重连已断开或不在此画布的文字来源"
+        };
+        Ok((new_id, take_id, message))
     }
 }
 
@@ -646,7 +680,7 @@ impl Plan {
             &self.profile.id,
             &self.active_model,
             self.capability,
-            &self.prompt,
+            &self.wire_prompt,
             self.options.size.or(self.profile.size),
             self.options.seconds.or(self.profile.seconds),
             seed,
@@ -692,7 +726,7 @@ impl Plan {
         };
         let input = Input {
             capability: self.capability,
-            prompt: self.prompt.clone(),
+            prompt: self.wire_prompt,
             images,
             mask: None,
             seed,
@@ -712,6 +746,7 @@ impl Plan {
             capability: self.capability,
             seed,
             references: self.originals.iter().map(|(i, _)| *i).collect(),
+            text_reference_ids: self.options.text_reference_ids,
         };
         Ok(Generated {
             node: self.node,

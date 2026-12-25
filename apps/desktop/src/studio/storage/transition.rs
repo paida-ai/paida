@@ -1,6 +1,7 @@
 //! Resolve the incoming project before any outgoing tab is closed.
 //! A worker prepares data only. No media player or Rune view crosses threads.
 use super::*;
+use crate::canvas::ProjectKind;
 use std::{
     collections::HashSet,
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -14,7 +15,7 @@ pub(in crate::studio) struct Transition {
 }
 
 enum Destination {
-    New(PathBuf),
+    New(PathBuf, ProjectKind),
     Existing(PathBuf),
     Home,
     Keep,
@@ -32,7 +33,7 @@ enum Prepared {
 pub(super) fn media_index(session: &Session) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
     let mut posters = HashSet::new();
     let mut missing = HashSet::new();
-    for node in session.board.nodes.values() {
+    for node in session.board.stored_nodes() {
         for clip in node.roll.iter() {
             if session
                 .root
@@ -50,9 +51,9 @@ pub(super) fn media_index(session: &Session) -> (HashSet<PathBuf>, HashSet<PathB
     (posters, missing)
 }
 
-fn load(path: PathBuf, new: bool, known: Vec<PathBuf>) -> Result<Prepared, String> {
-    let session = if new {
-        Session::create_in(&path).map_err(|e| format!("无法创建项目 · {e}"))?
+fn load(path: PathBuf, new: Option<ProjectKind>, known: Vec<PathBuf>) -> Result<Prepared, String> {
+    let session = if let Some(kind) = new {
+        Session::create_project(&path, kind).map_err(|e| format!("无法创建项目 · {e}"))?
     } else {
         if !Project::exists_at(&path) {
             return Err("找不到画布，请重新选择项目文件夹".into());
@@ -109,10 +110,13 @@ impl Studio {
         Ok(())
     }
     pub(in crate::studio) fn new_canvas(&mut self) -> Result<(), String> {
+        self.new_document(ProjectKind::Canvas)
+    }
+    pub(in crate::studio) fn new_document(&mut self, kind: ProjectKind) -> Result<(), String> {
         if !self.shell.library.is_absolute() {
             return Err("找不到本机文稿目录，请先选择项目目录".into());
         }
-        self.start_change(Destination::New(self.shell.library.clone()), vec![])
+        self.start_change(Destination::New(self.shell.library.clone(), kind), vec![])
     }
     pub(in crate::studio) fn close_project(&mut self) -> Result<(), String> {
         let path = self.session.root.clone();
@@ -256,8 +260,8 @@ impl Studio {
             Destination::Existing(path) if self.shell.desk.get(path).is_some() => {
                 return self.resume_tab(path, &step.closing);
             }
-            Destination::Existing(path) => (path.clone(), false),
-            Destination::New(parent) => (parent.clone(), true),
+            Destination::Existing(path) => (path.clone(), None),
+            Destination::New(parent, kind) => (parent.clone(), Some(*kind)),
         };
         let (sender, rx) = mpsc::channel();
         let wake = self.session.wake.clone();

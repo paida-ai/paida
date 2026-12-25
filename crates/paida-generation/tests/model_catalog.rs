@@ -337,6 +337,7 @@ fn mixed_provider_selection_and_media_only_guards() {
         supports_tools: true,
         context_window: Some(200_000),
         max_output_tokens: Some(8_192),
+        advanced: None,
     });
     let mut audio = ModelEntry::new("tts-1".into(), ModelModality::Audio);
     audio.voices = vec!["alloy".into(), "nova".into()];
@@ -869,9 +870,15 @@ fn tela_boolean_capabilities_map_and_probe_catalog_preserve_video_modality() {
             Capability::ReferenceToVideo,
         ])
     );
-    assert_eq!(discovered[0].info.audio_control, Some(AudioControl::AlwaysOn));
+    assert_eq!(
+        discovered[0].info.audio_control,
+        Some(AudioControl::AlwaysOn)
+    );
     assert_eq!(discovered[1].modality, Some(ModelModality::Image));
-    assert_eq!(discovered[1].info.capabilities, Some(vec![Capability::Image]));
+    assert_eq!(
+        discovered[1].info.capabilities,
+        Some(vec![Capability::Image])
+    );
     assert_eq!(discovered[2].modality, None);
     assert_eq!(discovered[2].info.capabilities, None);
     assert_eq!(discovered[3].modality, None);
@@ -905,7 +912,11 @@ fn tela_boolean_capabilities_map_and_probe_catalog_preserve_video_modality() {
     let mut tela = Profile::new(Driver::Tela, "tela-probe-test".into());
     tela.name = "Tela".into();
     tela.base_url = format!("http://{addr}");
-    tela.capabilities = vec![Capability::Image, Capability::Video, Capability::ImageToVideo];
+    tela.capabilities = vec![
+        Capability::Image,
+        Capability::Video,
+        Capability::ImageToVideo,
+    ];
 
     let probe = probe_catalog(&tela, None).unwrap();
     server.join().unwrap();

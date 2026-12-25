@@ -3,6 +3,7 @@
 use super::*;
 #[derive(Clone, Debug)]
 pub struct Summary {
+    pub kind: Option<crate::canvas::ProjectKind>,
     pub title: Option<String>,
     pub cover: Option<PathBuf>,
     pub created: SystemTime,
@@ -28,7 +29,7 @@ pub(super) fn media_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
 }
 
 fn cover(root: &Path, board: &Board) -> Option<PathBuf> {
-    board.nodes.values().rev().find_map(|node| {
+    board.project_nodes().find_map(|node| {
         let relative = node
             .roll
             .main()
@@ -50,6 +51,7 @@ impl Project {
         let bytes = std::io::read_to_string(stream)?;
         let board = Board::from_json(bytes.as_bytes())?;
         Ok(Summary {
+            kind: board.stored_kind(),
             created,
             modified,
             cover: cover(root, &board),

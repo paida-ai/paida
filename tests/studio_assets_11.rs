@@ -306,7 +306,9 @@ fn folders_tab_stays_unlinked_until_user_chooses_and_coexists_with_assistant_and
     );
 
     // Coexistence with drama studio.
-    h.click("join-screen");
+    h.click("fixed-home");
+    h.click("nav-studio");
+    h.click("latest-drama");
     h.refresh();
     assert!(h.app.find("project-assets").is_none());
     h.click("return-canvas");
@@ -351,8 +353,9 @@ fn narrow_window_840x560_keeps_shelf_and_chrome_non_overlapping() {
         );
     }
 
+    assert!(h.app.find("join-screen").is_none());
     for chrome in [
-        "join-screen",
+        "tasks-menu",
         "preferences",
         "canvas-tools",
         "view-controls",

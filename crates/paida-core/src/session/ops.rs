@@ -169,6 +169,16 @@ impl Session {
                 map.insert(old_id, new_id);
                 new_ids.push(new_id);
             }
+            for &new_id in &new_ids {
+                let node = s.board.nodes.get_mut(&new_id).ok_or("副本节点不可用")?;
+                if matches!(
+                    node.kind,
+                    crate::canvas::Kind::Image | crate::canvas::Kind::Video
+                ) && crate::render::has_image_mentions(&node.prompt)
+                {
+                    node.prompt = crate::render::mentions::remap(&node.prompt, &map);
+                }
+            }
             let links_to_add: Vec<(Id, Id)> = s
                 .board
                 .touching(&unique)

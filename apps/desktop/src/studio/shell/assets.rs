@@ -1,7 +1,8 @@
 //! A view over live open boards and a user-selected folder. Do not index a
 //! second copy, touch unopened projects, or decode offscreen media results.
 use super::*;
-use crate::canvas::{Id, Kind};
+use crate::canvas::{Id, Kind, NodeTag};
+use crate::studio::surface::tags;
 use paida_service::{
     Operation,
     operations::{Many, Viewport},
@@ -9,6 +10,7 @@ use paida_service::{
 use rune::TextEdit;
 
 mod all;
+mod cards;
 pub(super) use all::node_thumb;
 mod folders;
 mod menus;
@@ -40,6 +42,7 @@ pub(in crate::studio) struct Shelf {
     tab: AssetTab,
     pub(super) query: TextEdit,
     kind: Option<Kind>,
+    tagged: Option<NodeTag>,
     only_pano: bool,
     page: usize,
     all_page: usize,
@@ -65,6 +68,7 @@ impl Default for Shelf {
             tab: AssetTab::Canvas,
             query: TextEdit::new(""),
             kind: None,
+            tagged: None,
             only_pano: false,
             page: 0,
             all_page: 0,
@@ -86,7 +90,7 @@ pub(super) fn limit(w: f32) -> f32 {
 
 fn menu_count(menu: ListMenu) -> usize {
     match menu {
-        ListMenu::Filter => 7,
+        ListMenu::Filter => 7 + tags::CHOICES.len(),
         ListMenu::Layout => 2,
     }
 }
@@ -150,6 +154,7 @@ impl Shelf {
         }
         self.tab = tab;
         self.clear_search();
+        self.tagged = None;
         self.kind = None;
         self.only_pano = false;
         self.multi = false;
@@ -163,16 +168,22 @@ impl Shelf {
     }
 
     pub(super) fn clear_filters(&mut self) {
+        self.tagged = None;
         self.kind = None;
         self.only_pano = false;
         self.reset_pages();
     }
 
     pub(super) fn has_filter(&self) -> bool {
-        self.kind.is_some() || self.only_pano
+        self.kind.is_some() || self.only_pano || self.tagged.is_some()
     }
 
     pub(super) fn filter_summary(&self) -> &'static str {
+        if let Some(color) = self.tagged
+            && let Some((_, name)) = tags::CHOICES.iter().find(|v| v.0 == color)
+        {
+            return name;
+        }
         match (self.kind, self.only_pano) {
             (None, _) => "全部",
             (Some(Kind::Image), true) => "全景",
@@ -237,7 +248,7 @@ impl Shelf {
                 0 | 1 | 3 | 5 => true,
                 2 | 4 => self.tab != AssetTab::Folders,
                 6 => self.has_filter(),
-                _ => false,
+                7.. => self.tab == AssetTab::Canvas && index < menu_count(menu),
             },
             ListMenu::Layout => index < 2,
         }
@@ -259,7 +270,11 @@ impl Shelf {
                     self.clear_filters();
                     self.close_menu();
                 }
-                _ => {}
+                7.. => {
+                    let tag = tags::CHOICES[index - 7].0;
+                    self.tagged = (self.tagged != Some(tag)).then_some(tag);
+                    self.reset_pages();
+                }
             },
             ListMenu::Layout => {
                 self.grid = index == 1;
@@ -270,9 +285,17 @@ impl Shelf {
     }
 
     fn move_menu_focus(&mut self, menu: ListMenu, up: bool) {
-        self.menu_hot = paida_ui::menu::advance(self.menu_hot, menu_count(menu), up, |i| {
-            self.menu_item_enabled(menu, i)
-        });
+        let mut slots: Vec<_> = (0..menu_count(menu)).collect();
+        if menu == ListMenu::Filter {
+            // The six type rows and reset retain their original action IDs.
+            // Keyboard order follows the visible palette before reset.
+            slots[6..].rotate_left(1);
+        }
+        let current = slots.iter().position(|&slot| Some(slot) == self.menu_hot);
+        self.menu_hot = paida_ui::menu::advance(current, slots.len(), up, |i| {
+            self.menu_item_enabled(menu, slots[i])
+        })
+        .map(|i| slots[i]);
     }
 
     fn confirm_menu(&mut self, menu: ListMenu) {
@@ -356,7 +379,7 @@ impl Shell {
 }
 
 impl Studio {
-    pub(super) fn locate_node(&mut self, id: Id, w: f32, h: f32) {
+    pub(in crate::studio) fn locate_node(&mut self, id: Id, w: f32, h: f32) {
         self.locate(id, w, h);
     }
 
@@ -438,8 +461,9 @@ pub(super) fn popover(s: &Studio, w: f32, h: f32, root: El) -> El {
     let Some(menu) = shelf.menu.filter(|_| shelf.open) else {
         return root;
     };
-    let geom = view::Layout::new(shelf.width(w), h - metrics::TITLE_BAR);
-    root.child(menus::overlay(s, menu, s.shell.left(w), geom, w, h))
+    let canvas_w = s.editor.viewport.get()[0];
+    let geom = view::Layout::new(shelf.width(canvas_w), h - metrics::TITLE_BAR);
+    root.child(menus::overlay(s, menu, s.shell.left(canvas_w), geom, w, h))
 }
 
 pub(super) fn show(s: &Studio, w: f32, h: f32, root: El) -> El {

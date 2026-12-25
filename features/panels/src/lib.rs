@@ -52,7 +52,15 @@ impl PanelConstraints {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FloatingPanel {
     placed: Option<Rect>,
-    origin: Option<(Handle, Rect)>,
+    origin: Option<Grab>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grab {
+    handle: Handle,
+    /// The host can temporarily inset the panel alongside a selected node.
+    displayed: Rect,
+    restore: Rect,
 }
 
 impl FloatingPanel {
@@ -66,7 +74,7 @@ impl FloatingPanel {
     }
 
     pub fn active_handle(&self) -> Option<Handle> {
-        self.origin.map(|(handle, _)| handle)
+        self.origin.map(|grab| grab.handle)
     }
 
     pub fn is_placed(&self) -> bool {
@@ -138,11 +146,32 @@ impl FloatingPanel {
         viewport: Size,
         constraints: PanelConstraints,
     ) -> bool {
+        self.drag_from(handle, delta, viewport, constraints, None)
+    }
+
+    fn drag_from(
+        &mut self,
+        handle: Handle,
+        delta: DragDelta,
+        viewport: Size,
+        constraints: PanelConstraints,
+        displayed: Option<Rect>,
+    ) -> bool {
         if delta.phase == DragPhase::Down {
-            self.origin = Some((handle, self.rect(viewport, constraints)));
+            let restore = self.rect(viewport, constraints);
+            self.origin = Some(Grab {
+                handle,
+                displayed: displayed.unwrap_or(restore),
+                restore,
+            });
             return true;
         }
-        let Some((owner, origin)) = self.origin else {
+        let Some(Grab {
+            handle: owner,
+            displayed: origin,
+            restore,
+        }) = self.origin
+        else {
             return false;
         };
         if owner != handle {
@@ -151,8 +180,10 @@ impl FloatingPanel {
         if delta.phase == DragPhase::Up {
             self.origin = None;
         }
-        if delta.cancelled {
-            self.placed = Some(origin);
+        if delta.cancelled || (delta.dx == 0. && delta.dy == 0.) {
+            if delta.cancelled || self.placed.is_some() {
+                self.placed = Some(restore);
+            }
             return false;
         }
         let bounds = constraints.bounds(viewport);
@@ -194,10 +225,7 @@ impl FloatingPanel {
                     .clamp(min_h, max_h.min(bounds.bottom - origin.y).max(min_h)),
             ),
         };
-        // Clicking the title without moving must not detach the default bottom-right anchor.
-        if delta.dx != 0. || delta.dy != 0. || self.placed.is_some() {
-            self.placed = Some(area);
-        }
+        self.placed = Some(area);
         false
     }
 }
@@ -212,6 +240,9 @@ pub enum PanelEvent {
 pub trait PanelsHost: HostFeedback {
     fn viewport(&self) -> Size;
     fn panel_constraints(&self) -> PanelConstraints;
+    fn displayed_rect(&self) -> Option<Rect> {
+        None
+    }
     fn panel_mut(&mut self) -> &mut FloatingPanel;
     fn on_panel_event(&mut self, event: PanelEvent);
 }
@@ -221,7 +252,14 @@ pub fn handle_drag(host: &mut dyn PanelsHost, handle: Handle, delta: DragDelta) 
     host.emit(HostEvent::ClearHints);
     let viewport = host.viewport();
     let constraints = host.panel_constraints();
-    let dismiss_history = host.panel_mut().drag(handle, delta, viewport, constraints);
+    let displayed = if delta.phase == DragPhase::Down {
+        host.displayed_rect()
+    } else {
+        None
+    };
+    let dismiss_history =
+        host.panel_mut()
+            .drag_from(handle, delta, viewport, constraints, displayed);
     if dismiss_history {
         host.on_panel_event(PanelEvent::DismissHistory);
     }
@@ -439,6 +477,37 @@ mod tests {
 
         panel.reset();
         assert!(!panel.is_placed());
+    }
+
+    #[test]
+    fn dragging_starts_where_the_panel_is_drawn_and_cancel_restores_the_preference() {
+        let constraints = sample_constraints();
+        let viewport = Size::new(1110., 680.);
+        let mut panel = FloatingPanel::default();
+        let preference = Rect::new(318., 112., 400., 470.);
+        panel.placed = Some(preference);
+        let displayed = Rect::new(404., 112., 400., 470.);
+        for cancelled in [true, false] {
+            panel.drag_from(
+                Handle::Title,
+                DragDelta::new(DragPhase::Down, 0., 0., false),
+                viewport,
+                constraints,
+                Some(displayed),
+            );
+            panel.drag(
+                Handle::Title,
+                DragDelta::new(DragPhase::Up, 23., 17., cancelled),
+                viewport,
+                constraints,
+            );
+            let target = if cancelled {
+                preference
+            } else {
+                Rect::new(427., 129., 400., 470.)
+            };
+            assert_eq!(panel.rect(viewport, constraints), target);
+        }
     }
 
     #[test]

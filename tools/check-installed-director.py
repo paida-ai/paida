@@ -37,6 +37,8 @@ DIRECTOR_TOOLS = (
     "director_thread",
     "director_decide",
     "director_current",
+    "text_generate",
+    "text_generation_status",
 )
 BOARD_RELPATH = Path("episodes") / "ep01" / "canvases" / "main.canvas.json"
 EXPECTED_REPLY_TEXT = "我想先让观众听见电车铃，再看清林岚站在雨中的表情。"

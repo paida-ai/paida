@@ -41,11 +41,10 @@ pub use settings::{
     DiscoveredModelInfo, DiscoveredVoice, Driver, EditSizeProfile, GenParams, ImageSizeProfile,
     MAX_PLUGIN_SOURCE_BYTES, ModelDiscoverySummary, ModelEntry, ModelModality, ModelSource,
     PROVIDER_PRESETS, PluginSource, Profile, ProviderKind, ProviderPreset, ReconcileIntent,
-    Settings, TextModel,
-    VideoOptionSet, VideoProfile, apply_preset, config_path, expand_duration_resolution_map,
-    merge_discovered_model, merge_media_directory, parse_media_directory,
-    preview_discovered_models, reconcile_params, validate_profile, validate_video_combination,
-    validate_voice_id, validate_voice_selection,
+    Settings, TextAdvanced, TextField, TextModel, VideoOptionSet, VideoProfile, apply_preset,
+    config_path, expand_duration_resolution_map, merge_discovered_model, merge_media_directory,
+    parse_media_directory, preview_discovered_models, reconcile_params, text_recommendation,
+    validate_profile, validate_video_combination, validate_voice_id, validate_voice_selection,
 };
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -126,6 +125,8 @@ fn clean_media_param<'a>(
     Ok(Some(trimmed))
 }
 
+pub const MAX_MEDIA_PROMPT_BYTES: usize = 8192;
+
 pub fn validate_inputs_with(
     service: &Profile,
     capability: Capability,
@@ -146,7 +147,7 @@ pub fn validate_inputs_with(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let model = service.select_model(capability, model_id)?;
-    if prompt.trim().is_empty() || prompt.len() > 8192 {
+    if prompt.trim().is_empty() || prompt.len() > MAX_MEDIA_PROMPT_BYTES {
         return Err("请输入不超过 8192 字节的生成提示词".into());
     }
     if let Some(size) = size {

@@ -225,6 +225,7 @@ fn tools_catalogue(base_url: &str) -> Catalogue {
         supports_tools: true,
         context_window: Some(32_768),
         max_output_tokens: Some(1024),
+        advanced: None,
     });
     profile.models = vec![entry];
     let mut defaults = std::collections::BTreeMap::new();
@@ -267,6 +268,7 @@ fn send_tools(prompt: &str, refs: Vec<Id>) -> SendTurn {
         references: refs,
         include_images: false,
         tools: true,
+        reasoning_level: None,
         confirm: true,
     }
 }
@@ -594,5 +596,67 @@ fn persistence_failure_and_interrupted_reopen_prevent_duplication() {
             .director_decide(stream_thread.id, stream_mid, "call_half", true)
             .is_err()
     );
+    assert_eq!(server.requests(), 1);
+}
+
+#[test]
+fn a_draft_without_references_keeps_its_canvas_even_after_reopen() {
+    let env = TestEnv::new("pages");
+    let server = MockServer::start(vec![vec![(
+        "call_draft_canvas".into(),
+        "draft_nodes".into(),
+        json!({"nodes":[{"kind":"text","title":"角色小传","prompt":"在站台等车","inputs":[]}]}),
+    )]]);
+    let mut session = Session::create_project(
+        &env.base.join("projects"),
+        paida_core::canvas::ProjectKind::Drama,
+    )
+    .unwrap();
+    session.services = tools_catalogue(&server.base_url);
+    let actors = session.create_canvas("角色").unwrap();
+    let tid = session
+        .director_send(send_tools("列出人物", vec![]))
+        .unwrap();
+    let scenes = session.create_canvas("场景").unwrap();
+    wait_idle(&mut session);
+    let msg = &session.director_current().unwrap().messages[1];
+    assert_eq!(msg.canvas_id, Some(actors));
+    let mid = msg.id;
+    let dir = session.root.clone();
+    session.flush().unwrap();
+    drop(session);
+
+    let mut reopened = Session::open(dir).unwrap();
+    let history = reopened.director_thread(tid).unwrap();
+    assert_eq!(history.messages[1].canvas_id, Some(actors));
+    let proposal = &history.messages[1].proposals[0];
+    let preview = paida_core::director::preview_on_canvas(
+        &reopened.board,
+        &reopened.root,
+        &[],
+        proposal,
+        actors,
+    );
+    assert!(!preview.valid);
+    assert!(preview.issue.unwrap().contains("角色"));
+    let err = reopened
+        .director_decide(tid, mid, "call_draft_canvas", true)
+        .unwrap_err();
+    assert!(err.contains("角色"));
+    assert_eq!(reopened.board.active_canvas_id(), scenes);
+    assert!(reopened.board.nodes.is_empty());
+    assert_eq!(
+        reopened.director_thread(tid).unwrap().messages[1].proposals[0].status,
+        "pending"
+    );
+
+    reopened.switch_canvas(actors).unwrap();
+    let ids = reopened
+        .director_decide(tid, mid, "call_draft_canvas", true)
+        .unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(reopened.node(ids[0]).unwrap().title, "角色小传");
+    reopened.switch_canvas(scenes).unwrap();
+    assert!(reopened.board.nodes.is_empty());
     assert_eq!(server.requests(), 1);
 }

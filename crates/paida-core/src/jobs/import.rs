@@ -123,7 +123,9 @@ impl Session {
             .ok_or("没有文件格式")?;
         let rel = PathBuf::from(crate::project::MEDIA).join(format!("{}.{ext}", uid()));
         let dest = new_destination(item.target, position)?;
-        self.import_to(dest, rel, Some(Origin::Stream(item)))
+        self.on_origin_canvas(item.canvas_id, move |s| {
+            s.import_to(dest, rel, Some(Origin::Stream(item)))
+        })
     }
     fn import_to(
         &mut self,
@@ -240,6 +242,7 @@ impl Session {
             | ResultMedia::Generated(_)
             | ResultMedia::Recovery(_)
             | ResultMedia::Audio(_)
+            | ResultMedia::Written(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }
@@ -305,6 +308,7 @@ impl Session {
             | ResultMedia::Generated(_)
             | ResultMedia::Recovery(_)
             | ResultMedia::Audio(_)
+            | ResultMedia::Written(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }
@@ -402,6 +406,7 @@ impl Session {
             }),
             Destination::Copy
             | Destination::Generate(_)
+            | Destination::TextGenerate(_)
             | Destination::AudioGenerate(_)
             | Destination::Picture(_)
             | Destination::Recover { .. } => Err("无效的音频导入目标".into()),
@@ -420,6 +425,7 @@ impl Session {
             | ResultMedia::Derived(..)
             | ResultMedia::Generated(_)
             | ResultMedia::Recovery(_)
+            | ResultMedia::Written(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }

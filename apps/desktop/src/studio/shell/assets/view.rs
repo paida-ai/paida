@@ -1,8 +1,9 @@
 //! Shared layout geometry, header, segmented tabs, search toolbar, inline
-//! filter chips, card renderers, pagination footer, and live canvas tab.
+//! filter chips, pagination footer, and live canvas tab.
+pub(super) use super::cards::{Card, CardBadge, grid_card, preview_plate, row_card};
 use super::*;
 use crate::canvas::{Kind, Node};
-use rune::{Color, ScrollSpec, SurfaceFit, col, row};
+use rune::{Color, ScrollSpec, col, row};
 
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
@@ -308,7 +309,9 @@ pub(super) fn toolbar(s: &Studio, g: Layout) -> El {
 pub(super) fn filter_chips(s: &Studio, g: Layout, total: usize, allow_text: bool) -> El {
     let shelf = s.shell.active_shelf();
     let meta_w = if g.span < 280. { 42. } else { 48. };
-    let chip_w = ((g.span - meta_w - 4. * space::XXS - 2.) / 5.).floor().clamp(36., 48.);
+    let chip_w = ((g.span - meta_w - 4. * space::XXS - 2.) / 5.)
+        .floor()
+        .clamp(36., 48.);
     let strip = box_at(g.pad, CHIPS_Y, g.span, 26.);
     let mut chips = row().gap(space::XXS).items_center();
     for (i, (kind, text, tip)) in [
@@ -326,7 +329,11 @@ pub(super) fn filter_chips(s: &Studio, g: Layout, total: usize, allow_text: bool
         let key = format!("asset-filter-{i}");
         let control = if enabled {
             controls::select(&key, text, chip_w, 26., active, move |s: &mut Studio, _| {
-                s.shell.active_shelf_mut().set_filter(kind, false);
+                if kind.is_none() {
+                    s.shell.active_shelf_mut().clear_filters();
+                } else {
+                    s.shell.active_shelf_mut().set_filter(kind, false);
+                }
             })
         } else {
             el().key(key.clone())
@@ -362,217 +369,6 @@ pub(super) fn filter_chips(s: &Studio, g: Layout, total: usize, allow_text: bool
             .truncate(),
         ),
     )
-}
-
-pub(super) fn preview_plate(px: Option<&rune::Pixels>, glyph: &str, w: f32, h: f32) -> El {
-    let base = el()
-        .size(w, h)
-        .radius(radius::SMALL)
-        .clip_rounded(radius::SMALL)
-        .center()
-        .fill(c(PAPER));
-    match px {
-        // RGBA sources must blend with the same matte in both appearances.
-        // Keep the image on a child so it cannot replace the backing paint.
-        Some(pixels) => base
-            .fill(c(MEDIA_TILE))
-            .child(el().size(w, h).pixels_fit(pixels, SurfaceFit::Fill)),
-        None => base.child(icon(glyph, (h * 0.45).clamp(16., 22.), LESS)),
-    }
-}
-
-pub(super) fn checkbox(checked: bool) -> El {
-    rect(
-        0.,
-        0.,
-        16.,
-        16.,
-        radius::CHIP,
-        if checked { BLUE } else { SURF },
-    )
-    .border(space::HAIR, c(if checked { BLUE } else { EDGE_STRONG }))
-    .center()
-    .child(icon("check", 12., if checked { ON_PRIMARY } else { SURF }))
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum CardBadge<'a> {
-    None,
-    Check(bool),
-    Chevron,
-    Add,
-    Corner(&'a str),
-}
-
-pub(super) struct Card<'a> {
-    pub key: String,
-    pub a11y: String,
-    pub tip: String,
-    pub title: &'a str,
-    pub detail: &'a str,
-    pub preview: El,
-    pub selected: bool,
-    pub badge: CardBadge<'a>,
-    pub overlay_tag: Option<(&'static str, bool)>,
-    pub multi_check: Option<bool>,
-}
-
-pub(super) fn row_card(card: Card<'_>, w: f32, run: impl Fn(&mut Studio, &mut Tx) + 'static) -> El {
-    let h = 56.;
-    let right_pad = if matches!(card.badge, CardBadge::None) {
-        8.
-    } else {
-        28.
-    };
-    let text_w = (w - 64. - right_pad).max(32.);
-    let mut face = controls::action(&card.key, &card.a11y, w, h, run)
-        .a11y_selected(card.selected)
-        .radius(radius::ELEMENT)
-        .shrink_by(0.)
-        .fill(c(if card.selected { ACCENT_SOFT } else { PANEL }))
-        .hover_fill(c(if card.selected {
-            ACCENT_SOFT
-        } else {
-            ROW.hover
-        }))
-        .press_fill(c(ROW.pressed))
-        .child(card.preview.absolute(6., 8.))
-        .child(
-            caption(
-                card.title,
-                font::BODY,
-                if card.selected {
-                    font::MEDIUM
-                } else {
-                    font::NORMAL
-                },
-                if card.selected { INK } else { SECONDARY },
-            )
-            .single_line()
-            .max_w(text_w)
-            .truncate_fade()
-            .absolute(62., 9.),
-        )
-        .child(
-            label(card.detail, font::MICRO, MUTED)
-                .single_line()
-                .max_w(text_w)
-                .truncate_fade()
-                .absolute(62., 31.),
-        );
-    match card.badge {
-        CardBadge::None => {}
-        CardBadge::Check(on) => face = face.child(checkbox(on).absolute(w - 22., 20.)),
-        CardBadge::Chevron => {
-            face = face.child(icon("right", 14., MUTED).absolute(w - 21., 21.));
-        }
-        CardBadge::Add => {
-            face = face.child(icon("add", 15., LESS).absolute(w - 22., 20.5));
-        }
-        CardBadge::Corner(_) => {}
-    }
-    paida_ui::hint::<Studio>(face, &card.key, &card.tip)
-}
-
-pub(super) fn grid_card(
-    card: Card<'_>,
-    cw: f32,
-    card_h: f32,
-    thumb_h: f32,
-    run: impl Fn(&mut Studio, &mut Tx) + 'static,
-) -> El {
-    let mut thumb = box_at(3., 3., cw - 6., thumb_h)
-        .radius(radius::SMALL)
-        .clip_rounded(radius::SMALL)
-        .child(card.preview);
-    if let Some((tag, accent)) = card.overlay_tag {
-        thumb = thumb.child(
-            center(
-                tag,
-                font::DETAIL,
-                if accent { MEDIA_ACTIVE } else { ON_MEDIA },
-                if accent { 34. } else { 30. },
-                16.,
-            )
-            .radius(radius::CHIP)
-            .fill(c(MEDIA).alpha(0.76))
-            .absolute(4., 4.),
-        );
-    }
-    if let Some(checked) = card.multi_check {
-        thumb = thumb.child(
-            rect(
-                cw - 27.,
-                4.,
-                17.,
-                17.,
-                radius::CHIP,
-                if checked { BLUE } else { MEDIA_TILE },
-            )
-            .border(
-                space::HAIR,
-                c(if checked { BLUE } else { ON_MEDIA_SECONDARY }),
-            )
-            .center()
-            .child(if checked {
-                icon("check", 12., ON_MEDIA)
-            } else {
-                el()
-            })
-            .layer_opacity(if checked { 1. } else { 0.85 }),
-        );
-    } else if matches!(card.badge, CardBadge::Chevron) {
-        thumb = thumb.child(
-            rect(cw - 25., 4., 16., 16., radius::CHIP, MEDIA_TILE)
-                .center()
-                .child(icon("right", 11., ON_MEDIA))
-                .layer_opacity(0.82),
-        );
-    } else if let CardBadge::Corner(ext) = card.badge {
-        let bw = (ext.len() as f32 * 6. + 10.).clamp(26., 42.);
-        thumb = thumb.child(
-            center(ext, font::DETAIL, ON_MEDIA, bw, 16.)
-                .radius(radius::CHIP)
-                .fill(c(MEDIA).alpha(0.76))
-                .absolute(cw - 10. - bw, thumb_h - 20.),
-        );
-    }
-    let face = controls::action(&card.key, &card.a11y, cw, card_h, run)
-        .a11y_selected(card.selected)
-        .radius(radius::ELEMENT)
-        .shrink_by(0.)
-        .fill(c(if card.selected { ACCENT_SOFT } else { CARD }))
-        .hover_fill(c(if card.selected {
-            ACCENT_SOFT
-        } else {
-            ROW.hover
-        }))
-        .press_fill(c(ROW.pressed))
-        .child(thumb)
-        .child(
-            caption(
-                card.title,
-                font::CAPTION,
-                if card.selected {
-                    font::MEDIUM
-                } else {
-                    font::NORMAL
-                },
-                if card.selected { INK } else { SECONDARY },
-            )
-            .single_line()
-            .max_w(cw - 12.)
-            .truncate_fade()
-            .absolute(6., thumb_h + 6.),
-        )
-        .child(
-            label(card.detail, font::DETAIL, MUTED)
-                .single_line()
-                .max_w(cw - 12.)
-                .truncate_fade()
-                .absolute(6., thumb_h + 23.),
-        );
-    paida_ui::hint::<Studio>(face, &card.key, &card.tip)
 }
 
 pub(super) fn pagination(
@@ -647,7 +443,10 @@ fn node_detail(s: &Studio, n: &Node, tag: &'static str) -> String {
         .and_then(|gid| s.board.groups.get(&gid))
         .map(|g| g.title.as_str());
     let base = if let Some(a) = &n.audio {
-        format!("{tag} · {}", paida_feature_audio::format_time_ms(a.duration_ms))
+        format!(
+            "{tag} · {}",
+            paida_feature_audio::format_time_ms(a.duration_ms)
+        )
     } else if !n.roll.is_empty() {
         format!("{tag} · {} 版", n.roll.len())
     } else {
@@ -666,6 +465,7 @@ pub(super) fn canvas(s: &Studio, mut panel: El, g: Layout, query: &str, w: f32, 
         .nodes
         .values()
         .rev()
+        .filter(|n| shelf.tagged.is_none_or(|tag| n.tag == tag))
         .filter(|n| matches_node(n, shelf.kind, shelf.only_pano, query))
         .collect();
     let total = matched.len();
@@ -739,7 +539,7 @@ pub(super) fn canvas(s: &Studio, mut panel: El, g: Layout, query: &str, w: f32, 
                     detail: &detail,
                     preview: node_preview(s, node, cw - 6., thumb_h),
                     selected,
-                    badge: CardBadge::None,
+                    badge: CardBadge::Tag(id, node.tag),
                     overlay_tag,
                     multi_check: multi.then_some(selected),
                 };
@@ -804,7 +604,7 @@ pub(super) fn canvas(s: &Studio, mut panel: El, g: Layout, query: &str, w: f32, 
                 badge: if multi {
                     CardBadge::Check(selected)
                 } else {
-                    CardBadge::None
+                    CardBadge::Tag(id, node.tag)
                 },
                 overlay_tag: None,
                 multi_check: None,

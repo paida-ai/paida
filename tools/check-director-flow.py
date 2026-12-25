@@ -37,7 +37,9 @@ REC = runpy.run_path(str(TOOLS_DIR / "record-studio12.py"))
 SIZE: tuple[int, int] = REC["SIZE"]
 THEMES: tuple[str, ...] = REC["THEMES"]
 act, hover, move, paste = REC["act"], REC["hover"], REC["move"], REC["paste"]
-check_png, rect_valid, run_rune = REC["check_png"], REC["_rect_valid"], REC["_run_rune"]
+check_png, rect_valid, rect_inside, run_rune = (
+    REC["check_png"], REC["_rect_valid"], REC["rect_inside"], REC["_run_rune"]
+)
 
 EXPECTED_IMAGE_IDS = (2, 4)
 EXPECTED_TEXT = "我想先让观众听见电车铃，再看清林岚站在雨中的表情。"
@@ -72,6 +74,7 @@ class FlowSpec:
     min_messages: int = 0
     forbid_new_nodes: bool = False
     forbid_proposals: bool = False
+    bounds_checks: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _require(ok: bool, msg: str) -> None:
@@ -305,57 +308,83 @@ def build_phases(
     approve_key, reject_key = f"proposal-approve-{call_id}", f"proposal-reject-{call_id}"
 
     def compose(with_tools: bool, prompt: str) -> list[dict[str, Any]]:
-        events = [act(0.45, "agent-on"), act(0.80, "director-scope-images", wait_s=8)]
+        events = [
+            act(0.45, "agent-on"),
+            act(0.80, "agent-prefs", wait_s=8),
+            act(1.04, "director-scope-images", wait_s=8),
+        ]
+        t = 1.28
         if with_tools:
-            events.append(act(1.04, "director-scope-tools", wait_s=8))
+            events.append(act(t, "director-scope-tools", wait_s=8))
+            t = 1.52
+        events.append(act(t, "agent-prefs", wait_s=8))
         return events + [
-            act(1.30, "director-input", wait_s=8), paste(1.45, f"@{q1}"), act(1.75, f"mention-{id1}", wait_s=8),
-            act(2.05, "director-input", wait_s=8), paste(2.20, f"@{q2}"), act(2.50, f"mention-{id2}", wait_s=8),
-            act(2.80, "director-input", wait_s=8), paste(2.95, prompt), act(3.25, "director-send", wait_s=8),
+            act(round(t + 0.26, 2), "director-input", wait_s=8), paste(round(t + 0.41, 2), f"@{q1}"), act(round(t + 0.71, 2), f"mention-{id1}", wait_s=8),
+            act(round(t + 1.01, 2), "director-input", wait_s=8), paste(round(t + 1.16, 2), f"@{q2}"), act(round(t + 1.46, 2), f"mention-{id2}", wait_s=8),
+            act(round(t + 1.76, 2), "director-input", wait_s=8), paste(round(t + 1.91, 2), prompt), act(round(t + 2.21, 2), "director-send", wait_s=8),
         ]
 
     base_draft = compose(True, "结合这两张参考图，提议新建远景和近景两个分镜草稿。")
     base_answer = compose(False, "请结合这两张参考图拆分车站等车的两个镜头。")
-    approved = base_draft + [act(3.60, "director-confirm-send", wait_s=8), act(3.95, approve_key, wait_s=15), act(4.45, locate_key, wait_s=10)]
-    common_bad = ["director-error", "director-continue"]
+    ed, ea = base_draft[-1]["t"], base_answer[-1]["t"]
+    approved = base_draft + [
+        act(round(ed + 0.35, 2), "director-confirm-send", wait_s=8),
+        act(round(ed + 0.70, 2), approve_key, wait_s=15),
+        act(round(ed + 1.20, 2), locate_key, wait_s=10),
+    ]
+    al = approved[-1]["t"]
+    undo = {"t": round(al + 0.50, 2), "type": "key", "name": "z", "cmd": True}
+    redo = {"t": round(al + 1.00, 2), "type": "key", "name": "z", "cmd": True, "shift": True}
+    common_bad = ["director-error", "director-continue", "director-mode-chat", "director-mode-notes", "director-save"]
     stopped_keys = ["director-stop", "director-stop-inline", "director-stop-header"]
-    post_bad = common_bad + [approve_key, reject_key, "director-confirm-card"]
+    post_bad = common_bad + [approve_key, reject_key, "director-confirm-card", "undo", "redo"]
     return {
         "confirm": FlowSpec(
-            "confirm", base_draft + [hover(3.60, "director-confirm-card", wait_s=8)],
+            "confirm", base_draft + [hover(round(ed + 0.35, 2), "director-confirm-card", wait_s=8)],
             ["director-confirm-card", "director-confirm-send", "director-cancel-send",
-             "director-scope-images", "director-scope-tools", "director-send", f"drop-ref-{id1}", f"drop-ref-{id2}"],
-            common_bad + [f"drop-ref-{aid}"], ["附带 2 张图片/封面", "修改建议：已开启"],
+             "agent-prefs", "director-send", f"drop-ref-{id1}", f"drop-ref-{id2}"],
+            common_bad + ["director-prefs", f"drop-ref-{aid}"], ["附带 2 张图片/封面", "修改建议：已开启"],
         ),
         "cancelled": FlowSpec(
-            "cancelled", base_draft + [act(3.60, "director-cancel-send", wait_s=8), hover(3.95, "director-send", wait_s=8)],
-            ["director-send", "director-scope-images", "director-scope-tools", f"drop-ref-{id1}", f"drop-ref-{id2}"],
-            common_bad + ["director-confirm-card", f"drop-ref-{aid}"], state_check="unchanged", forbid_messages=True,
+            "cancelled", base_draft + [
+                act(round(ed + 0.35, 2), "director-cancel-send", wait_s=8),
+                act(round(ed + 0.65, 2), "agent-prefs", wait_s=8),
+                hover(round(ed + 0.95, 2), "director-prefs", wait_s=8),
+            ],
+            ["assistant", "director-send", "agent-prefs", "director-prefs",
+             "director-scope-images", "director-scope-tools", "director-scope-summary",
+             f"drop-ref-{id1}", f"drop-ref-{id2}"],
+            common_bad + ["director-confirm-card", f"drop-ref-{aid}"], ["附带 2 张图片/封面"],
+            state_check="unchanged", forbid_messages=True,
+            bounds_checks=[
+                ("director-prefs", "assistant"), ("director-scope-images", "director-prefs"),
+                ("director-scope-tools", "director-prefs"), ("director-scope-summary", "director-prefs"),
+            ],
         ),
         "answer": FlowSpec(
-            "answer", base_answer + [act(3.60, "director-confirm-send", wait_s=8), hover(3.95, "director-send", wait_s=15)],
-            ["director-timeline", "timeline-messages", "director-send", "director-scope-images", "director-scope-tools"],
-            common_bad + stopped_keys + ["director-confirm-card"], [EXPECTED_TEXT],
+            "answer", base_answer + [act(round(ea + 0.35, 2), "director-confirm-send", wait_s=8), hover(round(ea + 0.70, 2), "director-send", wait_s=15)],
+            ["director-timeline", "timeline-messages", "director-send", "agent-prefs"],
+            common_bad + stopped_keys + ["director-confirm-card", "director-prefs"], [EXPECTED_TEXT],
             expect_mode="answer", state_check="unchanged", min_messages=2, forbid_proposals=True,
         ),
         "propose": FlowSpec(
-            "propose", base_draft + [act(3.60, "director-confirm-send", wait_s=8), hover(3.95, approve_key, wait_s=15)],
-            ["director-timeline", "timeline-messages", "director-send", prop_key, approve_key, reject_key, f"proposal-toggle-{call_id}"],
-            common_bad + stopped_keys + ["director-confirm-card"], expect_mode="proposal", state_check="unchanged", min_messages=2,
+            "propose", base_draft + [act(round(ed + 0.35, 2), "director-confirm-send", wait_s=8), hover(round(ed + 0.70, 2), approve_key, wait_s=15)],
+            ["director-timeline", "timeline-messages", "director-send", "agent-prefs", prop_key, approve_key, reject_key, f"proposal-toggle-{call_id}"],
+            common_bad + stopped_keys + ["director-confirm-card", "director-prefs"], expect_mode="proposal", state_check="unchanged", min_messages=2,
         ),
         "locate": FlowSpec(
-            "locate", approved + [move(5.00, 310, 180)],
-            ["assistant", "director-timeline", prop_key, locate_key, "undo", "redo"],
+            "locate", approved + [move(round(al + 0.55, 2), 310, 180)],
+            ["assistant", "director-timeline", prop_key, locate_key, "zoom-palette"],
             post_bad, expect_mode="proposal", state_check="drafts", check_fit_away=True,
         ),
         "undo": FlowSpec(
-            "undo", approved + [act(4.95, "undo", wait_s=8), move(5.45, 310, 180)],
-            ["director-timeline", prop_key, "undo", "redo"],
+            "undo", approved + [undo, move(round(al + 1.00, 2), 310, 180)],
+            ["director-timeline", prop_key, "zoom-palette"],
             post_bad, expect_mode="proposal", state_check="unchanged", forbid_new_nodes=True,
         ),
         "redo": FlowSpec(
-            "redo", approved + [act(4.95, "undo", wait_s=8), act(5.45, "redo", wait_s=8), move(5.95, 310, 180)],
-            ["assistant", "director-timeline", prop_key, locate_key, "undo", "redo"],
+            "redo", approved + [undo, redo, move(round(al + 1.50, 2), 310, 180)],
+            ["assistant", "director-timeline", prop_key, locate_key, "zoom-palette"],
             post_bad, expect_mode="proposal", state_check="drafts", check_fit_away=True,
         ),
     }
@@ -431,6 +460,11 @@ def verify_phase_tree(
         _require(rect_valid(by_key[key]["rect"]), f"{spec.name}: {key!r} out of viewport: {by_key[key]['rect']}")
     for bad in spec.forbidden:
         _require(bad not in by_key, f"{spec.name}: forbidden key {bad!r} present")
+    for child, container in spec.bounds_checks:
+        _require(
+            rect_inside(by_key[child]["rect"], by_key[container]["rect"]),
+            f"{spec.name}: {child!r} {by_key[child]['rect']} not inside {container!r} {by_key[container]['rect']}",
+        )
     if spec.forbid_proposals:
         _require(not any(k.startswith("proposal-") for k in by_key), f"{spec.name}: unexpected proposal key on text-only reply")
     msg_count = sum(1 for k in by_key if k.startswith("timeline-msg-"))

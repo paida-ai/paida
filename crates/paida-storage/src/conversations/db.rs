@@ -188,9 +188,18 @@ pub(super) fn get_thread(
             };
             let refs: Vec<Reference> =
                 serde_json::from_str(&refs_json).map_err(|_| "对话引用记录损坏")?;
-            let proposals: Vec<Proposal> =
+            let actions: super::StoredActions<Vec<Proposal>> =
                 serde_json::from_str(&proposals_json).map_err(|_| "对话操作记录损坏")?;
+            let (canvas_id, proposals) = match actions {
+                super::StoredActions::Main(items) => (None, items),
+                super::StoredActions::Canvas {
+                    canvas_id,
+                    proposals,
+                } if canvas_id > 0 && role == Role::Assistant => (Some(canvas_id), proposals),
+                _ => return Err("对话画布编号无效".into()),
+            };
             messages.push(Message {
+                canvas_id,
                 id: u64::try_from(mid).map_err(|_| "消息编号损坏")?,
                 role,
                 text,

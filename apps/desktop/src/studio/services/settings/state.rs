@@ -6,7 +6,7 @@ pub(in crate::studio::services) use super::fingerprint::{
 };
 use paida_feature_settings::{
     VideoProfileDraft, format_csv_strings, format_csv_u32, parse_csv_durations, parse_csv_strings,
-    parse_csv_voices, parse_opt_u32, parse_opt_u64, parse_opt_usize,
+    parse_csv_voices, parse_opt_usize,
 };
 use paida_generation::{
     AudioControl, Capability, CatalogModel, Credential, CredentialStatus, ModelEntry,
@@ -71,40 +71,28 @@ impl CatalogModalState {
     }
 
     pub fn from_chat_models(
-        existing: &[ModelEntry],
+        profile: &Profile,
         protocol: ChatProtocol,
         models: Vec<paida_generation::chat::DiscoveredModel>,
     ) -> Self {
         let entries = models
             .into_iter()
             .map(|m| {
-                let already_added = existing.iter().any(|e| e.id == m.id);
+                let already_added = profile.models.iter().any(|e| e.id == m.id);
+                let mut metadata =
+                    paida_generation::text_recommendation(&profile.base_url, protocol, &m.id);
+                metadata.refresh_text_metadata(&m);
                 let display_name = if m.label.trim().is_empty() {
                     m.id.clone()
                 } else {
                     m.label.trim().to_owned()
-                };
-                let max_output_tokens = m
-                    .max_output_tokens
-                    .and_then(|v| u32::try_from(v).ok())
-                    .filter(|&v| v > 0);
-                let context_window = m.context_window.filter(|&v| v > 0);
-                let clamped_out = match (context_window, max_output_tokens) {
-                    (Some(ctx), Some(out)) if u64::from(out) > ctx => None,
-                    (_, out) => out,
                 };
                 CatalogRow {
                     id: m.id,
                     display_name,
                     already_added,
                     discovered_entry: None,
-                    text_meta: Some(TextModel {
-                        protocol,
-                        supports_vision: m.supports_vision.unwrap_or(false),
-                        supports_tools: m.supports_tools.unwrap_or(false),
-                        context_window,
-                        max_output_tokens: clamped_out,
-                    }),
+                    text_meta: Some(metadata),
                 }
             })
             .collect();
@@ -178,6 +166,7 @@ pub(in crate::studio::services) struct ModelModalState {
     pub modality: ModelModality,
     pub capabilities: Vec<Capability>,
     pub protocol: ChatProtocol,
+    pub language: super::text_state::TextDraft,
     pub supports_vision: bool,
     pub supports_tools: bool,
     pub context_window_edit: TextEdit,
@@ -256,6 +245,7 @@ impl ModelModalState {
             modality,
             capabilities: default_caps_for(modality),
             protocol,
+            language: super::text_state::TextDraft::new(profile, None),
             supports_vision: false,
             supports_tools: false,
             context_window_edit: TextEdit::new(""),
@@ -294,7 +284,13 @@ impl ModelModalState {
             domain,
             editing_index: Some(idx),
             id_edit: TextEdit::new(m.id.clone()),
-            label_edit: TextEdit::new(m.label.clone()),
+            // The catalog may have copied the ID into the optional label.
+            // Treat it as an inherited name, just like the model list does.
+            label_edit: TextEdit::new(if domain == ProviderKind::Text && m.label.trim() == m.id {
+                ""
+            } else {
+                &m.label
+            }),
             modality,
             capabilities: caps,
             protocol: if domain == ProviderKind::Text {
@@ -302,6 +298,7 @@ impl ModelModalState {
             } else {
                 tm.map_or(ChatProtocol::ChatCompletions, |t| t.protocol)
             },
+            language: super::text_state::TextDraft::new(profile, Some(m)),
             supports_vision: tm.is_some_and(|t| t.supports_vision),
             supports_tools: tm.is_some_and(|t| t.supports_tools),
             context_window_edit: TextEdit::new(
@@ -467,6 +464,9 @@ impl ModelModalState {
         self.supports_tools = false;
         self.context_window_edit = TextEdit::new("");
         self.max_output_edit = TextEdit::new("");
+        if self.modality == ModelModality::Text {
+            self.reset_language();
+        }
         self.voices_edit = TextEdit::new("");
         self.durations_edit = TextEdit::new("");
         self.aspect_ratios_edit = TextEdit::new("");
@@ -542,18 +542,7 @@ impl ModelModalState {
         entry.capabilities = self.capabilities.clone();
         match effective_modality {
             ModelModality::Text => {
-                let context_window = parse_opt_u64(&self.context_window_edit.text, "上下文窗口")?;
-                let max_output_tokens =
-                    parse_opt_u32(&self.max_output_edit.text, "最大输出 token")?;
-                let tm = TextModel {
-                    protocol: self.protocol,
-                    supports_vision: self.supports_vision,
-                    supports_tools: self.supports_tools,
-                    context_window,
-                    max_output_tokens,
-                };
-                tm.validate()?;
-                entry.text_model = Some(tm);
+                entry.text_model = Some(self.build_text()?);
             }
             ModelModality::Audio => {
                 entry.voices = parse_csv_voices(&self.voices_edit.text)?;
@@ -604,12 +593,15 @@ impl Form {
             &self.profile,
             self.settings_state.discovery_protocol,
         ));
+        self.set_dialog_endpoint();
     }
 
     pub fn open_model_modal_edit(&mut self, idx: usize) {
-        if let Some(modal) = ModelModalState::for_edit(self.domain, &self.profile, idx) {
+        if let Some(mut modal) = ModelModalState::for_edit(self.domain, &self.profile, idx) {
             self.clear_blur_tracking();
+            modal.load_smart_hints();
             self.model_modal = Some(modal);
+            self.set_dialog_endpoint();
         }
     }
 
@@ -729,6 +721,9 @@ impl Form {
     }
 
     pub fn commit_model_modal(&mut self) -> Result<String, String> {
+        if let Some(m) = self.model_modal.as_mut() {
+            m.poll_language();
+        }
         let (editing_idx, make_default, built) = {
             let modal = self.model_modal.as_ref().ok_or("未打开模型编辑弹窗")?;
             (modal.editing_index, modal.make_default, modal.build_entry())
@@ -767,6 +762,15 @@ impl Form {
             entry.source = prev.source;
             if prev.id == entry.id {
                 entry.unlisted = prev.unlisted;
+                if self.domain == ProviderKind::Text
+                    && entry.label.is_empty()
+                    && prev.label.trim() == prev.id
+                {
+                    entry.label = prev.label;
+                }
+            } else if self.domain == ProviderKind::Text {
+                // A manually renamed ID is no longer the original catalog row.
+                entry.source = ModelSource::Manual;
             }
             if prev.modality.is_picture() && entry.supports_image() {
                 entry.image_profiles = prev.image_profiles;
@@ -849,8 +853,10 @@ impl Form {
             return false;
         }
         if trimmed.chars().count() > 64 || trimmed.contains(['\n', '\r']) {
-            self.field_errors
-                .insert(Field::Name, "服务名称需在 1 至 64 个字符内且不含换行".into());
+            self.field_errors.insert(
+                Field::Name,
+                "服务名称需在 1 至 64 个字符内且不含换行".into(),
+            );
             return false;
         }
         let changed = self.value(Field::Name) != trimmed;
@@ -928,4 +934,3 @@ impl Form {
         should_save
     }
 }
-
