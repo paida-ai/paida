@@ -82,6 +82,8 @@ def capture(binary: Path, scene: Scene, out: Path, size, theme, name, actions, a
         "--snap", str(image), "--tree", str(tree),
     ]
     env = scene.env.copy()
+    if os.getenv("PAIDA_REVIEW_SOFTWARE") == "1":
+        env["PAIDA_CPU_PREVIEW"] = "1"
     if auto:
         env.pop("RUNE_CPU_FIRST", None)
     else:
@@ -278,6 +280,7 @@ def main():
             print(f"{theme} {size} {case['candidate']['motion']} {case['candidate']['audio']}", flush=True)
     require(digest(binary) == binary_hash, "Binary changed while checking the desktop")
     report = dict(system=platform.system(), arch=platform.machine(), revision=os.getenv("GITHUB_SHA"),
+                  product_source=os.getenv("REFERENCE"), software_preview=os.getenv("PAIDA_REVIEW_SOFTWARE") == "1",
                   binary_sha256=binary_hash, renderer_policy="automatic" if args.auto_renderer else "cpu",
                   cases=results, screenshots=sum(len(case["screens"]) for case in results))
     (out / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf8")

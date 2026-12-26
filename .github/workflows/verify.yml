@@ -5,7 +5,7 @@ on:
       platform:
         description: "Limit this manual verification to one platform"
         type: choice
-        options: [all, linux, windows, windows-capture, windows-studio, windows-pilot, windows-color, windows-auto, windows-cpu-preview, linux-cpu-preview, linux-retention]
+        options: [all, linux, windows, windows-capture, windows-studio, windows-pilot, windows-color, windows-auto, windows-cpu-preview, linux-cpu-preview, linux-retention, linux-recut-display]
         default: all
       windows_package_run:
         description: "Optional successful packaged-media run on this branch for Windows pilot validation"
@@ -63,6 +63,50 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tools/check-lines.py --staged
+  linux-recut-display:
+    if: inputs.platform == 'linux-recut-display'
+    name: Check actual picture positions in the Linux recut window
+    runs-on: ubuntu-24.04
+    needs: source-limit
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_JOBS: 3
+      RUST_MIN_STACK: 16777216
+      REFERENCE: b19ef970f6d6ac337b282077089187b5bac92897
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the exact preview source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$REFERENCE"
+          git diff --exit-code "$REFERENCE" HEAD -- . \
+            ':!.github/workflows/verify.yml' ':!tools/check-studio126-desktop.py' \
+            ':!tools/check-studio126-pictures.py' ':!tools/studio126-display.sh'
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock', 'crates/Cargo.lock') }}-release-v3
+      - name: Build both video compositors using the desktop GStreamer path
+        run: |
+          bash tools/linux-deps.sh
+          rustup update stable --no-self-update
+          cargo fetch --locked
+          cargo clean -p paida --release --locked
+          python3 tools/prepare-media-qa.py --desktop
+          cargo --config target/desktop-media/paths.toml build --release --offline --locked --features verify,software-preview --bin paida
+      - name: Measure both source and candidate on screen
+        run: bash tools/studio126-display.sh
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: recut-pictures-Linux
+          path: evidence/
+          retention-days: 5
   linux-retention:
     name: Isolate Linux canvas and video memory
     permissions:
