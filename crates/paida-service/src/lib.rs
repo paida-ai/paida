@@ -10,7 +10,7 @@ pub mod operations;
 use dispatch::Request;
 pub use operations::{
     Access, AudioPlayer, AudioPlayerAction, Operation, Permission, Player, PlayerAction, Spec,
-    catalogue,
+    StageViewport, StageViewportAction, catalogue,
 };
 use paida_core::{Session, session::Wake};
 use serde_json::Value;

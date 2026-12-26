@@ -351,6 +351,9 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
     let Some(n) = s.session.board.get(id) else {
         return stage;
     };
+    if n.kind == Kind::Stage3D {
+        return stage;
+    }
     let [x, y] = s.location(id);
     let zoom = s.session.board.view.zoom;
     let nw = n.size[0] * zoom;

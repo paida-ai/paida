@@ -26,6 +26,11 @@ impl Studio {
                     .external_audio_player(action)
                     .map(|output| (output, None));
             }
+            Reply::StageViewport(action) => {
+                return self
+                    .external_stage_viewport(action)
+                    .map(|output| (output, None));
+            }
         };
         if self.board.active_canvas_id() != previous {
             self.after_canvas_switch(previous);
@@ -46,6 +51,7 @@ impl Studio {
         }
         if changes.revised {
             self.release_outside_view();
+            self.stage_reload_if_open();
         }
         Ok((value, changes.queued))
     }

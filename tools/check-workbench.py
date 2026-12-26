@@ -136,7 +136,7 @@ def handoff(executable, root, project):
     command = [str(executable), "--mcp"]
     env = {"PAIDA_GENERATION_CONFIG": str(root / "no-service.json")}
     with start(command, project, [], env) as c:
-        assert c.initialize() == {"canvas_state", "node_get", "task_get", "task_list"}
+        assert c.initialize() == {"canvas_state", "node_get", "task_get", "task_list", "stage_get", "stage_catalog"}
         node = c.call("node_get", node_id=1)
         assert node["kind"] == "text" and node["size"] == [336, 336], node
         assert node["tag"] == "none" and node["paper"] == "default", node

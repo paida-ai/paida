@@ -1540,6 +1540,7 @@ dependencies = [
  "paida-feature-mentions",
  "paida-feature-panels",
  "paida-feature-settings",
+ "paida-feature-stage3d",
  "paida-feature-timeline-extras",
  "paida-generation",
  "paida-kernel",
@@ -1561,6 +1562,7 @@ dependencies = [
  "image",
  "paida-generation",
  "paida-runtime",
+ "paida-stage3d",
  "paida-storage",
  "schemars",
  "serde",
@@ -1625,6 +1627,13 @@ version = "0.1.0"
 dependencies = [
  "paida-kernel",
  "paida-kit",
+]
+
+[[package]]
+name = "paida-feature-stage3d"
+version = "0.1.0"
+dependencies = [
+ "rune",
 ]
 
 [[package]]
@@ -1715,6 +1724,16 @@ dependencies = [
  "subtle",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "paida-stage3d"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

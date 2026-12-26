@@ -73,7 +73,11 @@ impl Studio {
         self.shell.popup = None;
         self.shell.projects = None;
         self.dismiss_hub();
+        let source = self.copied_stage();
         self.editor.reset_canvas();
+        if let Some(id) = source {
+            self.editor.clipboard.push(id);
+        }
         let work = &mut self.shell.work;
         work.suspend();
         let next = work.production.drafts.remove(&target).unwrap_or_default();

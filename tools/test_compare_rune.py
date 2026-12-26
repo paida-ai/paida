@@ -69,14 +69,14 @@ class RealRepoTests(unittest.TestCase):
     def test_current_map_and_cli_plain_default(self) -> None:
         mapping = cr.load_map()
         summary = cr.validate_local(mapping)
-        self.assertEqual(summary["area_count"], 22)
+        self.assertEqual(summary["area_count"], 24)
         self.assertEqual(summary["rune_revision"], RUNE_SHA)
         self.assertEqual(summary["declared_rune_deps"], ["rune", "rune-media-surface"])
 
         code, out, err = run_main([])
         self.assertEqual(code, 0)
         self.assertEqual(err, "")
-        self.assertEqual(out.strip(), f"Paida: 22 areas accounted for, Rune {RUNE_SHA[:10]}")
+        self.assertEqual(out.strip(), f"Paida: 24 areas accounted for, Rune {RUNE_SHA[:10]}")
 
     def test_current_map_json_local(self) -> None:
         code, out, err = run_main(["--json"])
@@ -86,11 +86,11 @@ class RealRepoTests(unittest.TestCase):
         self.assertTrue(report["ok"])
         self.assertEqual(report["mode"], "local")
         self.assertEqual(report["kind"], "main")
-        self.assertEqual(report["area_count"], 22)
+        self.assertEqual(report["area_count"], 24)
         self.assertEqual(report["changed_count"], 0)
         self.assertEqual(report["missing_count"], 0)
         self.assertIsNone(report["compared_commit"])
-        self.assertEqual(len(report["areas"]), 23)
+        self.assertEqual(len(report["areas"]), 25)
 
         by_local = {item["local"]: item for item in report["areas"]}
         paida_only = {k for k, v in by_local.items() if v["paida_specific"]}
@@ -688,7 +688,7 @@ class PathSafetyAndErrorTests(unittest.TestCase):
 
             code, out, err = run_main(["--checkout", str(missing_dir)])
             self.assertEqual(code, 1)
-            self.assertIn("Paida: 22 areas accounted for", out)
+            self.assertIn("Paida: 24 areas accounted for", out)
             self.assertIn("Comparison failed:", err)
 
             checkout = Path(tmp)

@@ -193,7 +193,7 @@ impl FileEntry {
             Some(Kind::Image) => self.is_image,
             Some(Kind::Video) => self.is_video,
             Some(Kind::Audio) => self.is_audio,
-            Some(Kind::Text) => false,
+            Some(Kind::Text | Kind::Stage3D) => false,
         };
         kind_ok && (query.is_empty() || self.name_lower.contains(query))
     }

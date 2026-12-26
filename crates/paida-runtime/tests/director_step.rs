@@ -30,13 +30,13 @@ fn sample_revise(node_id: Value, prompt: &str, title: Option<&str>) -> Value {
 #[test]
 fn tool_schemas_are_strict_and_minimal() {
     let defs = tools();
-    assert_eq!(defs.len(), 2);
+    assert_eq!(defs.len(), 3);
 
     let names: Vec<&str> = defs
         .iter()
         .map(|tool| tool["name"].as_str().expect("tool name"))
         .collect();
-    assert_eq!(names, vec!["draft_nodes", "revise_prompt"]);
+    assert_eq!(names, vec!["draft_nodes", "revise_prompt", "stage_apply"]);
 
     for tool in &defs {
         let obj = tool.as_object().expect("tool object");

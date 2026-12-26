@@ -29,7 +29,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 import studio12_fixture as fix  # noqa: E402
 
-READ_ONLY_TOOLS = frozenset({"node_get", "canvas_state", "task_get", "task_list"})
+READ_ONLY_TOOLS = frozenset({"node_get", "canvas_state", "task_get", "task_list", "stage_get", "stage_catalog"})
 DIRECTOR_TOOLS = (
     "director_send",
     "director_stop",

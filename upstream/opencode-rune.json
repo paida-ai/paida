@@ -130,6 +130,11 @@
       "paida_specific": true
     },
     {
+      "local": "features/stage3d",
+      "responsibility": "3D 导演台编辑状态、视角工具与快捷键状态机",
+      "paida_specific": true
+    },
+    {
       "local": "crates/paida-kernel",
       "responsibility": "窗口约束、事件、状态槽与宿主接口",
       "archive": {
@@ -238,6 +243,11 @@
     {
       "local": "crates/paida-service",
       "responsibility": "项目宿主、画布与剪辑序列、图文引用预检、文本节点生成与导演选档的 MCP 和 HTTP 契约",
+      "paida_specific": true
+    },
+    {
+      "local": "crates/paida-stage3d",
+      "responsibility": "无窗口 3D 片场内核、骨骼姿态、时间轴、GLB 加载与 CPU 光栅化",
       "paida_specific": true
     },
     {

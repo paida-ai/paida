@@ -9,7 +9,7 @@ mod proposals;
 mod worker;
 
 pub use proposals::{
-    DraftPreview, ProposalPreview, TargetPreview, preview_on_canvas, preview_proposal,
+    DraftPreview, ProposalPreview, StagePreview, TargetPreview, preview_on_canvas, preview_proposal,
 };
 
 use crate::{

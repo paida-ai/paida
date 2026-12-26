@@ -86,7 +86,7 @@ pub(super) fn expected_proposal(proposal: &Proposal) -> (ExpectedProposalKind, V
                 kinds,
             )
         }
-        "revise_prompt" => match proposal.arguments.get("node_id").and_then(Value::as_u64) {
+        "revise_prompt" | "stage_apply" => match proposal.arguments.get("node_id").and_then(Value::as_u64) {
             Some(target_node_id) if target_node_id > 0 => (
                 ExpectedProposalKind::RevisePrompt { target_node_id },
                 Vec::new(),

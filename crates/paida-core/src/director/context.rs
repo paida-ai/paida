@@ -122,6 +122,7 @@ pub(crate) fn kind_str(kind: Kind) -> Result<&'static str, String> {
         Kind::Image => Ok("image"),
         Kind::Video => Ok("video"),
         Kind::Audio => Ok("audio"),
+        Kind::Stage3D => Ok("stage3d"),
     }
 }
 
@@ -206,6 +207,7 @@ pub(crate) fn prepare_with_original(
         });
         items.push(build_ref_data_entry(
             node,
+            root,
             kind,
             &version,
             has_asset,
@@ -293,6 +295,39 @@ fn fingerprint_and_image(
                     }),
                     None,
                     present,
+                )
+            }
+            None => (json!({ "present": false }), None, false),
+        },
+        Kind::Stage3D => match node.stage.as_ref() {
+            Some(stage) => {
+                let scene_rel = crate::stage::stage_scene_rel(&stage.stage_id);
+                let scene_digest = match resolve_safe_file(root, &scene_rel, "3D 片场场景")? {
+                    Some(full) => {
+                        let bytes = read_bounded_file(&full, 8 * 1024 * 1024, "3D 片场场景")?;
+                        sha256_hex(&bytes)
+                    }
+                    None => "missing".into(),
+                };
+                let (poster_digest, img, has_poster) = match stage.poster.as_deref() {
+                    Some(rel) => {
+                        let (d, im) = inspect_asset(root, rel, load_image, "3D 片场预览图")?;
+                        let present = d != "missing";
+                        (d, im, present)
+                    }
+                    None => ("none".into(), None, false),
+                };
+                (
+                    json!({
+                        "stage_id": stage.stage_id,
+                        "active_camera": stage.active_camera,
+                        "camera_count": stage.camera_count,
+                        "latest_snapshot": stage.latest_snapshot,
+                        "scene_content": scene_digest,
+                        "poster_content": poster_digest,
+                    }),
+                    img,
+                    has_poster || scene_digest != "missing",
                 )
             }
             None => (json!({ "present": false }), None, false),
@@ -478,6 +513,7 @@ fn prepare_chat_image(bytes: &[u8], label: &str) -> Result<ChatImage, String> {
 
 fn build_ref_data_entry(
     node: &Node,
+    root: &Path,
     kind: &str,
     version: &str,
     has_asset: bool,
@@ -528,6 +564,20 @@ fn build_ref_data_entry(
             obj.insert("audio_attached".into(), json!(false));
         }
         Kind::Text => {}
+        Kind::Stage3D => {
+            if let Some(stage) = &node.stage {
+                obj.insert("stage_id".into(), json!(stage.stage_id));
+                obj.insert("active_camera".into(), json!(stage.active_camera));
+                obj.insert("camera_count".into(), json!(stage.camera_count));
+                obj.insert("image_attached".into(), json!(image_attached));
+                if let Ok(scene) = crate::stage::load_stage_scene_file(root, &stage.stage_id) {
+                    obj.insert(
+                        "stage_summary".into(),
+                        Value::String(paida_stage3d::summarize_scene_for_director(&scene)),
+                    );
+                }
+            }
+        }
     }
     Value::Object(obj)
 }
@@ -542,8 +592,10 @@ pub(crate) fn system_prompt(tools_enabled: bool) -> String {
     );
     if tools_enabled {
         text.push_str(
-            "\n工具规则：仅在确实需要新建草稿节点或修订已引用节点提示词时调用 draft_nodes 或 revise_prompt；\
-             draft_nodes 的 inputs 与 revise_prompt 的 node_id 只能填写本次显式引用的节点编号。\
+            "\n工具规则：仅在确实需要新建草稿节点、修订已引用节点提示词或调整已引用 3D 导演台（stage3d）摆位/机位/姿态/轨迹时，\
+             分别调用 draft_nodes、revise_prompt 或 stage_apply；\
+             draft_nodes 的 inputs、revise_prompt 的 node_id 与 stage_apply 的 node_id 及内部引用节点都只能填写本次显式引用的节点编号；\
+             stage_apply 不得覆盖已标记为实测（measured）的房间或道具尺寸。\
              所有调用只会生成待人工确认的提案，不会自动执行，也不要声称已修改画布。",
         );
     } else {

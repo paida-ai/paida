@@ -11,6 +11,7 @@ exclude = [
     "crates/paida-core",
     "crates/paida-generation",
     "crates/paida-service",
+    "crates/paida-stage3d",
     "crates/paida-kit",
     "crates/paida-runtime",
     "crates/paida-storage",
@@ -26,6 +27,7 @@ paida-feature-history = { path = "features/history" }
 paida-feature-composer-input = { path = "features/composer-input" }
 session-view = { path = "crates/session-view" }
 paida-feature-audio = { path = "features/audio" }
+paida-feature-stage3d = { path = "features/stage3d" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367" }
 rune-media-surface = { git = "https://github.com/anomalyco/rune", rev = "31baa59c14d3279d92e98e4a49e8f3d8e5410367", default-features = false, features = ["test-hooks"] }
 paida-kernel = { path = "crates/paida-kernel" }

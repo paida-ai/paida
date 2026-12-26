@@ -165,7 +165,7 @@ impl Studio {
         match node.kind {
             Kind::Text => self.shell.work.script_id = Some(id),
             Kind::Video => self.shell.work.shot_id = Some(id),
-            Kind::Image | Kind::Audio => {}
+            Kind::Image | Kind::Audio | Kind::Stage3D => {}
         }
         self.session.selected = vec![id];
         self.sync_text();

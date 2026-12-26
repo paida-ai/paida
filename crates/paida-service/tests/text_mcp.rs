@@ -62,7 +62,7 @@ fn required_set(schema: &Value) -> HashSet<&str> {
 fn text_ops_catalogue_and_schema() {
     let all = catalogue(full_access());
     let again = catalogue(full_access());
-    assert_eq!(all.len(), 61);
+    assert_eq!(all.len(), 70);
     assert_eq!(
         all.iter()
             .map(|s| (s.name, &s.input_schema))

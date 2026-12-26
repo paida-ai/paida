@@ -10,6 +10,7 @@ use crate::{
 use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
 
 mod canvases;
+mod history;
 mod ops;
 pub use ops::CloneResult;
 
@@ -48,6 +49,7 @@ pub(crate) enum Change {
     Link(Id, Id, bool),
     Main(Id, u64),
     Replace(Box<Node>),
+    StageScene(Id, Box<paida_stage3d::StageScene>, Box<crate::stage::StageRef>),
     Text(Id, NodeFields),
     GroupState(Vec<(Id, Option<Group>)>),
     Group(Vec<Change>),
@@ -232,6 +234,15 @@ impl Session {
                 }
                 Change::Replace(before)
             }
+            Change::StageScene(id, scene, mut stage_ref) => {
+                // The corresponding file was exchanged before replay began.
+                if let Some(node) = self.board.nodes.get_mut(&id)
+                    && let Some(current) = &mut node.stage
+                {
+                    std::mem::swap(current, &mut stage_ref);
+                }
+                Change::StageScene(id, scene, stage_ref)
+            }
             Change::Text(id, mut fields) => {
                 if let Some(n) = self.board.nodes.get_mut(&id) {
                     std::mem::swap(&mut n.title, &mut fields.title);
@@ -258,24 +269,6 @@ impl Session {
             }
         }
     }
-    pub fn undo(&mut self) -> bool {
-        let Some(c) = self.undo.pop() else {
-            return false;
-        };
-        let inverse = self.apply(c);
-        self.redo.push(inverse);
-        self.changed();
-        true
-    }
-    pub fn redo(&mut self) -> bool {
-        let Some(c) = self.redo.pop() else {
-            return false;
-        };
-        let inverse = self.apply(c);
-        self.undo.push(inverse);
-        self.changed();
-        true
-    }
     /// Roll back invalid commands in reverse order without cloning the graph.
     /// Only synchronous, reversible graph operations are accepted here.
     pub fn transaction<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
@@ -299,7 +292,12 @@ impl Session {
                 self.record(Change::Group(changes));
             }
         } else {
-            self.apply(Change::Group(changes));
+            let mut rollback = Change::Group(changes);
+            if let Err(err) = rollback.exchange_scenes(&self.root) {
+                self.record(rollback);
+                return Err(err);
+            }
+            self.apply(rollback);
             self.selected = selection;
             self.board.restore_cursor(cursor);
         }
@@ -402,6 +400,12 @@ impl Session {
         prompt: &str,
         asset_role: Option<AssetRole>,
     ) -> Result<Id> {
+        if kind == Kind::Stage3D {
+            if let Some(role) = asset_role {
+                role.validate(kind)?;
+            }
+            return self.stage_create(pos, Some(title), None);
+        }
         self.create_sized(kind, pos, title, prompt, asset_role, kind.default_size())
     }
     pub fn create_writing_card(
@@ -420,7 +424,7 @@ impl Session {
             Kind::Text.blank_size(),
         )
     }
-    fn create_sized(
+    pub(crate) fn create_sized(
         &mut self,
         kind: Kind,
         pos: Point,
@@ -534,6 +538,9 @@ impl Session {
     }
     pub fn duplicate(&mut self, source: Id) -> Result<Id> {
         let mut node = self.node(source)?.clone();
+        if let Some(ref stage) = node.stage {
+            node.stage = Some(self.stage_clone_ref(stage)?);
+        }
         node.pos = self.beside(source, node.size)?;
         node.id = self.board.add(node.kind, node.pos, "");
         let id = node.id;

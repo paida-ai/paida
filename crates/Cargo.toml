@@ -6,6 +6,7 @@ members = [
     "paida-runtime",
     "paida-kit",
     "paida-generation",
+    "paida-stage3d",
     "paida-core",
     "paida-service",
 ]

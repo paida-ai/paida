@@ -29,6 +29,7 @@ pub(super) enum Entry {
     Image,
     Video,
     Audio,
+    Stage3D,
     Sound,
     Timeline,
     Subject,
@@ -76,6 +77,7 @@ pub(super) const PRODUCTION: &[Entry] = &[
     Entry::Image,
     Entry::Video,
     Entry::Audio,
+    Entry::Stage3D,
     Entry::Asset(AssetRole::Dialogue),
     Entry::Timeline,
 ];
@@ -94,6 +96,7 @@ pub(super) const CREATE: &[Entry] = &[
     Entry::Image,
     Entry::Video,
     Entry::Audio,
+    Entry::Stage3D,
     Entry::Sound,
     Entry::Timeline,
     Entry::Subject,
@@ -105,6 +108,7 @@ pub(super) const DIRECT: &[Entry] = &[
     Entry::Image,
     Entry::Video,
     Entry::Audio,
+    Entry::Stage3D,
     Entry::Sound,
     Entry::Timeline,
     Entry::Subject,
@@ -342,6 +346,7 @@ impl Entry {
             Self::Image => ("create-image".into(), "图片".into(), "image", "I"),
             Self::Video => ("create-video".into(), "视频".into(), "video", "N"),
             Self::Audio => ("create-audio".into(), "音频".into(), "wave", ""),
+            Self::Stage3D => ("create-stage3d".into(), "3D 导演台".into(), "stage3d", ""),
             Self::Sound => ("create-sound".into(), "对白与声音".into(), "microphone", ""),
             Self::Timeline => ("create-timeline".into(), "时间线".into(), "filmstrip", ""),
             Self::Subject => ("create-subject".into(), "主体".into(), "person", ""),
@@ -518,7 +523,7 @@ impl Entry {
             Self::Undo => s.can_undo(),
             Self::Redo => s.can_redo(),
             Self::Fit => !s.board.nodes.is_empty(),
-            Self::Paste => s
+            Self::Paste => s.copied_stage().is_some() || s
                 .editor
                 .clipboard
                 .iter()

@@ -11,6 +11,7 @@ use std::io::{Read as _, Seek, SeekFrom};
 
 mod canvas;
 mod director;
+mod stage;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -114,8 +115,21 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         })
     });
     let audio_available = audio.as_ref().is_some_and(|a| a["available"] == true);
+    let stage = n.stage.as_ref().map(|st| {
+        let poster_available = st
+            .poster
+            .as_ref()
+            .is_some_and(|p| session.root.join(p).is_file());
+        json!({
+            "stage_id": st.stage_id,
+            "active_camera": st.active_camera,
+            "camera_count": st.camera_count,
+            "latest_snapshot": st.latest_snapshot,
+            "poster_available": poster_available,
+        })
+    });
     Ok(
-        json!({"node_id":id,"group_id":session.board.group_of(id),"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image",Kind::Audio=>"audio"}},
+        json!({"node_id":id,"group_id":session.board.group_of(id),"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image",Kind::Audio=>"audio",Kind::Stage3D=>"stage3d"}},
         "asset_role":n.role(),
         "paper": (n.kind == Kind::Text).then_some(n.paper),
         "tag": n.tag,
@@ -123,6 +137,7 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         "outputs":session.board.outputs(id),"main_take":n.roll.main().map(|t|t.id),"takes":clips,
         "has_image":n.image.is_some(),"image_available":n.image.as_ref().is_some_and(|f|session.root.join(f).is_file()),
         "has_audio":n.audio.is_some(),"audio_available":audio_available,"audio":audio,
+        "has_stage":n.stage.is_some(),"stage":stage,
         "recipe":detail,"generation":n.generation,"busy":session.jobs.waiting(id),
         "pending_tasks":session.jobs.pending_count(id),"recoverable_tasks":session.jobs.recoverable_for(id).len()}),
     )
@@ -165,20 +180,22 @@ fn task(r: &paida_core::jobs::Receipt) -> Value {
 fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
     Ok(match op {
         GraphEdit::Create(a) => {
+            if a.inputs.len() > 32 {
+                return Err("单次最多连接 32 个输入".into());
+            }
             let kind = match a.kind {
                 Type::Text => Kind::Text,
                 Type::Video => Kind::Video,
                 Type::Image => Kind::Image,
                 Type::Audio => Kind::Audio,
+                Type::Stage3d => Kind::Stage3D,
             };
-            if a.inputs.len() > 32 {
-                return Err("单次最多连接 32 个输入".into());
-            }
             let title = a.title.as_deref().unwrap_or(match kind {
                 Kind::Text => "灵感",
                 Kind::Image => "参考图",
                 Kind::Video => "视频",
                 Kind::Audio => "音频",
+                Kind::Stage3D => "3D 导演台",
             });
             let prompt = a.prompt.as_deref().unwrap_or("");
             let id = if a.square_text {
@@ -255,13 +272,20 @@ fn read_asset(s: &Session, a: Read) -> Result<Value> {
             }
             current
         }
-        Asset::Poster => s.root.join(take.ok_or("没有视频候选")?.poster()),
+        Asset::Poster => {
+            if let Some(poster) = n.stage.as_ref().and_then(|st| st.poster.as_ref()) {
+                s.root.join(poster)
+            } else {
+                s.root.join(take.ok_or("没有视频候选")?.poster())
+            }
+        }
         Asset::Preview => media::playback_path(&s.root, take.ok_or("没有视频候选")?),
     };
     let real = path.canonicalize().map_err(|_| "素材缺失")?;
     let root = s.root.canonicalize().map_err(|_| "无效项目")?;
     if !(real.starts_with(root.join("samples"))
-        || real.starts_with(root.join(paida_core::project::MEDIA)))
+        || real.starts_with(root.join(paida_core::project::MEDIA))
+        || real.starts_with(root.join(paida_core::stage::STAGES_DIR)))
         || !matches!(
             real.extension()
                 .and_then(|x| x.to_str())
@@ -302,6 +326,7 @@ pub fn execute(s: &mut Session, request: Request) -> Result<Value> {
         crate::host::Reply::Playback(_) | crate::host::Reply::AudioPlayback(_) => {
             Err("未连接桌面播放器".into())
         }
+        crate::host::Reply::StageViewport(_) => Err("未连接桌面 3D 视口".into()),
     }
 }
 
@@ -409,8 +434,8 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             s.changed();
             json!({"view":s.board.view})
         }
-        Op::Undo(_) => json!({"changed":s.undo()}),
-        Op::Redo(_) => json!({"changed":s.redo()}),
+        Op::Undo(_) => json!({"changed":s.try_undo()?}),
+        Op::Redo(_) => json!({"changed":s.try_redo()?}),
         Op::Save(_) => {
             s.flush().map_err(|_| "项目保存失败")?;
             json!({"saved":true})
@@ -604,7 +629,17 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         Op::DirectorCurrent(_) => director::current(s),
         Op::TextGenerate(a) => queued(s.generate_text(a)?),
         Op::TextGenerationStatus(a) => json!(s.text_generation_status(a.task_id)?),
-        Op::Player(_) | Op::AudioPlayer(_) => return Err("未连接桌面播放器".into()),
+        Op::StageCatalog(_) => stage::catalog(s)?,
+        Op::StageCreate(a) => stage::create(s, a)?,
+        Op::StageGet(a) => stage::get(s, a)?,
+        Op::StageApply(a) => stage::apply(s, a)?,
+        Op::StageImportModel(a) => stage::import_model(s, a)?,
+        Op::StageSnapshotRestore(a) => stage::snapshot_restore(s, a)?,
+        Op::StageCapture(a) => stage::capture(s, a)?,
+        Op::StageRenderVideo(a) => queued(stage::render_video(s, a)?),
+        Op::Player(_) | Op::AudioPlayer(_) | Op::StageViewport(_) => {
+            return Err("未连接桌面视图".into());
+        }
     };
     output["revision"] = json!(s.revision);
     Ok((output, task_id))

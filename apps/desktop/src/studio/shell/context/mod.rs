@@ -258,12 +258,14 @@ impl Studio {
             | Entry::Image
             | Entry::Video
             | Entry::Audio
+            | Entry::Stage3D
             | Entry::Sound
             | Entry::Note => {
                 let kind = match action {
                     Entry::Text | Entry::Note | Entry::Sound => Kind::Text,
                     Entry::Image => Kind::Image,
                     Entry::Audio => Kind::Audio,
+                    Entry::Stage3D => Kind::Stage3D,
                     _ => Kind::Video,
                 };
                 let [w, h] = kind.blank_size();
@@ -274,6 +276,7 @@ impl Studio {
                     Kind::Image => "图片",
                     Kind::Video => "视频",
                     Kind::Audio => "音频",
+                    Kind::Stage3D => "3D 导演台",
                 };
                 if let Target::Downstream { source, at_drop } = target {
                     let (mut pos, title) = self.session.blank_placement(kind, world, name);

@@ -11,12 +11,17 @@ use serde_json::{Value, json};
 
 mod canvas;
 mod director;
+mod stage;
 pub use canvas::{
     ApplyTemplate, ArrangeMode, ArrangeNodes, CloneNodes, GroupNodes, GroupUpdate, Reconnect,
     TemplateKind, Ungroup,
 };
 pub use director::{AudioPlayer, AudioPlayerAction, DirectorDecide, DirectorId, DirectorSend};
 pub use paida_core::writing::GenerateText as TextGenerate;
+pub use stage::{
+    StageApply, StageCapture, StageCreate, StageImportModel, StageRenderVideo,
+    StageSnapshotRestore, StageViewport, StageViewportAction,
+};
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Access {
@@ -136,6 +141,7 @@ pub enum Type {
     Text,
     Video,
     Audio,
+    Stage3d,
 }
 args!(Create{
     pub kind: Type,
@@ -510,4 +516,13 @@ operations! {
     TextGenerationStatus(Task) "text_generation_status" Director "按任务号读取当前项目文本生成任务的安全状态与用量元数据，不返回正文或外发内容，不触发网络请求。";
     Player(Player) "video_player" Display "控制已连接桌面的播放、定位、逐帧、静音、放大和候选比较。";
     AudioPlayer(AudioPlayer) "audio_player" Display "控制已连接桌面的独立音频播放、暂停、定位、停止和状态查询。";
+    StageCatalog(Empty) "stage_catalog" Read "列出 3D 导演台内置白模角色、道具、动作姿势、机位运镜预设与本项目已导入的共享 3D 模型资产。";
+    StageCreate(StageCreate) "stage_create" Write "在画布上创建 3D 导演台节点并初始化独立片场场景（支持 blank/dialogue/office 模板）。";
+    StageGet(One) "stage_get" Read "读取 3D 导演台节点的完整场景数据、拍摄历史、项目共享模型库与当前镜头描述。";
+    StageApply(StageApply) "stage_apply" Write "原子提交一批 3D 片场结构化操作（摆位、机位、姿态、轨迹、关键帧、校准尺寸），默认保护实测几何不被覆盖。";
+    StageImportModel(StageImportModel) "stage_import_model" Write "将 Base64 编码的二进制 .glb 模型校验并去重导入项目共享 library/models/ 资产库。";
+    StageSnapshotRestore(StageSnapshotRestore) "stage_snapshot_restore" Write "按快照编号将 3D 导演台恢复到历史拍摄时刻的完整场景，可单步撤销。";
+    StageCapture(StageCapture) "stage_capture" Write "将 3D 导演台当前或全部机位离线渲染为画布图片节点（可选深度图），冻结快照并附带中文影视提示词。";
+    StageRenderVideo(StageRenderVideo) "stage_render_video" Write "后台导出 3D 导演台时间轴预演 MP4，默认沿用场景帧率，回填画布视频节点，返回可轮询任务号。";
+    StageViewport(StageViewport) "stage_viewport" Display "控制已连接桌面的 3D 导演台整窗视图打开、关闭、视角切换、选中对象与时间轴预览。";
 }

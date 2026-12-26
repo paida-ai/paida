@@ -172,8 +172,13 @@ pub(super) fn mention_candidates(s: &Studio) -> Vec<MentionCandidate> {
                 Kind::Image => (MentionKind::Image, node.image.is_some()),
                 Kind::Video => (MentionKind::Video, node.roll.main().is_some()),
                 Kind::Audio => (MentionKind::Audio, false),
+                Kind::Stage3D => (
+                    MentionKind::Image,
+                    node.stage.as_ref().is_some_and(|st| st.poster.is_some()),
+                ),
             };
             let role_label = match node.role() {
+                AssetRole::Plain if node.kind == Kind::Stage3D => "3D 导演台",
                 AssetRole::Plain => kind.label(),
                 AssetRole::Character => "角色",
                 AssetRole::Scene => "场景",

@@ -51,6 +51,7 @@ pub(crate) enum ResultMedia {
     Written(Box<crate::writing::Written>),
     Still(PathBuf, [f32; 2]),
     Derived(Box<crate::imagery::Output>, Option<crate::render::Origin>),
+    StageVideo(Box<crate::stage::StageVideoResult>),
     Recovery(Box<RecoveryOutcome>),
 }
 #[derive(Clone, PartialEq)]
@@ -64,6 +65,7 @@ pub(crate) enum Destination {
     AudioGenerate(Id),
     TextGenerate(Id),
     Picture(Id),
+    StageVideo(Id),
     Recover {
         source_task_id: Id,
         attach_as_new: bool,
@@ -79,6 +81,7 @@ impl Destination {
             | Self::Generate(n)
             | Self::AudioGenerate(n)
             | Self::TextGenerate(n)
+            | Self::StageVideo(n)
             | Self::Picture(n) => Some(*n),
             Self::Recover {
                 attach_as_new,
@@ -361,6 +364,7 @@ impl Jobs {
                     | Destination::AudioGenerate(_)
                     | Destination::TextGenerate(_)
                     | Destination::Picture(_)
+                    | Destination::StageVideo(_)
                     | Destination::Recover { .. }
             ) {
                 stop.store(true, Ordering::Release);

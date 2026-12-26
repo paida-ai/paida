@@ -90,6 +90,7 @@ pub enum Kind {
     Video,
     Text,
     Audio,
+    Stage3D,
 }
 
 /// Store the choice, never a theme's resolved RGB value.
@@ -145,6 +146,8 @@ pub struct Node {
     pub image: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<crate::audio::AudioAsset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<crate::stage::StageRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<crate::imagery::Recipe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,6 +209,7 @@ impl Kind {
             Self::Image => [240., 164.],
             Self::Video => [424., 238.5],
             Self::Audio => [300., 116.],
+            Self::Stage3D => [280., 280.],
         }
     }
 }
@@ -223,6 +227,7 @@ impl Node {
             .iter()
             .chain(self.roll.iter().map(|c| &c.file))
             .chain(self.audio.iter().map(|a| &a.file))
+            .chain(self.stage.iter().flat_map(|s| s.poster.iter()))
             .chain(self.recipe.iter().flat_map(|r| r.paths()))
     }
 }
@@ -264,6 +269,14 @@ impl Board {
                     .is_some_and(|a| node.kind != Kind::Audio || !a.valid())
                 || (node.kind == Kind::Audio
                     && (node.image.is_some() || !node.roll.is_empty() || node.generation.is_some()))
+                || (node.kind == Kind::Stage3D
+                    && (node.stage.as_ref().is_none_or(|s| !s.valid())
+                        || node.image.is_some()
+                        || !node.roll.is_empty()
+                        || node.audio.is_some()
+                        || node.recipe.is_some()
+                        || node.generation.is_some()))
+                || (node.kind != Kind::Stage3D && node.stage.is_some())
                 || node.asset_role.is_some_and(|r| !r.allows(node.kind))
                 || (!node.paper.is_default() && node.kind != Kind::Text)
                 || id != node.id
@@ -332,6 +345,7 @@ impl Board {
             prompt: String::new(),
             image: None,
             audio: None,
+            stage: None,
             recipe: None,
             generation: None,
             asset_role: None,

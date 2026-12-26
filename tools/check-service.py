@@ -15,7 +15,7 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 VERSION="2025-11-25"
 INIT={"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"paida-check","version":"1"}}
-READ_ONLY_TOOLS={"node_get","canvas_state","task_get","task_list"}
+READ_ONLY_TOOLS = {"node_get", "canvas_state", "task_get", "task_list", "stage_get", "stage_catalog"}
 def expect(ok, detail):
     if not ok:
         raise RuntimeError(detail)
@@ -112,6 +112,90 @@ def isolated_env(root):
         "USERPROFILE":str(device),
     }
 
+def stage_triangle():
+    """A one-triangle GLB made entirely inside the isolated test."""
+    import struct
+    raw = struct.pack("<9f", -1, 0, 0, 1, 0, 0, 0, 1, 0)
+    description = {
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": len(raw)}],
+        "bufferViews": [{"buffer": 0, "byteLength": len(raw)}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3,
+                       "type": "VEC3", "min": [-1, 0, 0], "max": [1, 1, 0]}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [{"mesh": 0}],
+        "scenes": [{"nodes": [0]}],
+        "scene": 0,
+    }
+    meta = json.dumps(description).encode("utf8")
+    meta += b" " * (-len(meta) % 4)
+    chunks = struct.pack("<I4s", len(meta), b"JSON") + meta
+    chunks += struct.pack("<I4s", len(raw), b"BIN\x00") + raw
+    return base64.b64encode(struct.pack("<4sII", b"glTF", 2, len(chunks) + 12) + chunks).decode("ascii")
+
+
+def exercise_stage(command, parent, live, media):
+    project = parent / "两集预演"
+    doc = project / "episodes" / "ep01" / "canvases" / "main.canvas.json"
+    doc.parent.mkdir(parents=True)
+    doc.write_text(json.dumps({
+        "project_kind": "drama", "project_title": "同景复拍",
+        "view": {"offset": [0, 0], "zoom": 1}, "nodes": {}, "links": [], "next": 0,
+    }, ensure_ascii=False), encoding="utf8")
+    env = isolated_env(parent)
+    with start(command, project, ["--write"], env) as wire:
+        names = wire.initialize()
+        expect(("stage_viewport" in names) == live, names)
+        expect(not wire.call("stage_catalog")["models"], "nonempty shared library")
+        model = wire.call("stage_import_model", name="三角牌", data_base64=stage_triangle())["model"]
+        expect(model["triangles"] == 1, model)
+        first = wire.call("stage_create", position=[80, 90], template="dialogue")
+        sid = first["node_id"]
+        if live:
+            view = wire.call("stage_viewport", action="open", node_id=sid)
+            expect(view["open"] and view["node_id"] == sid, view)
+            expect(not wire.call("stage_viewport", action="close")["open"], "stage still open")
+        pos = wire.call("canvas_state")["revision"]
+        prop = {"op": "add_prop", "id": "board", "name": "三角牌", "shape": "glb_model",
+                "position": [0.0, 0.0, 0.0], "model_asset": model["file"]}
+        wire.call("stage_apply", node_id=sid, ops=[prop], if_revision=pos)
+        wire.denied("stage_apply", node_id=sid, ops=[prop], if_revision=pos)
+        shot = wire.call("stage_capture", node_id=sid, width=320, height=180, include_depth=True)
+        expect(len(shot["created_nodes"]) == len(shot["depth_nodes"]) == 1, shot)
+        wire.call("stage_apply", node_id=sid, ops=[{"op": "remove_prop", "id": "board"}])
+        wire.call("canvas_undo")
+        expect(wire.call("node_get", node_id=sid)["stage"]["poster_available"], "missing undo poster")
+        wire.call("canvas_redo")
+        page = wire.call("canvas_create", name="第二集")["canvas_id"]
+        wire.denied("stage_create", source_node_id=sid, position=[0, 0], template="office")
+        copy = wire.call("stage_create", source_node_id=sid, position=[100, 80])
+        expect(copy["stage_id"] != first["stage_id"], "aliased stage")
+        fork = copy["node_id"]
+        wire.call("stage_snapshot_restore", node_id=fork, snapshot_id=shot["snapshot_id"])
+        scene = wire.call("stage_get", node_id=fork)["scene"]
+        expect(any(p["id"] == "board" for p in scene["props"]), "missing fork model")
+        if media:
+            receipt = wire.task("stage_render_video", node_id=fork, start_frame=0, end_frame=6,
+                                width=320, height=180, fps=24)
+            vid = wire.call("node_get", node_id=receipt["node_id"])
+            expect(vid["takes"][0]["available"] and fork in vid["inputs"], vid)
+        wire.call("canvas_switch", canvas_id=0)
+        original = wire.call("stage_get", node_id=sid)["scene"]
+        expect(not any(p["id"] == "board" for p in original["props"]), "fork changed original")
+        wire.call("canvas_switch", canvas_id=page)
+        wire.call("project_save")
+        successful = set(wire.successful)
+    with start(command, project, [], env) as wire:
+        expect(wire.initialize() == READ_ONLY_TOOLS, "stage grants after reopen")
+        info = wire.call("stage_get", node_id=fork)
+        expect(info["scene"]["id"] == copy["stage_id"], "wrong restored scene")
+        expect(len(info["models"]) == 1, "model not shared")
+        wire.send("tools/call", {"name": "stage_create", "arguments": {
+            "source_node_id": sid, "position": [0, 0],
+        }}, unlisted=True)
+    return successful
+
+
 def exercise_drama(command, parent):
     """Exercise the project-scoped write tools on their own typed fixture."""
     project = parent / "短剧"
@@ -176,6 +260,7 @@ def exercise_drama(command, parent):
 
 def exercise(command,project,live,media):
     drama_tools = exercise_drama(command, project.parent)
+    stage_tools = exercise_stage(command, project.parent, live, media)
     copies=project.parent / "copies"
     env=isolated_env(project.parent)
     with start(command,project,["--write","--read-media","--copy-to",str(copies.absolute())],env) as c:
@@ -341,7 +426,7 @@ def exercise(command,project,live,media):
         snapshot=json.loads((copied/"episodes/ep01/canvases/main.canvas.json").read_text(encoding="utf8"))
         expect(snapshot["project_title"]=="蓝调 · 副本","missing copy")
         expect(c.call("canvas_state")["total"]==base+5+int(media),"wrong node count")
-        successful = c.successful | drama_tools
+        successful = c.successful | drama_tools | stage_tools
         if media:
             expect(tools == successful, "missing successful calls: " + str(sorted(tools - successful)))
     return {"tools":len(tools),"successful_tools":sorted(successful),"drama_pages":2,"scene_id":scene,"lens":lens,"shot_id":shot,"video":media}

@@ -13,7 +13,7 @@ import urllib.request
 service = __import__("check-service")
 expect = service.expect
 
-READ_ONLY_TOOLS = {"canvas_state", "node_get", "task_get", "task_list"}
+READ_ONLY_TOOLS = {"canvas_state", "node_get", "task_get", "task_list", "stage_get", "stage_catalog"}
 
 
 class HTTP:
@@ -162,6 +162,9 @@ def verify_readonly(address, token):
         ("director_history", {}),
         ("director_send", {"prompt": "x", "confirm": True}),
         ("audio_player", {"action": "status"}),
+        ("stage_create", {"position": [0, 0]}),
+        ("stage_viewport", {"action": "status"}),
+        ("stage_apply", {"node_id": 1, "ops": []}),
     ]:
         c.rpc("tools/call", {"name": blocked, "arguments": payload}, unlisted=True)
         c.request(f"/v1/operations/{blocked}", payload, deny=422)
@@ -254,14 +257,14 @@ def main():
         expect("task_reconcile" not in write_names, "task_reconcile leaked without --allow-generation")
         expect(all(not n.startswith("director_") for n in write_names), write_names)
         expect("text_generate" not in write_names and "text_generation_status" not in write_names, write_names)
-        expect("audio_player" not in write_names, write_names)
-        expect(write_count == 42, f"unexpected write tool count: {write_count}")
+        expect({"audio_player", "stage_viewport"}.isdisjoint(write_names), write_names)
+        expect(write_count == 50, f"unexpected write tool count: {write_count}")
 
         ro_count = run_server(
             args.binary, project, [], env,
             lambda url: verify_readonly(url, token),
         )
-        expect(ro_count == 4, ro_count)
+        expect(ro_count == 6, ro_count)
 
         gen_env = dict(env)
         gen_env["PAIDA_GENERATION_CONFIG"] = str(write_dummy_gen_config(root))
@@ -276,12 +279,12 @@ def main():
         )
         expect(all(not n.startswith("director_") for n in gen_names), gen_names)
         expect("text_generate" not in gen_names and "text_generation_status" not in gen_names, gen_names)
-        expect(gen_count == 49, f"unexpected write+generation tool count: {gen_count}")
+        expect(gen_count == 57, f"unexpected write+generation tool count: {gen_count}")
 
         def verify_director(url):
             c = HTTP(url, token)
             schemas = c.initialize()
-            expect(len(schemas) == 57, f"unexpected director tool count: {len(schemas)}")
+            expect(len(schemas) == 65, f"unexpected director tool count: {len(schemas)}")
             expect(
                 {
                     "director_send",

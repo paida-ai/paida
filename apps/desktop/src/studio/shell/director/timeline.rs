@@ -521,6 +521,7 @@ pub(super) fn build_timeline_vm(s: &Studio) -> TimelineVm {
                 let title = match p.name.as_str() {
                     "draft_nodes" => "新建草稿节点",
                     "revise_prompt" => "修订提示词",
+                    "stage_apply" => "调整 3D 导演台",
                     _ => "画布修改建议",
                 };
                 let stale_refs = if pres.show_stale_refs {
@@ -547,6 +548,20 @@ pub(super) fn build_timeline_vm(s: &Studio) -> TimelineVm {
                         new_prompt: t.new_prompt,
                     })
                     .collect();
+                for st in preview.stage_edits {
+                    let guard = if st.measured_protected {
+                        " · 实测几何受保护"
+                    } else {
+                        ""
+                    };
+                    targets.push(ProposalTargetVm {
+                        node_id: st.node_id,
+                        old_title: st.title.clone(),
+                        new_title: format!("{}（{} 项操作{guard}）", st.title, st.op_count),
+                        old_prompt: String::new(),
+                        new_prompt: st.summary,
+                    });
+                }
                 if targets.is_empty()
                     && p.status != "pending"
                     && let Some(fallback) = revise_fallback_target(&s.board, user_refs, p)

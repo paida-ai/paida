@@ -34,7 +34,8 @@ fn cover(root: &Path, board: &Board) -> Option<PathBuf> {
             .roll
             .main()
             .map(|clip| clip.poster())
-            .or_else(|| node.image.clone())?;
+            .or_else(|| node.image.clone())
+            .or_else(|| node.stage.as_ref().and_then(|s| s.poster.clone()))?;
         let ext = relative.extension()?.to_str()?.to_ascii_lowercase();
         if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp") {
             return None;

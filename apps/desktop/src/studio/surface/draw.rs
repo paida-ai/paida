@@ -181,6 +181,9 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         }
         let body = if n.kind == Kind::Audio {
             super::audio::card(s, n, x, y, nw, nh)
+        } else if n.kind == Kind::Stage3D {
+            super::super::stage3d::card::card(s, n, x, y, nw, nh)
+                .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
         } else if let Some(clip) = main {
             let video = movie(
                 s,
@@ -542,6 +545,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 Kind::Image => "image",
                 Kind::Video => "video",
                 Kind::Audio => "wave",
+                Kind::Stage3D => "stage3d",
             };
             let title_ink = if selected || hovered {
                 tone::LESS

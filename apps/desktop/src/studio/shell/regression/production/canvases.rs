@@ -611,3 +611,50 @@ fn opening_shots_from_character_page_and_choosing_clips_in_order() {
         });
     }
 }
+
+#[test]
+fn shortcut_paste_on_a_second_canvas_forks_the_selected_stage() {
+    run((1370., 932.), true, |ui| {
+        blank(ui);
+        click(ui, "production-add");
+        click(ui, "production-choice-9");
+        let source = ui.state.selected[0];
+        let before = ui.state.stage_load(source).unwrap();
+        key(ui, Key::Command('c'));
+        add_page(ui, "第二集");
+        key(ui, Key::Command('v'));
+        let pasted = ui.state.selected[0];
+        assert_ne!(source, pasted);
+        let copy = ui.state.stage_load(pasted).unwrap();
+        assert_ne!(copy.id, before.id);
+        assert_eq!(before.actors, copy.actors);
+        assert_eq!(before.cameras, copy.cameras);
+        key(ui, Key::Command('z'));
+        assert!(ui.state.board.nodes.is_empty());
+        click(ui, "production-switch");
+        click(ui, "production-canvas-0");
+        assert_eq!(ui.state.stage_load(source).unwrap(), before);
+    });
+}
+
+#[test]
+fn all_canvas_tools_stay_inside_the_rail_when_stage_is_available() {
+    for &size in WINDOWS {
+        run(size, true, |ui| {
+            click(ui, "new-canvas");
+            let [rx, ry, rw, rh] = rect(ui, "canvas-tools");
+            for name in ["add-text", "add-stage3d", "image-scene", "import"] {
+                let [x, y, w, h] = rect(ui, name);
+                assert!(x >= rx && y >= ry && x + w <= rx + rw + 0.5 && y + h <= ry + rh + 0.5,
+                    "{name} outside the tool rail at {size:?}");
+            }
+            click(ui, "add-stage3d");
+            let stage = ui.state.selected[0];
+            assert_eq!(ui.state.node(stage).unwrap().kind, Kind::Stage3D);
+            click(ui, &format!("stage3d-open-{stage}"));
+            assert!(ui.state.stage_is_open());
+            click(ui, "stage3d-back");
+            assert!(!ui.state.stage_is_open());
+        });
+    }
+}

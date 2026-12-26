@@ -39,6 +39,17 @@ pub struct DraftPreview {
     pub inputs: Vec<u64>,
 }
 
+/// Read-only preview of a proposed structured 3D Director Stage update.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StagePreview {
+    pub node_id: u64,
+    pub title: String,
+    pub summary: String,
+    pub op_count: usize,
+    pub measured_protected: bool,
+}
+
 /// User-facing preview for confirming or rejecting a director tool proposal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -48,6 +59,8 @@ pub struct ProposalPreview {
     pub status: String,
     pub targets: Vec<TargetPreview>,
     pub drafts: Vec<DraftPreview>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stage_edits: Vec<StagePreview>,
     pub stale_refs: Vec<u64>,
     pub valid: bool,
     pub issue: Option<String>,
@@ -70,9 +83,17 @@ pub(crate) struct ReviseSpec {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct StageApplySpec {
+    pub node_id: u64,
+    pub summary: String,
+    pub ops: Vec<paida_stage3d::StageOp>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum ParsedProposal {
     DraftNodes(Vec<DraftSpec>),
     RevisePrompt(ReviseSpec),
+    StageApply(StageApplySpec),
 }
 
 pub(crate) struct ProposalContext {
@@ -117,6 +138,21 @@ pub(crate) fn validate_call_against_refs(
                     "提案试图修改未显式引用的节点 {}，已拒绝",
                     spec.node_id
                 ));
+            }
+        }
+        ParsedProposal::StageApply(spec) => {
+            if !explicit_refs.contains(&spec.node_id) {
+                return Err(format!(
+                    "3D 导演台提案试图修改未显式引用的节点 {}，已拒绝",
+                    spec.node_id
+                ));
+            }
+            for inner_id in stage_op_referenced_nodes(&spec.ops) {
+                if !explicit_refs.contains(&inner_id) {
+                    return Err(format!(
+                        "3D 导演台提案引用了未显式引用的节点 {inner_id}，已拒绝"
+                    ));
+                }
             }
         }
     }
@@ -218,6 +254,7 @@ pub fn preview_on_canvas(
         status: proposal.status.clone(),
         targets: Vec::new(),
         drafts: Vec::new(),
+        stage_edits: Vec::new(),
         stale_refs: Vec::new(),
         valid: false,
         issue: None,
@@ -279,6 +316,35 @@ pub fn preview_on_canvas(
                     new_prompt: spec.prompt.clone(),
                 });
             }
+        }
+        ParsedProposal::StageApply(spec) => {
+            let Some(node) = board.get(spec.node_id) else {
+                preview.issue = Some(format!("找不到 3D 导演台节点 {}", spec.node_id));
+                return preview;
+            };
+            if node.kind != Kind::Stage3D {
+                preview.issue = Some("stage_apply 只能作用于 3D 导演台节点".into());
+                return preview;
+            }
+            let measured_protected = node
+                .stage
+                .as_ref()
+                .and_then(|st| crate::stage::load_stage_scene_file(root, &st.stage_id).ok())
+                .is_some_and(|scene| {
+                    scene.calibration.room.as_ref().is_some_and(|r| {
+                        r.source == paida_stage3d::GeometrySource::Measured
+                    }) || scene
+                        .props
+                        .iter()
+                        .any(|p| p.source == paida_stage3d::GeometrySource::Measured)
+                });
+            preview.stage_edits.push(StagePreview {
+                node_id: spec.node_id,
+                title: node.title.clone(),
+                summary: spec.summary.clone(),
+                op_count: spec.ops.len(),
+                measured_protected,
+            });
         }
     }
 
@@ -364,6 +430,11 @@ pub(crate) fn execute_proposal(
             s.edit_text(spec.node_id, spec.title, Some(spec.prompt))?;
             Ok(vec![spec.node_id])
         }
+        ParsedProposal::StageApply(spec) => {
+            // Director proposals NEVER overwrite Measured calibration geometry.
+            s.stage_apply(spec.node_id, &spec.ops, false)?;
+            Ok(vec![spec.node_id])
+        }
     })
 }
 
@@ -388,8 +459,62 @@ fn parse_proposal_args(name: &str, args: &Value) -> Result<ParsedProposal, Strin
     match name {
         "draft_nodes" => parse_draft_nodes(args).map(ParsedProposal::DraftNodes),
         "revise_prompt" => parse_revise_prompt(args).map(ParsedProposal::RevisePrompt),
+        "stage_apply" => parse_stage_apply(args).map(ParsedProposal::StageApply),
         _ => Err("不支持的导演提案类型".into()),
     }
+}
+
+fn parse_stage_apply(args: &Value) -> Result<StageApplySpec, String> {
+    let obj = args.as_object().ok_or("stage_apply 参数必须是 JSON 对象")?;
+    check_object_keys(
+        obj,
+        &["node_id", "summary", "ops"],
+        &["node_id", "summary", "ops"],
+        "stage_apply",
+    )?;
+    let node_id = parse_node_id(&obj["node_id"], "stage_apply.node_id")?;
+    let summary = parse_title(&obj["summary"], "stage_apply")?;
+    let raw_ops = obj
+        .get("ops")
+        .and_then(Value::as_array)
+        .ok_or("stage_apply.ops 必须是数组")?;
+    if raw_ops.is_empty() || raw_ops.len() > 32 {
+        return Err("stage_apply.ops 需包含 1 至 32 条操作".into());
+    }
+    let ops: Vec<paida_stage3d::StageOp> = serde_json::from_value(Value::Array(raw_ops.clone()))
+        .map_err(|e| format!("stage_apply.ops 参数无效：{}", e.to_string().chars().take(120).collect::<String>()))?;
+    Ok(StageApplySpec {
+        node_id,
+        summary,
+        ops,
+    })
+}
+
+fn stage_op_referenced_nodes(ops: &[paida_stage3d::StageOp]) -> Vec<u64> {
+    use paida_stage3d::StageOp;
+    let mut ids = Vec::new();
+    for op in ops {
+        match op {
+            StageOp::AddActor { character_node, .. }
+            | StageOp::UpdateActor { character_node, .. } => {
+                if let Some(id) = character_node {
+                    ids.push(*id);
+                }
+            }
+            StageOp::AddProp { material_node, .. }
+            | StageOp::UpdateProp { material_node, .. } => {
+                if let Some(id) = material_node {
+                    ids.push(*id);
+                }
+            }
+            StageOp::SetEnvironment {
+                bg_source_node: Some(Some(id)),
+                ..
+            } => ids.push(*id),
+            _ => {}
+        }
+    }
+    ids
 }
 
 fn check_object_keys(

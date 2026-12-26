@@ -214,6 +214,7 @@ fn ref_thumb(s: &Studio, r: &Node, side: f32) -> El {
         Kind::Image => format!("空图片节点 · {}", r.title),
         Kind::Video => format!("视频参考 · {}", r.title),
         Kind::Audio => format!("音频参考 · {}", r.title),
+        Kind::Stage3D => format!("定位 3D 导演台 · {}", r.title),
     };
     let icon_size = if side <= 28. { 14. } else { 16. };
     let thumb = kit::action(&key, &tip, side, side, move |s: &mut Studio, tx| {
@@ -268,6 +269,11 @@ fn ref_thumb(s: &Studio, r: &Node, side: f32) -> El {
                     .child(glyph("video", icon_size, tone::SECONDARY))
             }
         }
+        Kind::Stage3D => thumb
+            .fill(c(tone::PAPER))
+            .hover(c(tone::ROW.hover))
+            .press(c(tone::ROW.pressed))
+            .child(glyph("stage3d", icon_size, tone::SECONDARY)),
         Kind::Audio => thumb
             .fill(c(tone::PAPER))
             .hover(c(tone::ROW.hover))

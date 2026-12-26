@@ -410,6 +410,15 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
         super::workspace(s, w, h, insets)
     } else if s.shell.preferences {
         preferences::view(s, w, h, insets)
+    } else if s.stage3d.is_open() {
+        let top = metrics::TITLE_BAR;
+        el().size(w, h)
+            .fill(c(BG))
+            .child(
+                super::stage3d::view::draw(s, w, (h - top).max(200.0))
+                    .absolute(0.0, top),
+            )
+            .child(strip::view(s, w, insets))
     } else {
         let mut body = if s.gen_ui.page().is_some() {
             s.creation_page(w, h)

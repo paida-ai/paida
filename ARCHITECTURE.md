@@ -48,6 +48,7 @@ flowchart TD
 | `features/connect`、`settings` | [连接](features/connect/)、[设置](features/settings/) | 目录预览、服务选择和参数编辑。配置不向 MCP 开放 |
 | `features/composer-input`、`mentions`、`history` | [输入](features/composer-input/)、[引用](features/mentions/)、[历史](features/history/) | 选择节点与引用节点互不替代。切换会话由宿主协调 |
 | `features/timeline-extras`、`panels`、`mcp` | [工具提议](features/timeline-extras/)、[浮窗](features/panels/)、[授权](features/mcp/) | 操作意图和授权分开。审批结果经项目服务校验 |
+| 拍嗒专有 | [3D 编辑状态](features/stage3d/)、[无窗口 3D 内核](crates/paida-stage3d/)、[片场存储与导出](crates/paida-core/src/stage/) | 桌面在宿主内组装编辑器和 GPU 视口。无窗口服务复用 CPU 渲染、时间轴、快照与项目操作。 |
 | 拍嗒专有 | [音频](features/audio/)、[项目服务](crates/paida-service/)、[工程](crates/paida-core/)、[模型接入](crates/paida-generation/) | 不把画布、模型提交、媒体处理和存储塞进桌面入口 |
 
 OpenCode Core 的来源另外追踪。[会话推进及事件处理](https://github.com/anomalyco/opencode/tree/9ecb40804f905bc62c8febb10c733ba8c504e871/packages/core/src/session/runner)裁剪为随包执行的同步状态机。参见[提取记录](crates/paida-runtime/src/director_step/PROVENANCE.md)和[原许可](crates/paida-runtime/src/director_step/UPSTREAM_LICENSE.MIT)。不加载通用编程工具。脚本插件与导演会话分别创建独立的执行环境。

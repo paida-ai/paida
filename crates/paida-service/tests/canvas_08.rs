@@ -22,7 +22,9 @@ fn commit(s: &mut Session, name: &str, args: Value) -> Result<host::Changes, Str
     let req = Request::parse(write(), name, args)?;
     match host::commit(s, req)? {
         Reply::Applied { changes, .. } => Ok(changes),
-        Reply::Playback(_) | Reply::AudioPlayback(_) => Err("unexpected playback".into()),
+        Reply::Playback(_) | Reply::AudioPlayback(_) | Reply::StageViewport(_) => {
+            Err("unexpected playback".into())
+        }
     }
 }
 
@@ -30,14 +32,16 @@ fn call(s: &mut Session, name: &str, args: Value) -> Result<Value, String> {
     let req = Request::parse(write(), name, args)?;
     match host::commit(s, req)? {
         Reply::Applied { value, .. } => Ok(value),
-        Reply::Playback(_) | Reply::AudioPlayback(_) => Err("unexpected playback".into()),
+        Reply::Playback(_) | Reply::AudioPlayback(_) | Reply::StageViewport(_) => {
+            Err("unexpected playback".into())
+        }
     }
 }
 
 #[test]
 fn readonly_catalogue_stays_four_and_new_ops_enforce_write_and_deny_unknown() {
     let ro = catalogue(Access::default());
-    assert_eq!(ro.len(), 4);
+    assert_eq!(ro.len(), 6);
     assert!(ro.iter().all(|s| s.permission == Permission::Read));
 
     let samples = [

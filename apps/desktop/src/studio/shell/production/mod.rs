@@ -133,6 +133,7 @@ enum Category {
     Audio,
     Text,
     Panorama,
+    Stage3D,
 }
 const CATEGORIES: &[Category] = &[
     Category::All,
@@ -147,6 +148,7 @@ const CATEGORIES: &[Category] = &[
     Category::Role(AssetRole::Storyboard),
     Category::Role(AssetRole::Dialogue),
     Category::Panorama,
+    Category::Stage3D,
 ];
 
 impl Category {
@@ -158,6 +160,7 @@ impl Category {
             Self::Audio => ("音频", "wave"),
             Self::Text => ("文本", "text"),
             Self::Panorama => ("全景", "pano"),
+            Self::Stage3D => ("3D 导演台", "stage3d"),
             Self::Role(AssetRole::Character) => ("角色", "person"),
             Self::Role(AssetRole::Scene) => ("场景", "panels"),
             Self::Role(AssetRole::Prop) => ("道具", "cube"),
@@ -172,6 +175,7 @@ impl Category {
         match (n.kind, n.role()) {
             (Kind::Video, _) => Self::Video,
             (Kind::Audio, _) => Self::Audio,
+            (Kind::Stage3D, _) => Self::Stage3D,
             (Kind::Image, AssetRole::Plain) if n.camera().is_some() => Self::Panorama,
             (Kind::Image, AssetRole::Plain) => Self::Image,
             (Kind::Text, AssetRole::Plain | AssetRole::Note) => Self::Text,

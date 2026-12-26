@@ -75,6 +75,8 @@
   const DRAFT_NODES_KEYS = new SetCtor(["nodes"]);
   const DRAFT_NODE_KEYS = new SetCtor(["kind", "title", "prompt", "inputs", "role"]);
   const REVISE_PROMPT_KEYS = new SetCtor(["node_id", "prompt", "title"]);
+  const STAGE_APPLY_KEYS = new SetCtor(["node_id", "summary", "ops"]);
+  const MAX_STAGE_OPS = 32;
   const VALID_KINDS = new SetCtor(["text", "image", "video"]);
   const VALID_FINISH_REASONS = new SetCtor(["stop", "tool_calls", "length", "error"]);
 
@@ -364,6 +366,24 @@
         normalized.title = validateTitle(args.title, "revise_prompt");
       }
       return normalized;
+    }
+    if (name === "stage_apply") {
+      if (!isPlainObject(args)) {
+        throw new ErrorCtor("stage_apply arguments must be a JSON object");
+      }
+      validateObjectKeys(args, STAGE_APPLY_KEYS, ["node_id", "summary", "ops"], "stage_apply");
+      const nodeId = validateNodeId(args.node_id, "stage_apply.node_id");
+      const summary = validateTitle(args.summary, "stage_apply");
+      if (!isArray(args.ops) || args.ops.length === 0 || args.ops.length > MAX_STAGE_OPS) {
+        throw new ErrorCtor(`stage_apply.ops must contain 1 to ${MAX_STAGE_OPS} operations`);
+      }
+      for (let i = 0; i < args.ops.length; i += 1) {
+        const item = args.ops[i];
+        if (!isPlainObject(item) || typeof item.op !== "string" || item.op.length === 0 || item.op.length > 64) {
+          throw new ErrorCtor(`stage_apply.ops[${i}].op is invalid`);
+        }
+      }
+      return { node_id: nodeId, summary, ops: args.ops };
     }
     throw new ErrorCtor("unrecognized director tool name");
   }
@@ -815,7 +835,7 @@
     function call(id, name, rawArgsJson) {
       ensureOpen();
       validateCallId(id);
-      if (name !== "draft_nodes" && name !== "revise_prompt") {
+      if (name !== "draft_nodes" && name !== "revise_prompt" && name !== "stage_apply") {
         throw new ErrorCtor("unrecognized director tool name");
       }
       if (typeof rawArgsJson !== "string") {

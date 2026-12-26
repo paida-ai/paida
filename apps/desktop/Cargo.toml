@@ -101,6 +101,10 @@ name = "studio_assets_11"
 path = "../../tests/studio_assets_11.rs"
 
 [[test]]
+name = "stage3d_studio"
+path = "../../tests/stage3d_studio.rs"
+
+[[test]]
 name = "video"
 path = "../../tests/video.rs"
 
@@ -126,6 +130,7 @@ paida-feature-history = { workspace = true }
 paida-feature-composer-input = { workspace = true }
 session-view = { workspace = true }
 paida-feature-audio = { workspace = true }
+paida-feature-stage3d = { workspace = true }
 paida-generation = { path = "../../crates/paida-generation", features = ["desktop-keys"] }
 paida-core = { path = "../../crates/paida-core" }
 paida-service = { path = "../../crates/paida-service" }

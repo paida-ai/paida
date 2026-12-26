@@ -183,6 +183,7 @@ pub(super) fn draw(s: &Studio, mut panel: El, g: view::Layout, query: &str, w: f
                     Kind::Image if e.node.camera().is_some() => Some(("360°", true)),
                     Kind::Video => Some(("视频", false)),
                     Kind::Audio => Some(("音频", false)),
+                    Kind::Stage3D => Some(("3D", true)),
                     _ => None,
                 };
                 let card = view::Card {

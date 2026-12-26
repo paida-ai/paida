@@ -102,10 +102,10 @@ impl Drop for Project {
 }
 
 pub use paida_storage::uid;
-fn contained(p: &Path) -> bool {
+pub(crate) fn contained(p: &Path) -> bool {
     !p.as_os_str().is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
 }
-fn checked_subdir(root: &Path, subdir: &Path) -> io::Result<()> {
+pub(crate) fn checked_subdir(root: &Path, subdir: &Path) -> io::Result<()> {
     let mut current = root.to_path_buf();
     for part in subdir {
         current.push(part);

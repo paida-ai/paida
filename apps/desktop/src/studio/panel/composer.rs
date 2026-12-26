@@ -326,6 +326,7 @@ pub(super) fn build_panel(
         Kind::Image => "描述想要的画面，或添加一张参考图…",
         Kind::Video => "描述画面、人物和镜头运动…",
         Kind::Audio => "描述想要的语音、音乐或音效…",
+        Kind::Stage3D => "3D 导演台场景描述…",
     };
     // Use all space between the reference strip and the footer. Only the
     // text viewport scrolls, never the node controls.
@@ -412,6 +413,7 @@ pub(super) fn build_panel(
         Kind::Image | Kind::Video => media::bottom_bar(s, n, pw, ph, panel),
         Kind::Audio => audio_bottom_bar(s, n, pw, ph, panel),
         Kind::Text => super::writing::bottom(s, n, pw, ph, stop_in_panel, panel),
+        Kind::Stage3D => panel,
     }
 }
 

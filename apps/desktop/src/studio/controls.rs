@@ -65,6 +65,7 @@ impl Studio {
                 Kind::Text => "文本",
                 Kind::Video => "视频",
                 Kind::Audio => "音频",
+                Kind::Stage3D => "3D 导演台",
             },
         );
         self.create_node(kind, position, title);
@@ -90,6 +91,7 @@ impl Studio {
             Kind::Text => Type::Text,
             Kind::Video => Type::Video,
             Kind::Audio => Type::Audio,
+            Kind::Stage3D => Type::Stage3d,
         };
         self.edit(paida_service::Operation::Create(Create {
             square_text: matches!(kind, Type::Text),
@@ -148,6 +150,7 @@ const MEDIA_ACTIONS: &[(&str, &str, &str)] = &[
     ("add-image", "image", "图片"),
     ("add-video", "video", "视频"),
     ("add-audio", "wave", "音频"),
+    ("add-stage3d", "stage3d", "3D 导演台"),
     ("open-templates", "template", "工作流模板"),
     ("import", "import", "导入素材"),
     ("select", "pointer", "框选"),
@@ -160,6 +163,7 @@ const STUDIO_ACTIONS: &[(&str, &str, &str)] = &[
     ("add-image", "image", "图片"),
     ("add-video", "video", "视频"),
     ("add-audio", "wave", "音频"),
+    ("add-stage3d", "stage3d", "3D 导演台"),
     ("add-sound", "microphone", "对白与声音"),
     ("timeline", "filmstrip", "时间线"),
     ("subject", "person", "主体"),
@@ -180,6 +184,7 @@ fn toggle_tool(key: &str, s: &mut Studio, tx: &mut Tx) {
         "add-image" => s.add_node(Kind::Image),
         "add-video" => s.add_node(Kind::Video),
         "add-audio" => s.add_node(Kind::Audio),
+        "add-stage3d" => s.add_node(Kind::Stage3D),
         "add-sound" => s.choose_tool(Tool::Sound, tx),
         "timeline" => s.enter_stage(Stage::Edit),
         "subject" => s.show_dialog(Dialog::Subject),
@@ -217,15 +222,21 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
     };
     let full = s.shell.enabled;
     let actions = if full { STUDIO_ACTIONS } else { MEDIA_ACTIONS };
+    let count = actions.len() as f32;
+    let spacing = space::HAIR * 2.;
+    let separator = if full { space::MD } else { space::XS };
+    let chrome = space::XXS * 2. + spacing * (count - 1.)
+        + separator * if full { 1. } else { 2. };
     let (side, rh, y) = if full {
         let top = start + 58.;
         let bottom = h - metrics::VIEW_CONTROLS[1] - 2. * space::SM;
-        let side = ((bottom - top - 46.) / 12.).clamp(24., 40.);
-        let rh = 12. * side + 46.;
+        let side = ((bottom - top - chrome) / count)
+            .clamp(space::XL, metrics::CANVAS_TOOLS - 2. * space::XXS);
+        let rh = count * side + chrome;
         (side, rh, top + ((bottom - top - rh) / 2.).max(0.))
     } else {
         let side = if h < 650. { 32. } else { 40. };
-        let rh = side * actions.len() as f32 + 40.;
+        let rh = side * count + chrome;
         (side, rh, (h - rh - if h < 650. { 38. } else { 0. }) * 0.5)
     };
     let reveal = s.shell.palette.at();
@@ -238,7 +249,7 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
         .key("canvas-tools")
         .size(metrics::CANVAS_TOOLS, rh)
         .items_center()
-        .gap(2.)
+        .gap(spacing)
         .padding(space::XXS)
         .radius(radius::MENU)
         .border(space::HAIR, c(tone::EDGE_SOFT))
@@ -259,9 +270,11 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
     }
     let mut gap = 0.;
     for (i, &(key, drawing, name)) in actions.iter().enumerate() {
-        if (full && i == 9) || (!full && (i == 4 || i == 6)) {
-            let skip = if full { 14. } else { 6. };
-            gap += skip + 2.;
+        if (full && key == "more-tools")
+            || (!full && matches!(key, "open-templates" | "select"))
+        {
+            let skip = separator - spacing;
+            gap += separator;
             tools = tools.child(
                 el().size(22., skip)
                     .center()
@@ -301,7 +314,7 @@ fn rail(s: &Studio, left: f32, h: f32, mut page: El) -> El {
             } else {
                 tone::MUTED
             };
-            let top = 19. + i as f32 * (side + 2.) + gap + (side - 17.) / 2.;
+            let top = 19. + i as f32 * (side + spacing) + gap + (side - 17.) / 2.;
             labels = labels.child(
                 label(name, font::CAPTION, tint)
                     .key(format!("palette-label-{i}"))

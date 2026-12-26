@@ -11,6 +11,7 @@ pub struct Storage {
     pending: Option<Instant>,
     write: Option<JoinHandle<io::Result<()>>>,
     pub error: Option<String>,
+    pub(crate) stage_posters: std::collections::BTreeSet<std::path::PathBuf>,
 }
 impl Session {
     fn finish_save(&mut self) -> io::Result<()> {
@@ -85,6 +86,23 @@ impl Drop for Session {
             && let Err(err) = self.flush()
         {
             eprintln!("保存画布失败: {err}");
+            return;
+        }
+        // Only a closed, successfully saved project can forget its undo and redo
+        // assets. Keep parked and recoverable canvases as well as visible ones.
+        if !self.storage.stage_posters.is_empty()
+            && self.storage.project.as_ref().is_some_and(|p| Arc::strong_count(p) == 1)
+        {
+            for node in self.board.stored_nodes() {
+                for file in node.asset_paths() {
+                    self.storage.stage_posters.remove(file);
+                }
+            }
+            for file in &self.storage.stage_posters {
+                if let Ok(Some(path)) = crate::stage::check_safe_existing_file(&self.root, file) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
         }
     }
 }

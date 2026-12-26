@@ -30,6 +30,7 @@ const MAX_THREAD_BYTES: usize = 2 * 1024 * 1024;
 const ALLOWED_PROPOSAL_NAMES: &[&str] = &[
     "draft_nodes",
     "revise_prompt",
+    "stage_apply",
     "canvas_state",
     "node_get",
     "node_create",

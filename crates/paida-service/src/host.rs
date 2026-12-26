@@ -2,7 +2,7 @@
 //! owns the lock, history, workers and durable state. Borrow it for this commit
 //! so adding a new renderer never requires copying the board or its media.
 use crate::{
-    AudioPlayer, Operation, Player,
+    AudioPlayer, Operation, Player, StageViewport,
     dispatch::{self, Request},
 };
 use paida_core::Session;
@@ -24,6 +24,7 @@ pub enum Reply {
     Applied { value: Value, changes: Changes },
     Playback(Player),
     AudioPlayback(AudioPlayer),
+    StageViewport(StageViewport),
 }
 
 pub fn commit(session: &mut Session, request: Request) -> Result<Reply, String> {
@@ -37,10 +38,12 @@ pub fn commit(session: &mut Session, request: Request) -> Result<Reply, String> 
         Player(action) => return Ok(Reply::Playback(action)),
         AudioPlayer(action) => return Ok(Reply::AudioPlayback(action)),
         CanvasSwitch(_) | CanvasCreate(_) => (true, true),
+        StageViewport(action) => return Ok(Reply::StageViewport(action)),
         Undo(_) | Redo(_) | Choose(_) => (true, true),
-        Select(_) | Delete(_) | Text(_) | Batch(_) | Create(_) | Duplicate(_) | GroupNodes(_)
-        | GroupUpdate(_) | Ungroup(_) | CloneNodes(_) | ArrangeNodes(_) | ApplyTemplate(_)
-        | Reconnect(_) | DirectorDecide(_) => (true, false),
+        Select(_) | Delete(_) | Text(_) | Batch(_) | Create(_) | Duplicate(_)
+        | GroupNodes(_) | GroupUpdate(_) | Ungroup(_) | CloneNodes(_) | ArrangeNodes(_)
+        | ApplyTemplate(_) | Reconnect(_) | DirectorDecide(_) | StageCreate(_)
+        | StageApply(_) | StageSnapshotRestore(_) | StageCapture(_) => (true, false),
         _ => (false, false),
     };
     let (value, queued) = dispatch::apply(session, request)?;

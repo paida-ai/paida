@@ -86,6 +86,12 @@ pub enum Operation {
         camera: Lens,
         aspect: Aspect,
     },
+    StageShot {
+        stage_node_id: u64,
+        stage_id: String,
+        snapshot_id: String,
+        camera_id: String,
+    },
 }
 impl Recipe {
     pub fn paths(&self) -> impl Iterator<Item = &PathBuf> {
@@ -102,12 +108,22 @@ impl Recipe {
         }
     }
     pub fn valid(&self) -> bool {
-        match self.operation {
+        match &self.operation {
             Operation::Scene {
                 placement, camera, ..
             } => placement.checked().is_ok() && camera.checked().is_ok(),
             Operation::Photo { camera, .. } => camera.checked().is_ok(),
-            Operation::Retouch { amount, .. } => (0.0..=1.).contains(&amount),
+            Operation::Retouch { amount, .. } => (0.0..=1.).contains(amount),
+            Operation::StageShot {
+                stage_id,
+                snapshot_id,
+                camera_id,
+                ..
+            } => {
+                crate::stage::is_safe_stage_id(stage_id)
+                    && crate::stage::is_safe_stage_id(snapshot_id)
+                    && !camera_id.is_empty()
+            }
         }
     }
 }

@@ -564,7 +564,7 @@ jobs:
           "$py" -X utf8 tools/test_compare_rune.py -v
           "$py" -X utf8 tools/check-boundaries.py
           "$py" -X utf8 tools/test_check_boundaries.py -v
-      - name: Test the 8 headless crates offline
+      - name: Test the 9 headless crates offline
         if: "!cancelled() && steps.fetched.outcome == 'success'"
         shell: bash
         timeout-minutes: 15
@@ -644,6 +644,20 @@ jobs:
           fi
           "$py" -X utf8 tools/test_record_studio12.py -v
           "$py" -X utf8 tools/record-studio12.py "target/release/paida$suffix" evidence/studio-12
+      - name: Verify offline Stage3D, CPU fallback and theme-invariant viewports
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -eo pipefail
+          py=python
+          suffix=
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            py=python3
+          else
+            suffix=.exe
+          fi
+          "$py" -X utf8 tools/record-stage3d.py "target/release/paida$suffix" evidence/stage3d
       - name: Check two explicit picture references, consent, location, undo and redo
         id: director_flow
         if: "!cancelled() && steps.built.outcome == 'success'"

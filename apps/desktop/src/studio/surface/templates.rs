@@ -77,6 +77,7 @@ fn mini_diagram(kind: TemplateKind, w: f32, h: f32) -> El {
             Kind::Image => tone::GRID,
             Kind::Video => tone::BLUE,
             Kind::Audio => tone::TAGS[0],
+            Kind::Stage3D => tone::BLUE,
         };
         canvas_el = canvas_el.child(
             el().size((nw * scale).max(10.), (nh * scale).max(8.))

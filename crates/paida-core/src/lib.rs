@@ -11,6 +11,8 @@ pub use paida_generation as generation;
 pub mod project;
 pub mod render;
 pub mod session;
+pub mod stage;
+pub use paida_stage3d as stage3d;
 pub mod storage;
 pub mod template;
 pub mod video;

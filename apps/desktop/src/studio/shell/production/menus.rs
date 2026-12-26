@@ -61,6 +61,7 @@ impl Menu {
                 add(Scene),
                 add(Prop),
                 choice("新建音频", "wave", Intent::Node(Kind::Audio), false),
+                choice("新建 3D 导演台", "stage3d", Intent::Node(Kind::Stage3D), false),
                 choice("本地上传", "import", Intent::Import, false),
             ],
             Self::Node => vec![
@@ -73,6 +74,7 @@ impl Menu {
                 choice("图片", "image", Intent::Node(Kind::Image), false),
                 choice("视频", "video", Intent::Node(Kind::Video), false),
                 choice("音频", "wave", Intent::Node(Kind::Audio), false),
+                choice("3D 导演台", "stage3d", Intent::Node(Kind::Stage3D), false),
                 add(Dialogue),
                 choice("剪辑工作台", "filmstrip", Intent::Stage(Stage::Edit), false),
             ],
@@ -131,7 +133,9 @@ impl Menu {
                 for role in [
                     Character, Scene, Prop, Script, Dialogue, Storyboard, Note, Plain,
                 ] {
-                    if role.allows(node.kind) && !matches!(node.kind, Kind::Video | Kind::Audio) {
+                    if role.allows(node.kind)
+                        && !matches!(node.kind, Kind::Video | Kind::Audio | Kind::Stage3D)
+                    {
                         let (label, glyph) = Category::Role(role).spec();
                         let label = if role == Plain {
                             if node.kind == Kind::Text {

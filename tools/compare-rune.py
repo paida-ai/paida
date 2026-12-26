@@ -25,9 +25,11 @@ ROOT = Path(__file__).resolve().parents[1]
 MAP = ROOT / "upstream/opencode-rune.json"
 PAIDA_SPECIFIC_AREAS = frozenset({
     "features/audio",
+    "features/stage3d",
     "crates/paida-core",
     "crates/paida-generation",
     "crates/paida-service",
+    "crates/paida-stage3d",
 })
 REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 

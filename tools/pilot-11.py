@@ -63,6 +63,10 @@ _check_poster = check_poster
 _find_take = find_take
 _gen_meta_ok = gen_meta_ok
 
+# Studio 12 advertises two more read operations. Keep the actual call
+# allowlist as narrow as the original pilot and reject every other catalogue.
+READ_CATALOGUES = (READ_MEDIA_TOOLS, READ_MEDIA_TOOLS | {"stage_get", "stage_catalog"})
+
 
 def _prepare_ref_and_plan(
     client: McpClient,
@@ -137,7 +141,7 @@ def inspect_existing_project_readonly(
         redactor=redactor,
     ) as client:
         require(
-            client.initialize() == READ_MEDIA_TOOLS,
+            client.initialize() in READ_CATALOGUES,
             "read-only inspection received unexpected tool permissions",
         )
         state = client.call("canvas_state")
@@ -373,7 +377,7 @@ def _verify_reopen(
         redactor=redactor,
     ) as ro:
         require(
-            ro.initialize() == READ_MEDIA_TOOLS, "read-only reopen received unexpected tool permissions"
+            ro.initialize() in READ_CATALOGUES, "read-only reopen received unexpected tool permissions"
         )
         ro.expect_unlisted(
             "video_generate",

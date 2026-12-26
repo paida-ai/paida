@@ -191,6 +191,7 @@ impl Shelf {
             (Some(Kind::Video), _) => "视频",
             (Some(Kind::Text), _) => "文本",
             (Some(Kind::Audio), _) => "音频",
+            (Some(Kind::Stage3D), _) => "3D 导演台",
         }
     }
 
@@ -202,6 +203,7 @@ impl Shelf {
             (Some(Kind::Video), _) => 3,
             (Some(Kind::Text), _) => 4,
             (Some(Kind::Audio), _) => 5,
+            (Some(Kind::Stage3D), _) => 2,
         }
     }
 

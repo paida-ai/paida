@@ -26,9 +26,9 @@ fn call(session: &mut Session, tool: &str, params: Value) -> Result<Value, Strin
 #[test]
 fn access_and_discovery_match() {
     let all = catalogue(access());
-    assert_eq!(all.len(), 61);
+    assert_eq!(all.len(), 70);
     let restricted = catalogue(Access::default());
-    assert_eq!(restricted.len(), 4);
+    assert_eq!(restricted.len(), 6);
     assert!(restricted.iter().all(|s| s.permission == Permission::Read));
     let count = |a: Access| catalogue(a).len();
     assert_eq!(
@@ -36,60 +36,26 @@ fn access_and_discovery_match() {
             allow_director: true,
             ..Default::default()
         }),
-        4
+        6
     );
     assert_eq!(
         count(Access {
             read_media: true,
             ..Default::default()
         }),
-        5
+        7
     );
     assert_eq!(
         count(Access {
             write: true,
             ..Default::default()
         }),
-        42
+        50
     );
     assert_eq!(
         count(Access {
             write: true,
             allow_director: true,
-            ..Default::default()
-        }),
-        42
-    );
-    assert_eq!(
-        count(Access {
-            write: true,
-            read_media: true,
-            ..Default::default()
-        }),
-        43
-    );
-    assert_eq!(
-        count(Access {
-            write: true,
-            read_media: true,
-            allow_copy: true,
-            ..Default::default()
-        }),
-        44
-    );
-    assert_eq!(
-        count(Access {
-            write: true,
-            allow_generation: true,
-            ..Default::default()
-        }),
-        49
-    );
-    assert_eq!(
-        count(Access {
-            write: true,
-            read_media: true,
-            allow_generation: true,
             ..Default::default()
         }),
         50
@@ -98,8 +64,6 @@ fn access_and_discovery_match() {
         count(Access {
             write: true,
             read_media: true,
-            allow_copy: true,
-            allow_generation: true,
             ..Default::default()
         }),
         51
@@ -107,8 +71,16 @@ fn access_and_discovery_match() {
     assert_eq!(
         count(Access {
             write: true,
+            read_media: true,
+            allow_copy: true,
+            ..Default::default()
+        }),
+        52
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
             allow_generation: true,
-            allow_director: true,
             ..Default::default()
         }),
         57
@@ -118,7 +90,6 @@ fn access_and_discovery_match() {
             write: true,
             read_media: true,
             allow_generation: true,
-            allow_director: true,
             ..Default::default()
         }),
         58
@@ -129,10 +100,39 @@ fn access_and_discovery_match() {
             read_media: true,
             allow_copy: true,
             allow_generation: true,
-            allow_director: true,
             ..Default::default()
         }),
         59
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            allow_generation: true,
+            allow_director: true,
+            ..Default::default()
+        }),
+        65
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            allow_generation: true,
+            allow_director: true,
+            ..Default::default()
+        }),
+        66
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            allow_copy: true,
+            allow_generation: true,
+            allow_director: true,
+            ..Default::default()
+        }),
+        67
     );
     assert_eq!(
         count(Access {
@@ -143,9 +143,9 @@ fn access_and_discovery_match() {
             desktop: true,
             ..Default::default()
         }),
-        53
+        62
     );
-    assert_eq!(count(access()), 61);
+    assert_eq!(count(access()), 70);
     let mut names = std::collections::HashSet::new();
     for op in &all {
         assert!(names.insert(op.name));

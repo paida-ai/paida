@@ -8,6 +8,15 @@
 
 12 为工作台迭代编号，包版本沿用 0.1.4。建议先用副本打开旧项目。独立音频节点需要本版客户端，旧客户端可能拒绝打开或丢弃新增字段。
 
+## 在画布上排演 3D 镜头
+
+1. 在普通画布左侧选择「3D 导演台」，或从短剧画布底部的「添加节点」进入。点击卡片上的「进入导演台」。
+2. 在「静态预演」里摆放角色、物体和机位。切换到「动态预演」，选中对象后用 Shift + I 记录关键帧。拍照、深度图和预演视频均由本机渲染，不需要配置生成服务。
+3. 在短剧项目中选中单个导演台，按 Command / Ctrl + C，切换同一项目的另一张画布再粘贴。两张画布复用同一份 GLB 模型，位置、姿势、机位及后续修改各自保存。需要另一份可单独带走的工程时，使用项目复制。
+4. 拍照结果会成为连接到片场的图片。导出视频后切换画布，视频仍会回到发起导出的画布。要把构图交给外部生成服务，请在图片或视频节点另行预检和确认。
+
+存有导演台的项目应使用本版或兼容新节点的版本打开。旧版应用无法识别这种节点。新操作的权限见 [3D 参数](crates/paida-service/src/operations/stage.rs)和[授权测试](crates/paida-service/tests/stage3d_mcp.rs)。
+
 ## 先试一次分镜改稿
 
 1. 打开「设置 → 文本模型 → 添加供应商」，选择文本协议，配置外部服务。可拉取目录或手动填写模型 ID。选择 Chat Completions、Responses 或 Anthropic Messages，核对智能配置的窗口和输出上限。展开「高级配置」可声明输入类型与模型能力，添加推理等级并填写参数映射。参见[供应商设置](examples/generation/README.md)和[拍嗒插件接口](plugins/README.md)。
@@ -85,6 +94,10 @@
 调色、柔焦、已有全景、构图和拍照可以离线使用。重绘需接入支持蒙版的编辑服务，会发送原图与蒙版。扩景需支持 2∶1 输出，会发送投影图与补全区域蒙版。完整过程见[图片工具图解](https://github.com/paida-ai/wrokspace/blob/main/docs/picture-tools.md)。
 
 ## 外部助手和独立部署
+
+- 只读连接可调用 `stage_catalog` 和 `stage_get` 查看项目的模型目录与指定片场。读取媒体字节仍需独立授权。
+- 允许写入后可使用 `stage_create`、`stage_apply`、`stage_import_model`、`stage_capture`、`stage_snapshot_restore` 和 `stage_render_video`。在活动画布上复用本项目的已有片场时，给 `stage_create` 传 `source_node_id` 和 `position`，省略 `template`。只有已授权写入的桌面连接可使用 `stage_viewport`。
+- 内置导演助手对已明确引用的片场只能提出调整建议，须人工审批。助手不能覆盖实测尺寸。审批不会启动外部生成。
 
 右上角的 MCP 开关默认关闭。打开后将地址和令牌分别配置到可信客户端，使用 Streamable HTTP。勾选的写入、素材读取、复制项目及外部生成权限只针对当前项目。关闭连接后令牌失效。
 
@@ -174,6 +187,14 @@ python3 tools/paida-cargo.py run --locked --release
 未打包的开发版本允许用 `PAIDA_FFMPEG_DIR` 指定带 libx264 和 AAC 的 FFmpeg 及 FFprobe。带 `bundled-media` 的应用只认包内程序，忽略此变量。
 
 ## 复现验证
+
+运行以下命令可以在隔离项目中检查 3D 导演台的实际界面、主视口与画中画的日夜像素、MCP 授权和后台视频回填。Windows 可执行文件带 `.exe` 后缀。
+
+```sh
+python3 tools/paida-cargo.py build --locked --release --features record --bin paida
+python3 tools/record-stage3d.py target/release/paida target/stage3d
+python3 tools/check-service.py target/release/paida --desktop --media --evidence target/stage3d-mcp.json
+```
 
 12 的界面和操作回放仅用仓库素材与回环测试服务。运行以下命令可以核对架构、独立服务、真实渲染和日夜切换。
 

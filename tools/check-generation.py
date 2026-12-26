@@ -594,10 +594,12 @@ def check(command, root, server):
             node_duplicate node_get node_update nodes_arrange nodes_clone nodes_connect
             nodes_delete nodes_disconnect nodes_group nodes_move nodes_reconnect nodes_ungroup
             panorama_capture panorama_create panorama_view project_rename project_save task_cancel
+            stage_catalog stage_get stage_create stage_apply stage_import_model
+            stage_snapshot_restore stage_capture stage_render_video
             task_dismiss task_get task_list task_reconcile video_choose video_generate
         """.split())
         if "--mcp-window" in command:
-            expected.update({"video_player", "audio_player"})
+            expected.update({"video_player", "audio_player", "stage_viewport"})
         expect(names == expected, f"unexpected permission set: {sorted(names ^ expected)}")
         listing = c.call("generation_services")
         expect_private(listing)

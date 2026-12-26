@@ -22,6 +22,8 @@ mod services;
 mod shell;
 #[cfg(feature = "software-preview")]
 mod software;
+mod stage3d;
+pub use stage3d::StageCompositor;
 mod storage;
 mod surface;
 mod tasks;
@@ -51,6 +53,7 @@ pub struct Studio {
     gen_ui: services::Services,
     audio: audio::AudioState,
     lab: lab::Lab,
+    pub(super) stage3d: stage3d::StageWorkspace,
     covered: Option<Instant>,
     probe: Option<probe::Probe>,
     editor: surface::Editor,
@@ -100,6 +103,18 @@ pub fn launch() {
                 s.deck.enlarge(target);
                 s.reconcile();
             }),
+            ("stage3d-card", |s| s.stage_scene_preset("stage3d-card")),
+            ("stage3d-editor", |s| s.stage_scene_preset("stage3d-editor")),
+            ("stage3d-pose", |s| s.stage_scene_preset("stage3d-pose")),
+            ("stage3d-camview", |s| s.stage_scene_preset("stage3d-camview")),
+            ("stage3d-dynamic", |s| s.stage_scene_preset("stage3d-dynamic")),
+            ("stage3d-plan2d", |s| s.stage_scene_preset("stage3d-plan2d")),
+            ("stage3d-history", |s| s.stage_scene_preset("stage3d-history")),
+            ("stage3d-env", |s| s.stage_scene_preset("stage3d-env")),
+            ("stage3d-modal", |s| s.stage_scene_preset("stage3d-modal")),
+            ("stage3d-yunjing", |s| s.stage_scene_preset("stage3d-yunjing")),
+            ("stage3d-furniture", |s| s.stage_scene_preset("stage3d-furniture")),
+            ("stage3d-shortcuts", |s| s.stage_scene_preset("stage3d-shortcuts")),
         ],
         poll: Some(poll),
         on_key: Some(on_key),
@@ -115,7 +130,7 @@ pub fn launch() {
     } else {
         app
     };
-    let app = app.cpu_first(rune::CpuFirst::Off);
+    let app = app.cpu_first(rune::CpuFirst::Off).compositor(stage3d::StageCompositor::default());
     let app = app.on_window_event(|s, event, tx| {
         match event {
             rune::WindowEvent::Key(k)
@@ -123,8 +138,14 @@ pub fn launch() {
             {
                 s.lab.space = k.pressed;
             }
+            rune::WindowEvent::Key(k) if !k.pressed => {
+                if let rune::PhysicalKey::Code(code) = k.physical_key {
+                    s.stage_on_window_key_up(code);
+                }
+            }
             rune::WindowEvent::Focused(false) => {
                 s.lab.space = false;
+                s.stage3d.ui.roam.clear();
                 s.shell.reset_hover();
             }
             rune::WindowEvent::Occluded(covered) => {
@@ -208,6 +229,7 @@ impl Studio {
             gen_ui: Default::default(),
             audio: Default::default(),
             lab: Default::default(),
+            stage3d: Default::default(),
             covered: None,
             deck: Deck::default(),
             player: None,
@@ -303,6 +325,7 @@ pub(in crate::studio) fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
     media_change |= s.editor_poll(clock, reduce, tx);
     media_change |= s.drain_bridge(tx);
     media_change |= s.picture_tick(tx);
+    media_change |= s.stage_poll(tx);
     if s.posters.collect() {
         if s.player.is_none() && s.deck.active().is_some() {
             s.reconcile();
@@ -424,6 +447,9 @@ fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.lab.owns_keys() {
         return s.picture_key(e, tx);
+    }
+    if s.stage3d.owns_keys() {
+        return s.stage_key(e, tx);
     }
     if s.tasks_menu {
         if e.key == Key::Escape {
@@ -572,6 +598,9 @@ fn workspace(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El {
     }
     if s.lab.expanded {
         return lab::view(s, w, h);
+    }
+    if s.stage3d.is_open() {
+        return stage3d::view::draw(s, w, h);
     }
     let root = el().size(w, h).fill(c(tone::BG));
     if s.deck.expanded()

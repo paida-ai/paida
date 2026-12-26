@@ -157,6 +157,9 @@ impl Session {
             let mut new_ids = Vec::with_capacity(unique.len());
             for &old_id in &unique {
                 let mut cloned = s.node(old_id)?.clone();
+                if let Some(ref stage) = cloned.stage {
+                    cloned.stage = Some(s.stage_clone_ref(stage)?);
+                }
                 let target_pos = [cloned.pos[0] + delta[0], cloned.pos[1] + delta[1]];
                 if !valid(target_pos) {
                     return Err("克隆位置超出画布范围".into());

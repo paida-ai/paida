@@ -563,6 +563,7 @@ fn ref_popover(
                                 Kind::Image => "image",
                                 Kind::Video => "video",
                                 Kind::Audio => "wave",
+                                Kind::Stage3D => "stage3d",
                                 Kind::Text => "text",
                             }
                         },
@@ -630,6 +631,7 @@ fn linked_reference(target: Id, source: &Node, width: f32, height: f32) -> El {
         Kind::Image => "image",
         Kind::Video => "video",
         Kind::Audio => "wave",
+        Kind::Stage3D => "stage3d",
     };
     let body_w = width - metrics::HIT - space::XXS;
     let locate = action(

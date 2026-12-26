@@ -109,7 +109,7 @@ pub(super) fn attach_node_drop(el: El, id: Id, kind: Kind) -> El {
         Kind::Image => IMAGE_EXTS,
         Kind::Video => VIDEO_EXTS,
         Kind::Audio => AUDIO_EXTS,
-        Kind::Text => return el,
+        Kind::Text | Kind::Stage3D => return el,
     };
     el.accepts_extensions(exts)
         .on_drop_hover(move |s: &mut Studio, over, tx| {

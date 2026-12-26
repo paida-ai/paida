@@ -27,11 +27,15 @@ const DRAFT_NODE_KEYS: &[&str] = &["kind", "title", "prompt", "inputs", "role"];
 const DRAFT_NODE_REQUIRED: &[&str] = &["kind", "title", "prompt", "inputs"];
 const REVISE_PROMPT_KEYS: &[&str] = &["node_id", "prompt", "title"];
 const REVISE_PROMPT_REQUIRED: &[&str] = &["node_id", "prompt"];
+const STAGE_APPLY_KEYS: &[&str] = &["node_id", "summary", "ops"];
+const STAGE_APPLY_REQUIRED: &[&str] = &["node_id", "summary", "ops"];
+const MAX_STAGE_OPS_PER_PROPOSAL: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolName {
     DraftNodes,
     RevisePrompt,
+    StageApply,
 }
 
 impl ToolName {
@@ -39,6 +43,7 @@ impl ToolName {
         match self {
             Self::DraftNodes => "draft_nodes",
             Self::RevisePrompt => "revise_prompt",
+            Self::StageApply => "stage_apply",
         }
     }
 }
@@ -137,6 +142,40 @@ pub fn tools() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "stage_apply",
+            "description": "Propose 1 to 32 structured 3D Director Stage operations (blocking actors/props, camera presets, poses, trajectories, keyframes) on one explicitly referenced 3D Director Stage node ID. Proposals are never self-approved and measured geometry is preserved.",
+            "parameters": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["node_id", "summary", "ops"],
+                "properties": {
+                    "node_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_NODE_ID
+                    },
+                    "summary": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_TITLE_BYTES,
+                        "description": "Concise single-line Chinese summary of the proposed 3D staging changes."
+                    },
+                    "ops": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_STAGE_OPS_PER_PROPOSAL,
+                        "items": {
+                            "type": "object",
+                            "required": ["op"],
+                            "properties": {
+                                "op": { "type": "string", "minLength": 1, "maxLength": 64 }
+                            }
+                        }
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -160,6 +199,7 @@ pub(crate) fn validate_tool_name(name: &str) -> Result<ToolName, String> {
     match name {
         "draft_nodes" => Ok(ToolName::DraftNodes),
         "revise_prompt" => Ok(ToolName::RevisePrompt),
+        "stage_apply" => Ok(ToolName::StageApply),
         _ => Err("unrecognized director tool name".into()),
     }
 }
@@ -202,6 +242,7 @@ pub(crate) fn validate_call_args(name: ToolName, args: &Value) -> Result<Value, 
     match name {
         ToolName::DraftNodes => validate_draft_nodes(args),
         ToolName::RevisePrompt => validate_revise_prompt(args),
+        ToolName::StageApply => validate_stage_apply(args),
     }
 }
 
@@ -315,6 +356,44 @@ fn validate_revise_prompt(args: &Value) -> Result<Value, String> {
         out.insert("title".into(), Value::String(title));
     }
     Ok(Value::Object(out))
+}
+
+fn validate_stage_apply(args: &Value) -> Result<Value, String> {
+    let obj = args
+        .as_object()
+        .ok_or_else(|| "stage_apply arguments must be a JSON object".to_owned())?;
+    validate_object_keys(obj, STAGE_APPLY_KEYS, STAGE_APPLY_REQUIRED, "stage_apply")?;
+    let node_id = validate_node_id(&obj["node_id"], "stage_apply.node_id")?;
+    let summary = validate_title(&obj["summary"], "stage_apply")?;
+    let raw_ops = obj
+        .get("ops")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "stage_apply.ops must be an array".to_owned())?;
+    if raw_ops.is_empty() || raw_ops.len() > MAX_STAGE_OPS_PER_PROPOSAL {
+        return Err(format!(
+            "stage_apply.ops must contain 1 to {MAX_STAGE_OPS_PER_PROPOSAL} operations"
+        ));
+    }
+    for (idx, item) in raw_ops.iter().enumerate() {
+        let op_obj = item
+            .as_object()
+            .ok_or_else(|| format!("stage_apply.ops[{idx}] must be an object"))?;
+        let op_name = op_obj
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("stage_apply.ops[{idx}].op must be a string"))?;
+        if op_name.is_empty()
+            || op_name.len() > 64
+            || !op_name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit())
+        {
+            return Err(format!("stage_apply.ops[{idx}].op is invalid"));
+        }
+    }
+    Ok(json!({
+        "node_id": node_id,
+        "summary": summary,
+        "ops": raw_ops,
+    }))
 }
 
 fn validate_kind(value: &Value, label: &str) -> Result<(NodeKind, &'static str), String> {

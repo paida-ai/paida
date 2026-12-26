@@ -285,6 +285,7 @@ fn node_rows(s: &Studio, w: f32, h: f32, tool: Option<Tool>) -> El {
             Kind::Image => "image",
             Kind::Video => "video",
             Kind::Audio => "wave",
+            Kind::Stage3D => "stage3d",
         };
         let linked = s.shell.work.refs.contains(&id) && tool.is_none();
         let is_audio_pick = tool.is_none() && n.kind == Kind::Audio;

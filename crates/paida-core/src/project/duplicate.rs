@@ -56,8 +56,13 @@ impl Snapshot {
         let mut board = Board::from_json(&self.bytes).map_err(|_| "画布数据无法复制")?;
         board.project_title = Some(self.title);
         let mut files = BTreeSet::new();
+        let mut stages = crate::stage::StageCopy::default();
         for node in board.stored_nodes() {
             files.extend(node.asset_paths().cloned());
+            if let Some(stage) = &node.stage {
+                cancelled(stop)?;
+                stages.collect(&self.source.root, stage, &mut files)?;
+            }
             for clip in node.roll.iter() {
                 for suffix in ["poster.png", "preview.mp4", "display.mp4"] {
                     let path = clip.file.with_extension(suffix);
@@ -67,10 +72,15 @@ impl Snapshot {
                 }
             }
         }
+        let documents = stages.finish(&self.source.root, &mut files)?;
         let mut inputs = Vec::with_capacity(files.len());
         for file in files {
             cancelled(stop)?;
-            if !file.starts_with(MEDIA) && !file.starts_with("samples") {
+            if !file.starts_with(MEDIA)
+                && !file.starts_with("samples")
+                && !file.starts_with(crate::stage::STAGES_DIR)
+                && !file.starts_with(crate::stage::MODELS_DIR)
+            {
                 return Err("工程引用了素材目录以外的文件".into());
             }
             let ext = file
@@ -80,7 +90,18 @@ impl Snapshot {
                 .to_ascii_lowercase();
             if !matches!(
                 ext.as_str(),
-                "jpg" | "jpeg" | "png" | "webp" | "mp4" | "mov" | "webm" | "m4v" | "mkv" | "wav"
+                "jpg"
+                    | "jpeg"
+                    | "png"
+                    | "webp"
+                    | "mp4"
+                    | "mov"
+                    | "webm"
+                    | "m4v"
+                    | "mkv"
+                    | "wav"
+                    | "json"
+                    | "glb"
             ) {
                 return Err("工程包含不支持复制的文件类型".into());
             }
@@ -108,6 +129,11 @@ impl Snapshot {
                 stream.write_all(&buf[..len]).map_err(fail)?;
             }
             stream.sync_all().map_err(fail)?;
+        }
+        for (path, bytes) in documents {
+            cancelled(stop)?;
+            crate::stage::atomic_write_bytes(&project.root, &path, &bytes)?;
+            output.written.push(project.root.join(path));
         }
         // The canvas file is our commit point. Interruptions before this line
         // never publish an incomplete project to the library.
@@ -160,6 +186,9 @@ impl Drop for Reserved {
         let _ = fs::remove_file(self.dir.join(".paida.lock"));
         for key in [
             "samples",
+            crate::stage::MODELS_DIR,
+            "library",
+            crate::stage::STAGES_DIR,
             MEDIA,
             "episodes/ep01/canvases",
             "episodes/ep01",

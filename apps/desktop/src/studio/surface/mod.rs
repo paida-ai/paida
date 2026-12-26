@@ -304,7 +304,29 @@ impl Studio {
         tx.focus("group-name", false);
         tx.instant();
     }
+    pub(in crate::studio) fn copied_stage(&self) -> Option<Id> {
+        let [id] = self.editor.clipboard.as_slice() else {
+            return None;
+        };
+        self.board.project_node(*id)?.stage.as_ref().map(|_| *id)
+    }
+
     pub(crate) fn paste_clipboard(&mut self) {
+        if let Some(source) = self.copied_stage()
+            && self.board.get(source).is_none()
+        {
+            let [w, h] = self.editor.viewport.get();
+            let center = self.board.view.world([(w + self.shell.left(w)) * 0.5, h * 0.5]);
+            let (position, _) = self.session.centered_placement(Kind::Stage3D, center, "");
+            self.edit(Operation::StageCreate(paida_service::operations::StageCreate {
+                position,
+                source_node_id: Some(source),
+                title: None,
+                template: None,
+                inputs: Vec::new(),
+            }));
+            return;
+        }
         let live: Vec<Id> = self
             .editor
             .clipboard

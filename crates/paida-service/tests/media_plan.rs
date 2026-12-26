@@ -776,7 +776,7 @@ fn concurrent_video_tasks_with_distinct_extras_do_not_collide() {
 #[test]
 fn mcp_schema_permissions_consent_and_operation_count_regression() {
     let all = catalogue(full_access());
-    assert_eq!(all.len(), 61);
+    assert_eq!(all.len(), 70);
     for name in ["generation_plan", "image_generate", "video_generate"] {
         let spec = all.iter().find(|s| s.name == name).unwrap();
         assert_eq!(spec.permission, Permission::Generation);

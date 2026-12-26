@@ -29,7 +29,7 @@ expect = api.expect
 SAMPLE_WINDOW = (api.ROOT / "samples/window.mp4").read_bytes()
 SAMPLE_TURN = (api.ROOT / "samples/turn.mp4").read_bytes()
 API_KEY = "sk-qa-recovery-" + secrets.token_hex(12)
-READ_ONLY = {"canvas_state", "node_get", "task_get", "task_list"}
+READ_ONLY = {"canvas_state", "node_get", "task_get", "task_list", "stage_get", "stage_catalog"}
 
 
 class MockState:
@@ -258,30 +258,30 @@ def check_permission_matrix(cmd: list[str], root: Path, env: dict[str, str], liv
     with api.start(cmd, proj, ["--write"], env) as c:
         c.initialize()
         c.call("project_save")
-    d = 2 if live else 0
+    d = 3 if live else 0
     cases = [
-        ("Read", [], 4),
-        ("Read+Media", ["--read-media"], 5),
-        ("Write", ["--write"], 42 + d),
-        ("Write+Media", ["--write", "--read-media"], 43 + d),
-        ("Write+Media+Copy", ["--write", "--read-media", "--copy-to", str(copies.absolute())], 44 + d),
-        ("Write+Generation", ["--write", "--allow-generation"], 49 + d),
-        ("Write+Media+Generation", ["--write", "--read-media", "--allow-generation"], 50 + d),
+        ("Read", [], 6),
+        ("Read+Media", ["--read-media"], 7),
+        ("Write", ["--write"], 50 + d),
+        ("Write+Media", ["--write", "--read-media"], 51 + d),
+        ("Write+Media+Copy", ["--write", "--read-media", "--copy-to", str(copies.absolute())], 52 + d),
+        ("Write+Generation", ["--write", "--allow-generation"], 57 + d),
+        ("Write+Media+Generation", ["--write", "--read-media", "--allow-generation"], 58 + d),
         (
             "Write+Media+Copy+Generation",
             ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation"],
-            51 + d,
+            59 + d,
         ),
-        ("Write+Generation+Director", ["--write", "--allow-generation", "--allow-director"], 57 + d),
+        ("Write+Generation+Director", ["--write", "--allow-generation", "--allow-director"], 65 + d),
         (
             "Write+Media+Generation+Director",
             ["--write", "--read-media", "--allow-generation", "--allow-director"],
-            58 + d,
+            66 + d,
         ),
         (
             "Write+Media+Copy+Generation+Director",
             ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation", "--allow-director"],
-            59 + d,
+            67 + d,
         ),
     ]
     observed: dict[str, int] = {}
@@ -289,6 +289,15 @@ def check_permission_matrix(cmd: list[str], root: Path, env: dict[str, str], liv
         with api.start(cmd, proj, flags, env) as c:
             names = c.initialize()
             expect(len(names) == want, f"{label}: expected {want} tools, got {len(names)}: {sorted(names)}")
+            expected_stage = {"stage_catalog", "stage_get"}
+            if "--write" in flags:
+                expected_stage.update({
+                    "stage_create", "stage_apply", "stage_import_model",
+                    "stage_snapshot_restore", "stage_capture", "stage_render_video",
+                })
+                if live:
+                    expected_stage.add("stage_viewport")
+            expect({n for n in names if n.startswith("stage_")} == expected_stage, label)
             if label == "Read":
                 expect(names == READ_ONLY, f"Read set mismatch: {sorted(names)}")
             if "Generation" in label:
