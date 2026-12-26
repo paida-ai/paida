@@ -1,6 +1,6 @@
 mod recut;
-pub use recut::{Recut, RecutSpan};
 pub(crate) use recut::RecutResult;
+pub use recut::{Recut, RecutRecord, RecutSource, RecutSpan, probe_recut_source};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -18,6 +18,9 @@ pub struct Clip {
     pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<crate::render::Origin>,
+    /// An optional project-side edit list. Old projects and camera originals have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recut: Option<Box<RecutRecord>>,
 }
 impl Clip {
     pub fn poster(&self) -> PathBuf {
@@ -32,6 +35,7 @@ impl Clip {
             duration,
             prompt: None,
             generation: None,
+            recut: None,
         }
     }
 }

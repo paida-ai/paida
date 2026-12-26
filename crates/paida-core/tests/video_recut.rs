@@ -1,5 +1,10 @@
 //! Exercise the real, local recut path. Generated fixtures have no user media:
 //! a moving grey card, an unwanted flash and independent test noise.
+#[path = "video_recut/preflight.rs"]
+mod preflight;
+#[path = "video_recut/sound_only.rs"]
+mod sound_only;
+
 use paida_core::{
     Session,
     audio::NORMALIZED_SAMPLE_RATE,
@@ -7,14 +12,14 @@ use paida_core::{
     jobs::Receipt,
     media,
     project::{MEDIA, uid},
-    video::{Recut, RecutSpan},
+    video::{Recut, RecutSource, RecutSpan, probe_recut_source},
 };
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, OnceLock, mpsc},
+    sync::{Arc, OnceLock, atomic::AtomicBool, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -49,6 +54,10 @@ fn run(command: &mut Command) -> Vec<u8> {
 // The chosen take moves right to left. The requested alternate moves left
 // to right; its discarded frames 8..12 contain a full-frame white flash.
 fn encode(alternate: bool, codec: &str, extra: &[&str]) -> Vec<u8> {
+    encode_at(alternate, codec, extra, "24")
+}
+
+fn encode_at(alternate: bool, codec: &str, extra: &[&str], rate: &str) -> Vec<u8> {
     let scratch = Temp::new();
     let input = scratch.0.join("card.gray");
     let destination = scratch.0.join("preview.mp4");
@@ -80,7 +89,7 @@ fn encode(alternate: bool, codec: &str, extra: &[&str]) -> Vec<u8> {
             "-video_size",
             "192x128",
             "-framerate",
-            "24",
+            rate,
             "-i",
         ])
         .arg(&input)
@@ -200,7 +209,13 @@ impl Shot {
             ambience_node_id: self.sound,
             fps: 24,
             spans: vec![span(0, 7, 0, 9), span(13, 23, 14, 23)],
+            source: None,
         }
+    }
+
+    fn probe(&self, s: &Session) -> Result<RecutSource, String> {
+        let clip = s.node(self.video)?.roll.clip(self.source).unwrap();
+        probe_recut_source(&s.root, clip, &AtomicBool::new(false))
     }
 
     fn source_path(&self, s: &Session) -> PathBuf {
@@ -344,10 +359,31 @@ fn check_picture(path: &Path) {
 }
 
 fn check_sound(path: &Path) {
-    let raw = decode(
+    check_sound_with(path, sample)
+}
+
+fn check_sound_with(path: &Path, reference: impl Fn(usize) -> i16) {
+    // The installed helper writes PCM in a WAV container. Its bare s16le
+    // output muxer is intentionally not part of the package.
+    let wav = decode(
         path,
-        &["-map", "0:a:0", "-ac", "1", "-ar", "44100", "-f", "s16le"],
+        &[
+            "-map",
+            "0:a:0",
+            "-ac",
+            "1",
+            "-ar",
+            "44100",
+            "-c:a",
+            "pcm_s16le",
+            "-bitexact",
+            "-f",
+            "wav",
+        ],
     );
+    assert_eq!(&wav[..4], b"RIFF");
+    let data = wav.windows(4).position(|v| v == b"data").unwrap() + 8;
+    let raw = &wav[data..];
     assert!(raw.len() >= RATE * 2);
     // Only the samples actually covered by picture frames count. Ignore
     // encoder padding after the last packet.
@@ -355,7 +391,7 @@ fn check_sound(path: &Path) {
     let mut expected = 0.0;
     let mut actual = 0.0;
     for (i, pair) in raw[..RATE * 2].as_chunks::<2>().0.iter().enumerate() {
-        let x = f64::from(sample(i));
+        let x = f64::from(reference(i));
         let y = f64::from(i16::from_le_bytes(*pair));
         correlation += x * y;
         expected += x * x;
@@ -375,7 +411,11 @@ fn recuts_the_requested_alternate_and_preserves_the_chosen_take_across_undo_and_
     let before = s.node(shot.video).unwrap().clone();
     let assets = inventory(&s);
     let inputs = s.board.inputs(shot.video);
-    let task = s.video_recut(shot.options()).unwrap();
+    let request = Recut {
+        source: Some(shot.probe(&s).unwrap()),
+        ..shot.options()
+    };
+    let task = s.video_recut(request).unwrap();
     let receipt = complete(&mut s, task);
     assert_eq!(receipt.node_id, Some(shot.video));
     let take = receipt.take_id.unwrap();
@@ -390,8 +430,36 @@ fn recuts_the_requested_alternate_and_preserves_the_chosen_take_across_undo_and_
     let clip = node.roll.clip(take).unwrap().clone();
     assert_ne!(clip.id, shot.chosen);
     assert_ne!(clip.id, shot.source);
+    let record = clip.recut.as_deref().expect("project edit list");
+    let bound = shot.probe(&s).unwrap();
+    assert!(record.matches(&bound));
+    assert_eq!(record.source_take_id, shot.source);
+    assert_eq!(record.ambience_node_id, shot.sound);
+    assert_eq!(record.spans, shot.options().spans);
+    let mut stale = record.clone();
+    stale.source_take_id = shot.chosen;
+    assert!(!stale.matches(&bound));
+    stale = record.clone();
+    stale.spans[1].source_start = 1;
+    assert!(!stale.matches(&bound));
+    let mut wrong = serde_json::to_value(record).unwrap();
+    wrong["source_sha256"] = serde_json::json!("different");
+    let wrong: paida_core::video::RecutRecord = serde_json::from_value(wrong).unwrap();
+    assert!(!wrong.matches(&bound));
+    let mut legacy = serde_json::to_value(&clip).unwrap();
+    legacy.as_object_mut().unwrap().remove("recut");
+    let legacy: paida_core::video::Clip = serde_json::from_value(legacy).unwrap();
+    assert!(legacy.is_local_recut() && legacy.recut.is_none());
     assert!(clip.generation.is_none());
     assert!(clip.prompt.as_ref().is_some_and(|p| !p.is_empty()));
+    assert!(clip.is_local_recut());
+    let mut original = before.roll.main().unwrap().clone();
+    assert!(!original.is_local_recut());
+    original.prompt = clip.prompt.clone();
+    assert!(!original.is_local_recut());
+    let mut renamed = clip.clone();
+    renamed.prompt = None;
+    assert!(!renamed.is_local_recut());
     let file = s.root.join(&clip.file);
     assert!(!assets.contains_key(&file));
     assert!(s.root.join(clip.poster()).is_file());
@@ -426,6 +494,15 @@ fn recuts_the_requested_alternate_and_preserves_the_chosen_take_across_undo_and_
     drop(s);
     let reopened = Session::open(dir.0.clone()).unwrap();
     assert_eq!(reopened.node(shot.video).unwrap().roll, after);
+    assert!(
+        reopened
+            .node(shot.video)
+            .unwrap()
+            .roll
+            .clip(take)
+            .unwrap()
+            .is_local_recut()
+    );
     assert!(fs::read(file).unwrap() == output);
     for (path, bytes) in assets {
         assert!(fs::read(path).unwrap() == bytes);
@@ -583,6 +660,7 @@ fn rejects_a_missing_or_invalid_original_even_when_a_good_preview_is_available()
     let input = shot.source_path(&s);
     fs::write(input.with_extension("preview.mp4"), &movies()[1]).unwrap();
     fs::remove_file(&input).unwrap();
+    assert!(shot.probe(&s).is_err());
     reject(&mut s, shot.options());
     for invalid in [
         b"not a movie".to_vec(),
@@ -590,6 +668,7 @@ fn rejects_a_missing_or_invalid_original_even_when_a_good_preview_is_available()
         encode(true, "libx264", &["-map", "0:v:0"]),
     ] {
         fs::write(&input, invalid).unwrap();
+        assert!(shot.probe(&s).is_err());
         reject(&mut s, shot.options());
     }
     // A 40-tick slip on just frame 12 changes the presentation cadence
@@ -612,6 +691,7 @@ fn rejects_a_missing_or_invalid_original_even_when_a_good_preview_is_available()
     let video = &streams(&input)[0];
     assert_eq!(video["nb_read_frames"], "24");
     assert_eq!(video["avg_frame_rate"], "24/1");
+    assert!(shot.probe(&s).is_err());
     reject(&mut s, shot.options());
 }
 
@@ -625,6 +705,7 @@ fn a_symlink_cannot_stand_in_for_a_local_take() {
     let outside = other.0.join("unrelated.mp4");
     fs::rename(&input, &outside).unwrap();
     std::os::unix::fs::symlink(&outside, &input).unwrap();
+    assert!(shot.probe(&s).is_err());
     reject(&mut s, shot.options());
     assert!(input.is_symlink());
     assert!(fs::read(outside).unwrap() == movies()[1]);

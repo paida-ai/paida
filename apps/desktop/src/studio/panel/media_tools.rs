@@ -120,10 +120,7 @@ impl Item {
             }
             Self::Takes(_) => {
                 s.sync_text();
-                s.compare = Some((id, 0));
-                s.compare_grid = false;
-                s.deck.stop();
-                s.reconcile();
+                s.start_comparison(id, 0);
             }
             Self::Import(_, _) => s.pick(Some(id), tx),
             Self::Attach => {
@@ -149,7 +146,11 @@ impl Item {
             Self::Image(true) => ("image-generate", "停止生成", "close"),
             Self::Takes(count) => {
                 takes_key = format!("video-takes-{id}");
-                takes_label = format!("候选 ({count})");
+                takes_label = if count == 1 {
+                    "重剪对比".to_string()
+                } else {
+                    format!("候选 ({count})")
+                };
                 (takes_key.as_str(), takes_label.as_str(), "compare")
             }
             Self::Import(Kind::Video, _) => ("replace", "导入候选", "import"),

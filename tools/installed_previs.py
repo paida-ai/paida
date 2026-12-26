@@ -1,4 +1,4 @@
-"""Check local Studio 12.5 shots in an installed desktop binary via stdio MCP."""
+"""Check local previews, recut and review through an installed desktop via stdio MCP."""
 from __future__ import annotations
 
 import base64
@@ -18,9 +18,9 @@ FRAMES = [0, 39, 61, 87, 123]
 PUSH = "continuity-push"
 
 
-def noise_wav():
+def noise_wav(seed_value=125):
     """Six seconds of deterministic broadband noise, never played aloud."""
-    rng = random.Random(125)
+    rng = random.Random(seed_value)
     output = io.BytesIO()
     with wave.open(output, "wb") as wav:
         wav.setparams((1, 2, 16000, 0, "NONE", ""))
@@ -89,6 +89,77 @@ def guide_plan(api, ids):
     api.denied("stage_get", node_id=1, guide_node_ids=ids[::-1])
     api.denied("stage_get", node_id=1, guide_node_ids=[3, ids[-1]])
     return plan
+
+
+def track_hashes(movie):
+    """Read the small installed test files without host FFmpeg or third-party modules."""
+    tracks = {}
+    for table in boxes(movie, [b"moov", b"trak", b"mdia", b"minf", b"stbl"]):
+        descriptions, = boxes(table, [b"stsd"])
+        lengths, = boxes(table, [b"stsz"])
+        chunks, = boxes(table, [b"stco"])
+        mapping, = boxes(table, [b"stsc"])
+        codec = descriptions[12:16]
+        fixed, count = struct.unpack_from(">II", lengths, 4)
+        require(0 < count <= 300 and codec not in tracks, "Unexpected sample table")
+        sizes = [fixed] * count if fixed else struct.unpack(f">{count}I", lengths[12:])
+        offsets = list(struct.iter_unpack(">I", chunks[8:]))
+        bands = list(struct.iter_unpack(">III", mapping[8:]))
+        require(len(offsets) == struct.unpack_from(">I", chunks, 4)[0] and bands and bands[0][0] == 1,
+                "Invalid chunk offsets")
+        samples = []
+        band = 0
+        for i, (at,) in enumerate(offsets, 1):
+            if band + 1 < len(bands) and i == bands[band + 1][0]:
+                band += 1
+            for _ in range(bands[band][1]):
+                require(len(samples) < count, "Too many track samples")
+                length = sizes[len(samples)]
+                require(length and at + length <= len(movie), "Truncated encoded sample")
+                samples.append(hashlib.sha256(movie[at:at + length]).digest())
+                at += length
+        require(len(samples) == count, "Missing samples")
+        tracks[codec] = hashlib.sha256(b"".join(samples)).hexdigest()
+    return tracks
+
+
+def replace_and_choose(cmd, project, base, video, main, added, clips):
+    """A separate disposable manual selection follows verification of the untouched roll."""
+    with START(cmd, project, ["--write"], isolated_env(base, host=base / "remix")) as api:
+        names = api.initialize()
+        require({"video_recut", "video_choose"} <= names and "video_generate" not in names,
+                "Unexpected remix grant")
+        sound = api.task("media_import", extension="wav", data_base64=noise_wav(126))["node_id"]
+        full = [dict(source_start=0, source_end=71, output_start=0, output_end=71)]
+        job = api.task("video_recut", node_id=video, take_id=added["id"], ambience_node_id=sound,
+                       fps=24, spans=full)
+        api.call("project_save")
+        _, before, after = clips()
+        require(before == added and after["id"] == job["take_id"] and after["id"] != added["id"],
+                "Sound replacement overwrote the prior material")
+        record = after["recut"]
+        require(record["source_take_id"] == before["id"] and record["spans"] == full
+                and record["ambience_node_id"] == sound, "Missing persisted edit list")
+        src = asset(project, before["file"])
+        out = asset(project, after["file"])
+        check_tracks(out, 72)
+        a, b = track_hashes(src), track_hashes(out)
+        require(a[b"avc1"] == b[b"avc1"] and a[b"mp4a"] != b[b"mp4a"],
+                "Expected unchanged compatible pictures and new AAC")
+        require(hashlib.sha256(src).hexdigest() == record["source_sha256"], "Wrong source fingerprint")
+        current = api.call("node_get", node_id=video)
+        require(current["main_take"] == main, "Remixing auto-selected a take")
+        choose = dict(node_id=video, take_id=after["id"])
+        api.denied("video_choose", **choose, if_revision=current["revision"] + 1)
+        api.call("video_choose", **choose, if_revision=current["revision"])
+        api.call("project_save")
+    with START(cmd, project, [], isolated_env(base, host=base / "review")) as api:
+        require(not api.initialize().intersection({"video_recut", "video_choose"}), "Unexpected write grant")
+        node = api.call("node_get", node_id=video)
+        require(len(node["takes"]) == 3 and node["main_take"] == after["id"]
+                and clips()[1:] == [before, after], "Lost explicit choice or prior cuts")
+    return dict(same_video_samples=72, packet_digest=b[b"avc1"], different_audio=True,
+                explicit_choice_reopened=True, stale_choice_rejected=True, source_verified=True)
 
 
 def check_previs(binary: Path) -> dict:
@@ -168,6 +239,7 @@ def check_previs(binary: Path) -> dict:
         require(previous == first and asset(project, previous["file"]) == original
                 and added["id"] == recut["take_id"], "Source movie or recut changed")
         check_tracks(asset(project, added["file"]), 72)
+        remix = replace_and_choose(cmd, project, base, video, old["main_take"], added, clips)
         board = json.loads((project / BOARD).read_bytes())
         hashes = [hashlib.sha256(asset(project, board["nodes"][str(i)]["image"])).hexdigest()
                   for i in guides]
@@ -175,5 +247,5 @@ def check_previs(binary: Path) -> dict:
             require(not json.loads(journal.read_bytes())["entries"], "Unexpected task journal entries")
         return dict(guide_frames=FRAMES, guide_png_sha256=hashes, fps=24, preview_frames=124,
                     opening_verified=True, ambience_bound=True, read_only_reopen=True,
-                    recut_frames=72, soundtrack=True, main_take_unchanged=True, reopened=True,
+                    recut_frames=72, soundtrack=True, main_take_unchanged=True, reopened=True, remix=remix,
                     mismatch_rejected=True, reverse_rejected=True, depth_rejected=True, generation_calls=0)

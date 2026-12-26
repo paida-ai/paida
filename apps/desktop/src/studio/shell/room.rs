@@ -95,6 +95,8 @@ impl Studio {
         self.bridge.menu = false;
         self.tasks_menu = false;
         self.tasks_filter_node = None;
+        self.recut = None;
+        self.compare_reference = None;
         self.compare = None;
         self.compare_grid = false;
         self.deck.stop();

@@ -65,6 +65,8 @@ impl Studio {
         self.over = None;
         self.scrub = None;
         self.pointer_on_controls = false;
+        self.recut = None;
+        self.compare_reference = None;
         self.compare = None;
         self.compare_grid = false;
         self.tasks_menu = false;

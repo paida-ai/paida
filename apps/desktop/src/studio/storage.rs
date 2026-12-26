@@ -178,7 +178,7 @@ impl Studio {
         if self.bridge.inbox.is_some() || self.bridge.from_cli {
             return Err("请断开当前项目的 MCP 连接后再切换".into());
         }
-        if self.lab.expanded || self.gen_ui.visible() {
+        if self.lab.expanded || self.gen_ui.visible() || self.recut.is_some() {
             return Err("请先完成当前编辑或任务".into());
         }
         self.save_open_stage()?;
@@ -284,16 +284,18 @@ impl Studio {
         !self.stage_is_open()
     }
     pub(super) fn on_close_request(&mut self, tx: &mut Tx) -> rune::CloseResponse {
-        if self.save_open_stage().is_err() {
+        if self.defer_recut_exit(false, tx) || self.save_open_stage().is_err() {
             tx.instant();
             return rune::CloseResponse::Defer;
         }
         rune::CloseResponse::Close
     }
     pub(super) fn on_quit_request(&mut self, tx: &mut Tx) -> rune::QuitResponse {
-        match self.on_close_request(tx) {
-            rune::CloseResponse::Close => rune::QuitResponse::Quit,
-            rune::CloseResponse::Defer => rune::QuitResponse::Defer,
+        if self.defer_recut_exit(true, tx) || self.save_open_stage().is_err() {
+            tx.instant();
+            rune::QuitResponse::Defer
+        } else {
+            rune::QuitResponse::Quit
         }
     }
     pub(super) fn storage_tick(&mut self, tx: &mut Tx) -> bool {

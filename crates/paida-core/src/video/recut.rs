@@ -1,10 +1,12 @@
 //! Local, non-destructive retiming of an explicitly chosen MP4 take. The
 //! only inputs are frame numbers and existing assets on the current canvas.
 //! A fresh take has no generation receipt and never becomes the main take.
+mod stream_copy;
+
 use super::Clip;
 use crate::{
     Session,
-    audio::ambience::Ambience,
+    audio::ambience::{Ambience, TempAudio},
     canvas::{Id, Kind},
     generation::sha256_hex,
     jobs::{Destination, ResultMedia},
@@ -30,8 +32,47 @@ use std::{
 const MAX_FRAMES: u32 = 900;
 const MAX_SOURCE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_SPANS: usize = 32;
+const RECUT_LABEL: &str = "本地重剪 · ";
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+impl Clip {
+    /// A display hint for current and 12.5 projects, never an authorization
+    /// check. Both the original asset name and the edit note survive copying.
+    pub fn is_local_recut(&self) -> bool {
+        self.generation.is_none()
+            && self.file.parent() == Some(Path::new(MEDIA))
+            && self.file.extension().is_some_and(|ext| ext == "mp4")
+            && self
+                .file
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| stem.strip_prefix("recut-"))
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            && self
+                .prompt
+                .as_deref()
+                .is_some_and(|note| note.starts_with(RECUT_LABEL))
+    }
+}
+
+/// Native editor preflight. The private binding never leaves this process.
+#[derive(Clone)]
+pub struct RecutSource {
+    pub fps: u32,
+    pub frames: u32,
+    take_id: Id,
+    digest: String,
+}
+
+impl std::fmt::Debug for RecutSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecutSource")
+            .field("fps", &self.fps)
+            .field("frames", &self.frames)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecutSpan {
     /// Inclusive source indices, zero based, in presentation order.
@@ -54,10 +95,17 @@ pub struct Recut {
     pub fps: u32,
     /// Ordered non-overlapping spans, each at least two frames. Start the output at 0.
     pub spans: Vec<RecutSpan>,
+    /// Bind a native edit to the precise bytes that were probed. The existing
+    /// wire operation always validates the source frozen at request time.
+    #[serde(skip)]
+    pub source: Option<RecutSource>,
 }
 
 impl Recut {
-    fn validate(&self) -> Result<u32> {
+    /// Return the output length in frames. This checks only the edit and
+    /// available preflight data, without touching the filesystem or queuing a
+    /// job. The worker still verifies the exact frozen source independently.
+    pub fn validate(&self) -> Result<u32> {
         if !(12..=60).contains(&self.fps) {
             return Err("重剪需要 12 至 60 的整数帧率".into());
         }
@@ -87,7 +135,21 @@ impl Recut {
             input = span.source_end + 1;
             output = span.output_end + 1;
         }
+        if let Some(source) = &self.source {
+            self.validate_timing(source.fps, source.frames)?;
+        }
         Ok(output)
+    }
+
+    fn validate_timing(&self, fps: u32, frames: u32) -> Result<()> {
+        if fps != self.fps {
+            return Err("重剪帧率必须与原片相同".into());
+        }
+        if !(2..=MAX_FRAMES).contains(&frames) || self.spans.iter().any(|s| s.source_end >= frames)
+        {
+            return Err("原片帧数与所选区间不符".into());
+        }
+        Ok(())
     }
 
     /// Express time in thousandths of a frame so ramps do not collapse to
@@ -136,12 +198,83 @@ impl Recut {
             })
             .collect::<Vec<_>>();
         format!(
-            "本地重剪 · {} 帧/秒 · 环境声节点 {} · 原片帧 → 输出帧（从 0 开始） {}",
+            "{RECUT_LABEL}{} 帧/秒 · 环境声节点 {} · 原片帧 → 输出帧（从 0 开始） {}",
             self.fps,
             self.ambience_node_id,
             sections.join("、")
         )
     }
+}
+
+/// A project can reopen a timing map without deriving its source from the
+/// main selection or parsing prose. Never executable without a new preflight
+/// and an explicit write. There are no filenames, prompts or service data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecutRecord {
+    pub source_take_id: Id,
+    source_sha256: String,
+    source_frames: u32,
+    pub ambience_node_id: Id,
+    pub ambience_asset_id: Id,
+    pub fps: u32,
+    pub spans: Vec<RecutSpan>,
+}
+
+impl RecutRecord {
+    pub fn sound_only(&self) -> bool {
+        unchanged_pictures(&self.spans, self.source_frames)
+    }
+
+    /// Validate an untrusted, persisted map before the desktop shows it.
+    /// Non-full-length MCP cuts can still be viewed or recut as material.
+    pub fn full_length(&self) -> bool {
+        if self.spans.is_empty() || self.spans.len() > MAX_SPANS {
+            return false;
+        }
+        let recipe = Recut {
+            node_id: 0,
+            take_id: self.source_take_id,
+            ambience_node_id: self.ambience_node_id,
+            fps: self.fps,
+            spans: self.spans.clone(),
+            source: None,
+        };
+        recipe.validate() == Ok(self.source_frames)
+            && self.spans[0].source_start == 0
+            && self
+                .spans
+                .last()
+                .is_some_and(|s| s.source_end == s.output_end)
+    }
+
+    pub fn matches(&self, source: &RecutSource) -> bool {
+        self.source_take_id == source.take_id
+            && self.fps == source.fps
+            && self.source_sha256 == source.digest
+            && self.full_length()
+            && self
+                .spans
+                .last()
+                .is_some_and(|s| s.source_end + 1 == source.frames)
+    }
+}
+
+/// An editor may keep action handles just for reference. Every source
+/// frame must be present exactly once and keep its timestamp.
+fn unchanged_pictures(spans: &[RecutSpan], frames: u32) -> bool {
+    let mut next = 0;
+    for span in spans {
+        if span.source_start != next
+            || span.output_start != next
+            || span.source_end <= span.source_start
+            || span.source_end >= frames
+            || span.output_end != span.source_end
+        {
+            return false;
+        }
+        next = span.source_end + 1;
+    }
+    next == frames && (2..=MAX_FRAMES).contains(&frames)
 }
 
 pub(crate) struct RecutResult {
@@ -153,9 +286,7 @@ pub(crate) struct RecutResult {
     pending: PendingVideo,
 }
 
-// Freeze just the approved take. A link, a path supplied over the wire or a
-// later edit to the source can never become an alternate FFmpeg input.
-fn read_source(root: &Path, clip: &Clip) -> Result<Vec<u8>> {
+fn source_path(root: &Path, clip: &Clip) -> Result<PathBuf> {
     if !clip.file.starts_with(MEDIA)
         || !clip
             .file
@@ -165,7 +296,46 @@ fn read_source(root: &Path, clip: &Clip) -> Result<Vec<u8>> {
         return Err("请先导入项目内的 MP4 原片".into());
     }
     let path = check_safe_existing_file(root, &clip.file)?.ok_or("待重剪的原片缺失")?;
+    if path.metadata().map_err(|_| "无法检查原片大小")?.len() > MAX_SOURCE_BYTES as u64 {
+        return Err("待重剪的原片不能超过 128 MiB".into());
+    }
+    Ok(path)
+}
+
+// Freeze just the approved take. A link, a path supplied over the wire or a
+// later edit to the source can never become an alternate FFmpeg input.
+fn read_source(root: &Path, clip: &Clip) -> Result<Vec<u8>> {
+    let path = source_path(root, clip)?;
     read_bounded(&path, MAX_SOURCE_BYTES)
+}
+
+/// Blocking, cancellable, read-only check for a desktop worker. Do not use
+/// the preview (which may differ from the edit source), infer a frame count
+/// from container duration, or create assets in a project just to inspect it.
+pub fn probe_recut_source(root: &Path, clip: &Clip, stop: &AtomicBool) -> Result<RecutSource> {
+    let check = || {
+        if stop.load(Ordering::Acquire) {
+            Err("已取消原片核验")
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
+    media::check_helpers()?;
+    let digest = sha256_hex(&read_source(root, clip)?);
+    check()?;
+    let video = inspect_source(&source_path(root, clip)?, stop)?;
+    check()?;
+    if sha256_hex(&read_source(root, clip)?) != digest {
+        return Err("核验期间原片已改变，请重新打开重剪".into());
+    }
+    check()?;
+    Ok(RecutSource {
+        fps: video.fps,
+        frames: video.frames,
+        take_id: clip.id,
+        digest,
+    })
 }
 
 struct Temporary {
@@ -198,12 +368,18 @@ impl Drop for Temporary {
     }
 }
 
-fn verify_source(path: &Path, recipe: &Recut, stop: &AtomicBool) -> Result<()> {
+struct SourceInfo {
+    fps: u32,
+    frames: u32,
+    simple_frames: bool,
+}
+
+fn inspect_source(path: &Path, stop: &AtomicBool) -> Result<SourceInfo> {
     let mut probe = Command::new(media::binary("ffprobe"));
     probe.args([
         "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0",
-        "-select_streams", "v", "-read_intervals", "%+#901",
-        "-show_entries", "stream=codec_name,width,height,avg_frame_rate,nb_frames:frame=best_effort_timestamp_time",
+        "-max_pixels", "4194304", "-select_streams", "v", "-read_intervals", "%+#901",
+        "-show_entries", "stream=codec_name,width,height,avg_frame_rate,nb_frames:frame=best_effort_timestamp_time,pict_type,repeat_pict",
         "-of", "json",
     ]).arg(path);
     let out = media::capture_bounded(&mut probe, Duration::from_secs(30), Some(stop))
@@ -226,18 +402,15 @@ fn verify_source(path: &Path, recipe: &Recut, stop: &AtomicBool) -> Result<()> {
     let actual = video["nb_frames"]
         .as_str()
         .and_then(|s| s.parse::<usize>().ok());
-    if actual != Some(frames.len())
-        || frames.len() > MAX_FRAMES as usize
-        || recipe
-            .spans
-            .iter()
-            .any(|s| s.source_end as usize >= frames.len())
-    {
-        return Err("原片帧数与所选区间不符或超过 900 帧".into());
+    if actual != Some(frames.len()) || !(2..=MAX_FRAMES as usize).contains(&frames.len()) {
+        return Err("原片应包含可逐帧读取的 2 至 900 帧画面".into());
     }
-    if video["avg_frame_rate"] != format!("{}/1", recipe.fps) {
-        return Err("重剪帧率必须与原片相同".into());
-    }
+    let fps = video["avg_frame_rate"]
+        .as_str()
+        .and_then(|rate| rate.strip_suffix("/1"))
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|rate| (12..=60).contains(rate))
+        .ok_or("原片需采用 12 至 60 的整数帧率")?;
     let mut first = None;
     for (i, row) in frames.iter().enumerate() {
         let time = row["best_effort_timestamp_time"]
@@ -246,27 +419,32 @@ fn verify_source(path: &Path, recipe: &Recut, stop: &AtomicBool) -> Result<()> {
             .filter(|t| t.is_finite())
             .ok_or("原片时间戳无效")?;
         let start = first.get_or_insert(time);
-        if ((time - *start) * f64::from(recipe.fps) - i as f64).abs() > 0.01 {
+        if ((time - *start) * f64::from(fps) - i as f64).abs() > 0.01 {
             return Err("画面不是指定的恒定帧率，无法按帧重剪".into());
         }
     }
-    Ok(())
+    Ok(SourceInfo {
+        fps,
+        frames: frames.len() as u32,
+        simple_frames: out.stderr.is_empty()
+            && frames.iter().all(|row| {
+                matches!(row["pict_type"].as_str(), Some("I" | "P")) && row["repeat_pict"] == 0
+            }),
+    })
 }
 
-fn recut(
-    root: PathBuf,
-    recipe: Recut,
-    original: Clip,
-    frozen: Vec<u8>,
-    ambience: Ambience,
+fn render(
+    input: &Temporary,
+    recipe: &Recut,
+    ambience: &Ambience,
     frames: u32,
+    copy_picture: bool,
     stop: &AtomicBool,
-) -> Result<ResultMedia> {
-    let digest = sha256_hex(&frozen);
-    let input = Temporary::create(&root, &frozen)?;
-    drop(frozen);
-    verify_source(&input.path()?, &recipe, stop)?;
-    let output = Temporary::create(&root, &[])?;
+) -> Result<(Temporary, TempAudio)> {
+    if stop.load(Ordering::Acquire) {
+        return Err("已停止本地重剪".into());
+    }
+    let output = Temporary::create(&input.root, &[])?;
     let mut cmd = Command::new(media::binary("ffmpeg"));
     cmd.args([
         "-nostdin",
@@ -282,34 +460,67 @@ fn recut(
         "-i",
     ])
     .arg(input.path()?);
-    let pcm = ambience.add_input(&root, &mut cmd)?;
-    // The filter expressions consist solely of validated integer frame indices.
-    cmd.args([
-        "-vf",
-        &recipe.filters(frames),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "14",
-        "-bf",
-        "0",
-        "-g",
-        "12",
-        "-pix_fmt",
-        "yuv420p",
-        "-map_chapters",
-        "-1",
-        "-fps_mode",
-        "passthrough",
-        "-movflags",
-        "+faststart",
-        "-y",
-    ])
-    .arg(output.path()?);
+    // add_input explicitly maps 0:v:0 and 1:a:0 and strips container tags.
+    // Also discard per-stream metadata and chapters from the original.
+    let pcm = ambience.add_input(&input.root, &mut cmd)?;
+    cmd.args(["-map_metadata:s", "-1", "-map_chapters", "-1"]);
+    if copy_picture {
+        cmd.args(["-c:v", "copy", "-disposition:v:0", "default"]);
+    } else {
+        // The filter expressions consist solely of validated integer frame indices.
+        cmd.args([
+            "-vf",
+            &recipe.filters(frames),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "14",
+            "-bf",
+            "0",
+            "-g",
+            "12",
+            "-pix_fmt",
+            "yuv420p",
+            "-fps_mode",
+            "passthrough",
+        ]);
+    }
+    cmd.args(["-movflags", "+faststart", "-y"])
+        .arg(output.path()?);
     media::capture_bounded(&mut cmd, Duration::from_secs(600), Some(stop))
         .map_err(|_| "本地重剪失败或已停止，原片未改动")?;
+    Ok((output, pcm))
+}
+
+fn recut(
+    root: PathBuf,
+    recipe: Recut,
+    original: Clip,
+    frozen: Vec<u8>,
+    ambience: Ambience,
+    frames: u32,
+    stop: &AtomicBool,
+) -> Result<ResultMedia> {
+    let digest = sha256_hex(&frozen);
+    if recipe
+        .source
+        .as_ref()
+        .is_some_and(|source| source.take_id != original.id || source.digest != digest)
+    {
+        return Err("原片已改变，请重新打开重剪并确认动作时点".into());
+    }
+    let input = Temporary::create(&root, &frozen)?;
+    drop(frozen);
+    let info = inspect_source(&input.path()?, stop)?;
+    recipe.validate_timing(info.fps, info.frames)?;
+    let (output, pcm) =
+        if let Some(pair) = stream_copy::try_sound_only(&input, &recipe, &info, &ambience, stop) {
+            pair
+        } else {
+            render(&input, &recipe, &ambience, frames, false, stop)?
+        };
     if sha256_hex(&read_bounded(&input.path()?, MAX_SOURCE_BYTES)?) != digest {
         return Err("处理中原片已变化，未加入候选".into());
     }
@@ -330,6 +541,15 @@ fn recut(
     drop(writer);
     let mut clip = media::inspect_video(&root, rel, uid())?;
     clip.prompt = Some(recipe.note());
+    clip.recut = Some(Box::new(RecutRecord {
+        source_take_id: original.id,
+        source_sha256: digest.clone(),
+        source_frames: info.frames,
+        ambience_node_id: ambience.node_id,
+        ambience_asset_id: ambience.asset_id,
+        fps: recipe.fps,
+        spans: recipe.spans.clone(),
+    }));
     Ok(ResultMedia::Recut(Box::new(RecutResult {
         recipe,
         original,

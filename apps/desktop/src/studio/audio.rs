@@ -299,7 +299,9 @@ impl AudioHost for Studio {
     }
 
     fn stop_competing_media(&mut self) {
-        if self.deck.active().is_some() || self.player.is_some() {
+        if self.recut.is_some() {
+            self.pause_recut_video();
+        } else if self.deck.active().is_some() || self.player.is_some() {
             self.deck.stop();
             self.reconcile();
         }

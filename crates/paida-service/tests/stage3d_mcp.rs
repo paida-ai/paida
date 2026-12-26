@@ -103,8 +103,16 @@ fn local_recut_obeys_write_and_revision_and_rejects_paths_or_extra_filters() {
         .find(|s| s.name == name)
         .unwrap();
     assert_eq!(spec.permission, Permission::Write);
+    assert!(spec.input_schema["properties"].get("source").is_none());
     Request::parse(write, name, args.clone()).unwrap();
-    for key in ["file", "input", "filter_complex", "service_id", "confirm"] {
+    for key in [
+        "file",
+        "input",
+        "filter_complex",
+        "service_id",
+        "confirm",
+        "source",
+    ] {
         let mut invalid = args.clone();
         invalid[key] = json!("not allowed");
         assert!(Request::parse(write, name, invalid).is_err());

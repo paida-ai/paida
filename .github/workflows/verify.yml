@@ -429,6 +429,10 @@ jobs:
           set -eo pipefail
           python -X utf8 tools/test_director_generation.py -v
           python -X utf8 tools/check-director-generation.py target/release/paida.exe evidence/director-generation
+      - name: Check manual local cuts with the Windows automatic renderer
+        if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
+        timeout-minutes: 12
+        run: python -X utf8 tools/check-studio126-desktop.py --app target/release/paida.exe --output evidence/recut --auto-renderer
       - name: Check all 14 Windows swatches independently
         if: inputs.platform == 'windows-color'
         shell: bash
@@ -751,6 +755,24 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then py=python3; suffix=; fi
           "$py" -X utf8 tools/test_director_generation.py -v
           "$py" -X utf8 tools/check-director-generation.py "target/release/paida$suffix" evidence/director-generation
+      - name: Retime a local take, switch ambience and choose only after review
+        id: recut
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set -eo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            python3 -X utf8 tools/check-studio126-desktop.py --app target/release/paida --output evidence/recut
+          else
+            python -X utf8 tools/check-studio126-desktop.py --app target/release/paida.exe --output evidence/recut
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always() && steps.recut.outcome != 'skipped'
+        with:
+          name: recut-${{ runner.os }}
+          path: evidence/recut/
+          retention-days: 5
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always() && steps.director_generation.outcome != 'skipped'
         with:

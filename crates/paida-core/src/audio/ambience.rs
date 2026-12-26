@@ -68,7 +68,7 @@ fn check_coverage(pcm: &[u8], channels: u8) -> Result<()> {
 #[derive(Clone)]
 pub(crate) struct Ambience {
     pub(crate) node_id: Id,
-    asset_id: Id,
+    pub(crate) asset_id: Id,
     source: PathBuf,
     channels: u8,
     samples: Arc<[u8]>,

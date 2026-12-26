@@ -2,6 +2,16 @@
 use super::*;
 
 impl Studio {
+    /// A new viewing session always starts with the project's selected take.
+    pub(super) fn start_comparison(&mut self, id: u64, index: usize) {
+        self.compare = Some((id, index));
+        self.compare_reference = None;
+        self.compare_grid = false;
+        self.stop_audio_playback();
+        self.deck.stop();
+        self.reconcile();
+    }
+
     /// The compositor must mount the requested surface even when a desktop
     /// tool auditions a different candidate. Adoption is a separate command.
     pub(super) fn visible_clip<'a>(&self, node: &'a crate::canvas::Node) -> Option<&'a Clip> {
@@ -357,12 +367,17 @@ pub(super) fn player_key(s: &mut Studio, e: &KeyEvent) -> bool {
         Key::Escape if s.deck.expanded() => s.deck.collapse(),
         Key::Escape if s.compare.is_some() => {
             s.compare = None;
+            s.compare_reference = None;
             s.compare_grid = false;
             s.deck.stop();
             s.reconcile();
         }
         Key::Text(k) if k == " " => {
-            if let Some(t) = s.deck.active() {
+            if s.compare.is_some() && !s.deck.expanded() {
+                if let Some(t) = super::compare::play_target(s) {
+                    s.play(t);
+                }
+            } else if let Some(t) = s.deck.active() {
                 s.play(t)
             } else if let [node] = s.session.selected.as_slice()
                 && let Some(c) = s.session.board.get(*node).and_then(|n| n.roll.main())

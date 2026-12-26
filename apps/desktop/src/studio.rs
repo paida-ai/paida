@@ -20,6 +20,7 @@ mod panel;
 mod playback;
 mod posters;
 mod probe;
+mod recut;
 mod services;
 mod shell;
 #[cfg(feature = "software-preview")]
@@ -79,6 +80,8 @@ pub struct Studio {
     pointer_on_controls: bool,
     pub compare: Option<(u64, usize)>,
     pub compare_grid: bool,
+    pub compare_reference: Option<Target>,
+    recut: Option<recut::Editor>,
     pub tasks_menu: bool,
     pub tasks_filter_node: Option<u64>,
 }
@@ -265,6 +268,8 @@ impl Studio {
             pointer_on_controls: false,
             compare: None,
             compare_grid: false,
+            compare_reference: None,
+            recut: None,
             tasks_menu: false,
             tasks_filter_node: None,
         }
@@ -338,6 +343,7 @@ pub(in crate::studio) fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
     media_change |= s.poll_audio(clock, tx);
     media_change |= s.editor_poll(clock, reduce, tx);
     media_change |= s.drain_bridge(tx);
+    media_change |= s.poll_recut(tx);
     media_change |= s.picture_tick(tx);
     media_change |= s.stage_poll(tx);
     if s.posters.collect() {
@@ -445,6 +451,9 @@ pub(in crate::studio) fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
 fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.project_transition_pending() {
         return true;
+    }
+    if s.recut.is_some() {
+        return s.recut_key(e, tx);
     }
     if s.previewing_still().is_some() {
         if e.key == Key::Escape {
@@ -624,6 +633,9 @@ fn workspace(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El {
         && let Some(t) = s.deck.active()
     {
         return root.child(movie(s, t, w, h, true).absolute(0., 0.));
+    }
+    if let Some(editor) = &s.recut {
+        return recut::view(s, editor, w, h, insets);
     }
     if let Some(compare) =
         playback::compare_view(s, w, h, insets, el().size(w, h).fill(c(tone::BG)))

@@ -48,7 +48,12 @@ impl Studio {
         if changes.reset_playback {
             self.deck.stop();
             self.reconcile();
+            if self.recut.take().is_some() {
+                self.stop_audio_playback();
+            }
             self.compare = None;
+            self.compare_reference = None;
+            self.compare_grid = false;
         }
         if changes.rebind_selection {
             self.after_edit();

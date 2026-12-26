@@ -190,6 +190,7 @@ impl Studio {
                         && (self.shell.blocking()
                             || self.editor_blocking()
                             || self.gen_ui.visible()
+                            || self.recut.is_some()
                             || self.tasks_menu
                             || self.lab.expanded
                             || self.moving_nodes()
@@ -250,6 +251,8 @@ impl Studio {
             }
             CloseCompare => {
                 self.compare = None;
+                self.compare_reference = None;
+                self.compare_grid = false;
                 self.deck.stop();
                 self.reconcile();
             }
@@ -309,9 +312,7 @@ impl Studio {
                             .filter(|c| Some(*c) != roll.main())
                             .position(|c| c.id == t.take)
                             .unwrap_or(0);
-                        self.compare = Some((t.node, index));
-                        self.deck.stop();
-                        self.reconcile();
+                        self.start_comparison(t.node, index);
                     }
                     Retry => self.retry(t),
                     _ => unreachable!(),

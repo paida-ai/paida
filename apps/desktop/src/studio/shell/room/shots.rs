@@ -90,11 +90,11 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32, cut: bool) -> El {
         .child(
             controls::button(
                 "shot-compare",
-                "对比版本",
+                "重剪与对比",
                 98.,
                 metrics::HIT,
                 false,
-                node.is_some_and(|n| n.roll.len() > 1),
+                node.is_some_and(|n| !n.roll.is_empty()),
                 {
                     let id = node.map(|n| n.id);
                     move |s: &mut Studio, _| {
@@ -103,8 +103,7 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32, cut: bool) -> El {
                             if s.board.get(id).is_none() {
                                 return;
                             }
-                            s.compare = Some((id, 0));
-                            s.compare_grid = false;
+                            s.start_comparison(id, 0);
                         }
                     }
                 },

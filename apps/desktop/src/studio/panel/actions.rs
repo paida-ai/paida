@@ -199,10 +199,7 @@ pub(super) fn tools(compact: bool, n: &Node, pending_count: usize, recoverable_c
             &format!("候选 ({})", n.roll.len()),
             "compare",
             move |s, _| {
-                s.compare = Some((id, 0));
-                s.compare_grid = false;
-                s.deck.stop();
-                s.reconcile();
+                s.start_comparison(id, 0);
             },
         ));
     }

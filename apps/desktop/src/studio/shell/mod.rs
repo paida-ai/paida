@@ -308,6 +308,8 @@ impl Studio {
         self.close_audio_draft();
         self.deck.stop();
         self.reconcile();
+        self.recut = None;
+        self.compare_reference = None;
         self.compare = None;
         self.compare_grid = false;
         self.bridge.menu = false;

@@ -222,10 +222,7 @@ impl Studio {
                         .position(|c| c.id == tid)
                 })
                 .unwrap_or(0);
-            self.compare = Some((id, idx));
-            self.compare_grid = false;
-            self.deck.stop();
-            self.reconcile();
+            self.start_comparison(id, idx);
         } else {
             self.focus_task_node(id);
         }
