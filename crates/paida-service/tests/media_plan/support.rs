@@ -205,12 +205,17 @@ where
             };
             let h = handler.clone();
             thread::spawn(move || {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                // Only accept() polls the stop flag. On some platforms the accepted
+                // socket inherits nonblocking mode, even with a read timeout.
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 8192];
                 loop {
                     match stream.read(&mut chunk) {
-                        Ok(0) => break,
+                        Ok(0) => return,
                         Ok(n) => {
                             buf.extend_from_slice(&chunk[..n]);
                             if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -229,7 +234,8 @@ where
                                 }
                             }
                         }
-                        Err(_) => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => return,
                     }
                 }
                 let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {

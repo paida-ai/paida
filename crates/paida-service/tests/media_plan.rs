@@ -1,6 +1,8 @@
 //! End-to-end tests for truthful metadata-only image/video planning, parameter
 //! propagation, strict model/combo validation, masked edits, legacy compatibility,
 //! idempotency binding, leakage prevention, and MCP/permission regressions.
+#[path = "media_plan/loopback.rs"]
+mod loopback;
 #[path = "media_plan/support.rs"]
 mod support;
 
