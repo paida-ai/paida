@@ -19,6 +19,8 @@ pub struct CpuRasterScratch {
     projected: Vec<[f32; 3]>,
     tris: Vec<ProjectedTri>,
     bins: Vec<Vec<u32>>,
+    #[cfg(test)]
+    worker_limit: Option<usize>,
 }
 
 impl CpuRasterScratch {
@@ -409,15 +411,7 @@ pub(super) fn rasterize_fused_bands(
         }
     }
 
-    let threads = if (w as u64) * (h as u64) >= 48_000 {
-        std::thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 8))
-            .unwrap_or(4)
-    } else {
-        1
-    };
-
-    if threads <= 1 {
+    if u64::from(w) * u64::from(h) < 48_000 {
         if let Some(bd) = backdrop {
             fill_band_backdrop(&mut scratch.color, w as usize, h, 0, h, bd, bgra);
         }
@@ -449,9 +443,15 @@ pub(super) fn rasterize_fused_bands(
         return;
     }
 
-    // Bin triangles into horizontal bands so each thread ONLY touches intersecting triangles
-    let band_rows = h.div_ceil(threads as u32).max(16);
+    // A band starts with a fresh edge/depth evaluation and advances by f32 addition.
+    // Moving a boundary changes rounding, including which triangle owns a pixel.
+    // Keep the existing eight-band layout even under a single-core quota.
+    let band_rows = h.div_ceil(8).max(16);
     let band_count = h.div_ceil(band_rows) as usize;
+    let workers = std::thread::available_parallelism().map_or(4, usize::from);
+    #[cfg(test)]
+    let workers = scratch.worker_limit.unwrap_or(workers);
+    let workers = workers.clamp(1, band_count);
     if scratch.bins.len() < band_count {
         scratch.bins.resize_with(band_count, Vec::new);
     }
@@ -467,7 +467,6 @@ pub(super) fn rasterize_fused_bands(
     }
 
     let px_per_row = w as usize;
-    let bytes_per_row = px_per_row * 4;
     let tris_ref = &scratch.tris;
     let bins_ref = &scratch.bins[..band_count];
     let color_slice = &mut scratch.color[..];
@@ -482,12 +481,15 @@ pub(super) fn rasterize_fused_bands(
         let mut rem_raw = color_slice;
         let mut rem_depth = depth_slice;
         let mut rem_pick = pick_slice;
-        let mut y0 = 0u32;
-        for bin in bins_ref {
-            let rows = band_rows.min(h - y0);
-            let y1 = y0 + rows;
-            let px_cnt = rows as usize * px_per_row;
-            let (b_raw, rest_raw) = rem_raw.split_at_mut(rows as usize * bytes_per_row);
+        for worker in 0..workers {
+            // Schedule whole consecutive bands. A worker never splits a band.
+            let first = worker * band_count / workers;
+            let end = (worker + 1) * band_count / workers;
+            let group = &bins_ref[first..end];
+            let y0 = first as u32 * band_rows;
+            let y1 = h.min(end as u32 * band_rows);
+            let px_cnt = (y1 - y0) as usize * px_per_row;
+            let (b_raw, rest_raw) = rem_raw.split_at_mut(px_cnt * 4);
             let (b_depth, rest_depth) = rem_depth.split_at_mut(px_cnt);
             let b_pick = rem_pick.take().map(|slice| {
                 let (bp, rp) = slice.split_at_mut(px_cnt);
@@ -496,40 +498,50 @@ pub(super) fn rasterize_fused_bands(
             });
             rem_raw = rest_raw;
             rem_depth = rest_depth;
-            let start_y = y0;
-            scope.spawn(move || {
-                // Fused per-band depth clear + backdrop fill + binned triangle rasterization
-                // keeps every cache line hot inside this core's L1/L2!
+            let paint = move || {
                 b_depth.fill(1.0);
                 if let Some(bd) = backdrop {
-                    fill_band_backdrop(b_raw, px_per_row, h, start_y, y1, bd, bgra);
+                    fill_band_backdrop(b_raw, px_per_row, h, y0, y1, bd, bgra);
                 }
                 let mut b_pick = b_pick;
                 if let Some(ref mut bp) = b_pick {
                     bp.fill(0);
                 }
-                rasterize_band_all(
-                    tris_ref,
-                    Some(bin.as_slice()),
-                    instances,
-                    key_dir,
-                    key_scale,
-                    fill_dir,
-                    fill_scale,
-                    exposure,
-                    w,
-                    start_y,
-                    y1,
-                    bgra,
-                    b_raw,
-                    b_depth,
-                    b_pick,
-                );
-            });
-            y0 = y1;
+                for (offset, bin) in group.iter().enumerate() {
+                    let top = y0 + offset as u32 * band_rows;
+                    let bottom = y1.min(top + band_rows);
+                    let lo = (top - y0) as usize * px_per_row;
+                    let hi = (bottom - y0) as usize * px_per_row;
+                    rasterize_band_all(
+                        tris_ref,
+                        Some(bin.as_slice()),
+                        instances,
+                        key_dir,
+                        key_scale,
+                        fill_dir,
+                        fill_scale,
+                        exposure,
+                        w,
+                        top,
+                        bottom,
+                        bgra,
+                        &mut b_raw[lo * 4..hi * 4],
+                        &mut b_depth[lo..hi],
+                        b_pick.as_deref_mut().map(|ids| &mut ids[lo..hi]),
+                    );
+                }
+            };
+            if worker + 1 == workers {
+                paint();
+            } else {
+                scope.spawn(paint);
+            }
         }
     });
 }
+
+#[cfg(test)]
+mod tests;
 
 #[allow(clippy::too_many_arguments)]
 fn rasterize_band_all(

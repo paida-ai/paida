@@ -453,6 +453,7 @@ class InstalledDirectorTests(unittest.TestCase):
             with (
                 mock.patch.object(cid.AuditingDirectorServer, "__enter__", return_value=server),
                 mock.patch.object(cid.AuditingDirectorServer, "__exit__", return_value=None),
+                mock.patch.object(cid, "check_previs", return_value={"reopened": True}) as previs,
                 mock.patch.object(fix, "START", fake_start),
                 mock.patch.object(cid.subprocess, "run", return_value=SimpleNamespace(returncode=1)),
             ):
@@ -460,8 +461,26 @@ class InstalledDirectorTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             loaded = json.loads(evidence.read_text(encoding="utf8"))
             self.assertTrue(loaded["ok"])
+            previs.assert_called_once_with(fake_bin.resolve())
+            self.assertEqual(loaded["previs"], {"reopened": True})
             cid.assert_sanitized(loaded, [str(root), str(fake_bin), str(evidence), server.base_url])
             self.assertEqual(cid.main([str(fake_bin), "--evidence", str(evidence)]), 2)
+
+    def test_failed_previs_cannot_publish_success_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "Paida"
+            binary.write_bytes(b"stub")
+            evidence = Path(tmp) / "receipt.json"
+            with (
+                mock.patch.object(cid, "AuditingDirectorServer") as server,
+                mock.patch.object(cid, "run_suite", return_value=({"ok": True}, [])),
+                mock.patch.object(cid, "check_previs", side_effect=ValueError("preview mismatch")),
+                contextlib.redirect_stderr(io.StringIO()) as errors,
+            ):
+                server.return_value.__enter__.return_value.base_url = "fixture"
+                self.assertEqual(cid.main([str(binary), "--evidence", str(evidence)]), 1)
+            self.assertIn("preview mismatch", errors.getvalue())
+            self.assertFalse(evidence.exists())
 
 
 if __name__ == "__main__":

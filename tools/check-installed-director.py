@@ -28,6 +28,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import studio12_fixture as fix  # noqa: E402
+from installed_previs import check_previs  # noqa: E402
 
 READ_ONLY_TOOLS = frozenset({"node_get", "canvas_state", "task_get", "task_list", "stage_get", "stage_catalog"})
 DIRECTOR_TOOLS = (
@@ -803,6 +804,7 @@ def main(argv: list[str] | None = None) -> int:
             forbidden.append(server.base_url)
             receipt, run_forbidden = run_suite(binary, server)
             forbidden.extend(run_forbidden)
+        receipt["previs"] = check_previs(binary)
         assert_sanitized(receipt, forbidden)
         encoded = json.dumps(receipt, ensure_ascii=False, indent=2) + "\n"
         if args.evidence is not None:
