@@ -272,16 +272,16 @@ def check_permission_matrix(cmd: list[str], root: Path, env: dict[str, str], liv
             ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation"],
             59 + d,
         ),
-        ("Write+Generation+Director", ["--write", "--allow-generation", "--allow-director"], 65 + d),
+        ("Write+Generation+Director", ["--write", "--allow-generation", "--allow-director"], 67 + d),
         (
             "Write+Media+Generation+Director",
             ["--write", "--read-media", "--allow-generation", "--allow-director"],
-            66 + d,
+            68 + d,
         ),
         (
             "Write+Media+Copy+Generation+Director",
             ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation", "--allow-director"],
-            67 + d,
+            69 + d,
         ),
     ]
     observed: dict[str, int] = {}
@@ -304,9 +304,12 @@ def check_permission_matrix(cmd: list[str], root: Path, env: dict[str, str], liv
                 expect("task_reconcile" in names and "video_generate" in names, f"{label}: missing gen tools")
             else:
                 expect("task_reconcile" not in names and "video_generate" not in names, f"{label}: gen leaked")
+            proposal_tools = {"director_generation_plan", "director_generation_submit"}
             if "Director" in label:
+                expect(proposal_tools.issubset(names), f"{label}: missing review or submit tool")
                 expect("text_generate" in names and "text_generation_status" in names, f"{label}: missing text gen tools")
             else:
+                expect(proposal_tools.isdisjoint(names), f"{label}: director generation leaked")
                 expect("text_generate" not in names and "text_generation_status" not in names, f"{label}: text gen leaked")
             observed[label] = len(names)
     return observed
