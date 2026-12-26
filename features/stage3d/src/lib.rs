@@ -481,19 +481,20 @@ impl StageEditorState {
         if !self.is_open() {
             return None;
         }
-        if cmd {
-            if let Key::Text(text) = key
-                && let Some(ch) = text.chars().next()
-                && text.chars().count() == 1
-            {
-                match ch.to_ascii_lowercase() {
-                    'z' if shift => return Some(StageAction::Redo),
-                    'z' => return Some(StageAction::Undo),
-                    'y' => return Some(StageAction::Redo),
-                    _ => {}
-                }
-            }
-            return None;
+        if cmd || matches!(key, Key::Command(_)) {
+            // Native shortcuts arrive as Command. Some event replays retain
+            // the text key with the platform's primary modifier separately.
+            let ch = match key {
+                Key::Command(ch) => *ch,
+                Key::Text(text) if text.len() == 1 => text.chars().next()?,
+                _ => return None,
+            };
+            return match ch.to_ascii_lowercase() {
+                'z' if shift => Some(StageAction::Redo),
+                'z' => Some(StageAction::Undo),
+                'y' => Some(StageAction::Redo),
+                _ => None,
+            };
         }
 
         if self.roam_mode
@@ -712,6 +713,32 @@ pub fn format_timecode(frame: u32, fps: u32, show_seconds: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_and_replayed_undo_redo_use_the_same_history() {
+        let mut st = StageEditorState::default();
+        assert_eq!(st.handle_key_down(&Key::Command('z'), true, false), None);
+        st.open(42, None);
+        for (key, cmd) in [
+            (Key::Command('z'), false),
+            (Key::Command('z'), true),
+            (Key::Text("Z".into()), true),
+        ] {
+            assert_eq!(
+                st.handle_key_down(&key, cmd, false),
+                Some(StageAction::Undo)
+            );
+            assert_eq!(st.handle_key_down(&key, cmd, true), Some(StageAction::Redo));
+        }
+        assert_eq!(
+            st.handle_key_down(&Key::Command('y'), true, false),
+            Some(StageAction::Redo)
+        );
+        assert_eq!(
+            st.handle_key_down(&Key::Text("z".into()), false, false),
+            None
+        );
+    }
 
     #[test]
     fn shortcuts_follow_jimeng_mapping_and_roam_axes() {
