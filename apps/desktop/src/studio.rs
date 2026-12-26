@@ -3,6 +3,8 @@ use paida_ui::controls::ButtonExt;
 use paida_ui::{paint::c, tokens as tone};
 #[cfg(feature = "verify")]
 mod meter;
+#[cfg(feature = "verify")]
+mod inspect;
 mod movie;
 use movie::movie;
 mod audio;
@@ -130,9 +132,17 @@ pub fn launch() {
     } else {
         app
     };
+    let app = app.cpu_first(rune::CpuFirst::Off);
+    #[cfg(feature = "verify")]
+    let tree_only = inspect::structure_only();
+    #[cfg(not(feature = "verify"))]
+    let tree_only = false;
+    let app = if tree_only {
+        app
+    } else {
+        app.compositor(stage3d::StageCompositor::default())
+    };
     let app = app
-        .cpu_first(rune::CpuFirst::Off)
-        .compositor(stage3d::StageCompositor::default())
         .on_close_request(Studio::on_close_request)
         .on_quit_request(Studio::on_quit_request);
     let app = app.on_window_event(|s, event, tx| {
