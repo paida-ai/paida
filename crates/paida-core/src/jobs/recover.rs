@@ -77,36 +77,16 @@ impl Session {
             return;
         };
         let key = project_key(&self.root);
-        let mut journal = TaskJournal::load(&path);
-        let now = current_epoch_s();
-        let mut dirty = false;
-        let mut task_ids: Vec<Id> = journal
-            .for_project(&key)
-            .into_iter()
-            .map(|e| e.task_id)
-            .collect();
-        task_ids.sort_by_key(|id| {
-            journal
-                .get(*id)
-                .map(|e| (e.created_epoch_s, e.task_id))
-                .unwrap_or((0, *id))
-        });
-        for id in task_ids {
-            let Some(entry) = journal.get_mut(id) else {
-                continue;
-            };
-            if entry.status == "running" {
-                if entry.external_id.is_some() {
-                    entry.status = "interrupted".into();
-                    entry.message = "上次退出前任务尚未完成，可尝试只读核对外部结果".into();
-                } else {
-                    entry.status = "failed".into();
-                    entry.message =
-                        "上次退出前尚未取得外部任务号，请先向服务商核对，切勿盲目重发".into();
-                }
-                entry.updated_epoch_s = now;
-                dirty = true;
+        let journal = match TaskJournal::load_after_restart(&path, Some(&key)) {
+            Ok(journal) => journal,
+            Err(error) => {
+                self.jobs.note(error);
+                return;
             }
+        };
+        let mut entries = journal.for_project(&key);
+        entries.sort_by_key(|entry| (entry.created_epoch_s, entry.task_id));
+        for entry in entries {
             if entry.capability.is_some_and(|c| c.audio())
                 && entry.is_pending()
                 && let Some(key) = entry.idempotency_key.clone()
@@ -121,9 +101,6 @@ impl Session {
                 self.jobs.audio_ambiguous_keys.insert(key);
             }
             self.jobs.receipts.push_back(entry.to_receipt());
-        }
-        if dirty {
-            let _ = journal.save(&path);
         }
     }
 
@@ -601,12 +578,13 @@ impl Session {
         }
         let mut removed = false;
         let mut svc_ext: Option<(String, String)> = None;
-        if self.should_persist_journal()
-            && let Ok(jpath) = task_journal_path()
-        {
-            let mut journal = TaskJournal::load(&jpath);
+        if self.should_persist_journal() {
+            let jpath = task_journal_path()?;
             let key = project_key(&self.root);
-            if let Some(existing) = journal.get(task_id) {
+            TaskJournal::update(&jpath, |journal| {
+                let Some(existing) = journal.get(task_id) else {
+                    return Ok(false);
+                };
                 if existing.scope != TaskScope::CanvasNode
                     || existing.project_key.as_deref() != Some(&key)
                 {
@@ -616,9 +594,9 @@ impl Session {
                     svc_ext = Some((existing.service_id.clone(), ext));
                 }
                 journal.remove(task_id);
-                let _ = journal.save(&jpath);
                 removed = true;
-            }
+                Ok(true)
+            })?;
         }
         if let Some(pos) = self.jobs.receipts.iter().position(|r| r.task_id == task_id) {
             let entry = self.jobs.receipts.remove(pos).unwrap();
@@ -633,11 +611,7 @@ impl Session {
         if let Some((svc, ext)) = svc_ext
             && let Ok(rpath) = receipts_path()
         {
-            let mut rstore = ReceiptStore::load(&rpath);
-            if rstore.get(&svc, &ext).is_some() {
-                rstore.remove(&svc, &ext);
-                let _ = rstore.save(&rpath);
-            }
+            let _ = ReceiptStore::remove_saved(&rpath, &svc, &ext);
         }
         Ok(removed)
     }

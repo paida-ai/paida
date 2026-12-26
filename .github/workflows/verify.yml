@@ -303,7 +303,7 @@ jobs:
     needs: source-limit
     if: contains(fromJSON('["windows-capture","windows-studio","windows-color","windows-auto"]'), inputs.platform)
     runs-on: windows-2025
-    timeout-minutes: 85
+    timeout-minutes: 110
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
       RUNE_GPU_LOG: '1'
@@ -421,6 +421,14 @@ jobs:
           options=()
           if [[ "$CHECK_AUTO" == true ]]; then options+=(--expect-auto-cpu); fi
           python -X utf8 tools/record-stage3d.py target/release/paida.exe evidence/stage3d "${options[@]}"
+      - name: Check 3D proposals, fees and generation consent on Windows
+        if: "!cancelled() && (inputs.platform == 'windows-auto' || inputs.platform == 'windows-studio') && steps.harness.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 25
+        run: |
+          set -eo pipefail
+          python -X utf8 tools/test_director_generation.py -v
+          python -X utf8 tools/check-director-generation.py target/release/paida.exe evidence/director-generation
       - name: Check all 14 Windows swatches independently
         if: inputs.platform == 'windows-color'
         shell: bash
@@ -491,7 +499,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-24.04"]' || inputs.platform == 'windows' && '["windows-2025"]' || '["ubuntu-24.04","windows-2025"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 145
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       RUNE_GPU_LOG: "1"
@@ -721,6 +729,26 @@ jobs:
           fi
           "$py" -X utf8 tools/test_director_flow.py -v
           "$py" -X utf8 tools/check-director-flow.py "target/release/paida$suffix" evidence/director-flow
+      - name: Verify 3D proposals, price changes, unknown costs and manual approval
+        id: director_generation
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 25
+        run: |
+          set -eo pipefail
+          py=python
+          suffix=.exe
+          if [[ "$RUNNER_OS" == Linux ]]; then py=python3; suffix=; fi
+          "$py" -X utf8 tools/test_director_generation.py -v
+          "$py" -X utf8 tools/check-director-generation.py "target/release/paida$suffix" evidence/director-generation
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always() && steps.director_generation.outcome != 'skipped'
+        with:
+          name: director-generation-${{ runner.os }}
+          path: |
+            evidence/director-generation/*.png
+            evidence/director-generation/report.json
+          retention-days: 5
       - name: Windows native playback of both external candidates
         if: "!cancelled() && runner.os == 'Windows' && steps.desktop.outcome == 'success'"
         shell: bash

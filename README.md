@@ -1,4 +1,4 @@
-# 拍嗒 Paida · 桌面工作台 12
+# 拍嗒 Paida · 桌面工作台 12.3
 
 拍嗒是面向 AI 导演的单人桌面工作台。这个分支验证可替换的 Rune 界面、局部修改、全景场景、原生视频和独立项目服务。完整产品约定见[工作仓库](https://github.com/paida-ai/wrokspace)，首版发布要求见[视频节点 V1–V5](https://github.com/paida-ai/wrokspace/blob/main/docs/video-node.md)。
 
@@ -8,12 +8,21 @@
 
 12 为工作台迭代编号，包版本沿用 0.1.4。建议先用副本打开旧项目。独立音频节点需要本版客户端，旧客户端可能拒绝打开或丢弃新增字段。
 
+## 12.3 · 把预演交给导演助手
+
+1. 从 3D 导演台点「生成提案」，选择图片、视频或首尾帧视频。按需要的顺序点选机位照片、深度图、片场封面或预演主候选的封面。「加入草稿」仅准备本地文字和引用。
+2. 在导演助手「对话偏好」开启「修改建议」，使用支持工具调用的文本模型。检查是否要在对话中附图，确认发送。文本模型可能单独计费。收到生成提案后，可展开或拒绝。
+3. 点「查看费用」。核对服务、模型、画幅、分辨率、发送内容、首尾帧顺序和结果去向。可修改提示词及适用的生成参数，改动后点「重新预检」。预检读取本地能力与报价，不发出生成请求。外发的是勾选的图片或封面，原始视频和场景文件保留在项目中。
+4. 只有确认发送生成任务后才会入队。没有报价时，必须明确接受未知费用。实际费用以服务商账单为准，停止接收仍可能计费。通过提案卡跟踪任务、定位结果，已有视频节点保留当前主候选。
+
+本分支独立预览，程序包沿用 0.1.4。未接入模型时仍可离线排演和准备草稿。[从预演到确认的实测](https://github.com/paida-ai/wrokspace/blob/codex/studio-12-3-generation/docs/studio/studio-12-3.md)
+
 ## 在画布上排演 3D 镜头
 
 1. 在普通画布左侧选择「3D 导演台」，或从短剧画布底部的「添加节点」进入。点击卡片上的「进入导演台」。
 2. 在「静态预演」里摆放角色、物体和机位。切换到「动态预演」，选中对象后用 Shift + I 记录关键帧。拍照、深度图和预演视频均由本机渲染，不需要配置生成服务。
 3. 在短剧项目中选中单个导演台，按 Command / Ctrl + C，切换同一项目的另一张画布再粘贴。两张画布复用同一份 GLB 模型，位置、姿势、机位及后续修改各自保存。需要另一份可单独带走的工程时，使用项目复制。
-4. 拍照结果会成为连接到片场的图片。导出视频后切换画布，视频仍会回到发起导出的画布。要把构图交给外部生成服务，请在图片或视频节点另行预检和确认。
+4. 拍照结果会成为连接到片场的图片。导出视频后切换画布，视频仍会回到发起导出的画布。也可以从片场或照片托盘点「生成提案」，把构图交给导演助手。
 
 存有导演台的项目应使用本版或兼容新节点的版本打开。旧版应用无法识别这种节点。新操作的权限见 [3D 参数](crates/paida-service/src/operations/stage.rs)和[授权测试](crates/paida-service/tests/stage3d_mcp.rs)。
 
@@ -24,7 +33,7 @@
 3. 点文本节点或导演助手的模型名，在「思考强度」选档。再次点击已选档位可恢复默认。确认发送给哪个模型、使用的等级及是否附图。续聊会带上当前会话的历史文字、引用摘要和已处理的提案信息。原始音频不随聊天发送。只在本机记录创作要求时，直接写进画布的文本节点。
 4. 查看提案、展开详情、应用或拒绝。应用草稿和改写提示词均经过项目服务校验。一次撤销可回退整份已应用的提案。图片、视频或独立音频另走生成确认，助手不能替用户直接计费或选片。
 
-[OpenCode Rune 分层对照](ARCHITECTURE.md) · [验收操作](https://github.com/paida-ai/wrokspace/blob/codex/studio-12-director/docs/studio/studio-12.md) · [命令与授权](https://github.com/paida-ai/wrokspace/blob/codex/studio-12-director/docs/project-service.md)
+[OpenCode Rune 分层对照](ARCHITECTURE.md) · [验收操作](https://github.com/paida-ai/wrokspace/blob/codex/studio-12-3-generation/docs/studio/studio-12.md) · [命令与授权](https://github.com/paida-ai/wrokspace/blob/codex/studio-12-3-generation/docs/project-service.md)
 
 ## 两种画布
 
@@ -46,7 +55,7 @@
 - 在首页写想法、插入技能或引用素材，然后创建画布。也可在「短剧工作室」直接粘贴，或追加 UTF-8 编码的 TXT、Markdown、Fountain 剧本。单个文字节点最多 32 KiB，超限保留原稿。
 - 剧本和画布上的文字节点共享内容。创建角色、场景设定或示例草稿只写入本地节点。选择素材才会导入，模型请求仍需单独确认。
 - 右键或双击新建音频节点。可以导入 WAV 并试听、拖动波形、导出。生成音频时按供应商能力选择配音、音乐或音效，先核对参数和报价。预检不发出生成请求。
-- 从首页左侧进入「短剧工作室」，点「继续上次的项目」或选择最近项目，再选择左边的分镜或剪辑。普通画布不显示短剧入口，时间线、分镜列表和对白编辑使用普通视图。可预览采用的镜头、导入素材、逐帧查看、放大、比较候选和手动选片。此阶段按视频节点顺序展示，尚未实现多轨剪辑、拖动重排、剪映工程导出或 3D 白模。
+- 从首页左侧进入「短剧工作室」，点「继续上次的项目」或选择最近项目，再选择左边的分镜或剪辑。普通画布不显示短剧入口，时间线、分镜列表和对白编辑使用普通视图。可预览采用的镜头、导入素材、逐帧查看、放大、比较候选和手动选片。此阶段按视频节点顺序展示，尚未实现多轨剪辑、拖动重排、剪映工程导出。
 - [11 使用指南与验证边界](https://github.com/paida-ai/wrokspace/blob/codex/studio-11/docs/studio/studio-11.md) · [两版实拍素材与离线回归](tests/fixtures/studio11/README.md)
 
 默认构建命令保持不变。macOS 可用 `PAIDA_DIST_DIR="$PWD/dist/Paida-Studio-12" bash tools/package-mac.sh` 指定产物目录。
@@ -97,17 +106,18 @@
 
 - 只读连接可调用 `stage_catalog` 和 `stage_get` 查看项目的模型目录与指定片场。读取媒体字节仍需独立授权。
 - 允许写入后可使用 `stage_create`、`stage_apply`、`stage_import_model`、`stage_capture`、`stage_snapshot_restore` 和 `stage_render_video`。在活动画布上复用本项目的已有片场时，给 `stage_create` 传 `source_node_id` 和 `position`，省略 `template`。只有已授权写入的桌面连接可使用 `stage_viewport`。
-- 内置导演助手对已明确引用的片场只能提出调整建议，须人工审批。助手不能覆盖实测尺寸。审批不会启动外部生成。
+- 内置导演助手对明确引用的片场可提出调整建议，须人工审批。助手不能覆盖实测尺寸。审批不会启动外部生成。
 
 右上角的 MCP 开关默认关闭。打开后将地址和令牌分别配置到可信客户端，使用 Streamable HTTP。勾选的写入、素材读取、复制项目及外部生成权限只针对当前项目。关闭连接后令牌失效。
 
 - `--mcp --project <目录>` 启动无窗口标准输入输出服务。`--mcp-window` 使用同一个桌面窗口接收命令。
 - 默认只读。可单独开启 `--write` 与 `--read-media`，允许生成时使用 `--write --allow-generation`，每次发起生成需再传 `confirm: true`。桌面 MCP 开关可直接连接已经打开的项目，不要在另一个进程重复打开同一个目录。
 - 只有附加 `--write --allow-generation --allow-director` 后，MCP 和 HTTP 才允许读对话、发送、停止和审批。`director_send` 每次都需要 `confirm: true`。发送引用图片同时要求 `--read-media` 和 `include_images: true`。对话与模型凭据分开存放，设置与连接测试仅由操作者执行。
+- 模型工具 `propose_generation` 只能建议一次图片或视频任务。`director_decide` 可拒绝这类提案。用 `director_generation_plan` 在本机预检，人确认后再以同一组 `thread_id`、`message_id`、`call_id` 和一次性 `plan_id` 调用 `director_generation_submit`，必须带 `confirm: true`。没有报价时还需 `accept_unknown_cost: true`。含图片或封面的提案在这两步都需要 `--read-media`。预检有效期为 5 分钟，提交返回 `task_id`，用 `task_get` 查询。详见[字段定义](crates/paida-service/src/operations/director.rs)和[授权测试](crates/paida-service/tests/director_generation.rs)。
 - `canvas_state` 返回 `project_kind`、`active_canvas`、按显示顺序排列的 `canvases`、`deleted_canvases` 和 `cut_node_ids`。短剧写入工具有 `canvas_create`、`canvas_switch`、`canvas_rename`、`canvas_pin`、`canvas_move`、`canvas_delete`、`canvas_restore` 和 `project_set_cut`。删除需要准确的 `confirm_name`，改名其他画布需要 `expected_name`。编号只在当前项目中有效。
 - 增加第二张画布后，项目使用多画布格式。保存非默认顺序、置顶、已删除画布或剪辑序列时使用 `paida.canvases.v2`。旧版无法读写这种格式，需要兼容旧版时请提前备份。
 - `canvas_state.project_title` 是保存的显示名。旧工程没有该字段时返回 null。只有写连接可用 `project_rename`，参数是 `title` 和可选的 `if_revision`。复制还需允许读素材，并由宿主预先指定目标库，例如 `--write --read-media --copy-to /absolute/library`。随后可调用 `project_duplicate`，传入可选的 `title`，用 `task_get` 轮询任务。工具不能传入目录、切换工程或枚举本机最近项目。
-- [共享 Rust 工作区](crates)中的 `paida-core` 管理画布、文件、任务和编辑，`paida-generation` 负责接入外部生成服务，`paida-service` 提供操作清单、MCP 和 HTTP。这三个模块与协议、会话、存储、插件契约和插件执行模块组成八个无界面库。独立部署见[服务仓库](https://github.com/paida-ai/server/tree/codex/studio-12-director)和[接口用法](https://github.com/paida-ai/wrokspace/blob/codex/studio-12-director/docs/project-service.md)。
+- [共享 Rust 工作区](crates)中的 `paida-core` 管理画布、文件、任务和编辑，`paida-generation` 负责接入外部生成服务，`paida-service` 提供操作清单、MCP 和 HTTP。这三个模块与协议、会话、存储、插件契约、插件执行及 3D 片场模块组成九个无界面库。独立部署见[服务仓库](https://github.com/paida-ai/server/tree/codex/studio-12-3-generation)和[接口用法](https://github.com/paida-ai/wrokspace/blob/codex/studio-12-3-generation/docs/project-service.md)。
 
 开发时可单独编译无窗口服务并在临时项目中验证操作。以下验证视频导入的命令在开发环境寻找 FFmpeg 和 FFprobe。客户端和服务镜像自带对应工具。
 
@@ -147,7 +157,7 @@ python3 tools/check-http.py --binary crates/target/release/paida-service
 | 画布内导入、保存、撤销、重做 | ⌘ 或 Ctrl 加 `O`、`S`、`Z`、`Shift+Z` |
 | 新建、打开项目、设置 | ⌘ 或 Ctrl 加 `N`、`Shift+O`、`,`。在首页也可用 ⌘ 或 Ctrl 加 `O` 打开项目。 |
 
-文字输入时编辑器优先处理按键。删除节点保留原片。普通项目保留一张画布，短剧项目可在同一目录内管理多张画布。可同时打开多个项目。完整分镜编排、3D 白模片场和剪辑交付仍在后续计划内。
+文字输入时编辑器优先处理按键。删除节点保留原片。普通项目保留一张画布，短剧项目可在同一目录内管理多张画布。可同时打开多个项目。完整分镜编排和剪辑交付仍在后续计划内。
 
 ## 资产类别和验证
 

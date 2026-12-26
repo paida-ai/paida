@@ -53,6 +53,22 @@ flowchart TD
 
 OpenCode Core 的来源另外追踪。[会话推进及事件处理](https://github.com/anomalyco/opencode/tree/9ecb40804f905bc62c8febb10c733ba8c504e871/packages/core/src/session/runner)裁剪为随包执行的同步状态机。参见[提取记录](crates/paida-runtime/src/director_step/PROVENANCE.md)和[原许可](crates/paida-runtime/src/director_step/UPSTREAM_LICENSE.MIT)。不加载通用编程工具。脚本插件与导演会话分别创建独立的执行环境。
 
+## 12.3 的生成确认
+
+桌面宿主把 [3D 片场中的显式选择](apps/desktop/src/studio/stage3d/generation.rs)交给导演草稿。会话步骤的 Rust 和 QuickJS 两端验证同一份工具参数。模型只会看到准备提案的工具。时间线发出查看、拒绝、定位和查任务的操作，宿主负责打开审核界面和绑定当前工程。
+
+[共享项目核心](crates/paida-core/src/director/generation/)用指定输入建立只读的预检环境，沿用画布生成的服务、参数、费用和提示词计算。确认时复核短期编号及其绑定的内容，保存决定、预留任务、保存目标和连线，再交给[生成队列](crates/paida-core/src/jobs/generate.rs)。工作线程用确认时读到的图片，避免按同名文件重新读取。
+
+[插件动态规格](crates/paida-generation/src/media_limits.rs)在本机解析。模型目录和运行时规格同时约束有效输入。审核不读取密钥或探测连接。MCP 和 HTTP 使用[相同的两步操作](crates/paida-service/src/dispatch/director.rs)，在两次请求上分别核对素材权限。最终账单由供应商决定。
+
+在装有 FFmpeg 的开发机可通过以下命令复现。示例只连接临时的回环服务，使用隔离的设置、项目、会话与账本。
+
+```sh
+python3 tools/paida-cargo.py build --release --locked --features record --bin paida
+python3 -X utf8 tools/test_director_generation.py
+python3 -X utf8 tools/check-director-generation.py target/release/paida target/director-generation --film
+```
+
 ## 如何对照上游
 
 [目录清单](upstream/opencode-rune.json)记录每个目录的 Git 树对象和使用目的。根目录执行以下命令检查本地映射、传递依赖、功能隔离和语义色。首次检出先用 Cargo 获取两套锁定依赖。工作区中的两个 Cargo 清单使服务器可以仅编译无界面部分。

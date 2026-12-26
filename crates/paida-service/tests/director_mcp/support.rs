@@ -34,8 +34,17 @@ impl IsolatedEnv {
         let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let base = std::env::temp_dir().join(format!("paida-dir-mcp-{tag}-{}", uid()));
         fs::create_dir_all(&base).unwrap();
+        fs::write(
+            base.join("generation.json"),
+            br#"{"version":1,"services":[],"defaults":{}}"#,
+        )
+        .unwrap();
         unsafe {
             std::env::set_var("PAIDA_DIALOGUE_DB", base.join("dialogue.db"));
+            std::env::set_var("PAIDA_GENERATION_CONFIG", base.join("generation.json"));
+            std::env::set_var("PAIDA_TASK_JOURNAL_PATH", base.join("tasks.json"));
+            std::env::set_var("PAIDA_RECEIPTS_PATH", base.join("receipts.json"));
+            std::env::set_var("PAIDA_NO_KEYCHAIN", "1");
             std::env::set_var("PAIDA_DIR_MCP_KEY", SYNTH_KEY);
         }
         Self {
@@ -49,6 +58,10 @@ impl Drop for IsolatedEnv {
     fn drop(&mut self) {
         unsafe {
             std::env::remove_var("PAIDA_DIALOGUE_DB");
+            std::env::remove_var("PAIDA_GENERATION_CONFIG");
+            std::env::remove_var("PAIDA_TASK_JOURNAL_PATH");
+            std::env::remove_var("PAIDA_RECEIPTS_PATH");
+            std::env::remove_var("PAIDA_NO_KEYCHAIN");
             std::env::remove_var("PAIDA_DIR_MCP_KEY");
         }
         let _ = fs::remove_dir_all(&self.base);

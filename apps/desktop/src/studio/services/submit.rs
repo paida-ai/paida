@@ -494,13 +494,21 @@ impl Studio {
         if node.kind == Kind::Text || node.camera().is_some() {
             return;
         }
-        let text_choices = self.session.ordered_text_inputs(id);
+        if let Some(note) = self.director_reuse_issue(id) {
+            self.session.jobs.note(note);
+            return;
+        }
+        let mut text_choices = self.session.ordered_text_inputs(id);
+        self.draft.order_director_sources(id, &mut text_choices);
         let mut available = self.session.linked_images(id);
+        let ordered = self.draft.order_director_sources(id, &mut available);
         let mut uploads = available.clone();
         if node.image.is_some() {
             available.insert(0, id);
             uploads = if render::has_image_mentions(&node.prompt) {
                 render::mentioned_images(&node.prompt, &available)
+            } else if ordered && !uploads.is_empty() {
+                uploads
             } else {
                 vec![id]
             };

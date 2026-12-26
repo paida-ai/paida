@@ -1,5 +1,8 @@
 //! Request schemas for Director conversation operations and audio player control.
-use paida_core::{canvas::Id, director::SendTurn};
+use paida_core::{
+    canvas::Id,
+    director::{GenerationParameters, SendTurn},
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -54,8 +57,41 @@ pub struct DirectorDecide {
     pub thread_id: u64,
     pub message_id: u64,
     pub call_id: String,
-    /// Explicit human decision. Required on every call (true approves, false rejects).
+    /// Approve a canvas edit or reject any proposal. Generation requires a separate cost review.
     pub approve: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DirectorGenerationPlan {
+    pub thread_id: u64,
+    pub message_id: u64,
+    pub call_id: String,
+    /// Optional user-selected service from generation_services.
+    pub service_id: Option<String>,
+    /// Optional model declared on the selected service.
+    pub model: Option<String>,
+    /// A user-edited prompt for this review. Changing it requires a fresh plan.
+    pub prompt: Option<String>,
+    /// Omit to keep the proposal's parameters. An object replaces them all,
+    /// with missing values reset to service defaults. References and video mode stay fixed.
+    pub parameters: Option<GenerationParameters>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DirectorGenerationSubmit {
+    pub thread_id: u64,
+    pub message_id: u64,
+    pub call_id: String,
+    /// Exact ID returned by director_generation_plan for this proposal and selection.
+    #[schemars(length(min = 1))]
+    pub plan_id: String,
+    /// Set true only after a human approves this specific plan, data transfer and possible charges.
+    pub confirm: bool,
+    /// Also required when the reviewed provider could not estimate the cost.
+    #[serde(default)]
+    pub accept_unknown_cost: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq)]

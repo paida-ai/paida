@@ -61,7 +61,10 @@ pub(crate) struct Plan {
     pub active_model: String,
     pub capability: Capability,
     pub prompt: String,
-    wire_prompt: String,
+    pub(crate) wire_prompt: String,
+    /// Only director confirmations freeze the reviewed files in memory. All
+    /// other plans keep the ordinary lazy image-loading path.
+    pub(crate) frozen: Option<Vec<Vec<u8>>>,
     text_reference_chars: usize,
     pub originals: Vec<(Id, PathBuf)>,
     pub prior: Option<PathBuf>,
@@ -185,6 +188,18 @@ pub fn capability(kind: Kind, has_reference: bool) -> Result<Capability> {
         _ => Err("请选择图片或视频节点".into()),
     }
 }
+
+/// A video contributes only its selected poster. A 3D stage contributes only
+/// its saved preview. Regular canvas generation still requires image nodes.
+pub(crate) fn reference_image(node: &crate::canvas::Node) -> Option<PathBuf> {
+    match node.kind {
+        Kind::Image => node.image.clone(),
+        Kind::Stage3D => node.stage.as_ref()?.poster.clone(),
+        Kind::Video => Some(node.roll.main()?.poster()),
+        _ => None,
+    }
+}
+
 impl Session {
     pub fn linked_images(&self, id: Id) -> Vec<Id> {
         self.board
@@ -197,6 +212,18 @@ impl Session {
         if self.storage.project.is_none() {
             return Err("请先打开项目".into());
         }
+        self.plan_from_inputs(id, kind, prompt, options)
+    }
+
+    /// Also used by the director's scoped, in-memory projection of a future
+    /// target. This does not enqueue, mutate a real board or contact a provider.
+    pub(crate) fn plan_from_inputs(
+        &self,
+        id: Id,
+        kind: Kind,
+        prompt: &str,
+        options: Options,
+    ) -> Result<Plan> {
         let n = self.node(id)?;
         if n.kind != kind || n.camera().is_some() {
             return Err("生成任务与节点类型不匹配".into());
@@ -275,6 +302,7 @@ impl Session {
             previous_prompt: n.prompt.clone(),
             prompt: prompt.into(),
             wire_prompt: text.wire,
+            frozen: None,
             text_reference_chars: text.source_chars,
             options: normalized,
         })
@@ -286,7 +314,13 @@ impl Session {
         prompt: &str,
         options: Options,
     ) -> Result<Estimate> {
-        let p = self.plan(id, kind, prompt, options)?;
+        self.plan(id, kind, prompt, options)?.estimate()
+    }
+}
+
+impl Plan {
+    pub(crate) fn estimate(&self) -> Result<Estimate> {
+        let p = self;
         let size = p.options.size.or(p.profile.size);
         let seconds = if p.capability.video() {
             p.options.seconds.or(p.profile.seconds)
@@ -310,23 +344,25 @@ impl Session {
             "由外部服务计费，拍嗒无法预估金额"
         };
         Ok(Estimate {
-            node_id: id,
+            node_id: p.node,
             capability: p.capability,
-            service_id: p.profile.id,
-            model: (!p.active_model.is_empty()).then_some(p.active_model),
+            service_id: p.profile.id.clone(),
+            model: (!p.active_model.is_empty()).then(|| p.active_model.clone()),
             reference_ids: p.originals.iter().map(|(id, _)| *id).collect(),
-            text_reference_ids: p.options.text_reference_ids,
+            text_reference_ids: p.options.text_reference_ids.clone(),
             text_reference_chars: p.text_reference_chars,
             size,
             seconds,
-            aspect_ratio: p.options.aspect_ratio,
-            resolution: p.options.resolution,
+            aspect_ratio: p.options.aspect_ratio.clone(),
+            resolution: p.options.resolution.clone(),
             generate_audio: p.options.generate_audio,
             estimate,
             charge,
         })
     }
+}
 
+impl Session {
     /// Preview the exact original file or projected texture that a masked
     /// operation will share. Only public service/model metadata leaves the session.
     pub fn picture_plan(
@@ -427,10 +463,9 @@ impl Session {
             return Err("原节点已删除，结果文件保留在项目内".into());
         };
         if current.image != data.prior
-            || data
-                .originals
-                .iter()
-                .any(|(id, file)| self.board.get(*id).and_then(|n| n.image.as_ref()) != Some(file))
+            || data.originals.iter().any(|(id, file)| {
+                self.board.get(*id).and_then(reference_image).as_ref() != Some(file)
+            })
         {
             return Err("原图或参考已改变，结果保存在项目素材中，未覆盖画布".into());
         }
@@ -510,7 +545,7 @@ impl Session {
             }
             if current.image != data.prior
                 || data.originals.iter().any(|(id, file)| {
-                    self.board.get(*id).and_then(|n| n.image.as_ref()) != Some(file)
+                    self.board.get(*id).and_then(reference_image).as_ref() != Some(file)
                 })
             {
                 return Err("原图或参考已改变，请使用「作为新节点导入」挂接结果".into());
@@ -675,6 +710,9 @@ impl Plan {
     }
 
     pub(crate) fn request_key(&self, root: &Path, seed: Option<u32>) -> Result<String> {
+        if let Some(blobs) = &self.frozen {
+            return Ok(self.key_for(seed, blobs));
+        }
         let mut blobs = Vec::with_capacity(self.originals.len());
         let mut total = 0u64;
         for (_, rel) in &self.originals {
@@ -691,7 +729,11 @@ impl Plan {
                 blobs.push(sig.into_bytes());
             }
         }
-        Ok(generation::idempotency_key_with_extras(
+        Ok(self.key_for(seed, &blobs))
+    }
+
+    fn key_for(&self, seed: Option<u32>, blobs: &[Vec<u8>]) -> String {
+        generation::idempotency_key_with_extras(
             &self.profile.id,
             &self.active_model,
             self.capability,
@@ -699,11 +741,11 @@ impl Plan {
             self.options.size.or(self.profile.size),
             self.options.seconds.or(self.profile.seconds),
             seed,
-            &blobs,
+            blobs,
             self.options.aspect_ratio.as_deref(),
             self.options.resolution.as_deref(),
             self.options.generate_audio,
-        ))
+        )
     }
 
     pub fn run(
@@ -720,9 +762,13 @@ impl Plan {
         }
         let mut images = vec![];
         let mut total = 0usize;
-        for (_, file) in &self.originals {
+        for (index, (_, file)) in self.originals.iter().enumerate() {
             imagery::check(stop)?;
-            let image = encode(&imagery::load(&root.join(file))?)?;
+            let rgba = match &self.frozen {
+                Some(files) => imagery::load_bytes(files.get(index).ok_or("审核的参考图不完整")?)?,
+                None => imagery::load(&root.join(file))?,
+            };
+            let image = encode(&rgba)?;
             total += image.len();
             if total > 96 * 1024 * 1024 {
                 return Err("参考图合计超过 96 MiB，请减少参考".into());
@@ -757,8 +803,22 @@ impl Plan {
             },
             dimensions: self.options.size,
         };
-        let bytes = generation::generate_with(&self.profile, input, Some(&extras), stop, observer)
-            .map_err(|e| e.message)?;
+        let prepare = |receipt: &generation::Receipt| {
+            crate::jobs::journal::ownership::prepare(root, take, receipt);
+        };
+        let bytes = generation::generate_with_local_receipt(
+            &self.profile,
+            input,
+            Some(&extras),
+            stop,
+            observer,
+            if self.frozen.is_some() {
+                Some(&prepare)
+            } else {
+                None
+            },
+        )
+        .map_err(|e| e.message)?;
         let media = materialize_media(root, self.capability, &bytes, take, stop)?;
         let origin = Origin {
             service_id: self.profile.id,

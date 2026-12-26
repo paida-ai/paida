@@ -1,6 +1,5 @@
 //! Integration and loopback HTTP/MCP authorization tests for Director
-//! operations (`director_send`, `director_stop`, `director_history`,
-//! `director_thread`, `director_decide`, `director_current`) and `audio_player`.
+//! operations, generation proposal reviews, and `audio_player`.
 #[path = "director_mcp/support.rs"]
 mod support;
 
@@ -33,13 +32,15 @@ use support::{
     parse_mcp_json, write_png,
 };
 
-const DIRECTOR_OPS: [&str; 6] = [
+const DIRECTOR_OPS: [&str; 8] = [
     "director_send",
     "director_stop",
     "director_history",
     "director_thread",
     "director_decide",
     "director_current",
+    "director_generation_plan",
+    "director_generation_submit",
 ];
 
 fn full_access() -> Access {
@@ -80,7 +81,7 @@ fn parse_opts(args: &[&str], desktop: bool) -> Result<Options, String> {
 fn director_and_audio_player_auth_matrix_discovery_and_cli_options() {
     let all = catalogue(full_access());
     let again = catalogue(full_access());
-    assert_eq!(all.len(), 70);
+    assert_eq!(all.len(), 72);
     assert_eq!(
         all.iter()
             .map(|s| (s.name, &s.input_schema))

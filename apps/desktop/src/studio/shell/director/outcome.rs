@@ -24,7 +24,13 @@ struct ToolOutcomeJson {
     name: String,
     status: String,
     affected_nodes: Vec<u64>,
+    #[serde(default, deserialize_with = "task_id_when_present")]
+    task_id: Option<u64>,
     note: String,
+}
+
+fn task_id_when_present<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(de).map(Some)
 }
 
 /// Strictly parses `paida_core`'s `tool_outcome_text` JSON payload.
@@ -32,11 +38,16 @@ struct ToolOutcomeJson {
 pub(super) fn parse_tool_outcome(raw: &str) -> Option<TrustedToolOutcome> {
     let parsed: ToolOutcomeJson = serde_json::from_str(raw).ok()?;
     let status = ToolOutcomeStatus::parse(&parsed.status)?;
+    let submitted = parsed.name == "propose_generation" && status == ToolOutcomeStatus::Executed;
+    if parsed.task_id.is_some() != submitted || parsed.task_id == Some(0) {
+        return None;
+    }
     Some(TrustedToolOutcome {
         call_id: parsed.call_id,
         name: parsed.name,
         status,
         affected_nodes: parsed.affected_nodes,
+        task_id: parsed.task_id,
         note: parsed.note,
     })
 }
@@ -54,6 +65,24 @@ pub(super) fn raw_tool_call_id(raw: &str) -> Option<String> {
 /// from the proposal's own arguments.
 pub(super) fn expected_proposal(proposal: &Proposal) -> (ExpectedProposalKind, Vec<Kind>) {
     match proposal.name.as_str() {
+        "propose_generation" => {
+            let kind = match proposal.arguments.get("kind").and_then(Value::as_str) {
+                Some("image") => Kind::Image,
+                Some("video") => Kind::Video,
+                _ => return (ExpectedProposalKind::Other, Vec::new()),
+            };
+            let target_node_id = match proposal.arguments.get("target_node_id") {
+                Some(Value::Null) | None => None,
+                Some(value) => match value.as_u64() {
+                    Some(id) if id > 0 => Some(id),
+                    _ => return (ExpectedProposalKind::Other, Vec::new()),
+                },
+            };
+            (
+                ExpectedProposalKind::Generation { target_node_id },
+                vec![kind],
+            )
+        }
         "draft_nodes" => {
             let Some(nodes) = proposal
                 .arguments
@@ -86,13 +115,15 @@ pub(super) fn expected_proposal(proposal: &Proposal) -> (ExpectedProposalKind, V
                 kinds,
             )
         }
-        "revise_prompt" | "stage_apply" => match proposal.arguments.get("node_id").and_then(Value::as_u64) {
-            Some(target_node_id) if target_node_id > 0 => (
-                ExpectedProposalKind::RevisePrompt { target_node_id },
-                Vec::new(),
-            ),
-            _ => (ExpectedProposalKind::Other, Vec::new()),
-        },
+        "revise_prompt" | "stage_apply" => {
+            match proposal.arguments.get("node_id").and_then(Value::as_u64) {
+                Some(target_node_id) if target_node_id > 0 => (
+                    ExpectedProposalKind::RevisePrompt { target_node_id },
+                    Vec::new(),
+                ),
+                _ => (ExpectedProposalKind::Other, Vec::new()),
+            }
+        }
         _ => (ExpectedProposalKind::Other, Vec::new()),
     }
 }

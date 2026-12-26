@@ -52,6 +52,7 @@ fn requires_idle_canvas(op: &Operation) -> bool {
         && !matches!(
             op,
             Operation::DirectorHistory(_)
+                | Operation::DirectorGenerationPlan(_)
                 | Operation::DirectorThread(_)
                 | Operation::DirectorCurrent(_)
                 | Operation::TextGenerationStatus(_)

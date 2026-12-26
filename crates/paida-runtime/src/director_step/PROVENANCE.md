@@ -42,7 +42,11 @@ Removed from upstream:
 
 Added for Paida:
 - Strict JS-side validation gate (`validateToolCall`) matching
-  [`schema.rs`](./schema.rs) for `"draft_nodes"` and `"revise_prompt"` only:
+  [`schema.rs`](./schema.rs) for `draft_nodes`, `revise_prompt`, `stage_apply`
+  and `propose_generation`. The local [generation gate](./generation.js) and
+  [Rust validator](./schema/generation.rs) only accept proposal content. The
+  project host owns reference authorization, cost review and confirmation.
+  The gates check
   UTF-8 byte limits, exact key allowlists, explicit prototype-key rejection,
   safe integer node IDs (`1..=9007199254740991`), unique `inputs`, `AssetRole`
   compatibility with `Kind`, and bounded proposal/input/call counts.

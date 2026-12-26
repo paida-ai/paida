@@ -105,7 +105,7 @@ fn synth_bytes(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
 #[test]
 fn catalogue_count_and_audio_permissions_remain_unchanged() {
     let all = catalogue(full_access());
-    assert_eq!(all.len(), 70);
+    assert_eq!(all.len(), 72);
     let ro = catalogue(Access::default());
     assert_eq!(ro.len(), 6);
     assert!(ro.iter().all(|s| s.permission == Permission::Read));

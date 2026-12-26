@@ -4,10 +4,15 @@
 //! gates all canvas edits behind explicit human decisions.
 pub(crate) mod budget;
 pub(crate) mod context;
+mod generation;
 mod placement;
 mod proposals;
 mod worker;
 
+pub use generation::{
+    GenerationChoice, GenerationParameters, GenerationPreview, GenerationReview, GenerationSource,
+    GenerationSubmission,
+};
 pub use proposals::{
     DraftPreview, ProposalPreview, StagePreview, TargetPreview, preview_on_canvas, preview_proposal,
 };
@@ -45,6 +50,7 @@ pub(crate) struct Director {
     pub(crate) current: Option<Thread>,
     pub(crate) error: Option<String>,
     pending: Option<worker::PendingTurn>,
+    generation_reviews: generation::Reviews,
 }
 
 impl Drop for Director {
@@ -190,6 +196,7 @@ impl Session {
 
         self.director.current = Some(thread);
         self.director.error = None;
+        self.director.generation_reviews.clear();
         self.director.pending = Some(pending);
         Ok(thread_id)
     }
@@ -328,6 +335,7 @@ impl Session {
             .get(id)?
             .ok_or_else(|| format!("找不到对话 {id}"))?;
         self.director.current = Some(thread);
+        self.director.generation_reviews.clear();
         self.director.error = None;
         Ok(())
     }
@@ -338,6 +346,7 @@ impl Session {
             return Err("当前对话仍在回复中，请先停止后再新建对话".into());
         }
         self.director.current = None;
+        self.director.generation_reviews.clear();
         self.director.error = None;
         Ok(())
     }
@@ -405,6 +414,10 @@ impl Session {
             self.sync_current_if_matching(updated);
             self.director.error = None;
             return Ok(Vec::new());
+        }
+
+        if ctx.proposal.name == generation::TOOL {
+            return Err("生成任务需要先查看费用，再单独确认提交".into());
         }
 
         let preview = proposals::preview_on_canvas(

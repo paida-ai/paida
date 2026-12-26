@@ -42,7 +42,13 @@ pub(crate) fn ensure_no_pending_duplicate(
     let Some(path) = wire.receipt_path() else {
         return Ok(());
     };
-    let store = ReceiptStore::load(path);
+    // A damaged snapshot cannot establish that a paid request is safe to send.
+    let store = ReceiptStore::read_checked(path).map_err(|_| {
+        GenError::rejected(
+            "receipt_store_unavailable",
+            "无法核对本机任务回执，未发起生成",
+        )
+    })?;
     for rec in store.pending() {
         if rec.service_id == wire.p.id && rec.idempotency_key == idem {
             if rec.driver == wire.p.driver
@@ -81,6 +87,19 @@ pub fn generate_with(
     stop: &AtomicBool,
     observer: &Observer<'_>,
 ) -> std::result::Result<Vec<u8>, GenError> {
+    generate_with_local_receipt(profile, input, extras, stop, observer, None)
+}
+
+/// Notify the local project owner immediately before committing an accepted
+/// receipt. This hook is never an HTTP, model or provider-plugin parameter.
+pub fn generate_with_local_receipt(
+    profile: &Profile,
+    input: Input,
+    extras: Option<&RequestExtras>,
+    stop: &AtomicBool,
+    observer: &Observer<'_>,
+    before_receipt: Option<&(dyn Fn(&Receipt) + Send + Sync)>,
+) -> std::result::Result<Vec<u8>, GenError> {
     check_stop(stop).map_err(|m| GenError::rejected("cancelled", m))?;
     super::validate_profile(profile).map_err(|m| GenError::rejected("invalid_profile", m))?;
     super::validate_inputs_with(
@@ -92,7 +111,17 @@ pub fn generate_with(
         input.seconds,
         extras,
     )
-    .map_err(|m| GenError::rejected("preflight_failed", m))?;
+    .map_err(|message| {
+        // The runtime parameter hook now runs during preflight. Preserve
+        // the distinct error for a broken plugin without inspecting it a
+        // second time on a successful check.
+        if profile.driver == Driver::Plugin
+            && let Err(issue) = super::plugin::verify_plugin(profile)
+        {
+            return GenError::rejected("invalid_plugin", issue);
+        }
+        GenError::rejected("preflight_failed", message)
+    })?;
     if !input.capability.picture() {
         return Err(GenError::rejected(
             "unsupported_capability",
@@ -150,7 +179,7 @@ pub fn generate_with(
         });
     let receipt_file = receipts_path().ok();
     event_loop()?.block_on(async {
-        let wire = Wire::new(
+        let mut wire = Wire::new(
             profile,
             input.capability.video(),
             observer,
@@ -160,6 +189,7 @@ pub fn generate_with(
             receipt_file,
             Some(model_id),
         )?;
+        wire.before_receipt = before_receipt;
         ensure_no_pending_duplicate(&wire, model_id, &idem)?;
         check_stop(stop).map_err(|m| GenError::rejected("cancelled", m))?;
         wire.note("提交到生成服务", None);

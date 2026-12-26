@@ -28,7 +28,11 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
     w: f32,
 ) -> El {
     let inner_w = (w - space::MD * 2.).max(120.);
-    let (badge_bg, badge_ink) = status_colors(card.status);
+    let (status, (badge_bg, badge_ink)) = match (&card.generation, card.status) {
+        (Some(g), ProposalStatus::Executed) if g.task.is_some() => ("已提交", (ACCENT_SOFT, BLUE)),
+        (Some(_), ProposalStatus::Executed) => ("待核对", (WARNING_BG, WARNING)),
+        (_, status) => (status.label(), status_colors(status)),
+    };
     let call_id = card.call_id.clone();
     let toggle_id = call_id.clone();
 
@@ -52,12 +56,7 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
                 .radius(radius::CHIP)
                 .fill(c(badge_bg))
                 .center()
-                .child(caption(
-                    card.status.label(),
-                    font::DETAIL,
-                    font::MEDIUM,
-                    badge_ink,
-                ))
+                .child(caption(status, font::DETAIL, font::MEDIUM, badge_ink))
                 .absolute((inner_w - 90.).max(0.), 3.),
         )
         .child(
@@ -116,6 +115,15 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
         body = body.child(render_banner(inner_w, note.clone(), WARNING_BG, WARNING));
     }
 
+    if let Some(generation) = &card.generation {
+        body = body.child(render_generation(
+            generation,
+            &call_id,
+            inner_w,
+            card.expanded,
+        ));
+    }
+
     if card.is_pending_decision {
         let approve_id = card.call_id.clone();
         let reject_id = card.call_id.clone();
@@ -151,7 +159,11 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
         actions = actions.child(
             controls::button(
                 format!("proposal-approve-{}", card.call_id),
-                "应用提案",
+                if card.generation.is_some() {
+                    "查看费用"
+                } else {
+                    "应用提案"
+                },
                 btn_w,
                 metrics::HIT,
                 true,
@@ -192,7 +204,12 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
     if let Some(locate) = &card.locate {
         let btn_key = format!("proposal-locate-{}", card.call_id);
         let locate_id = card.call_id.clone();
-        let btn_w = inner_w.min(108.);
+        let can_track = card.generation.as_ref().is_some_and(|g| g.can_track);
+        let btn_w = if can_track {
+            ((inner_w - space::XS) / 2.).min(108.)
+        } else {
+            inner_w.min(108.)
+        };
         let accessible_name = if locate.enabled {
             locate.label.clone()
         } else {
@@ -220,12 +237,38 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
             },
         )
         .label(accessible_name);
-        body = body.child(
-            el().size(inner_w, metrics::HIT).shrink_by(0.).child(
-                paida_ui::hint::<H>(btn, &btn_key, &locate.tooltip)
-                    .absolute((inner_w - btn_w).max(0.), 0.),
-            ),
+        let mut actions = el().size(inner_w, metrics::HIT).shrink_by(0.).child(
+            paida_ui::hint::<H>(btn, &btn_key, &locate.tooltip)
+                .absolute((inner_w - btn_w).max(0.), 0.),
         );
+        if can_track {
+            let call_id = card.call_id.clone();
+            actions = actions.child(
+                controls::button(
+                    format!("proposal-task-{call_id}"),
+                    "查看任务",
+                    btn_w,
+                    metrics::HIT,
+                    false,
+                    true,
+                    move |host: &mut H, tx| {
+                        let out = crate::dispatch_action(
+                            host,
+                            TimelineAction::TrackGeneration {
+                                thread_id,
+                                message_id,
+                                call_id: call_id.clone(),
+                            },
+                        );
+                        if out.redraw {
+                            tx.instant();
+                        }
+                    },
+                )
+                .absolute(0., 0.),
+            );
+        }
+        body = body.child(actions);
     }
 
     body = body.child(el().size(inner_w, space::XS).shrink_by(0.));
@@ -270,6 +313,66 @@ fn render_banner(w: f32, text: String, bg: Swatch, tone: Swatch) -> El {
                 .child(el().size(1., space::XXS).shrink_by(0.)),
         )
         .child(el().size(space::XS, 1.).shrink_by(0.))
+}
+
+fn render_generation(g: &crate::GenerationCardVm, call_id: &str, w: f32, expanded: bool) -> El {
+    let mut body = rune::col().w(w).gap(space::XS).shrink_by(0.).child(
+        caption(&g.destination, font::CAPTION, font::MEDIUM, INK)
+            .max_w(w)
+            .wrap(),
+    );
+    if let Some(task) = &g.task {
+        let mut status = label(task, font::CAPTION, SECONDARY)
+            .max_w(w)
+            .wrap()
+            .shrink_by(0.);
+        if g.completed {
+            status = status.key(format!("proposal-completed-{call_id}"));
+        }
+        body = body.child(status);
+        if !expanded {
+            return body;
+        }
+        body = body.child(
+            caption(
+                "原始提案 · 提交时的调整见确认记录",
+                font::CAPTION,
+                font::MEDIUM,
+                LESS,
+            )
+            .max_w(w)
+            .wrap()
+            .shrink_by(0.),
+        );
+    }
+    if !g.sources.is_empty() {
+        if expanded {
+            for source in &g.sources {
+                body = body.child(label(source, font::DETAIL, SECONDARY).max_w(w).wrap());
+            }
+        } else {
+            body = body.child(
+                label(g.sources.join("  ·  "), font::DETAIL, SECONDARY)
+                    .max_w(w)
+                    .max_lines(2)
+                    .wrap(),
+            );
+        }
+    }
+    if !g.prompt.is_empty() {
+        if expanded {
+            body = body.child(label("提案提示词", font::DETAIL, MUTED));
+            body = append_text_chunks(body, &g.prompt, w, INK);
+        } else {
+            body = body.child(
+                label(truncate_chars(&g.prompt, 96), font::CAPTION, LESS)
+                    .max_w(w)
+                    .max_lines(2)
+                    .wrap(),
+            );
+        }
+    }
+    body
 }
 
 fn render_target(

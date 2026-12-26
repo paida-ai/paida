@@ -99,7 +99,7 @@ pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compa
 
     let mut valid_refs = s.session.board.inputs(id);
     let plan = plan_strip(pw, side, valid_refs.len());
-    if refs_first {
+    if refs_first && !s.draft.order_director_sources(id, &mut valid_refs) {
         // Group visible thumbnails without moving a currently visible source
         // into overflow when another reference is connected.
         valid_refs[..plan.visible].sort_by_key(|&from| match s.board.get(from).map(|v| v.kind) {

@@ -96,6 +96,16 @@ pub struct ProposalLocateVm {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenerationCardVm {
+    pub destination: String,
+    pub sources: Vec<String>,
+    pub prompt: String,
+    pub task: Option<String>,
+    pub can_track: bool,
+    pub completed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProposalCardVm {
     pub call_id: String,
     pub title: String,
@@ -107,6 +117,7 @@ pub struct ProposalCardVm {
     pub stale_labels: Vec<String>,
     pub targets: Vec<ProposalTargetVm>,
     pub drafts: Vec<ProposalDraftVm>,
+    pub generation: Option<GenerationCardVm>,
     pub expanded: bool,
     pub can_decide: bool,
     pub is_pending_decision: bool,

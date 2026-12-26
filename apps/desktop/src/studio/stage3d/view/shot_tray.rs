@@ -31,6 +31,26 @@ pub(super) fn draw(s: &Studio, x: f32, y: f32) -> El {
         ))
         .child(el().grow(1.0))
         .child(
+            paida_ui::controls::action(
+                "stage3d-tray-generation",
+                "用选中机位准备生成提案",
+                58.,
+                22.,
+                |s: &mut Studio, tx| s.stage_proposal_sources(true, tx),
+            )
+            .center()
+            .radius(radius::SMALL)
+            .fill(c(tone::MEDIA_BUTTON))
+            .hover_fill(c(tone::BLUE))
+            .press_fill(c(tone::SCRIM))
+            .child(caption(
+                "准备提案",
+                font::MICRO,
+                font::MEDIUM,
+                tone::ON_MEDIA,
+            )),
+        )
+        .child(
             el().key("stage3d-tray-collapse")
                 .button_role()
                 .label(if collapsed {

@@ -1,0 +1,73 @@
+// One independently reviewable proposal. No service, cost or consent is model input.
+((helpers) => {
+  "use strict";
+  const { validateObjectKeys, validateNodeId, validatePrompt, hasForbiddenTitleChar, utf8ByteLength } = helpers;
+  const name = "propose_generation";
+  const required = ["kind", "title", "prompt", "reference_ids"];
+  const videoOnly = ["video_mode", "seconds", "generate_audio"];
+  const allowed = new Set([
+    ...required, ...videoOnly, "text_reference_ids", "target_node_id", "aspect_ratio", "resolution",
+  ]);
+
+  function line(value, key, limit) {
+    if (typeof value !== "string" || value.length === 0 || value.trim() !== value ||
+        hasForbiddenTitleChar(value) || utf8ByteLength(value) > limit) {
+      throw new Error(`${key} must be a trimmed single line of at most ${limit} UTF-8 bytes`);
+    }
+  }
+
+  function references(items, key, seen) {
+    if (!Array.isArray(items) || items.length > 8) {
+      throw new Error(`${key} must be an array of up to eight node IDs`);
+    }
+    for (const item of items) {
+      const id = validateNodeId(item, key);
+      if (seen.has(id)) {
+        throw new Error("generation inputs must contain distinct node IDs");
+      }
+      seen.add(id);
+    }
+  }
+
+  return function validateGeneration(args) {
+    if (args === null || typeof args !== "object" || Array.isArray(args)) {
+      throw new Error("propose_generation requires an object");
+    }
+    validateObjectKeys(args, allowed, required, name);
+    const has = (key) => Object.prototype.hasOwnProperty.call(args, key);
+    if (args.kind !== "image" && args.kind !== "video") {
+      throw new Error("kind must be image or video");
+    }
+    if (args.kind === "image" && videoOnly.some(has)) {
+      throw new Error("image proposals cannot include video options");
+    }
+    line(args.title, "title", 512);
+    if (has("aspect_ratio")) line(args.aspect_ratio, "aspect_ratio", 32);
+    if (has("resolution")) line(args.resolution, "resolution", 64);
+    if (utf8ByteLength(validatePrompt(args.prompt, name)) > 8192) {
+      throw new Error("prompt exceeds 8192 UTF-8 bytes");
+    }
+    const seen = new Set();
+    references(args.reference_ids, "reference_ids", seen);
+    if (has("text_reference_ids")) references(args.text_reference_ids, "text_reference_ids", seen);
+    if (has("target_node_id") && seen.has(validateNodeId(args.target_node_id, "target_node_id"))) {
+      throw new Error("target_node_id must be distinct from every input");
+    }
+    if (has("video_mode") && args.video_mode !== "reference") {
+      if (args.video_mode !== "first_last_frame") throw new Error("invalid video_mode");
+      if (args.reference_ids.length < 1 || args.reference_ids.length > 2) {
+        throw new Error("first_last_frame needs one or two images");
+      }
+    }
+    if (has("seconds") && (!Number.isSafeInteger(args.seconds) || args.seconds < 1 || args.seconds > 600)) {
+      throw new Error("seconds must be an integer from 1 to 600");
+    }
+    if (has("generate_audio") && typeof args.generate_audio !== "boolean") {
+      throw new Error("generate_audio must be a boolean");
+    }
+    if (utf8ByteLength(JSON.stringify(args)) > 16384) {
+      throw new Error("generation arguments exceed 16384 UTF-8 bytes");
+    }
+    return args;
+  };
+})

@@ -1,3 +1,5 @@
+mod generation;
+
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
@@ -36,6 +38,7 @@ pub(crate) enum ToolName {
     DraftNodes,
     RevisePrompt,
     StageApply,
+    ProposeGeneration,
 }
 
 impl ToolName {
@@ -44,6 +47,7 @@ impl ToolName {
             Self::DraftNodes => "draft_nodes",
             Self::RevisePrompt => "revise_prompt",
             Self::StageApply => "stage_apply",
+            Self::ProposeGeneration => generation::NAME,
         }
     }
 }
@@ -176,6 +180,7 @@ pub fn tools() -> Vec<Value> {
                 }
             }
         }),
+        generation::tool(),
     ]
 }
 
@@ -200,6 +205,7 @@ pub(crate) fn validate_tool_name(name: &str) -> Result<ToolName, String> {
         "draft_nodes" => Ok(ToolName::DraftNodes),
         "revise_prompt" => Ok(ToolName::RevisePrompt),
         "stage_apply" => Ok(ToolName::StageApply),
+        generation::NAME => Ok(ToolName::ProposeGeneration),
         _ => Err("unrecognized director tool name".into()),
     }
 }
@@ -237,12 +243,20 @@ pub(crate) fn validate_text_delta(
     Ok(next)
 }
 
+/// Validate one `propose_generation` object while preserving input order and prompt text.
+/// The project host separately verifies canvas references, cost review and approval.
+pub fn validate_generation_args(args: &Value) -> Result<(), String> {
+    validate_json_depth(args, 0)?;
+    generation::validate(args)
+}
+
 pub(crate) fn validate_call_args(name: ToolName, args: &Value) -> Result<Value, String> {
     validate_json_depth(args, 0)?;
     match name {
         ToolName::DraftNodes => validate_draft_nodes(args),
         ToolName::RevisePrompt => validate_revise_prompt(args),
         ToolName::StageApply => validate_stage_apply(args),
+        ToolName::ProposeGeneration => generation::validate(args).map(|()| args.clone()),
     }
 }
 
@@ -384,7 +398,9 @@ fn validate_stage_apply(args: &Value) -> Result<Value, String> {
             .ok_or_else(|| format!("stage_apply.ops[{idx}].op must be a string"))?;
         if op_name.is_empty()
             || op_name.len() > 64
-            || !op_name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit())
+            || !op_name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit())
         {
             return Err(format!("stage_apply.ops[{idx}].op is invalid"));
         }

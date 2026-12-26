@@ -40,10 +40,25 @@ pub fn commit(session: &mut Session, request: Request) -> Result<Reply, String> 
         CanvasSwitch(_) | CanvasCreate(_) => (true, true),
         StageViewport(action) => return Ok(Reply::StageViewport(action)),
         Undo(_) | Redo(_) | Choose(_) => (true, true),
-        Select(_) | Delete(_) | Text(_) | Batch(_) | Create(_) | Duplicate(_)
-        | GroupNodes(_) | GroupUpdate(_) | Ungroup(_) | CloneNodes(_) | ArrangeNodes(_)
-        | ApplyTemplate(_) | Reconnect(_) | DirectorDecide(_) | StageCreate(_)
-        | StageApply(_) | StageSnapshotRestore(_) | StageCapture(_) => (true, false),
+        Select(_)
+        | Delete(_)
+        | Text(_)
+        | Batch(_)
+        | Create(_)
+        | Duplicate(_)
+        | GroupNodes(_)
+        | GroupUpdate(_)
+        | Ungroup(_)
+        | CloneNodes(_)
+        | ArrangeNodes(_)
+        | ApplyTemplate(_)
+        | Reconnect(_)
+        | DirectorDecide(_)
+        | DirectorGenerationSubmit(_)
+        | StageCreate(_)
+        | StageApply(_)
+        | StageSnapshotRestore(_)
+        | StageCapture(_) => (true, false),
         _ => (false, false),
     };
     let (value, queued) = dispatch::apply(session, request)?;

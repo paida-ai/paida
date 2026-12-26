@@ -219,7 +219,7 @@ pub fn receipts_path() -> Result<PathBuf> {
         .join("receipts.json"))
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReceiptStore {
     #[serde(default = "version_one")]
@@ -232,28 +232,75 @@ fn version_one() -> u32 {
     1
 }
 
-impl ReceiptStore {
-    pub fn load(path: &Path) -> Self {
-        let Ok(md) = fs::metadata(path) else {
-            return Self {
-                version: 1,
-                receipts: vec![],
-            };
-        };
-        if !md.is_file() || md.len() > 4 * 1024 * 1024 {
-            return Self {
-                version: 1,
-                receipts: vec![],
-            };
+impl Default for ReceiptStore {
+    fn default() -> Self {
+        Self {
+            version: version_one(),
+            receipts: Vec::new(),
         }
-        fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
-            .filter(|s| s.version == 1)
-            .unwrap_or(Self {
-                version: 1,
-                receipts: vec![],
-            })
+    }
+}
+
+impl ReceiptStore {
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+    pub fn load(path: &Path) -> Self {
+        Self::read_checked(path).unwrap_or_default()
+    }
+
+    pub(super) fn read_checked(path: &Path) -> Result<Self> {
+        match fs::symlink_metadata(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Ok(md) if md.is_file() && md.len() <= Self::MAX_BYTES as u64 => {}
+            _ => return Err("无法访问本机任务回执".into()),
+        }
+        let bytes = fs::read(path).map_err(|_| "无法读取本机任务回执")?;
+        let store: Self = serde_json::from_slice(&bytes).map_err(|_| "本机任务回执格式无效")?;
+        if store.version != version_one() {
+            return Err("本机任务回执版本不兼容".into());
+        }
+        Ok(store)
+    }
+
+    // Each atomic replace changes the receipts file's identity. Serialize
+    // reads and updates on a stable sibling shared by all provider workers.
+    fn lock_for_update(path: &Path) -> Result<fs::File> {
+        let dir = path.parent().ok_or("任务回执路径无效")?;
+        let mut name = path.file_name().ok_or("任务回执路径无效")?.to_owned();
+        name.push(".lock");
+        let sidecar = dir.join(name);
+        fs::create_dir_all(dir).map_err(|_| "无法创建任务回执目录")?;
+        if fs::symlink_metadata(&sidecar).is_ok_and(|md| !md.is_file()) {
+            return Err("任务回执锁路径无效".into());
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(sidecar).map_err(|_| "无法打开任务回执锁")?;
+        file.lock().map_err(|_| "无法锁定任务回执")?;
+        Ok(file)
+    }
+
+    pub(super) fn update(path: &Path, edit: impl FnOnce(&mut Self) -> bool) -> Result<()> {
+        let _lock = Self::lock_for_update(path)?;
+        let mut store = Self::read_checked(path)?;
+        if edit(&mut store) {
+            store.write_atomic(path)?;
+        }
+        Ok(())
+    }
+
+    /// Remove one receipt without discarding another worker's latest update.
+    pub fn remove_saved(path: &Path, service_id: &str, external_id: &str) -> Result<()> {
+        Self::update(path, |store| {
+            let old_len = store.receipts.len();
+            store.remove(service_id, external_id);
+            store.receipts.len() != old_len
+        })
     }
 
     pub fn upsert(&mut self, receipt: Receipt) {
@@ -298,10 +345,16 @@ impl ReceiptStore {
 
     /// Atomic `0600` write using sibling temp file + `sync_all` + rename.
     pub fn save(&self, path: &Path) -> Result<()> {
+        let _lock = Self::lock_for_update(path)?;
+        Self::read_checked(path)?;
+        self.write_atomic(path)
+    }
+
+    fn write_atomic(&self, path: &Path) -> Result<()> {
         let dir = path.parent().ok_or("任务凭据路径无效")?;
         fs::create_dir_all(dir).map_err(|_| "无法创建任务凭据目录")?;
         let raw = serde_json::to_vec_pretty(self).map_err(|_| "任务凭据序列化失败")?;
-        if raw.len() > 4 * 1024 * 1024 {
+        if raw.len() > Self::MAX_BYTES {
             return Err("任务凭据文件超出限制".into());
         }
         let temp = dir.join(format!("receipts-{}.tmp", crate::settings::nonce()?));
@@ -326,3 +379,6 @@ impl ReceiptStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod checks;

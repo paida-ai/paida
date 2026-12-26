@@ -1,6 +1,7 @@
 //! Read-only proposal preview caching, `TimelineHost` adapter, and `session_view`
 //! view-model assembly for the Director floating panel.
 use super::chat::{DIRECTOR_COMPOSER, DIRECTOR_EXTRAS, DIRECTOR_RT, has_chat_models};
+use super::generation::generation_card;
 use super::outcome::{
     live_outcome_ids, locate_proposal_nodes, node_display_label, project_scope_matches,
     resolve_proposal_outcome, revise_fallback_target,
@@ -288,6 +289,14 @@ impl TimelineHost for Studio {
                 locate_proposal_nodes(self, thread_id, message_id, &call_id);
                 TimelineOutcome::REDRAW
             }
+            TimelineAction::TrackGeneration {
+                thread_id,
+                message_id,
+                call_id,
+            } => {
+                self.track_director_generation(thread_id, message_id, &call_id);
+                TimelineOutcome::REDRAW
+            }
             TimelineAction::DecideProposal {
                 thread_id,
                 message_id,
@@ -326,6 +335,9 @@ impl Studio {
                     self.session.jobs.note(msg);
                 }
                 ExtrasEffect::CommitDecision { key, approve } => {
+                    if approve && self.open_generation_if_proposed(&key) {
+                        return;
+                    }
                     let res = self.session.director_decide(
                         key.thread_id,
                         key.message_id,
@@ -399,7 +411,7 @@ impl Studio {
         (preview.valid, is_pending)
     }
 
-    fn cached_preview(
+    pub(super) fn cached_preview(
         &self,
         thread_id: u64,
         thread_ver: u64,
@@ -484,6 +496,7 @@ pub(super) fn build_timeline_vm(s: &Studio) -> TimelineVm {
                     "image" => "图片",
                     "video" => "视频",
                     "audio" => "音频",
+                    "stage3d" => "3D 导演台",
                     _ => "文本",
                 }
                 .into(),
@@ -498,6 +511,15 @@ pub(super) fn build_timeline_vm(s: &Studio) -> TimelineVm {
                 let preview = s.cached_preview(thread.id, thread.version, msg, user_refs, p);
                 let key = ProposalKey::new(thread.id, msg.id, p.call_id.clone());
                 let resolved = resolve_proposal_outcome(project_matches, thread.id, thread, idx, p);
+                let generation = (p.name == "propose_generation").then(|| {
+                    generation_card(
+                        s,
+                        p,
+                        preview.generation.as_ref(),
+                        user_refs,
+                        resolved.as_ref().map(|(out, _)| out),
+                    )
+                });
                 let live_ids = resolved
                     .as_ref()
                     .map(|(out, kinds)| live_outcome_ids(&s.board, out, kinds))
@@ -522,6 +544,12 @@ pub(super) fn build_timeline_vm(s: &Studio) -> TimelineVm {
                     "draft_nodes" => "新建草稿节点",
                     "revise_prompt" => "修订提示词",
                     "stage_apply" => "调整 3D 导演台",
+                    "propose_generation" => {
+                        match p.arguments.get("kind").and_then(|v| v.as_str()) {
+                            Some("video") => "视频生成提案",
+                            _ => "图片生成提案",
+                        }
+                    }
                     _ => "画布修改建议",
                 };
                 let stale_refs = if pres.show_stale_refs {
@@ -611,6 +639,7 @@ pub(super) fn build_timeline_vm(s: &Studio) -> TimelineVm {
                     notice: pres.note,
                     stale_refs,
                     stale_labels,
+                    generation,
                     targets,
                     drafts,
                     expanded: extras.is_some_and(|e| e.is_expanded(&key)),

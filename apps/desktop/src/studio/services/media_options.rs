@@ -448,7 +448,14 @@ fn overlay_video_cascade(model: &ModelEntry, dynamic: Option<&DynamicLimits>) ->
     };
     if let Some(dvps) = dyn_lim.video_profiles.as_ref().filter(|v| !v.is_empty()) {
         if cascade.profiles.is_empty() {
-            cascade.profiles = dvps.clone();
+            cascade.profiles = dvps
+                .iter()
+                .map(|vp| VideoProfileView {
+                    seconds: vp.seconds,
+                    resolution: vp.resolution.clone(),
+                    aspect_ratios: vp.aspect_ratios.clone(),
+                })
+                .collect();
         } else {
             let mut filtered = Vec::new();
             for vp in dvps {

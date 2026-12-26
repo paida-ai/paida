@@ -26,12 +26,63 @@ fn outcome(
     note: &str,
 ) -> TrustedToolOutcome {
     TrustedToolOutcome {
+        task_id: None,
         call_id: call_id.into(),
         name: name.into(),
         status,
         affected_nodes,
         note: note.into(),
     }
+}
+
+#[test]
+fn generation_outcome_needs_a_real_task_and_the_right_target() {
+    let query = ProposalQuery {
+        project_matches: true,
+        thread_id: 7,
+        active_thread_id: 7,
+        assistant_idx: 0,
+        assistant_complete: true,
+        call_id: "g",
+        tool_name: "propose_generation",
+        proposal_status: "executed",
+        expected: ExpectedProposalKind::Generation {
+            target_node_id: Some(8),
+        },
+    };
+    let resolves = |task_id: Option<u64>, ids: Vec<u64>, q: &ProposalQuery<'_>| {
+        let mut record = outcome("g", q.tool_name, ToolOutcomeStatus::Executed, ids, "ok");
+        record.task_id = task_id;
+        let rows = [
+            OutcomeMessage {
+                id: 1,
+                role: MessageOrigin::Assistant,
+                proposal_call_ids: &["g"],
+                raw_tool_call_id: None,
+                parsed_outcome: None,
+            },
+            OutcomeMessage {
+                id: 2,
+                role: MessageOrigin::Tool,
+                proposal_call_ids: &[],
+                raw_tool_call_id: Some("g"),
+                parsed_outcome: Some(&record),
+            },
+        ];
+        resolve_trusted_outcome(&rows, q).is_some()
+    };
+    assert!(resolves(Some(19), vec![8], &query));
+    assert!(!resolves(None, vec![8], &query));
+    assert!(!resolves(Some(0), vec![8], &query));
+    assert!(!resolves(Some(19), vec![9], &query));
+    assert!(!resolves(Some(19), vec![8, 9], &query));
+    let ordinary = ProposalQuery {
+        tool_name: "revise_prompt",
+        expected: ExpectedProposalKind::RevisePrompt { target_node_id: 8 },
+        ..query
+    };
+    assert!(!resolves(Some(19), vec![8], &ordinary));
+    assert!(resolves(None, vec![8], &ordinary));
 }
 
 #[test]

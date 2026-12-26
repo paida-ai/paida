@@ -29,12 +29,24 @@ const THUMB: f32 = 28.;
 /// Resolve active `(first_frame, last_frame)` slots for a video node against its
 /// currently connected image inputs.
 pub(in crate::studio) fn resolve_keyframes(s: &Studio, id: Id) -> (Option<Id>, Option<Id>) {
-    let linked = s.session.linked_images(id);
-    if let Some((first, last)) = s.draft.prefs_for(id).and_then(|p| p.keyframes) {
-        let a = first.filter(|x| linked.contains(x));
-        let b = last.filter(|x| linked.contains(x) && Some(*x) != a);
+    if let Some(prefs) = s.draft.prefs_for(id)
+        && let Some((first, last)) = prefs.keyframes
+    {
+        // Director submissions can reference a thumbnail explicitly. Keep
+        // it in its own slot, while ordinary generation remains image-only.
+        let valid = |source: &Id| {
+            s.board.has_link(*source, id)
+                && s.board.get(*source).is_some_and(|node| {
+                    node.image.is_some()
+                        || (prefs.director_sources.contains(source)
+                            && matches!(node.kind, Kind::Stage3D | Kind::Video))
+                })
+        };
+        let a = first.filter(valid);
+        let b = last.filter(|x| valid(x) && Some(*x) != a);
         return (a, b);
     }
+    let linked = s.session.linked_images(id);
     let first = linked.first().copied();
     let last = linked.get(1).copied().filter(|x| Some(*x) != first);
     (first, last)
@@ -253,6 +265,12 @@ fn frame_slot(
     let name = if is_first { "首帧" } else { "尾帧" };
     let open = s.draft.popover == Some(NodePopover::FrameSlot(is_first));
     let tip = match assigned.and_then(|aid| s.session.board.get(aid)) {
+        Some(node) if matches!(node.kind, Kind::Stage3D | Kind::Video) => {
+            format!(
+                "{name} · {} · 封面参考，重新生成请换图或回导演台提案",
+                node.title
+            )
+        }
         Some(node) => format!("{name} · {}（点击更换或清除）", node.title),
         None => format!("选择或导入{name}图片"),
     };
@@ -278,16 +296,22 @@ fn frame_slot(
     )
     .press_scale(tone::duration::PRESS_SCALE);
 
-    if let Some(aid) = assigned
-        && let Some(node) = s.session.board.get(aid)
-        && let Some(path) = node.image.as_ref()
-    {
+    let picture = assigned.and_then(|aid| {
+        let node = s.session.board.get(aid)?;
+        match node.kind {
+            Kind::Video => s.video_poster(node.roll.main()?),
+            Kind::Stage3D => Some(
+                s.source_picture(node.stage.as_ref()?.poster.as_ref()?, 160.)
+                    .pixels()
+                    .clone(),
+            ),
+            _ => Some(s.still_card(aid, node.image.as_ref()?, 360.)),
+        }
+    });
+    if let Some(picture) = picture {
         btn = btn
             .fill(c(tone::MEDIA_TILE))
-            .child(
-                el().size(side, side)
-                    .pixels_fit(&s.still_card(aid, path, 360.), SurfaceFit::Fill),
-            )
+            .child(el().size(side, side).pixels_fit(&picture, SurfaceFit::Fill))
             .child(
                 el().size(18., 15.)
                     .radius(4.)

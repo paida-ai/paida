@@ -10,9 +10,10 @@ mod view;
 mod tests;
 
 pub use model::{
-    DEFAULT_WINDOW_LIMIT, MAX_SEGMENT_CHARS, ProposalCardVm, ProposalDraftVm, ProposalLocateVm,
-    ProposalStatus, ProposalTargetVm, SuggestionVm, TimelineDelivery, TimelineMessageVm,
-    TimelineRefVm, TimelineRole, TimelineVm, split_unicode_chunks, truncate_chars, visible_window,
+    DEFAULT_WINDOW_LIMIT, GenerationCardVm, MAX_SEGMENT_CHARS, ProposalCardVm, ProposalDraftVm,
+    ProposalLocateVm, ProposalStatus, ProposalTargetVm, SuggestionVm, TimelineDelivery,
+    TimelineMessageVm, TimelineRefVm, TimelineRole, TimelineVm, split_unicode_chunks,
+    truncate_chars, visible_window,
 };
 pub use view::view;
 
@@ -34,6 +35,11 @@ pub enum TimelineAction {
         call_id: String,
     },
     LocateProposalNodes {
+        thread_id: u64,
+        message_id: u64,
+        call_id: String,
+    },
+    TrackGeneration {
         thread_id: u64,
         message_id: u64,
         call_id: String,

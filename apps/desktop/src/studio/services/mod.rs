@@ -10,7 +10,10 @@ use rune::{TextEdit, row, text_input};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 mod creation;
+mod director_generation;
 mod discovery;
+pub(super) use director_generation::generation_view;
+pub(in crate::studio) use director_generation::{generation_destination, generation_sources};
 mod form;
 mod media_limits;
 mod media_options;
@@ -81,6 +84,7 @@ pub(super) struct Services {
     pub(in crate::studio::services) active_kind: ProviderKind,
     editor: Option<Form>,
     pub review: Option<Review>,
+    pub(super) generation: Option<director_generation::Dialog>,
     saving: Option<Receiver<Finish>>,
     saving_meta: Option<SavingMeta>,
     pending_after_save: Option<PendingAfterSave>,
@@ -103,6 +107,7 @@ impl Default for Services {
             active_kind: ProviderKind::Media,
             editor: None,
             review: None,
+            generation: None,
             saving: None,
             saving_meta: None,
             pending_after_save: None,
@@ -145,11 +150,14 @@ impl Services {
         std::mem::swap(&mut self.open_tabs, &mut next.open_tabs);
         next.page = None;
         next.review = None;
+        next.generation = None;
         next.standalone = false;
         next.last_result = self.last_result;
     }
     pub fn visible(&self) -> bool {
-        (self.standalone && self.editor.is_some()) || self.review.is_some()
+        (self.standalone && self.editor.is_some())
+            || self.review.is_some()
+            || self.generation.is_some()
     }
     pub fn settings(&self) -> bool {
         self.standalone && self.editor.is_some()
@@ -253,6 +261,9 @@ impl Studio {
     }
 
     pub(super) fn gen_ui_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+        if self.gen_ui.generation.is_some() {
+            return Some(self.generation_review_key(e, tx));
+        }
         if self.gen_ui.visible() {
             if e.key == Key::Escape {
                 if let Some(r) = self.gen_ui.review.as_mut()
@@ -309,7 +320,8 @@ impl Studio {
     pub(super) fn gen_ui_poll(&mut self, _clock: f64, _reduce: bool, tx: &mut Tx) -> bool {
         let a = self.services_tick(tx);
         let b = self.creation_tick(tx);
-        a || b
+        let review = self.generation_review_tick(tx);
+        a || b || review
     }
 
     pub(super) fn creation_page(&self, w: f32, h: f32) -> El {
@@ -369,6 +381,10 @@ impl Studio {
     }
 
     pub(super) fn close_service_dialog(&mut self) {
+        if let Some(mut dialog) = self.gen_ui.generation.take() {
+            dialog.invalidate(&mut self.session);
+            return;
+        }
         if self.gen_ui.saving.is_some() {
             return;
         }

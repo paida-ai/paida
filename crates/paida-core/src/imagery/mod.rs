@@ -197,10 +197,16 @@ pub fn load(file: &Path) -> Result<RgbaImage> {
     if fs::metadata(file).is_ok_and(|m| m.len() > 128 * 1024 * 1024) {
         return Err("图片文件超过 128 MiB".into());
     }
-    let reader = ImageReader::open(file)
-        .map_err(|_| "图片不存在或无法读取")?
-        .with_guessed_format()
-        .map_err(|_| "不支持这张图片")?;
+    let reader = ImageReader::open(file).map_err(|_| "图片不存在或无法读取")?;
+    read_image(reader)
+}
+
+pub(crate) fn load_bytes(bytes: &[u8]) -> Result<RgbaImage> {
+    read_image(ImageReader::new(std::io::Cursor::new(bytes)))
+}
+
+fn read_image<R: std::io::BufRead + std::io::Seek>(reader: ImageReader<R>) -> Result<RgbaImage> {
+    let reader = reader.with_guessed_format().map_err(|_| "不支持这张图片")?;
     let mut decoder = reader
         .into_decoder()
         .map_err(|_| "无法读取图片，请使用 PNG、JPEG 或 WebP")?;

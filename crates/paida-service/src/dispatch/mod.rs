@@ -29,6 +29,11 @@ impl Request {
         self.operation.permission()
     }
 
+    /// The desktop can inspect an estimate without committing pending canvas edits.
+    pub fn is_director_generation_plan(&self) -> bool {
+        matches!(&self.operation, Operation::DirectorGenerationPlan(_))
+    }
+
     pub fn parse(access: Access, name: &str, mut args: Value) -> Result<Self> {
         let expected = args
             .as_object_mut()
@@ -63,6 +68,12 @@ impl Request {
             }
         }
         let consent = match &operation {
+            Operation::DirectorGenerationSubmit(a) => {
+                if a.plan_id.trim().is_empty() {
+                    return Err("请先预检生成提案并传入 plan_id".into());
+                }
+                Some(a.confirm)
+            }
             Operation::Generate(a) | Operation::ImageGenerate(a) => Some(a.confirm),
             Operation::AudioGenerate(a) => Some(a.confirm),
             Operation::Retouch(a) if a.mode == imagery::Edit::Inpaint => Some(a.confirm),
@@ -632,6 +643,12 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         Op::DirectorHistory(_) => director::history(s)?,
         Op::DirectorThread(a) => director::thread(s, a)?,
         Op::DirectorDecide(a) => director::decide(s, a)?,
+        Op::DirectorGenerationPlan(a) => director::generation_plan(s, a, access)?,
+        Op::DirectorGenerationSubmit(a) => {
+            let submitted = director::generation_submit(s, a, access)?;
+            task_id = Some(submitted.task_id);
+            json!(submitted)
+        }
         Op::DirectorCurrent(_) => director::current(s),
         Op::TextGenerate(a) => queued(s.generate_text(a)?),
         Op::TextGenerationStatus(a) => json!(s.text_generation_status(a.task_id)?),

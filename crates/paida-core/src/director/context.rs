@@ -33,7 +33,7 @@ pub(crate) const MAX_NODE_ID: u64 = 9_007_199_254_740_991;
 const MAX_REF_TITLE_CHARS: usize = 128;
 const MAX_REF_TITLE_BYTES: usize = 512;
 const MAX_THREAD_TITLE_CHARS: usize = 32;
-const MAX_SOURCE_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_SOURCE_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SINGLE_CHAT_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TOTAL_CHAT_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMAGES_PER_TURN: usize = 8;
@@ -403,7 +403,7 @@ fn is_contained_relative(rel: &Path) -> bool {
     !rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-fn resolve_safe_file(
+pub(super) fn resolve_safe_file(
     root: &Path,
     rel: &Path,
     label: &str,
@@ -436,7 +436,7 @@ fn resolve_safe_file(
     Ok(Some(canonical))
 }
 
-fn read_bounded_file(path: &Path, limit: usize, label: &str) -> Result<Vec<u8>, String> {
+pub(super) fn read_bounded_file(path: &Path, limit: usize, label: &str) -> Result<Vec<u8>, String> {
     let mut file = File::open(path).map_err(|_| format!("无法打开{label}文件"))?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -526,6 +526,9 @@ fn build_ref_data_entry(
     obj.insert("title".into(), json!(node.title));
     obj.insert("prompt".into(), json!(node.prompt));
     obj.insert("version".into(), json!(version));
+    if let Some(label) = super::generation::visual_label(node) {
+        obj.insert("generation_reference".into(), json!(label));
+    }
     match node.kind {
         Kind::Image => {
             obj.insert("has_image".into(), json!(has_asset));
@@ -534,7 +537,8 @@ fn build_ref_data_entry(
         Kind::Video => {
             if let Some(clip) = node.roll.main() {
                 obj.insert("has_main_take".into(), json!(true));
-                obj.insert("main_take_id".into(), json!(clip.id));
+                // Generated take IDs can equal local task IDs. Keep them
+                // inside the revision fingerprint, out of provider requests.
                 obj.insert("width".into(), json!(clip.width));
                 obj.insert("height".into(), json!(clip.height));
                 obj.insert("duration_seconds".into(), json!(clip.duration));
@@ -596,7 +600,14 @@ pub(crate) fn system_prompt(tools_enabled: bool) -> String {
              分别调用 draft_nodes、revise_prompt 或 stage_apply；\
              draft_nodes 的 inputs、revise_prompt 的 node_id 与 stage_apply 的 node_id 及内部引用节点都只能填写本次显式引用的节点编号；\
              stage_apply 不得覆盖已标记为实测（measured）的房间或道具尺寸。\
-             所有调用只会生成待人工确认的提案，不会自动执行，也不要声称已修改画布。",
+             仅当用户要求生成图片、生成视频或准备生成方案时才可调用 propose_generation，\
+             每个提案只提议一个任务，新建结果默认省略 target_node_id。\
+             reference_ids 按顺序列出本次显式引用的图片、3D 片场封面或视频主候选封面；\
+             优先选用用户指定的机位照片或预演结果。不会发送视频文件、模型文件或整座片场。\
+             文字正文只可用 text_reference_ids 指定本轮文本节点。首尾帧按先后顺序传入一到两张图。\
+             若用户明确要求回填，target_node_id 必须为本次显式引用的空图片节点或视频节点，视频只追加候选。\
+             不得选择服务商或模型，不得提供报价、授权或确认。用户须另行查看费用并确认。\
+             所有调用只会生成待人工确认的提案，不会自动执行，也不要声称已修改画布或已提交生成。",
         );
     } else {
         text.push_str("\n当前未启用工具提案，请仅以简洁中文文本回复，不要发起工具调用。");
@@ -779,7 +790,7 @@ fn format_history_assistant(
                 crate::generation::chat::ToolResult {
                     call_id: p.call_id.clone(),
                     name: p.name.clone(),
-                    content: tool_msg.text.clone(),
+                    content: history_tool_result(&p.name, &tool_msg.text),
                     is_error,
                 },
             ));
@@ -805,6 +816,43 @@ fn format_history_assistant(
         return (cursor, Vec::new());
     }
     (cursor, vec![ChatMessage::assistant_text(text)])
+}
+
+// The local task handle links back to the receipt. The external conversation
+// only needs the decision and its public canvas target.
+fn history_tool_result(name: &str, text: &str) -> String {
+    if name != super::generation::TOOL {
+        return text.to_owned();
+    }
+    let Ok(Value::Object(mut row)) = serde_json::from_str::<Value>(text) else {
+        return "生成提案已处理".into();
+    };
+    row.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "call_id" | "name" | "status" | "affected_nodes"
+        )
+    });
+    Value::Object(row).to_string()
+}
+
+#[cfg(test)]
+#[test]
+fn receipt_replay_keeps_local_task_and_billing_details_off_the_chat_wire() {
+    let tool = super::generation::TOOL;
+    let row = json!({
+        "name":tool, "call_id":"turn1", "status":"executed", "affected_nodes":[42],
+        "task_id":93021256321_u64, "plan_id":"opaque-plan", "provider":"private",
+        "cost":"$3.00", "note":"确认时预估 3.00 USD"
+    });
+    let clean = history_tool_result(tool, &row.to_string());
+    assert_eq!(
+        serde_json::from_str::<Value>(&clean).unwrap(),
+        json!({"name":tool, "call_id":"turn1", "status":"executed", "affected_nodes":[42]})
+    );
+    for malformed in ["93021256321", "[93021256321]", "invalid json"] {
+        assert_eq!(history_tool_result(tool, malformed), "生成提案已处理");
+    }
 }
 
 fn summarize_proposals(proposals: &[Proposal]) -> String {

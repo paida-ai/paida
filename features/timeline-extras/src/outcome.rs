@@ -36,6 +36,7 @@ pub struct TrustedToolOutcome {
     pub name: String,
     pub status: ToolOutcomeStatus,
     pub affected_nodes: Vec<u64>,
+    pub task_id: Option<u64>,
     pub note: String,
 }
 
@@ -64,6 +65,7 @@ pub struct OutcomeMessage<'a> {
 pub enum ExpectedProposalKind {
     DraftNodes { expected_count: usize },
     RevisePrompt { target_node_id: u64 },
+    Generation { target_node_id: Option<u64> },
     Other,
 }
 
@@ -155,6 +157,11 @@ pub fn resolve_trusted_outcome<'a>(
     if out.name != query.tool_name || out.status != expected_status {
         return None;
     }
+    let submitted = matches!(query.expected, ExpectedProposalKind::Generation { .. })
+        && out.status == ToolOutcomeStatus::Executed;
+    if out.task_id == Some(0) || out.task_id.is_some() != submitted {
+        return None;
+    }
     if !validate_affected_nodes(&out.affected_nodes, out.status, &query.expected) {
         return None;
     }
@@ -181,6 +188,9 @@ fn validate_affected_nodes(
         }
         ExpectedProposalKind::RevisePrompt { target_node_id } => {
             target_node_id > 0 && target_node_id <= MAX_SAFE_NODE_ID && ids == [target_node_id]
+        }
+        ExpectedProposalKind::Generation { target_node_id } => {
+            ids.len() == 1 && target_node_id.is_none_or(|target| ids[0] == target)
         }
         ExpectedProposalKind::Other => false,
     }
@@ -346,6 +356,14 @@ fn build_locate_action(
                 format!("在画布中居中查看已创建的 {live} 个草稿")
             };
             ("定位草稿", tip)
+        }
+        "propose_generation" => {
+            let tip = if live == 0 {
+                "当前画布找不到生成目标"
+            } else {
+                "在画布中查看任务所对应的节点"
+            };
+            ("定位节点", tip.to_owned())
         }
         "revise_prompt" => {
             let tip = if live == 0 {

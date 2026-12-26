@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 use session_view::ProposalStatus;
 use std::path::{Path, PathBuf};
 
+mod generation;
+
 fn key_view(s: &Studio, cx: &mut Cx<Studio>) -> El {
     crate::studio::view(s, cx).key_layer(crate::studio::on_key)
 }

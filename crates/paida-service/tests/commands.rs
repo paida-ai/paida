@@ -26,7 +26,7 @@ fn call(session: &mut Session, tool: &str, params: Value) -> Result<Value, Strin
 #[test]
 fn access_and_discovery_match() {
     let all = catalogue(access());
-    assert_eq!(all.len(), 70);
+    assert_eq!(all.len(), 72);
     let restricted = catalogue(Access::default());
     assert_eq!(restricted.len(), 6);
     assert!(restricted.iter().all(|s| s.permission == Permission::Read));
@@ -111,7 +111,7 @@ fn access_and_discovery_match() {
             allow_director: true,
             ..Default::default()
         }),
-        65
+        67
     );
     assert_eq!(
         count(Access {
@@ -121,7 +121,7 @@ fn access_and_discovery_match() {
             allow_director: true,
             ..Default::default()
         }),
-        66
+        68
     );
     assert_eq!(
         count(Access {
@@ -132,7 +132,7 @@ fn access_and_discovery_match() {
             allow_director: true,
             ..Default::default()
         }),
-        67
+        69
     );
     assert_eq!(
         count(Access {
@@ -145,7 +145,7 @@ fn access_and_discovery_match() {
         }),
         62
     );
-    assert_eq!(count(access()), 70);
+    assert_eq!(count(access()), 72);
     let mut names = std::collections::HashSet::new();
     for op in &all {
         assert!(names.insert(op.name));

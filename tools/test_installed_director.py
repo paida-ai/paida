@@ -108,6 +108,11 @@ class _FakeWire:
         if name == "director_decide":
             assert "approve" not in args or self.s["prop_status"] != "pending"
             return
+        if name in ("director_generation_plan", "director_generation_submit"):
+            assert self.s["prop_status"] == "pending"
+            if name == "director_generation_submit":
+                assert args["confirm"] is False
+            return
         raise AssertionError(f"unexpected denied({name})")
 
     def task(self, name: str, **args: object) -> dict:
@@ -176,7 +181,8 @@ class _FakeWire:
             payload = {
                 "model": "director-a",
                 "stream": True,
-                "tools": [{"type": "function", "function": {"name": "draft_nodes"}}],
+                "tools": [{"type": "function", "function": {"name": name}}
+                          for name in ("draft_nodes", "propose_generation")],
                 "messages": [
                     {
                         "role": "user",

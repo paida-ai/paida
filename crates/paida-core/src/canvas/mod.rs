@@ -376,7 +376,7 @@ impl Board {
     pub fn has_link(&self, from: Id, to: Id) -> bool {
         self.links.contains(&(from, to))
     }
-    pub fn connect(&mut self, from: Id, to: Id) -> bool {
+    pub(crate) fn can_connect(&self, from: Id, to: Id) -> bool {
         if !self.nodes.contains_key(&from) || !self.nodes.contains_key(&to) {
             return false;
         }
@@ -389,6 +389,12 @@ impl Board {
             if reached.insert(cur) {
                 pending.extend(self.links.range((cur, 0)..=(cur, Id::MAX)).map(|p| p.1))
             }
+        }
+        !self.has_link(from, to)
+    }
+    pub fn connect(&mut self, from: Id, to: Id) -> bool {
+        if !self.can_connect(from, to) {
+            return false;
         }
         self.incoming.insert((to, from));
         self.links.insert((from, to))

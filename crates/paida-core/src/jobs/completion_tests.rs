@@ -1,0 +1,120 @@
+//! The progress and completion queues are independent. Reproduce delivery
+//! between the initial drain and a second completion without scheduler timing.
+use super::*;
+use crate::{
+    canvas::Kind,
+    generation::{Driver, Progress, Receipt as ProviderReceipt},
+};
+use std::{fs, process::Command, time::Duration};
+
+#[test]
+fn external_receipt_arriving_during_completion_is_not_lost() {
+    let name = thread::current().name().unwrap().to_owned();
+    if std::env::var("PAIDA_TEST_RECEIPT_RACE").as_deref() == Ok(&name) {
+        check_late_receipt();
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("paida-completion-{}", uid()));
+    fs::create_dir(&root).unwrap();
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--nocapture"])
+        .env("PAIDA_TEST_RECEIPT_RACE", &name)
+        .env("PAIDA_TASK_JOURNAL_PATH", root.join("tasks.json"))
+        .env("PAIDA_RECEIPTS_PATH", root.join("receipts.json"))
+        .env("PAIDA_GENERATION_CONFIG", root.join("unused.json"))
+        .env("PAIDA_DIALOGUE_DB", root.join("unused.sqlite"))
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(root);
+    assert!(
+        result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+fn check_late_receipt() {
+    let path = task_journal_path().unwrap();
+    let root = path.parent().unwrap().join("project");
+    assert!(root.starts_with(std::env::temp_dir()));
+    let mut session = Session::open(root.clone()).unwrap();
+    let node = session.create(Kind::Video, [0., 0.], "预演", "").unwrap();
+    let task = uid();
+    journal::reserve(
+        serde_json::from_value(serde_json::json!({
+            "task_id":task, "project_key":project_key(&root), "scope":"canvas_node",
+            "node_id":node, "kind":"video", "service_id":"fixture",
+            "status":"running", "created_epoch_s":1, "updated_epoch_s":1
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let (release, wait) = mpsc::channel();
+    let progress = session.jobs.milestones_sender();
+    session.jobs.start(
+        task,
+        Arc::new(AtomicBool::new(false)),
+        Destination::Generate(node),
+        None,
+        move || {
+            wait.recv().unwrap();
+            let receipt_path = receipts_path().unwrap();
+            let mut store = ReceiptStore::load(&receipt_path);
+            store.upsert(ProviderReceipt {
+                external_id: "accepted-1".into(),
+                service_id: "fixture".into(),
+                model: "example".into(),
+                driver: Driver::Tela,
+                account_hash: "fixture-account".into(),
+                idempotency_key: "fixture-request".into(),
+                status: ReceiptStatus::Succeeded,
+                attempts: 1,
+                consecutive_unknown: 0,
+                needs_reconciliation: false,
+                created_epoch_s: 1,
+                updated_epoch_s: 1,
+            });
+            store.save(&receipt_path).unwrap();
+            progress
+                .send((
+                    task,
+                    Progress {
+                        stage: "服务已接收",
+                        percent: Some(0),
+                        external_id: Some("accepted-1".into()),
+                    },
+                ))
+                .unwrap();
+            Err("回片下载中断".into())
+        },
+    );
+    session.jobs.receipts.back_mut().unwrap().service_id = Some("fixture".into());
+
+    session.collect_media();
+    release.send(()).unwrap();
+    // At this point another task could be publishing on the session thread.
+    // Take the completion precisely as the next iteration of that loop would.
+    let done = session
+        .jobs
+        .receiver
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    session.finish_media(done);
+    session.collect_media();
+    let current = session.jobs.receipt(task).unwrap();
+    assert_eq!(current.status, "needs_reconciliation");
+    assert_eq!(current.external_id.as_deref(), Some("accepted-1"));
+    assert!(current.recoverable);
+    drop(session);
+
+    let reopened = Session::open(root).unwrap();
+    let saved = reopened.jobs.receipt(task).unwrap();
+    assert_eq!(saved.external_id.as_deref(), Some("accepted-1"));
+    assert!(saved.recoverable);
+    let journal = TaskJournal::load(&path);
+    assert_eq!(
+        journal.get(task).unwrap().account_hash.as_deref(),
+        Some("fixture-account")
+    );
+}

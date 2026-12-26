@@ -22,6 +22,15 @@ impl Studio {
         if !self.stage3d.owns_keys() {
             return false;
         }
+        if self.stage3d.proposal_sources.is_some() {
+            if e.key == Key::Escape {
+                self.stage3d.proposal_sources = None;
+                tx.focus("stage3d-generation", true);
+                tx.instant();
+                return true;
+            }
+            return !matches!(e.key, Key::Tab | Key::Enter);
+        }
         if self.stage3d.search_focused() {
             if e.key == Key::Escape {
                 self.stage3d.blur_searches();

@@ -3,7 +3,46 @@ use super::chat::{DIRECTOR_COMPOSER, draft_snapshot, ref_scope};
 use super::context::thread_send_summary;
 use super::*;
 use crate::canvas::Kind;
+use paida_feature_mentions::RefScope;
 use paida_ui::appearance::Elevation;
+
+fn scope_line(scope: RefScope, include_images: bool) -> String {
+    if scope.total == 0 {
+        "本次：当前输入（未引用画布节点）".to_string()
+    } else if !include_images
+        && scope.visual_asset_count > 0
+        && scope.deleted_count == 0
+        && scope.audio_count == 0
+    {
+        format!("本次：输入文字和 {} 项引用文字，不含图片像素", scope.total)
+    } else {
+        format!("本次：当前输入 + {}", scope.describe(include_images))
+    }
+}
+
+fn reference_name(id: u64, title: &str) -> String {
+    // 3D captures share the scene prefix. Keep the distinguishing camera or
+    // shot suffix, and the same node number that the operator saw in the draft.
+    let title = title.trim();
+    let mut parts = title.rsplit('·').map(str::trim).filter(|s| !s.is_empty());
+    let leaf = parts.next().unwrap_or_default();
+    let name = if leaf == "深度图" {
+        parts
+            .next()
+            .map_or_else(|| leaf.to_owned(), |cam| format!("{cam} · {leaf}"))
+    } else if title.chars().count() > 10 {
+        leaf.to_owned()
+    } else {
+        title.to_owned()
+    };
+    let count = name.chars().count();
+    if count > 12 {
+        let suffix = name.chars().skip(count - 11).collect::<String>();
+        format!("#{id} …{suffix}")
+    } else {
+        format!("#{id} {name}")
+    }
+}
 
 fn estimate_text_height(text: &str, max_w: f32, font_size: f32) -> f32 {
     let usable = (max_w - 2.).max(40.);
@@ -108,11 +147,7 @@ pub(super) fn confirm_card(s: &Studio, w: f32, h: f32) -> Option<El> {
             )
         }
     });
-    let current_line = if scope.total == 0 {
-        "本次：当前输入（未引用画布节点）".to_owned()
-    } else {
-        format!("本次：当前输入 + {}", scope.describe(include_images))
-    };
+    let current_line = scope_line(scope, include_images);
     let refs_line = if s.shell.work.refs.is_empty() {
         None
     } else {
@@ -123,13 +158,16 @@ pub(super) fn confirm_card(s: &Studio, w: f32, h: f32) -> Option<El> {
             .iter()
             .take(4)
             .map(|id| match s.board.get(*id) {
-                None => "已删除节点".to_owned(),
+                None => format!("#{id} 已删除节点"),
                 Some(n) => {
-                    let title = trim(&n.title, 10);
-                    if n.kind == Kind::Audio {
-                        format!("{title}（音频文字）")
-                    } else {
-                        title
+                    let title = reference_name(*id, &n.title);
+                    match n.kind {
+                        Kind::Audio => format!("{title}（音频文字）"),
+                        Kind::Video if include_images && n.roll.main().is_some() => {
+                            format!("{title}（仅主候选封面）")
+                        }
+                        Kind::Stage3D if include_images => format!("{title}（仅片场封面）"),
+                        _ => title,
                     }
                 }
             })
@@ -162,7 +200,7 @@ pub(super) fn confirm_card(s: &Studio, w: f32, h: f32) -> Option<El> {
         )
     };
     let tools_line = if tools_enabled {
-        "修改建议：已开启（发送工具定义，提案需确认后才应用）"
+        "修改建议：已开启（生成提案需另行查看费用并确认发送）"
     } else {
         "修改建议：未开启（仅回复文字）"
     };
@@ -209,10 +247,8 @@ pub(super) fn confirm_card(s: &Studio, w: f32, h: f32) -> Option<El> {
         summary_items.push((
             label(rl.clone(), font::DETAIL, LESS)
                 .max_w(summary_inner_w)
-                .max_lines(2)
                 .wrap(),
-            estimate_text_height(rl, summary_inner_w, font::DETAIL)
-                .min((font::DETAIL * 1.48).ceil() * 2. + 2.),
+            estimate_text_height(rl, summary_inner_w, font::DETAIL),
         ));
     }
     summary_items.push((
@@ -362,4 +398,41 @@ pub(super) fn confirm_card(s: &Studio, w: f32, h: f32) -> Option<El> {
             )
             .child(box_at(0., 44., w, avail_h).center().child(content)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RefScope, reference_name, scope_line};
+
+    #[test]
+    fn generation_confirmation_counts_only_attached_images_and_posters() {
+        let scope = RefScope {
+            total: 3,
+            image_count: 1,
+            video_count: 1,
+            text_count: 1,
+            visual_asset_count: 2,
+            ..Default::default()
+        };
+        let images = scope_line(scope, true);
+        assert!(images.contains("3 个引用（文字信息）"));
+        assert!(images.contains("附带 2 张图片/封面"));
+        assert!(!images.contains("不含图片像素"));
+        let text = scope_line(scope, false);
+        assert!(text.contains("3 项引用文字，不含图片像素"));
+        assert!(!text.contains("附带"));
+    }
+
+    #[test]
+    fn generation_confirmation_names_do_not_hide_the_camera_or_node_number() {
+        assert_eq!(
+            reference_name(4, "办公室 · 对话 · 预演 · 侧面近景"),
+            "#4 侧面近景"
+        );
+        assert_eq!(reference_name(2, "办公室 · 对话 · 双人中景"), "#2 双人中景");
+        assert_eq!(
+            reference_name(3, "办公室 · 对话 · 双人中景 · 深度图"),
+            "#3 双人中景 · 深度图"
+        );
+    }
 }

@@ -15,13 +15,15 @@ impl Studio {
     fn submit(&mut self, request: Request) -> Result<(serde_json::Value, Option<u64>), String> {
         // Queries must never force a write. Save a pending edit before a
         // mutation so host::commit also sees its revision for if_revision.
-        if !matches!(
-            request.permission(),
-            Permission::Read | Permission::Media | Permission::Display
-        ) {
-            self.stage_flush_pending()?;
+        if !request.is_director_generation_plan() {
+            if !matches!(
+                request.permission(),
+                Permission::Read | Permission::Media | Permission::Display
+            ) {
+                self.stage_flush_pending()?;
+            }
+            self.sync_text();
         }
-        self.sync_text();
         self.update_viewport();
         let previous = self.board.active_canvas_id();
         let (value, changes) = match host::commit(&mut self.session, request)? {

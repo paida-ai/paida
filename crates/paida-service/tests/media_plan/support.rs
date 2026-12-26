@@ -123,13 +123,11 @@ fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
 /// Synthesizes a valid solid-color 32x32 RGBA PNG without extra crate deps.
 pub fn solid_png(rgba: [u8; 4]) -> Vec<u8> {
     let (w, h) = (32u32, 32u32);
-    let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
-    for _ in 0..h {
-        raw.push(0);
-        for _ in 0..w {
-            raw.extend_from_slice(&rgba);
-        }
+    let mut row = vec![0]; // PNG filter type 0 precedes the pixels in every row.
+    for _ in 0..w {
+        row.extend_from_slice(&rgba);
     }
+    let raw = row.repeat(h as usize);
     let len = u16::try_from(raw.len()).unwrap();
     let mut zlib = Vec::with_capacity(raw.len() + 11);
     zlib.extend_from_slice(&[0x78, 0x01, 0x01]);

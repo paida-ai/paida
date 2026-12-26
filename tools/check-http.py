@@ -161,6 +161,10 @@ def verify_readonly(address, token):
         ("task_dismiss", {"task_id": 1}),
         ("director_history", {}),
         ("director_send", {"prompt": "x", "confirm": True}),
+        ("director_generation_plan", {"thread_id": 1, "message_id": 2, "call_id": "probe"}),
+        ("director_generation_submit", {
+            "thread_id": 1, "message_id": 2, "call_id": "probe", "plan_id": "none", "confirm": True,
+        }),
         ("audio_player", {"action": "status"}),
         ("stage_create", {"position": [0, 0]}),
         ("stage_viewport", {"action": "status"}),
@@ -284,7 +288,7 @@ def main():
         def verify_director(url):
             c = HTTP(url, token)
             schemas = c.initialize()
-            expect(len(schemas) == 65, f"unexpected director tool count: {len(schemas)}")
+            expect(len(schemas) == 67, f"unexpected director tool count: {len(schemas)}")
             expect(
                 {
                     "director_send",
@@ -293,6 +297,8 @@ def main():
                     "director_thread",
                     "director_decide",
                     "director_current",
+                    "director_generation_plan",
+                    "director_generation_submit",
                     "text_generate",
                     "text_generation_status",
                 }.issubset(schemas),
@@ -301,6 +307,19 @@ def main():
             expect(c.call("director_history")["threads"] == [], "fresh project history not empty")
             cur = c.call("director_current")
             expect(cur["busy"] is False and cur["thread"] is None, cur)
+            proposal = {"thread_id": 1, "message_id": 2, "call_id": "probe"}
+            plan_schema = schemas["director_generation_plan"]
+            parameters = plan_schema["$defs"]["GenerationParameters"]
+            expect(parameters["additionalProperties"] is False, "open parameter overrides")
+            expect(set(parameters["properties"]) == {"aspect_ratio", "resolution", "seconds", "generate_audio"},
+                   "unsupported director generation parameter override")
+            submit_schema = schemas["director_generation_submit"]
+            expect(set(submit_schema["required"]) == set(proposal) | {"plan_id", "confirm"},
+                   "missing submission or proposal identity")
+            expect("parameters" not in submit_schema["properties"], "submission can change parameters")
+            c.request("/v1/operations/director_generation_plan", proposal, deny=422)
+            c.request("/v1/operations/director_generation_submit",
+                      dict(proposal, plan_id="none", confirm=False), deny=422)
             c.request("/v1/operations/director_send", {"prompt": "hi", "confirm": False}, deny=422)
             c.request("/v1/operations/director_send", {"prompt": "hi", "include_images": True, "confirm": True}, deny=422)
             return len(schemas)
@@ -310,11 +329,27 @@ def main():
             verify_director,
         )
 
+        def verify_media_director(url):
+            schemas = HTTP(url, token).initialize()
+            expect({"media_read", "director_generation_plan", "director_generation_submit"}.issubset(schemas),
+                   "missing director media operations")
+            return len(schemas), "project_duplicate" in schemas
+
+        media_flags = ["--write", "--read-media", "--allow-generation", "--allow-director"]
+        media_count = run_server(args.binary, project, media_flags, gen_env, verify_media_director)
+        expect(media_count == (68, False), "unexpected director+media catalogue")
+        copies = root / "copies"
+        copies.mkdir()
+        full_count = run_server(args.binary, project, media_flags + ["--copy-to", str(copies)],
+                                gen_env, verify_media_director)
+        expect(full_count == (69, True), "unexpected fully authorized headless catalogue")
+
         print(
             "Shared MCP/HTTP verified: readonly=", ro_count,
             "write=", write_count,
             "write+generation=", gen_count,
             "write+generation+director=", dir_count,
+            "with media=", media_count[0], "with media+copy=", full_count[0],
             "schemas, auth, host/origin, stale write, undo/redo OK",
         )
 

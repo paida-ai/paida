@@ -6,6 +6,7 @@ mod client;
 mod comfy;
 mod compatible;
 mod custom;
+pub mod media_limits;
 mod plugin;
 pub mod provider_js {
     pub use paida_plugin_runtime::{
@@ -26,9 +27,9 @@ mod template;
 pub use audio::{AudioRequest, generate_audio, validate_audio_request};
 pub use client::{
     CatalogModel, CatalogProbe, ErrorKind, GenError, Receipt, ReceiptStatus, ReceiptStore,
-    account_hash, classify_network_error, endpoint_hint, generate, generate_with, idempotency_key,
-    idempotency_key_with_extras, probe, probe_catalog, probe_hint, receipts_path, recover_receipt,
-    redact_error_body, sha256_hex,
+    account_hash, classify_network_error, endpoint_hint, generate, generate_with,
+    generate_with_local_receipt, idempotency_key, idempotency_key_with_extras, probe,
+    probe_catalog, probe_hint, receipts_path, recover_receipt, redact_error_body, sha256_hex,
 };
 pub use comfy::Workflow;
 pub use custom::{Encoding, HttpMapping};
@@ -48,6 +49,12 @@ pub use settings::{
 };
 
 pub type Result<T> = std::result::Result<T, String>;
+
+/// A short-lived, opaque handle for a local cost review. It carries no task
+/// parameters and cannot be used as an API credential.
+pub fn new_review_id() -> Result<String> {
+    settings::nonce()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -266,6 +273,16 @@ pub fn validate_inputs_with(
     if !valid {
         return Err("参考图数量与生成方式不匹配".into());
     }
+    if service.driver == Driver::Plugin {
+        media_limits::fetch_dynamic_limits(service, &model.id, capability).check(
+            capability,
+            effective_count,
+            effective_seconds,
+            clean_res,
+            clean_ratio,
+            extras.and_then(|e| e.generate_audio),
+        )?;
+    }
     if capability.video()
         && service.options.contains_key("frames")
         && seconds.or(service.seconds).is_some()
@@ -294,7 +311,9 @@ pub fn validate_inputs_with(
         };
         if service.driver == Driver::Comfyui {
             if has_last_frame {
-                return Err("ComfyUI 暂未支持首尾帧尾图字段，请使用 Tela、OpenAI 兼容或插件服务".into());
+                return Err(
+                    "ComfyUI 暂未支持首尾帧尾图字段，请使用 Tela、OpenAI 兼容或插件服务".into(),
+                );
             }
             let flow = service.workflow.as_ref().ok_or("未指定 ComfyUI 工作流")?;
             let graph = flow.prepare(capability, count, true)?;

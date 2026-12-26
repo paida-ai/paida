@@ -85,6 +85,7 @@ fn timeline_renders_long_history_and_dispatches_via_object_safe_host() {
             },
             proposals: if i == 63 {
                 vec![ProposalCardVm {
+                    generation: None,
                     call_id: "call_1".into(),
                     title: "修订提示词".into(),
                     status: ProposalStatus::Pending,
@@ -302,6 +303,7 @@ fn executed_locate_button_respects_enabled_state_across_themes_and_sizes() {
                 delivery: TimelineDelivery::Complete,
                 refs: Vec::new(),
                 proposals: vec![ProposalCardVm {
+                    generation: None,
                     call_id: "call_done".into(),
                     title: "新建草稿节点".into(),
                     status: ProposalStatus::Executed,

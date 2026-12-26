@@ -35,7 +35,7 @@ fn call(session: &mut Session, access: Access, tool: &str, args: Value) -> Resul
 #[test]
 fn project_canvas_catalogue_and_asset_role_enforce_auth_and_schema() {
     let all = catalogue(full_access());
-    assert_eq!(all.len(), 70);
+    assert_eq!(all.len(), 72);
     let ro = catalogue(Access::default());
     assert_eq!(ro.len(), 6);
     assert!(ro.iter().all(|s| s.permission == Permission::Read));

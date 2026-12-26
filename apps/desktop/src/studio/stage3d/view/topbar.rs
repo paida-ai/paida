@@ -206,21 +206,24 @@ pub fn draw(s: &Studio, w: f32) -> El {
             tray_btn
         });
 
-    right = right.child(capture_group).child(
-        el().key("stage3d-back")
-            .button_role()
-            .label("返回画布")
-            .size(28.0, 28.0)
-            .center()
-            .radius(radius::ELEMENT)
-            .hover(c(tone::HOVER))
-            .cursor(Cursor::Pointer)
-            .child(glyph("close", 14.0, tone::SECONDARY))
-            .on_press(|s: &mut Studio, tx: &mut Tx| {
-                s.stage_close();
-                tx.instant();
-            }),
-    );
+    right = right
+        .child(capture_group)
+        .child(super::super::generation::entry())
+        .child(
+            el().key("stage3d-back")
+                .button_role()
+                .label("返回画布")
+                .size(28.0, 28.0)
+                .center()
+                .radius(radius::ELEMENT)
+                .hover(c(tone::HOVER))
+                .cursor(Cursor::Pointer)
+                .child(glyph("close", 14.0, tone::SECONDARY))
+                .on_press(|s: &mut Studio, tx: &mut Tx| {
+                    s.stage_close();
+                    tx.instant();
+                }),
+        );
 
     el().key("stage3d-topbar")
         .size(w, TOP_H)

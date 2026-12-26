@@ -1,9 +1,13 @@
 //! Safe project-scoped dispatch helpers for Director operations.
 //! Responses never include host paths, tokens, provider URLs, or credentials.
-use crate::operations::{DirectorDecide, DirectorId, DirectorSend};
+use crate::operations::{
+    Access, DirectorDecide, DirectorGenerationPlan, DirectorGenerationSubmit, DirectorId,
+    DirectorSend,
+};
 use paida_core::{
     Session,
     conversations::{Summary, Thread},
+    director::{GenerationChoice, GenerationSubmission},
 };
 use serde_json::{Value, json};
 
@@ -127,6 +131,54 @@ pub(super) fn decide(s: &mut Session, a: DirectorDecide) -> Result<Value> {
         "approved": a.approve,
         "affected_nodes": affected,
     }))
+}
+
+// Resolve references from the project owner's stored proposal, not the caller's
+// payload. An earlier plan may have come from a connection with different grants.
+fn check_generation_media(
+    s: &mut Session,
+    access: Access,
+    thread_id: u64,
+    message_id: u64,
+    call_id: &str,
+) -> Result<()> {
+    s.director_tick();
+    if !access.read_media && s.director_generation_uses_media(thread_id, message_id, call_id)? {
+        return Err("生成提案使用图片或封面，需要同时授权 --read-media".into());
+    }
+    Ok(())
+}
+
+pub(super) fn generation_plan(
+    s: &mut Session,
+    a: DirectorGenerationPlan,
+    access: Access,
+) -> Result<Value> {
+    check_generation_media(s, access, a.thread_id, a.message_id, &a.call_id)?;
+    let choice = GenerationChoice {
+        service_id: a.service_id,
+        model: a.model,
+        prompt: a.prompt,
+        parameters: a.parameters,
+    };
+    let review = s.director_generation_plan(a.thread_id, a.message_id, &a.call_id, choice)?;
+    Ok(json!(review))
+}
+
+pub(super) fn generation_submit(
+    s: &mut Session,
+    a: DirectorGenerationSubmit,
+    access: Access,
+) -> Result<GenerationSubmission> {
+    check_generation_media(s, access, a.thread_id, a.message_id, &a.call_id)?;
+    s.director_generation_submit(
+        a.thread_id,
+        a.message_id,
+        &a.call_id,
+        &a.plan_id,
+        a.confirm,
+        a.accept_unknown_cost,
+    )
 }
 
 pub(super) fn current(s: &mut Session) -> Value {

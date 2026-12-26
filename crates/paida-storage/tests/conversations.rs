@@ -543,3 +543,36 @@ fn rejects_secrets_media_urls_paths_and_unsafe_proposals() {
     assert!(store.save(&mut big).is_err());
     assert!(store.list().unwrap().is_empty());
 }
+
+#[test]
+fn generation_proposals_preserve_canvas_and_approval_when_reopened() {
+    let tmp = TempDir::new("generation");
+    let project = tmp.dir("project");
+    let db = tmp.path().join("device").join("conversations.sqlite");
+    let store = Store::open(&db, &project).unwrap();
+    let mut thread = Thread::new("分镜预演".into(), "text".into(), "demo".into());
+    let mut reply = Message::new(Role::Assistant, "请逐笔确认".into());
+    reply.canvas_id = Some(42);
+    for (id, status) in [("shot_1", "pending"), ("shot_2", "rejected")] {
+        reply.proposals.push(Proposal {
+            call_id: id.into(),
+            name: "propose_generation".into(),
+            arguments: json!({
+                "kind":"video", "title":"车站", "prompt":"晨光\n推镜",
+                "reference_ids":[7, 3], "text_reference_ids":[8], "target_node_id":9,
+                "video_mode":"first_last_frame", "seconds":5, "generate_audio":false
+            }),
+            status: status.into(),
+        });
+    }
+    thread.messages.push(reply);
+    store.save(&mut thread).unwrap();
+    let mut stale = thread.clone();
+    thread.messages[0].proposals[0].status = "approved".into();
+    store.save(&mut thread).unwrap();
+    let reopened = Store::open(&db, &project).unwrap();
+    assert!(reopened.save(&mut stale).is_err());
+    assert_eq!(reopened.get(thread.id).unwrap().unwrap(), thread);
+    thread.messages[0].proposals[0].arguments["token"] = json!("forbidden");
+    assert!(reopened.save(&mut thread).is_err());
+}

@@ -110,6 +110,7 @@ pub(crate) struct Wire<'a> {
     idempotency: String,
     pub(super) account: String,
     receipt_file: Option<PathBuf>,
+    pub(super) before_receipt: Option<&'a (dyn Fn(&Receipt) + Send + Sync)>,
     observer: &'a Observer<'a>,
     media: MediaKind,
     model_name: String,
@@ -237,6 +238,7 @@ impl<'a> Wire<'a> {
             idempotency,
             account,
             receipt_file,
+            before_receipt: None,
             observer,
             media,
             model_name,
@@ -307,27 +309,33 @@ impl<'a> Wire<'a> {
         let Some(path) = self.receipt_file.as_deref() else {
             return;
         };
-        let mut store = ReceiptStore::load(path);
-        let now = now_epoch_s();
-        let existing = store.get(&self.p.id, id).cloned();
-        let entry = Receipt {
-            external_id: id.to_owned(),
-            service_id: self.p.id.clone(),
-            model: self.model_name.clone(),
-            driver: self.p.driver,
-            account_hash: self.account.clone(),
-            idempotency_key: self.idempotency.clone(),
-            status,
-            attempts: existing
-                .as_ref()
-                .map_or(1, |r| r.attempts.saturating_add(1)),
-            consecutive_unknown,
-            needs_reconciliation,
-            created_epoch_s: existing.as_ref().map_or(now, |r| r.created_epoch_s),
-            updated_epoch_s: now,
-        };
-        store.upsert(entry);
-        let _ = store.save(path);
+        let _ = ReceiptStore::update(path, |store| {
+            let now = now_epoch_s();
+            let existing = store.get(&self.p.id, id).cloned();
+            let entry = Receipt {
+                external_id: id.to_owned(),
+                service_id: self.p.id.clone(),
+                model: self.model_name.clone(),
+                driver: self.p.driver,
+                account_hash: self.account.clone(),
+                idempotency_key: self.idempotency.clone(),
+                status,
+                attempts: existing
+                    .as_ref()
+                    .map_or(1, |r| r.attempts.saturating_add(1)),
+                consecutive_unknown,
+                needs_reconciliation,
+                created_epoch_s: existing.as_ref().map_or(now, |r| r.created_epoch_s),
+                updated_epoch_s: now,
+            };
+            if status == ReceiptStatus::Submitted
+                && let Some(bind) = self.before_receipt
+            {
+                bind(&entry);
+            }
+            store.upsert(entry);
+            true
+        });
     }
 
     fn route(&self, path: &str) -> Result<Url> {

@@ -10,6 +10,7 @@ use rune::{Phase, TextEdit};
 mod chat;
 mod composer;
 mod confirmation;
+mod generation;
 mod context;
 mod dock;
 mod floating;

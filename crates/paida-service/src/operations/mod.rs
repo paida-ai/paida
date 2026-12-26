@@ -16,7 +16,10 @@ pub use canvas::{
     ApplyTemplate, ArrangeMode, ArrangeNodes, CloneNodes, GroupNodes, GroupUpdate, Reconnect,
     TemplateKind, Ungroup,
 };
-pub use director::{AudioPlayer, AudioPlayerAction, DirectorDecide, DirectorId, DirectorSend};
+pub use director::{
+    AudioPlayer, AudioPlayerAction, DirectorDecide, DirectorGenerationPlan,
+    DirectorGenerationSubmit, DirectorId, DirectorSend,
+};
 pub use paida_core::writing::GenerateText as TextGenerate;
 pub use stage::{
     StageApply, StageCapture, StageCreate, StageImportModel, StageRenderVideo,
@@ -510,7 +513,9 @@ operations! {
     DirectorStop(DirectorId) "director_stop" Director "请求停止当前项目指定导演对话的流式回复。";
     DirectorHistory(Empty) "director_history" Director "仅列出当前项目的导演对话摘要，不触发网络请求、不切换当前对话。";
     DirectorThread(DirectorId) "director_thread" Director "按编号读取当前项目的一条导演对话快照，禁止跨项目访问，不触发网络请求或重放提案。";
-    DirectorDecide(DirectorDecide) "director_decide" Director "显式批准或拒绝当前项目导演对话中的单条待确认提案，带过期引用校验且不可重复执行。";
+    DirectorDecide(DirectorDecide) "director_decide" Director "批准画布修改或拒绝单条待确认提案。生成提案只能在此拒绝，提交需另行预检和人工确认。";
+    DirectorGenerationPlan(DirectorGenerationPlan) "director_generation_plan" Director "本地预检单条导演生成提案的服务、模型、提示词、参考素材和费用。含图片或封面需 read_media。返回 plan_id，不外发、不入队。";
+    DirectorGenerationSubmit(DirectorGenerationSubmit) "director_generation_submit" Director "仅在人确认本次预检内容、素材外发和可能费用后，以 plan_id 和 confirm=true 提交一次。费用未知还需 accept_unknown_cost=true，图片或封面需 read_media。返回 task_id，使用 task_get 跟踪。";
     DirectorCurrent(Empty) "director_current" Director "读取当前项目绑定的导演对话状态与流式回复快照，不触发网络请求。";
     TextGenerate(TextGenerate) "text_generate" Director "向已授权的文本模型发起节点文本生成任务，写回同一文本节点且可撤销，返回任务号。需显式 confirm=true；references 仅限已连接上游；附带图片或视频封面还需 read_media 与 include_images=true；可用 task_get、text_generation_status 查询，task_cancel 取消。";
     TextGenerationStatus(Task) "text_generation_status" Director "按任务号读取当前项目文本生成任务的安全状态与用量元数据，不返回正文或外发内容，不触发网络请求。";

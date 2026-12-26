@@ -45,6 +45,9 @@ pub(in crate::studio) struct NodePrefs {
     pub reasoning_level: Option<String>,
     pub video_mode: paida_core::render::VideoMode,
     pub keyframes: Option<(Option<Id>, Option<Id>)>,
+    /// Local order on a result created by the director. Never grants access
+    /// to an asset that's no longer an input on the current canvas.
+    pub director_sources: Vec<Id>,
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
     pub seconds: Option<u32>,
@@ -138,6 +141,16 @@ impl Draft {
     }
     pub fn prefs_mut(&mut self, id: Id) -> &mut NodePrefs {
         self.saved_prefs.entry(id).or_default()
+    }
+    pub fn order_director_sources(&self, id: Id, sources: &mut [Id]) -> bool {
+        let Some(order) = self.prefs_for(id).map(|p| &p.director_sources) else {
+            return false;
+        };
+        if order.is_empty() || !sources.iter().any(|s| order.contains(s)) {
+            return false;
+        }
+        sources.sort_by_key(|s| order.iter().position(|n| n == s).unwrap_or(usize::MAX));
+        true
     }
     pub fn popover_open(&self) -> bool {
         self.popover.is_some()

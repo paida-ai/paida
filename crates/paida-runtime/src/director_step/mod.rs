@@ -7,7 +7,7 @@
 
 mod schema;
 
-pub use schema::tools;
+pub use schema::{tools, validate_generation_args};
 
 use rquickjs::context::intrinsic;
 use rquickjs::{CatchResultExt, CaughtError, Context, Function, Persistent, Runtime};
@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const REDUCER_JS: &str = include_str!("reducer.js");
+const GENERATION_JS: &str = include_str!("generation.js");
 const MEMORY_LIMIT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_STACK_SIZE_BYTES: usize = 256 * 1024;
 const GC_THRESHOLD_BYTES: usize = 1024 * 1024;
@@ -132,9 +133,15 @@ impl Step {
                     .eval(REDUCER_JS)
                     .catch(&ctx)
                     .map_err(format_caught_error)?;
+                let generation: Function = ctx
+                    .eval(GENERATION_JS)
+                    .catch(&ctx)
+                    .map_err(format_caught_error)?;
                 let _ = ctx.globals().remove("eval");
-                let turn: rquickjs::Object =
-                    factory.call(()).catch(&ctx).map_err(format_caught_error)?;
+                let turn: rquickjs::Object = factory
+                    .call((generation,))
+                    .catch(&ctx)
+                    .map_err(format_caught_error)?;
 
                 let push_text_fn: Function = turn
                     .get("pushText")
@@ -306,6 +313,9 @@ fn format_caught_error(error: CaughtError<'_>) -> String {
         CaughtError::Error(_) => "JavaScript runtime error".to_owned(),
     }
 }
+
+#[cfg(test)]
+mod generation_tests;
 
 #[cfg(test)]
 mod tests {

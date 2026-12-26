@@ -45,10 +45,7 @@ fn mutate_journal(f: impl FnOnce(&mut TaskJournal) -> bool) {
     let Ok(path) = task_journal_path() else {
         return;
     };
-    let mut journal = TaskJournal::load(&path);
-    if f(&mut journal) {
-        let _ = journal.save(&path);
-    }
+    let _ = TaskJournal::update(&path, |journal| Ok(f(journal)));
 }
 
 fn lookup_account_hash(service_id: &str, ext_id: &str) -> Option<String> {
@@ -335,30 +332,15 @@ pub(super) fn load_standalone_journal(s: &mut Studio) {
     let Ok(path) = task_journal_path() else {
         return;
     };
-    let mut journal = TaskJournal::load(&path);
-    let now = now_epoch_s();
-    let mut dirty = false;
-    let mut recovered = Vec::new();
-    let ids: Vec<u64> = journal
-        .standalone()
-        .into_iter()
-        .map(|e| e.task_id)
-        .collect();
-    for id in ids {
-        let Some(entry) = journal.get_mut(id) else {
-            continue;
-        };
-        if entry.status == "running" {
-            if entry.external_id.is_some() {
-                entry.status = "interrupted".into();
-                entry.message = "上次退出前独立生成未完成，可只读核对外部结果".into();
-            } else {
-                entry.status = "failed".into();
-                entry.message = "上次退出前未取得外部任务号，请勿盲目重发".into();
-            }
-            entry.updated_epoch_s = now;
-            dirty = true;
+    let journal = match TaskJournal::load_after_restart(&path, None) {
+        Ok(journal) => journal,
+        Err(error) => {
+            s.session.jobs.note(error);
+            return;
         }
+    };
+    let mut recovered = Vec::new();
+    for entry in journal.standalone() {
         if entry.is_recoverable()
             && let Some(ext) = entry.external_id.clone()
         {
@@ -384,9 +366,6 @@ pub(super) fn load_standalone_journal(s: &mut Studio) {
                 message: sanitize_text(&entry.message),
             });
         }
-    }
-    if dirty {
-        let _ = journal.save(&path);
     }
     s.gen_ui.creation.recoverable = recovered;
 }
@@ -506,27 +485,29 @@ pub(super) fn dismiss_standalone(s: &mut Studio, task_id: u64) {
         return;
     }
     let mut svc_ext = None;
-    if let Ok(jpath) = task_journal_path() {
-        let mut journal = TaskJournal::load(&jpath);
-        if let Some(e) = journal
-            .get(task_id)
-            .filter(|e| e.scope == TaskScope::StandaloneCreation)
-        {
+    let removed = task_journal_path().and_then(|path| {
+        TaskJournal::update(&path, |journal| {
+            let Some(e) = journal
+                .get(task_id)
+                .filter(|e| e.scope == TaskScope::StandaloneCreation)
+            else {
+                return Ok(false);
+            };
             if let Some(ext) = e.external_id.clone() {
                 svc_ext = Some((e.service_id.clone(), ext));
             }
             journal.remove(task_id);
-            let _ = journal.save(&jpath);
-        }
+            Ok(true)
+        })
+    });
+    if let Err(error) = removed {
+        s.session.jobs.note(error);
+        return;
     }
     if let Some((svc, ext)) = svc_ext
         && let Ok(rpath) = receipts_path()
     {
-        let mut rstore = ReceiptStore::load(&rpath);
-        if rstore.get(&svc, &ext).is_some() {
-            rstore.remove(&svc, &ext);
-            let _ = rstore.save(&rpath);
-        }
+        let _ = ReceiptStore::remove_saved(&rpath, &svc, &ext);
     }
     s.gen_ui
         .creation

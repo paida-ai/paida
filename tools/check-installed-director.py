@@ -37,6 +37,8 @@ DIRECTOR_TOOLS = (
     "director_thread",
     "director_decide",
     "director_current",
+    "director_generation_plan",
+    "director_generation_submit",
     "text_generate",
     "text_generation_status",
 )
@@ -520,7 +522,14 @@ def run_suite(binary: Path, server: AuditingDirectorServer) -> tuple[dict[str, A
                 "director tools exposed without --allow-director",
             )
             _check_unlisted(
-                gen, [("director_history", {}), ("director_send", {"prompt": "x", "confirm": True})]
+                gen, [
+                    ("director_history", {}),
+                    ("director_send", {"prompt": "x", "confirm": True}),
+                    ("director_generation_plan", {"thread_id": 1, "message_id": 2, "call_id": "probe"}),
+                    ("director_generation_submit", {
+                        "thread_id": 1, "message_id": 2, "call_id": "probe", "plan_id": "none", "confirm": True,
+                    }),
+                ]
             )
             assert_clean(
                 gen.call("generation_services"),
@@ -593,7 +602,8 @@ def run_suite(binary: Path, server: AuditingDirectorServer) -> tuple[dict[str, A
             aud = audits[0]
             expect(
                 aud["has_tools"]
-                and "draft_nodes" in aud["tool_names"]
+                and {"draft_nodes", "propose_generation"}.issubset(aud["tool_names"])
+                and "director_generation_submit" not in aud["tool_names"]
                 and aud["ref_ids"] == [script_id, audio_id],
                 "director request mismatch",
             )
@@ -604,7 +614,10 @@ def run_suite(binary: Path, server: AuditingDirectorServer) -> tuple[dict[str, A
                 ),
                 "director request hygiene failed",
             )
-            dapi.denied("director_decide", thread_id=tid, message_id=msg["id"], call_id=prop["call_id"])
+            proposal = dict(thread_id=tid, message_id=msg["id"], call_id=prop["call_id"])
+            dapi.denied("director_generation_plan", **proposal)
+            dapi.denied("director_generation_submit", **proposal, plan_id="none", confirm=False)
+            dapi.denied("director_decide", **proposal)
             draft_ids = dapi.call(
                 "director_decide",
                 thread_id=tid,

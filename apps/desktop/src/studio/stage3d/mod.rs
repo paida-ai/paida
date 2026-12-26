@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod card;
 pub mod compositor;
+mod generation;
 mod gpu;
 mod gpu_buffers;
 mod gpu_lines;
@@ -89,6 +90,7 @@ pub struct StageWorkspace {
     pub main_rect: Cell<[f32; 4]>,
     pub drag: Option<DragState>,
     pub pending_video_task: Option<Id>,
+    proposal_sources: Option<generation::Sources>,
     pub dirty_gesture: bool,
     pub last_tick: Option<Instant>,
     pub play_accum: f32,
@@ -114,6 +116,7 @@ impl Default for StageWorkspace {
             main_rect: Cell::new([0.0, 0.0, 900.0, 560.0]),
             drag: None,
             pending_video_task: None,
+            proposal_sources: None,
             dirty_gesture: false,
             last_tick: None,
             play_accum: 0.0,
@@ -238,6 +241,7 @@ impl Studio {
             self.stage3d.thumbs.clear();
         }
         self.stage3d.blur_searches();
+        self.stage3d.proposal_sources = None;
         self.stage3d
             .ui
             .open(node_id, scene.active_camera_id.clone());
@@ -266,6 +270,7 @@ impl Studio {
     }
 
     fn release_stage_view(&mut self) {
+        self.stage3d.proposal_sources = None;
         self.stage3d.ui.close();
         self.stage3d.scene = None;
         self.stage3d.models_cache.clear();
@@ -476,7 +481,10 @@ impl Studio {
                                 id: next_id,
                                 node_id: created_id,
                                 title: n.title.clone(),
-                                camera_name: cam_name.clone(),
+                                camera_name: res.history_entries.iter()
+                                    .find(|entry| entry.node_id == Some(created_id))
+                                    .map(|entry| entry.camera_name.clone())
+                                    .unwrap_or_else(|| cam_name.clone()),
                                 file: img_rel.clone(),
                                 selected: true,
                             },

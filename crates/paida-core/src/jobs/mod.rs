@@ -1,7 +1,7 @@
 //! Background work belongs to the session, never to the selected widget.
 use crate::{
     Session,
-    canvas::{Id, Kind, Point},
+    canvas::{Id, Point},
     generation::{ReceiptStatus, ReceiptStore, receipts_path},
     project::uid,
     session::{Change, Wake},
@@ -20,6 +20,7 @@ use std::{
     time::Instant,
 };
 
+mod generate;
 mod import;
 pub mod journal;
 mod recover;
@@ -144,9 +145,7 @@ impl Jobs {
     pub fn active_generating(&self, id: Id) -> Option<Id> {
         self.waiting.iter().find_map(|(&task, (dest, _))| {
             let matching = matches!(dest, Destination::Generate(target) if *target == id);
-            let still_running = self
-                .receipt(task)
-                .is_none_or(|r| r.status != "stopping");
+            let still_running = self.receipt(task).is_none_or(|r| r.status != "stopping");
             (matching && still_running).then_some(task)
         })
     }
@@ -404,101 +403,6 @@ impl Session {
     pub fn media_message(&self) -> &str {
         &self.jobs.message
     }
-    pub fn generate(
-        &mut self,
-        id: Id,
-        kind: Kind,
-        prompt: &str,
-        options: crate::render::Options,
-    ) -> Result<Id, String> {
-        let is_video = kind == Kind::Video;
-        self.jobs.admission_generate(id, is_video, None)?;
-        let plan = self.plan(id, kind, prompt, options)?;
-        let task = uid();
-        let seed = plan.seed_for(task);
-        let idem_key = plan.request_key(&self.root, seed)?;
-        self.jobs
-            .admission_generate(id, is_video, Some(&idem_key))?;
-        let service_id = plan.profile.id.clone();
-        let model_id = (!plan.active_model.trim().is_empty()).then(|| plan.active_model.clone());
-        let kind_label = if is_video { "video" } else { "image" };
-        let cap = plan.capability;
-        let originals = plan
-            .originals
-            .iter()
-            .map(|(nid, path)| OriginalRef {
-                node_id: *nid,
-                path: path.clone(),
-            })
-            .collect();
-        let prior = plan.prior.clone();
-        let previous_prompt = plan.previous_prompt.clone();
-        let prompt_owned = plan.prompt.clone();
-        let text_sources = plan.options.text_reference_ids.clone();
-        let root = self.root.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        let progress = self.jobs.milestones.0.clone();
-        let idem_for_worker = idem_key.clone();
-        self.jobs.note(format!("已送往 {}", plan.profile.name));
-        let wake = self.wake.clone();
-        self.jobs.start(
-            task,
-            stop.clone(),
-            Destination::Generate(id),
-            wake.clone(),
-            move || {
-                let update = |item| {
-                    let _ = progress.send((task, item));
-                    if let Some(w) = &wake {
-                        w();
-                    }
-                };
-                plan.run(&root, task, seed, idem_for_worker, &stop, &update)
-                    .map(|out| ResultMedia::Generated(Box::new(out)))
-            },
-        );
-        self.jobs.active_keys.insert(task, (id, idem_key.clone()));
-        let now = current_epoch_s();
-        if let Some(r) = self.jobs.receipts.back_mut() {
-            r.service_id = Some(service_id.clone());
-            r.model_id = model_id.clone();
-            r.kind = Some(kind_label);
-            r.created_epoch_s = now;
-            r.updated_epoch_s = now;
-        }
-        if self.should_persist_journal() {
-            let pkey = project_key(&self.root);
-            update_journal_entry(|j| {
-                j.upsert(JournalEntry {
-                    task_id: task,
-                    project_key: Some(pkey),
-                    scope: TaskScope::CanvasNode,
-                    node_id: Some(id),
-                    kind: Some(kind_label.into()),
-                    capability: Some(cap),
-                    service_id,
-                    model_id,
-                    external_id: None,
-                    account_hash: None,
-                    idempotency_key: Some(idem_key),
-                    prompt: prompt_owned,
-                    seed,
-                    originals,
-                    text_sources,
-                    prior,
-                    previous_prompt,
-                    status: "running".into(),
-                    result_node_id: None,
-                    result_take_id: None,
-                    message: String::new(),
-                    created_epoch_s: now,
-                    updated_epoch_s: now,
-                });
-                true
-            });
-        }
-        Ok(task)
-    }
     pub fn stop_generation(&mut self, node: Id) -> bool {
         if let Some(task) = self.jobs.generating(node) {
             self.jobs.cancel(task)
@@ -508,6 +412,16 @@ impl Session {
     }
     pub fn collect_media(&mut self) -> bool {
         let mut changed = self.jobs.poll_writing();
+        changed |= self.collect_milestones();
+        while let Ok(done) = self.jobs.receiver.try_recv() {
+            changed = true;
+            self.on_origin_canvas(done.canvas_id, |session| session.finish_media(done));
+        }
+        changed
+    }
+
+    fn collect_milestones(&mut self) -> bool {
+        let mut changed = false;
         while let Ok((id, stage)) = self.jobs.milestones.1.try_recv() {
             let mut ext_update: Option<(String, String)> = None;
             let now = current_epoch_s();
@@ -555,14 +469,14 @@ impl Session {
                 });
             }
         }
-        while let Ok(done) = self.jobs.receiver.try_recv() {
-            changed = true;
-            self.on_origin_canvas(done.canvas_id, |session| session.finish_media(done));
-        }
         changed
     }
 
     fn finish_media(&mut self, done: Done) {
+        // A worker sends progress before Done, but on a different channel.
+        // Recheck after receiving Done, before terminal state hides the
+        // provider's last receipt from subsequent progress passes.
+        self.collect_milestones();
         self.jobs.task_pages.remove(&done.id);
         let Some((_, stop)) = self.jobs.waiting.remove(&done.id) else {
             return;
@@ -952,3 +866,6 @@ impl Session {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod completion_tests;

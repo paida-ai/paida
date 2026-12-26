@@ -31,6 +31,7 @@ const ALLOWED_PROPOSAL_NAMES: &[&str] = &[
     "draft_nodes",
     "revise_prompt",
     "stage_apply",
+    "propose_generation",
     "canvas_state",
     "node_get",
     "node_create",

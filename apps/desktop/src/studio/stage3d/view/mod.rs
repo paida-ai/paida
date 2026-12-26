@@ -35,6 +35,9 @@ pub const LEFT_W: f32 = 206.0;
 pub const RIGHT_W: f32 = 236.0;
 
 pub fn draw(s: &Studio, w: f32, h: f32) -> El {
+    if let Some(sources) = &s.stage3d.proposal_sources {
+        return super::generation::draw(s, sources, w, h);
+    }
     let dynamic = s.stage3d.ui.mode == StageMode::Dynamic;
     let timeline_h = if !dynamic {
         0.0

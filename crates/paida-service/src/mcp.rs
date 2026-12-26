@@ -21,6 +21,7 @@ impl Tools {
                     "director_history"
                         | "director_thread"
                         | "director_current"
+                        | "director_generation_plan"
                         | "text_generation_status"
                 );
             Tool::new(s.name, s.description, model::object(s.input_schema.clone()))
@@ -28,7 +29,7 @@ impl Tools {
                     ToolAnnotations::new()
                         .read_only(read)
                         .destructive(!read)
-                        .open_world(false),
+                        .open_world(s.name == "director_generation_submit"),
                 )
         })
     }

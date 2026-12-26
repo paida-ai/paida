@@ -1,0 +1,264 @@
+//! A generation tool call is an intent, never a submission. An operator first
+//! reviews the actual media plan, then confirms its short-lived local handle.
+mod review;
+mod submit;
+
+use super::context;
+use crate::{
+    canvas::{Board, Id, Kind, Node},
+    imagery::Operation,
+    render::{self, VideoMode},
+    session::Result,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeSet, path::Path};
+
+pub(super) use review::Reviews;
+
+pub(super) const TOOL: &str = "propose_generation";
+
+/// Only an operator may choose a service or change the proposed prompt.
+/// Any change requires a fresh preflight.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationChoice {
+    pub service_id: Option<String>,
+    pub model: Option<String>,
+    pub prompt: Option<String>,
+    /// Omit to retain the proposal. A supplied set replaces all four values,
+    /// with omitted members using the provider's defaults.
+    pub parameters: Option<GenerationParameters>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationParameters {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect_ratio: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generate_audio: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationSource {
+    pub node_id: Id,
+    pub title: String,
+    pub kind: String,
+    pub label: String,
+    pub take_id: Option<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationPreview {
+    pub kind: String,
+    pub title: String,
+    pub prompt: String,
+    pub reference_ids: Vec<Id>,
+    pub text_reference_ids: Vec<Id>,
+    pub target_node_id: Option<Id>,
+    pub target_title: Option<String>,
+    pub sources: Vec<GenerationSource>,
+    pub video_mode: Option<VideoMode>,
+    pub aspect_ratio: Option<String>,
+    pub resolution: Option<String>,
+    pub seconds: Option<u32>,
+    pub generate_audio: Option<bool>,
+}
+
+/// The wire prompt includes linked text. It is available to the native
+/// confirmation sheet only. The transport receives IDs and a character count.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GenerationReview {
+    pub plan_id: String,
+    pub thread_id: Id,
+    pub message_id: Id,
+    pub call_id: String,
+    pub preview: GenerationPreview,
+    pub service_name: String,
+    pub estimate: render::Estimate,
+    pub canvas_id: Id,
+    pub revision: u64,
+    pub expires_in_secs: u64,
+    #[serde(skip)]
+    pub wire_prompt: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GenerationSubmission {
+    pub task_id: Id,
+    pub node_id: Id,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Intent {
+    kind: String,
+    title: String,
+    prompt: String,
+    reference_ids: Vec<Id>,
+    #[serde(default)]
+    text_reference_ids: Vec<Id>,
+    target_node_id: Option<Id>,
+    video_mode: Option<VideoMode>,
+    aspect_ratio: Option<String>,
+    resolution: Option<String>,
+    seconds: Option<u32>,
+    generate_audio: Option<bool>,
+}
+
+impl Intent {
+    pub(super) fn parse(value: &Value) -> Result<Self> {
+        crate::director_step::validate_generation_args(value)
+            .map_err(|_| "生成提案的参数、引用顺序或数量不符合要求")?;
+        serde_json::from_value(value.clone()).map_err(|_| "无法读取生成提案".into())
+    }
+
+    fn inputs(&self) -> impl Iterator<Item = Id> + '_ {
+        self.reference_ids
+            .iter()
+            .chain(&self.text_reference_ids)
+            .copied()
+    }
+
+    pub(super) fn check_scope(&self, refs: &BTreeSet<Id>) -> Result<()> {
+        for id in self.inputs().chain(self.target_node_id) {
+            if !refs.contains(&id) {
+                return Err(format!("生成提案使用了未在本轮显式引用的节点 {id}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn media_kind(&self) -> Kind {
+        if self.kind == "image" {
+            Kind::Image
+        } else {
+            Kind::Video
+        }
+    }
+
+    pub(super) fn preview(&self, board: &Board, root: &Path) -> Result<GenerationPreview> {
+        let target = self
+            .target_node_id
+            .map(|id| {
+                let node = board.get(id).ok_or("找不到指定的回填节点")?;
+                if node.kind != self.media_kind() || node.camera().is_some() {
+                    return Err("回填节点与提案的生成类型不匹配");
+                }
+                Ok(context::sanitize_ref_title(&node.title))
+            })
+            .transpose()?;
+        let mut sources = Vec::new();
+        for id in self.inputs() {
+            let node = board
+                .get(id)
+                .ok_or_else(|| format!("参考节点 {id} 已不存在"))?;
+            let label = if self.reference_ids.contains(&id) {
+                let base = visual_label(node)
+                    .ok_or_else(|| format!("节点 {id} 没有可发送的图片或封面"))?;
+                if node.kind == Kind::Video && is_stage_clip(board, root, node) {
+                    "3D 预演主候选封面"
+                } else {
+                    base
+                }
+            } else if node.kind == Kind::Text && !node.prompt.trim().is_empty() {
+                "文本正文"
+            } else {
+                return Err(format!("节点 {id} 不是有正文的文本节点"));
+            };
+            sources.push(GenerationSource {
+                node_id: id,
+                title: context::sanitize_ref_title(&node.title),
+                kind: context::kind_str(node.kind)?.into(),
+                label: label.into(),
+                take_id: node.roll.main().map(|c| c.id),
+            });
+        }
+        Ok(GenerationPreview {
+            kind: self.kind.clone(),
+            title: self.title.clone(),
+            prompt: self.prompt.clone(),
+            reference_ids: self.reference_ids.clone(),
+            text_reference_ids: self.text_reference_ids.clone(),
+            target_node_id: self.target_node_id,
+            target_title: target,
+            sources,
+            video_mode: self.video_mode,
+            aspect_ratio: self.aspect_ratio.clone(),
+            resolution: self.resolution.clone(),
+            seconds: self.seconds,
+            generate_audio: self.generate_audio,
+        })
+    }
+
+    pub(super) fn validate_destination(&self, board: &Board) -> Result<()> {
+        if let Some(id) = self.target_node_id {
+            let target = board.get(id).ok_or("找不到指定的回填节点")?;
+            if target.kind != self.media_kind() || target.camera().is_some() {
+                return Err("回填节点类型无效".into());
+            }
+            if target.kind == Kind::Image && target.image.is_some() {
+                return Err("图片只能回填到空图片节点，请改为新建结果".into());
+            }
+            for source in self.inputs() {
+                if !board.has_link(source, id) && !board.can_connect(source, id) {
+                    return Err("引用与回填节点之间会产生循环，请另选目标".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A captured picture already carries a durable recipe. Never infer an
+/// association from user-editable titles or from the latest selected stage.
+pub(super) fn visual_label(node: &Node) -> Option<&'static str> {
+    match node.kind {
+        Kind::Image if node.image.is_some() => {
+            if let Some(recipe) = node.recipe.as_ref()
+                && matches!(recipe.operation, Operation::StageShot { .. })
+                && node.image.as_ref() == Some(&recipe.source)
+            {
+                if recipe
+                    .source
+                    .file_name()?
+                    .to_string_lossy()
+                    .starts_with("stage-depth-")
+                {
+                    return Some("3D 深度图");
+                }
+                return Some("3D 机位照片");
+            }
+            Some("参考图")
+        }
+        Kind::Stage3D if node.stage.as_ref()?.poster.is_some() => Some("3D 片场封面"),
+        Kind::Video if node.roll.main().is_some() => Some("视频主候选封面"),
+        _ => None,
+    }
+}
+
+fn is_stage_clip(board: &Board, root: &Path, node: &Node) -> bool {
+    let Some(take) = node.roll.main() else {
+        return false;
+    };
+    board
+        .inputs(node.id)
+        .into_iter()
+        .filter_map(|id| board.get(id)?.stage.as_ref())
+        .any(|stage| {
+            crate::stage::load_stage_history_file(root, &stage.stage_id).is_ok_and(|items| {
+                items.iter().any(|item| {
+                    item.kind == crate::stage3d::StageHistoryKind::Video && item.file == take.file
+                })
+            })
+        })
+}

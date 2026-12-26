@@ -453,6 +453,8 @@ def reopen(command,project,result):
             ("task_dismiss",{"task_id":1}),
             ("director_history",{}),
             ("director_send",{"prompt":"x","confirm":True}),
+            ("director_generation_plan",{"thread_id":1,"message_id":2,"call_id":"probe"}),
+            ("director_generation_submit",{"thread_id":1,"message_id":2,"call_id":"probe","plan_id":"none","confirm":True}),
             ("audio_player",{"action":"status"}),
         ]:
             c.send("tools/call",{"name":name,"arguments":args},unlisted=True)

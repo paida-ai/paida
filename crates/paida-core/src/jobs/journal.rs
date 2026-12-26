@@ -1,6 +1,8 @@
 //! Device-local persisted task journal (`tasks.json`, Unix `0600`).
 //! Never stores API keys, auth headers, URLs, response bodies, or host paths.
 //! Never enters project directories or `main.canvas.json`.
+pub(crate) mod ownership;
+
 use crate::{
     canvas::Id,
     generation::{Capability, sha256_hex},
@@ -292,7 +294,119 @@ impl TaskJournal {
             .unwrap_or_default()
     }
 
+    // Lock a stable sidecar. The journal itself is replaced by rename, so a
+    // lock on that file would protect a stale inode after the first write.
+    fn lock_for_update(path: &Path) -> Result<fs::File, String> {
+        let dir = path.parent().ok_or("任务日志路径无效")?;
+        let mut name = path.file_name().ok_or("任务日志路径无效")?.to_owned();
+        name.push(".lock");
+        let sidecar = dir.join(name);
+        fs::create_dir_all(dir).map_err(|_| "无法创建任务日志目录")?;
+        if fs::symlink_metadata(&sidecar).is_ok_and(|md| !md.is_file()) {
+            return Err("任务日志锁路径无效".into());
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options.open(sidecar).map_err(|_| "无法打开任务日志锁")?;
+        lock.lock().map_err(|_| "无法锁定任务日志")?;
+        Ok(lock)
+    }
+
+    // The tolerant snapshot returned by load() must never be written back
+    // on an error. Only an absent journal permits starting from an empty list.
+    fn read_checked(path: &Path) -> Result<Self, String> {
+        match fs::symlink_metadata(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Ok(md) if md.is_file() && md.len() <= MAX_FILE_BYTES => {}
+            _ => return Err("无法访问任务日志，未写入".into()),
+        }
+        let bytes = fs::read(path).map_err(|_| "无法读取任务日志，未写入")?;
+        let existing: Self =
+            serde_json::from_slice(&bytes).map_err(|_| "无法识别任务日志，请先检查本机记录")?;
+        if existing.version != JOURNAL_VERSION
+            || existing.entries.iter().any(|e| !e.has_relative_paths())
+        {
+            return Err("任务日志版本或路径无效，未写入".into());
+        }
+        Ok(existing)
+    }
+
+    /// Serialize the entire local read, edit and atomic replacement across
+    /// processes. Return true to persist changes. Do not call back into the
+    /// journal or perform network work while the lock is held.
+    pub fn update(
+        path: &Path,
+        edit: impl FnOnce(&mut Self) -> Result<bool, String>,
+    ) -> Result<Self, String> {
+        let _lock = Self::lock_for_update(path)?;
+        let mut journal = Self::read_checked(path)?;
+        if edit(&mut journal)? {
+            journal.write_atomic(path)?;
+        }
+        Ok(journal)
+    }
+
+    /// Reopen only this project's jobs, or only the standalone creation list
+    /// when there is no project key. Recheck the scope on the locked snapshot.
+    pub fn load_after_restart(path: &Path, project: Option<&str>) -> Result<Self, String> {
+        let abandoned = |entry: &JournalEntry| {
+            entry.status == "running"
+                && match project {
+                    Some(key) => {
+                        entry.scope == TaskScope::CanvasNode
+                            && entry.project_key.as_deref() == Some(key)
+                    }
+                    None => entry.scope == TaskScope::StandaloneCreation,
+                }
+        };
+        let snapshot = Self::read_checked(path)?;
+        if !snapshot.entries.iter().any(abandoned) {
+            // An ordinary project open should not create device files.
+            return Ok(snapshot);
+        }
+        let mut markers = Vec::new();
+        let reopened = Self::update(path, |journal| {
+            let now = current_epoch_s();
+            let mut dirty = false;
+            for entry in journal.entries.iter_mut().filter(|e| abandoned(e)) {
+                if let Some(project) = project {
+                    if entry.external_id.is_none() {
+                        ownership::restore(path, project, entry);
+                    }
+                    markers.push((project, entry.task_id));
+                }
+                if entry.external_id.is_some() {
+                    entry.status = "interrupted".into();
+                    entry.message = "上次退出前任务尚未完成，可尝试只读核对外部结果".into();
+                } else {
+                    entry.status = "failed".into();
+                    entry.message =
+                        "上次退出前尚未取得外部任务号，不能确认是否受理。请先向服务商核对，切勿盲目重发".into();
+                }
+                entry.updated_epoch_s = now;
+                dirty = true;
+            }
+            Ok(dirty)
+        })?;
+        for (project, task) in markers {
+            ownership::clear(path, project, task);
+        }
+        Ok(reopened)
+    }
+
+    /// Replace a complete snapshot. Incremental writers should use update().
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        let _lock = Self::lock_for_update(path)?;
+        Self::read_checked(path)?;
+        self.write_atomic(path)
+    }
+
+    fn write_atomic(&self, path: &Path) -> Result<(), String> {
         if self.entries.iter().any(|e| !e.has_relative_paths()) {
             return Err("任务日志只允许保存项目相对路径".into());
         }
@@ -384,13 +498,33 @@ impl TaskJournal {
     }
 }
 
+/// A newly confirmed director job must have a recoverable local record
+/// before it can leave the machine. A corrupt store must never be silently
+/// replaced with an empty one in this path.
+pub(super) fn reserve(entry: JournalEntry) -> Result<(), String> {
+    let path = task_journal_path()?;
+    TaskJournal::update(&path, |journal| {
+        if journal.get(entry.task_id).is_some() {
+            return Err("任务编号冲突，请重新查看费用".into());
+        }
+        if journal
+            .entries
+            .iter()
+            .filter(|e| e.is_pending() || e.is_recoverable())
+            .count()
+            >= MAX_ENTRIES
+        {
+            return Err("待核对任务过多，请先处理任务中心的记录".into());
+        }
+        journal.upsert(entry);
+        Ok(true)
+    })?;
+    Ok(())
+}
+
 pub(crate) fn update_journal_entry(f: impl FnOnce(&mut TaskJournal) -> bool) {
-    let Ok(path) = task_journal_path() else {
-        return;
-    };
-    let mut journal = TaskJournal::load(&path);
-    if f(&mut journal) {
-        let _ = journal.save(&path);
+    if let Ok(path) = task_journal_path() {
+        let _ = TaskJournal::update(&path, |journal| Ok(f(journal)));
     }
 }
 
@@ -399,3 +533,6 @@ pub(crate) fn current_epoch_s() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
+
+#[cfg(test)]
+mod checks;

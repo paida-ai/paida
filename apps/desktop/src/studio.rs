@@ -604,6 +604,9 @@ pub fn view(s: &Studio, cx: &mut Cx<Studio>) -> El {
 }
 
 fn workspace(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El {
+    if s.gen_ui.generation.is_some() {
+        return services::generation_view(s, w, h);
+    }
     if s.gen_ui.settings() {
         return services::settings_view(s, w, h);
     }

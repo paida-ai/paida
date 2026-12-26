@@ -1,6 +1,7 @@
 //! Strict proposal validation, preview generation, staleness checks, and
 //! single-undo transaction execution against the originally explicit refs.
 use super::context::{MAX_NODE_ID, extract_tool_call_id, kind_str, node_fingerprint, role_str};
+use super::generation::{self, GenerationPreview, Intent};
 use crate::{
     Session,
     canvas::{AssetRole, Board, Id, Kind},
@@ -61,6 +62,8 @@ pub struct ProposalPreview {
     pub drafts: Vec<DraftPreview>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stage_edits: Vec<StagePreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<GenerationPreview>,
     pub stale_refs: Vec<u64>,
     pub valid: bool,
     pub issue: Option<String>,
@@ -94,6 +97,7 @@ pub(crate) enum ParsedProposal {
     DraftNodes(Vec<DraftSpec>),
     RevisePrompt(ReviseSpec),
     StageApply(StageApplySpec),
+    Generation(Box<Intent>),
 }
 
 pub(crate) struct ProposalContext {
@@ -121,6 +125,7 @@ pub(crate) fn validate_call_against_refs(
     }
     let parsed = parse_proposal_args(name, arguments)?;
     match &parsed {
+        ParsedProposal::Generation(intent) => intent.check_scope(explicit_refs)?,
         ParsedProposal::DraftNodes(nodes) => {
             for spec in nodes {
                 for &input_id in &spec.inputs {
@@ -255,6 +260,7 @@ pub fn preview_on_canvas(
         targets: Vec::new(),
         drafts: Vec::new(),
         stage_edits: Vec::new(),
+        generation: None,
         stale_refs: Vec::new(),
         valid: false,
         issue: None,
@@ -294,6 +300,22 @@ pub fn preview_on_canvas(
     };
 
     match &parsed {
+        ParsedProposal::Generation(intent) => {
+            match intent.preview(board, root) {
+                Ok(details) => preview.generation = Some(details),
+                Err(issue) => {
+                    preview.stale_refs = find_stale_refs(board, root, user_refs);
+                    preview.issue = Some(issue);
+                    return preview;
+                }
+            }
+            if proposal.status == "pending"
+                && let Err(issue) = intent.validate_destination(board)
+            {
+                preview.issue = Some(issue);
+                return preview;
+            }
+        }
         ParsedProposal::DraftNodes(nodes) => {
             for spec in nodes {
                 let kind = kind_str(spec.kind).unwrap_or("text").to_owned();
@@ -331,12 +353,15 @@ pub fn preview_on_canvas(
                 .as_ref()
                 .and_then(|st| crate::stage::load_stage_scene_file(root, &st.stage_id).ok())
                 .is_some_and(|scene| {
-                    scene.calibration.room.as_ref().is_some_and(|r| {
-                        r.source == paida_stage3d::GeometrySource::Measured
-                    }) || scene
-                        .props
-                        .iter()
-                        .any(|p| p.source == paida_stage3d::GeometrySource::Measured)
+                    scene
+                        .calibration
+                        .room
+                        .as_ref()
+                        .is_some_and(|r| r.source == paida_stage3d::GeometrySource::Measured)
+                        || scene
+                            .props
+                            .iter()
+                            .any(|p| p.source == paida_stage3d::GeometrySource::Measured)
                 });
             preview.stage_edits.push(StagePreview {
                 node_id: spec.node_id,
@@ -401,6 +426,7 @@ pub(crate) fn execute_proposal(
     let fallback_anchor = user_refs.first().map(|r| r.node_id);
 
     session.transaction(|s| match parsed {
+        ParsedProposal::Generation(_) => Err("生成任务需要单独核对费用和确认".into()),
         ParsedProposal::DraftNodes(nodes) => {
             let items: Vec<(Option<Id>, [f32; 2])> = nodes
                 .iter()
@@ -457,6 +483,9 @@ pub(crate) fn tool_outcome_text(
 
 fn parse_proposal_args(name: &str, args: &Value) -> Result<ParsedProposal, String> {
     match name {
+        generation::TOOL => Intent::parse(args)
+            .map(Box::new)
+            .map(ParsedProposal::Generation),
         "draft_nodes" => parse_draft_nodes(args).map(ParsedProposal::DraftNodes),
         "revise_prompt" => parse_revise_prompt(args).map(ParsedProposal::RevisePrompt),
         "stage_apply" => parse_stage_apply(args).map(ParsedProposal::StageApply),
@@ -482,7 +511,12 @@ fn parse_stage_apply(args: &Value) -> Result<StageApplySpec, String> {
         return Err("stage_apply.ops 需包含 1 至 32 条操作".into());
     }
     let ops: Vec<paida_stage3d::StageOp> = serde_json::from_value(Value::Array(raw_ops.clone()))
-        .map_err(|e| format!("stage_apply.ops 参数无效：{}", e.to_string().chars().take(120).collect::<String>()))?;
+        .map_err(|e| {
+            format!(
+                "stage_apply.ops 参数无效：{}",
+                e.to_string().chars().take(120).collect::<String>()
+            )
+        })?;
     Ok(StageApplySpec {
         node_id,
         summary,
@@ -501,8 +535,7 @@ fn stage_op_referenced_nodes(ops: &[paida_stage3d::StageOp]) -> Vec<u64> {
                     ids.push(*id);
                 }
             }
-            StageOp::AddProp { material_node, .. }
-            | StageOp::UpdateProp { material_node, .. } => {
+            StageOp::AddProp { material_node, .. } | StageOp::UpdateProp { material_node, .. } => {
                 if let Some(id) = material_node {
                     ids.push(*id);
                 }

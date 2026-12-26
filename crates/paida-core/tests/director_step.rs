@@ -1,4 +1,4 @@
-use paida_core::director_step::{Step, tools};
+use paida_core::director_step::{Step, tools, validate_generation_args};
 use serde_json::{Value, json};
 
 const MAX_NODE_ID: u64 = 9_007_199_254_740_991;
@@ -30,13 +30,21 @@ fn sample_revise(node_id: Value, prompt: &str, title: Option<&str>) -> Value {
 #[test]
 fn tool_schemas_are_strict_and_minimal() {
     let defs = tools();
-    assert_eq!(defs.len(), 3);
+    assert_eq!(defs.len(), 4);
 
     let names: Vec<&str> = defs
         .iter()
         .map(|tool| tool["name"].as_str().expect("tool name"))
         .collect();
-    assert_eq!(names, vec!["draft_nodes", "revise_prompt", "stage_apply"]);
+    assert_eq!(
+        names,
+        vec![
+            "draft_nodes",
+            "revise_prompt",
+            "stage_apply",
+            "propose_generation"
+        ]
+    );
 
     for tool in &defs {
         let obj = tool.as_object().expect("tool object");
@@ -67,6 +75,29 @@ fn tool_schemas_are_strict_and_minimal() {
     assert_eq!(
         revise_params["properties"]["node_id"]["maximum"],
         MAX_NODE_ID
+    );
+
+    let generation = &defs[3]["parameters"];
+    assert_eq!(
+        generation["required"],
+        json!(["kind", "title", "prompt", "reference_ids"])
+    );
+    let props = &generation["properties"];
+    assert_eq!(props.as_object().unwrap().len(), 11);
+    assert_eq!(props["kind"]["enum"], json!(["image", "video"]));
+    assert_eq!(props["title"]["maxLength"], 512);
+    assert_eq!(props["prompt"]["maxLength"], 8192);
+    for key in ["reference_ids", "text_reference_ids"] {
+        assert_eq!(props[key]["maxItems"], 8);
+        assert_eq!(props[key]["uniqueItems"], true);
+        assert_eq!(props[key]["items"]["maximum"], MAX_NODE_ID);
+    }
+    assert_eq!(props["target_node_id"]["maximum"], MAX_NODE_ID);
+    assert_eq!(props["seconds"]["maximum"], 600);
+    assert_eq!(props["generate_audio"]["type"], "boolean");
+    assert_eq!(
+        props["video_mode"]["enum"],
+        json!(["reference", "first_last_frame"])
     );
 
     let schema_text = serde_json::to_string(&defs).expect("serialize schemas");
@@ -497,4 +528,60 @@ fn symbol_injection_and_prototype_keys_remain_inert_data() {
             .finish("stop\"); globalThis.pwned=1; //")
             .is_err()
     );
+}
+
+fn generation(kind: &str) -> Value {
+    json!({"kind":kind, "title":"车站分镜", "prompt":" 保留原文\n重新布光 ", "reference_ids":[]})
+}
+
+#[test]
+fn generation_calls_are_separate_and_preserve_upload_order_and_text() {
+    let image = generation("image");
+    let video = json!({
+        "kind":"video", "title":"向前推镜", "prompt":"平移\n切至近景",
+        "reference_ids":[MAX_NODE_ID, 1], "text_reference_ids":[7, 4],
+        "target_node_id":9, "aspect_ratio":"16:9", "resolution":"1080p",
+        "video_mode":"first_last_frame", "seconds":600, "generate_audio":false
+    });
+    let mut step = Step::new().unwrap();
+    step.call("image_1", "propose_generation", &image).unwrap();
+    step.call("video_2", "propose_generation", &video).unwrap();
+    let out = step.finish("tool_calls").unwrap();
+    assert_eq!(out.calls.len(), 2);
+    assert_eq!(out.calls[0].id, "image_1");
+    assert_eq!(out.calls[0].arguments, image);
+    assert_eq!(out.calls[1].id, "video_2");
+    assert_eq!(out.calls[1].arguments, video);
+}
+
+#[test]
+fn generation_host_and_step_agree_on_optional_and_excess_fields() {
+    let mut step = Step::new().unwrap();
+    let mut image = generation("image");
+    image["reference_ids"] = json!([1, 2, 3, 4, 5, 6, 7, 8]);
+    image["text_reference_ids"] = json!([18, 17, 16, 15, 14, 13, 12, 11]);
+    for (field, value) in [
+        ("confirm", json!(true)),
+        ("model", json!("other")),
+        ("target_node_id", json!(1)),
+        ("text_reference_ids", json!([1])),
+        ("reference_ids", json!([1, 1])),
+        ("seconds", json!(3)),
+        ("video_mode", json!("reference")),
+        ("generate_audio", json!(false)),
+        ("resolution", Value::Null),
+    ] {
+        let mut bad = image.clone();
+        bad[field] = value;
+        assert!(validate_generation_args(&bad).is_err(), "{field}");
+        assert!(
+            step.call("new", "propose_generation", &bad).is_err(),
+            "{field}"
+        );
+    }
+    validate_generation_args(&image).unwrap();
+    step.call("new", "propose_generation", &image).unwrap();
+    let out = step.finish("tool_calls").unwrap();
+    assert_eq!(out.calls.len(), 1);
+    assert_eq!(out.calls[0].arguments, image);
 }

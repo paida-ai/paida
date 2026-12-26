@@ -102,7 +102,7 @@
     },
     {
       "local": "features/timeline-extras",
-      "responsibility": "提议、确认和拒绝",
+      "responsibility": "提案处理状态、回填节点与本机任务回执",
       "archive": {
         "path": "features/timeline-extras",
         "tree": "5c017b91a434c957b6a1e2902b7ff05911b741b3"
@@ -172,7 +172,7 @@
     },
     {
       "local": "crates/paida-runtime",
-      "responsibility": "导演会话状态、工具输入和终止",
+      "responsibility": "导演会话状态、生成提案与其他工具的输入校验、终止",
       "archive": {
         "path": "crates/opencode-runtime",
         "tree": "f70ed606760ba4a99277c15f7b13e2cb45a70d01"
@@ -220,7 +220,7 @@
     },
     {
       "local": "crates/session-view",
-      "responsibility": "独立于桌面宿主的会话时间线",
+      "responsibility": "独立于桌面宿主的会话时间线、提案卡片与费用查看入口",
       "archive": {
         "path": "crates/session-view",
         "tree": "f292013f8ce6cf78564b4e73c94acaf8ac8cb71f"
@@ -232,7 +232,7 @@
     },
     {
       "local": "crates/paida-core",
-      "responsibility": "项目画布、素材归属、剪辑序列、任务、上游文字与图片映射、文本节点生成与导演上下文预算",
+      "responsibility": "项目画布、素材归属、剪辑、任务账本、图文映射、文本节点生成、导演上下文与生成预检和确认",
       "paida_specific": true
     },
     {
@@ -242,7 +242,7 @@
     },
     {
       "local": "crates/paida-service",
-      "responsibility": "项目宿主、画布与剪辑序列、图文引用预检、文本节点生成与导演选档的 MCP 和 HTTP 契约",
+      "responsibility": "项目宿主、画布与剪辑、图文引用、文本生成、导演选档及生成提案的 MCP 和 HTTP 契约与权限",
       "paida_specific": true
     },
     {
@@ -252,7 +252,7 @@
     },
     {
       "local": "apps/desktop",
-      "responsibility": "桌面入口、文本模型表单与节点写作、图文参考选择与发送预览、项目画布与素材导航、分镜与选片、平台适配",
+      "responsibility": "桌面入口、模型设置与节点写作、3D 预演引用、生成审核、项目画布与素材导航、分镜与选片、平台适配",
       "archive": {
         "path": "apps/desktop",
         "tree": "059785b19a7f1020d2110ac1e95bb6ebec4ba1c3"

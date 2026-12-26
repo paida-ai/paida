@@ -327,7 +327,9 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
         };
         disabled_submit(&tip)
     } else {
-        let tip = if video
+        let tip = if let Some(note) = s.director_reuse_issue(id) {
+            note.to_owned()
+        } else if video
             && vmode == render::VideoMode::FirstLastFrame
             && super::keyframes::has_missing_first_frame(s, id)
         {

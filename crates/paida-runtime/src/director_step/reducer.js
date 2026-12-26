@@ -319,8 +319,9 @@
     }
   }
 
-  function validateToolCall(name, args) {
+  function validateToolCall(name, args, validateGeneration) {
     validateJsonDepth(args, 0);
+    if (name === "propose_generation") return validateGeneration(args);
     if (name === "draft_nodes") {
       if (!isPlainObject(args)) {
         throw new ErrorCtor("draft_nodes arguments must be a JSON object");
@@ -798,7 +799,10 @@
     throw new ErrorCtor("unrecognized step finish reason");
   }
 
-  return function createDirectorTurn() {
+  return function createDirectorTurn(makeGenerationValidator) {
+    const validateGeneration = makeGenerationValidator({
+      validateObjectKeys, validateNodeId, validatePrompt, hasForbiddenTitleChar, utf8ByteLength,
+    });
     const liveText = createLiveText();
     const publisher = createStreamEventPublisher(ASSISTANT_MESSAGE_ID, liveText);
     let textOpen = false;
@@ -835,7 +839,8 @@
     function call(id, name, rawArgsJson) {
       ensureOpen();
       validateCallId(id);
-      if (name !== "draft_nodes" && name !== "revise_prompt" && name !== "stage_apply") {
+      if (name !== "draft_nodes" && name !== "revise_prompt" &&
+          name !== "stage_apply" && name !== "propose_generation") {
         throw new ErrorCtor("unrecognized director tool name");
       }
       if (typeof rawArgsJson !== "string") {
@@ -856,7 +861,7 @@
       } catch (_err) {
         throw new ErrorCtor("tool arguments could not be parsed as JSON");
       }
-      const validated = validateToolCall(name, parsed);
+      const validated = validateToolCall(name, parsed, validateGeneration);
       publisher.publish({ type: "tool-input-start", id, name });
       publisher.publish({ type: "tool-input-delta", id, name, text: rawArgsJson });
       publisher.publish({ type: "tool-input-end", id, name });
