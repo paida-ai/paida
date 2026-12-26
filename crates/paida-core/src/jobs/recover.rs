@@ -11,7 +11,9 @@ use super::{
 use crate::{
     Session,
     canvas::Id,
-    generation::{Capability, ReceiptStore, receipts_path, recover_receipt},
+    generation::{
+        Capability, ReceiptStore, receipts_path, recover_receipt_for_capability as recover_task,
+    },
     project::uid,
     render::{Generated, Origin, cleanup_returned, materialize_media},
 };
@@ -249,7 +251,7 @@ impl Session {
             stop,
             dest,
             wake,
-            move || match recover_receipt(&profile, &gen_receipt, &stop_flag) {
+            move || match recover_task(&profile, &gen_receipt, cap, &stop_flag) {
                 Ok(Some(bytes)) => {
                     if let Some(binding) = audio_binding {
                         let origin = crate::audio::AudioOrigin {
@@ -576,6 +578,17 @@ impl Session {
         {
             return Err("任务仍在执行中，无法移除".into());
         }
+        // The remote ID on a GET belongs to the original generation. A
+        // dismissed lookup must never delete the original account binding.
+        if let Some(pos) = self
+            .jobs
+            .finished_lookups
+            .iter()
+            .position(|(_, lookup)| lookup.task_id == task_id)
+        {
+            self.jobs.finished_lookups.remove(pos);
+            return Ok(true);
+        }
         let mut removed = false;
         let mut svc_ext: Option<(String, String)> = None;
         if self.should_persist_journal() {
@@ -607,6 +620,11 @@ impl Session {
                 svc_ext = Some((s, e));
             }
             removed = true;
+        }
+        if removed {
+            self.jobs
+                .finished_lookups
+                .retain(|(source, _)| *source != task_id);
         }
         if let Some((svc, ext)) = svc_ext
             && let Ok(rpath) = receipts_path()

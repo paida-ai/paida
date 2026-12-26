@@ -29,7 +29,8 @@ pub use client::{
     CatalogModel, CatalogProbe, ErrorKind, GenError, Receipt, ReceiptStatus, ReceiptStore,
     account_hash, classify_network_error, endpoint_hint, generate, generate_with,
     generate_with_local_receipt, idempotency_key, idempotency_key_with_extras, probe,
-    probe_catalog, probe_hint, receipts_path, recover_receipt, redact_error_body, sha256_hex,
+    probe_catalog, probe_hint, receipts_path, recover_receipt, recover_receipt_for_capability,
+    redact_error_body, sha256_hex,
 };
 pub use comfy::Workflow;
 pub use custom::{Encoding, HttpMapping};

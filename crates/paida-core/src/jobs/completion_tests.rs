@@ -8,6 +8,47 @@ use crate::{
 use std::{fs, process::Command, time::Duration};
 
 #[test]
+fn many_lookup_results_are_bounded_and_never_evict_the_original_job() {
+    let mut session = Session::default();
+    let original = Receipt {
+        task_id: 1,
+        status: "needs_reconciliation",
+        node_id: Some(9),
+        take_id: None,
+        message: String::new(),
+        service_id: None,
+        external_id: None,
+        percent: None,
+        kind: Some("video"),
+        model_id: None,
+        recoverable: true,
+        created_epoch_s: 1,
+        updated_epoch_s: 1,
+    };
+    session.jobs.receipts.push_back(original.clone());
+    for id in 2..=140 {
+        session.jobs.receipts.push_back(Receipt {
+            task_id: id,
+            status: "pending",
+            node_id: None,
+            ..original.clone()
+        });
+        session.jobs.finish_lookup(original.task_id, id);
+    }
+    assert_eq!(session.jobs.finished_lookups.len(), 64);
+    assert_eq!(session.jobs.receipts().count(), 1);
+    assert_eq!(session.list_tasks(true, true)[0].task_id, 1);
+    assert!(session.jobs.receipt(76).is_none());
+    assert_eq!(session.jobs.receipt(77).unwrap().status, "pending");
+    assert!(session.dismiss_task(140).unwrap());
+    assert!(session.jobs.receipt(140).is_none());
+    assert!(session.jobs.receipt(1).unwrap().recoverable);
+    assert!(session.dismiss_task(1).unwrap());
+    assert!(session.jobs.finished_lookups.is_empty());
+    assert!(session.list_tasks(true, true).is_empty());
+}
+
+#[test]
 fn external_receipt_arriving_during_completion_is_not_lost() {
     let name = thread::current().name().unwrap().to_owned();
     if std::env::var("PAIDA_TEST_RECEIPT_RACE").as_deref() == Ok(&name) {

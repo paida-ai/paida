@@ -69,6 +69,20 @@ python3 -X utf8 tools/test_director_generation.py
 python3 -X utf8 tools/check-director-generation.py target/release/paida target/director-generation --film
 ```
 
+## 12.4 的候选和只读恢复
+
+一次生成有一个原始任务号和一条持久回执。每次 `task_reconcile` 另外返回一个查询号，可以用 `task_get` 读取查询结果。查询结束后只在当前会话保留最近 64 份查询结果，任务中心、画布状态和待核对列表都按原始任务显示。移除查询号只释放临时结果。只有原任务持有供应商回执，清除原任务时同时释放与之相关的临时结果。
+
+画布与独立生成页从已有任务记录读取原始生成能力。ComfyUI 的实时轮询和重开核对使用[同一个输出筛选函数](crates/paida-generation/src/comfy.rs)。它先按工作流指定的输出节点与目标媒体类型筛选，同类型的多个输出节点仍须明确指定。任务处于排队或执行状态时，原任务继续保留外部号，核对不会重新提交。
+
+以下测试只需要仓库样例、开发机的媒体工具与本机回环端口。测试数据和账本由测试自行隔离。
+
+```sh
+cargo test --manifest-path crates/Cargo.toml --release --locked -p paida-generation --test comfy_recovery
+cargo test --manifest-path crates/Cargo.toml --release --locked -p paida-core --test comfy_recovery
+cargo test --manifest-path crates/Cargo.toml --release --locked -p paida-service --test recovery_10
+```
+
 ## 如何对照上游
 
 [目录清单](upstream/opencode-rune.json)记录每个目录的 Git 树对象和使用目的。根目录执行以下命令检查本地映射、传递依赖、功能隔离和语义色。首次检出先用 Cargo 获取两套锁定依赖。工作区中的两个 Cargo 清单使服务器可以仅编译无界面部分。

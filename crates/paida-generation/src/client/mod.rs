@@ -278,6 +278,26 @@ pub fn recover_receipt(
     receipt: &Receipt,
     stop: &AtomicBool,
 ) -> std::result::Result<Option<Vec<u8>>, GenError> {
+    recover_receipt_inner(profile, receipt, None, stop)
+}
+
+/// Reconcile with the original journal capability so a ComfyUI preview image
+/// cannot be mistaken for the requested video (or vice versa).
+pub fn recover_receipt_for_capability(
+    profile: &Profile,
+    receipt: &Receipt,
+    capability: Capability,
+    stop: &AtomicBool,
+) -> std::result::Result<Option<Vec<u8>>, GenError> {
+    recover_receipt_inner(profile, receipt, Some(capability), stop)
+}
+
+fn recover_receipt_inner(
+    profile: &Profile,
+    receipt: &Receipt,
+    capability: Option<Capability>,
+    stop: &AtomicBool,
+) -> std::result::Result<Option<Vec<u8>>, GenError> {
     check_stop(stop).map_err(|m| GenError::rejected("cancelled", m))?;
     super::validate_profile(profile).map_err(|m| GenError::rejected("invalid_profile", m))?;
     if profile.id != receipt.service_id {
@@ -315,11 +335,12 @@ pub fn recover_receipt(
         ));
     }
     let receipt_file = receipts_path().ok();
-    let media_kind = if profile.driver == Driver::Plugin {
-        super::plugin::media_kind_for_model(profile, &receipt.model)
-    } else {
-        MediaKind::Video
+    let expected = match profile.driver {
+        Driver::Plugin => Some(super::plugin::media_kind_for_model(profile, &receipt.model)),
+        Driver::Comfyui => super::comfy::recovery_kind(profile, &receipt.model, capability)?,
+        _ => Some(MediaKind::Video),
     };
+    let media_kind = expected.unwrap_or(MediaKind::Video);
     event_loop()?.block_on(async {
         let wire = Wire::new_media(
             profile,
@@ -360,6 +381,10 @@ pub fn recover_receipt(
             .get(&path)
             .map_err(|m| GenError::rejected("invalid_path", m))?;
         match wire.response_checked(req).await? {
+            Reply::Bytes(_) if profile.driver == Driver::Comfyui => Err(GenError::unknown(
+                "invalid_json",
+                "ComfyUI 历史记录格式异常",
+            )),
             Reply::Bytes(b) => {
                 wire.mark_succeeded();
                 Ok(Some(b))
@@ -369,7 +394,10 @@ pub fn recover_receipt(
                     super::compatible::recover(&wire, &receipt.external_id, &state).await
                 }
                 Driver::Custom => super::custom::recover(&wire, &receipt.external_id, &state).await,
-                Driver::Comfyui => super::comfy::recover(&wire, &receipt.external_id, &state).await,
+                Driver::Comfyui => {
+                    super::comfy::result_from_history(&wire, &receipt.external_id, &state, expected)
+                        .await
+                }
                 Driver::Plugin => unreachable!(),
             },
         }

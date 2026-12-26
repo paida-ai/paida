@@ -2,7 +2,7 @@
 //! for named inputs only; model names, node classes and links stay fixed.
 use crate::{
     Capability, Input, Profile, Result,
-    client::{GenError, Reply, Wire},
+    client::{GenError, MediaKind, Reply, Wire},
     custom,
     settings::nonce,
     template::{self, Bindings},
@@ -298,87 +298,53 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
                 ));
             }
         };
-        let Some(job) = value.get(&id) else {
-            w.note("ComfyUI 排队或执行中", None);
-            continue;
-        };
-        let state = job["status"]["status_str"].as_str().unwrap_or("");
-        if matches!(
-            state,
-            "error" | "failed" | "interrupted" | "cancelled" | "canceled"
-        ) {
-            w.mark_failed();
-            return Err(GenError::unknown(
-                "remote_failed",
-                "ComfyUI 工作流执行失败或已停止",
-            ));
-        }
-        if job["status"]["completed"] == false {
-            continue;
-        }
-        let outputs = job["outputs"]
-            .as_object()
-            .ok_or_else(|| GenError::unknown("no_output", "ComfyUI 任务没有输出"))?;
-        let wanted: &[&str] = if input.capability.video() {
-            &["videos", "gifs", "images"]
+        let kind = if input.capability.video() {
+            MediaKind::Video
         } else {
-            &["images"]
+            MediaKind::Image
         };
-        let mut files = Vec::new();
-        for (node, out) in outputs {
-            if wf.output_node.as_ref().is_some_and(|v| v != node) {
-                continue;
-            }
-            for field in wanted {
-                for asset in out[*field].as_array().into_iter().flatten() {
-                    let Some(name) = asset["filename"].as_str() else {
-                        continue;
-                    };
-                    let kind = asset["type"].as_str().unwrap_or("output");
-                    if kind != "output" && !(kind == "temp" && wf.output_node.is_some()) {
-                        continue;
-                    }
-                    let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
-                    let media = if input.capability.video() {
-                        matches!(ext.as_str(), "mp4" | "mov" | "webm" | "m4v" | "mkv")
-                    } else {
-                        matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp")
-                    };
-                    if media {
-                        files.push((node, name, asset["subfolder"].as_str().unwrap_or(""), kind));
-                    }
-                }
-            }
+        if let Some(bytes) = result_from_history(w, &id, &value, Some(kind)).await? {
+            return Ok(bytes);
         }
-        let &(node, name, folder, kind) = files.first().ok_or_else(|| {
-            GenError::unknown(
-                "no_matching_output",
-                "没有匹配的 ComfyUI 输出，请检查保存节点或输出编号",
-            )
-        })?;
-        if files.iter().any(|(other, _, _, _)| *other != node) {
-            return Err(GenError::unknown(
-                "multiple_outputs",
-                "工作流有多个结果节点，请在配置指定 output_node",
-            ));
-        }
-        safe_path(name, folder).map_err(|m| GenError::unknown("invalid_output_name", m))?;
-        w.mark_succeeded();
-        let req = w
-            .get("/view")
-            .map_err(|m| GenError::unknown("invalid_path", m))?
-            .query(&[("filename", name), ("subfolder", folder), ("type", kind)]);
-        return w
-            .fetch(req)
-            .await
-            .map_err(|m| GenError::unknown("download_failed", m));
     }
 }
 
-pub async fn recover(
+/// Older receipt callers did not carry the original job capability. Only infer
+/// a kind when the actual model (or uncatalogued workflow) is unambiguous.
+pub(crate) fn recovery_kind(
+    profile: &Profile,
+    model: &str,
+    capability: Option<Capability>,
+) -> std::result::Result<Option<MediaKind>, GenError> {
+    let model = profile.models.iter().find(|m| m.id == model);
+    let mut image = false;
+    let mut video = false;
+    for &cap in &profile.capabilities {
+        if capability.is_some_and(|expected| expected != cap)
+            || model.is_some_and(|m| !m.capabilities.contains(&cap))
+        {
+            continue;
+        }
+        image |= cap.image();
+        video |= cap.video();
+    }
+    match (image, video) {
+        (true, false) => Ok(Some(MediaKind::Image)),
+        (false, true) => Ok(Some(MediaKind::Video)),
+        (true, true) => Ok(None),
+        (false, false) => Err(GenError::rejected(
+            "unsupported_capability",
+            "当前工作流不支持原任务的媒体类型，未查询或下载",
+        )),
+    }
+}
+
+/// Both polling and a later GET-only reconciliation must choose the same asset.
+pub(crate) async fn result_from_history(
     w: &Wire<'_>,
     id: &str,
     history: &Value,
+    expected: Option<MediaKind>,
 ) -> std::result::Result<Option<Vec<u8>>, GenError> {
     let wf =
         w.p.workflow
@@ -410,6 +376,9 @@ pub async fn recover(
             continue;
         }
         for field in ["videos", "gifs", "images"] {
+            if expected == Some(MediaKind::Image) && field != "images" {
+                continue;
+            }
             for asset in out[field].as_array().into_iter().flatten() {
                 let Some(name) = asset["filename"].as_str() else {
                     continue;
@@ -419,22 +388,33 @@ pub async fn recover(
                     continue;
                 }
                 let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
-                if matches!(
-                    ext.as_str(),
-                    "mp4" | "mov" | "webm" | "m4v" | "mkv" | "jpg" | "jpeg" | "png" | "webp"
-                ) {
-                    files.push((node, name, asset["subfolder"].as_str().unwrap_or(""), kind));
+                let media = match ext.as_str() {
+                    "mp4" | "mov" | "webm" | "m4v" | "mkv" => MediaKind::Video,
+                    "jpg" | "jpeg" | "png" | "webp" => MediaKind::Image,
+                    _ => continue,
+                };
+                if expected.is_none_or(|wanted| media == wanted) {
+                    files.push((
+                        node,
+                        name,
+                        asset["subfolder"].as_str().unwrap_or(""),
+                        kind,
+                        media,
+                    ));
                 }
             }
         }
     }
-    let &(node, name, folder, kind) = files.first().ok_or_else(|| {
+    let &(node, name, folder, kind, media) = files.first().ok_or_else(|| {
         GenError::unknown(
             "no_matching_output",
             "没有匹配的 ComfyUI 输出，请检查保存节点或输出编号",
         )
     })?;
-    if files.iter().any(|(other, _, _, _)| *other != node) {
+    if files
+        .iter()
+        .any(|(other, _, _, _, kind)| *other != node || *kind != media)
+    {
         return Err(GenError::unknown(
             "multiple_outputs",
             "工作流有多个结果节点，请在配置指定 output_node",

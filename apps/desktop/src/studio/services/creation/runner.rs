@@ -6,7 +6,8 @@ use crate::studio::{Studio, tasks::sanitize_text};
 use paida_core::jobs::{JournalEntry, TaskJournal, TaskScope, task_journal_path};
 use paida_generation::{
     AudioControl, ErrorKind, GenParams, Input, ReceiptStatus, ReceiptStore, RequestExtras,
-    generate_with, idempotency_key_with_extras, receipts_path, recover_receipt,
+    generate_with, idempotency_key_with_extras, receipts_path,
+    recover_receipt_for_capability as recover_task,
 };
 use rune::Tx;
 use std::{
@@ -437,7 +438,7 @@ pub(super) fn start_standalone_reconcile(s: &mut Studio, task_id: u64) {
     let is_video = item.mode == CreateMode::Video;
     s.session.jobs.note("正在只读核对独立生成任务…");
     std::thread::spawn(move || {
-        let ev = match recover_receipt(&profile, &receipt, &stop_worker) {
+        let ev = match recover_task(&profile, &receipt, item.capability, &stop_worker) {
             Ok(Some(bytes)) => {
                 let ext = detect_extension(&bytes, is_video);
                 let byte_len = bytes.len();

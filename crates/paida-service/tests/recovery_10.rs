@@ -556,6 +556,40 @@ fn restart_recovery_uses_get_only_isolates_projects_and_guards_secrets() {
     assert!(poll_res["node_id"].is_null());
     assert_eq!(poll_res["recoverable"], true);
     assert_eq!(posts.load(Ordering::SeqCst), 1);
+    for args in [json!({}), json!({"recoverable_only": true})] {
+        let listed = call(&mut s_a2, Access::default(), "task_list", args).unwrap();
+        assert_eq!(listed["recoverable_count"], 1, "{listed}");
+        assert_eq!(listed["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["tasks"][0]["task_id"], orig_task);
+    }
+    let state = call(&mut s_a2, Access::default(), "canvas_state", json!({})).unwrap();
+    assert_eq!(state["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(state["tasks"][0]["task_id"], orig_task);
+
+    // The status of a single poll is not a second owner of the provider receipt.
+    let before_dismiss = fs::read(&env.receipts_path).unwrap();
+    let removed = call(
+        &mut s_a2,
+        access,
+        "task_dismiss",
+        json!({"task_id": poll_task}),
+    )
+    .unwrap();
+    assert_eq!(removed["dismissed"], true);
+    assert!(s_a2.jobs.receipt(poll_task).is_none());
+    assert_eq!(before_dismiss, fs::read(&env.receipts_path).unwrap());
+    let next_poll = call(
+        &mut s_a2,
+        access,
+        "task_reconcile",
+        json!({"task_id": orig_task}),
+    )
+    .unwrap()["task_id"]
+        .as_u64()
+        .unwrap();
+    wait_idle(&mut s_a2);
+    assert_eq!(s_a2.jobs.receipt(next_poll).unwrap().status, "pending");
+    assert_eq!(s_a2.list_tasks(true, true).len(), 1);
 
     // Phase 2: remote succeeded -> GET fetches real MP4 and attaches without changing main_take.
     phase.store(2, Ordering::Release);
@@ -590,6 +624,19 @@ fn restart_recovery_uses_get_only_isolates_projects_and_guards_secrets() {
     .unwrap();
     assert_eq!(src_after["status"], "completed");
     assert_eq!(src_after["recoverable"], false);
+    let remaining = call(
+        &mut s_a2,
+        Access::default(),
+        "task_list",
+        json!({"recoverable_only": true}),
+    )
+    .unwrap();
+    assert_eq!(remaining["tasks"], json!([]));
+    assert_eq!(remaining["recoverable_count"], 0);
+    assert_eq!(s_a2.list_tasks(true, false).len(), 1);
+    assert!(s_a2.list_tasks(false, false).is_empty());
+    assert!(s_a2.jobs.recoverable_for(node_a).is_empty());
+    assert_eq!(s_a2.jobs.receipt(done_task).unwrap().status, "completed");
 
     // Verify no URL, API key, or host path leaks anywhere.
     let canvas_json =

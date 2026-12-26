@@ -128,6 +128,9 @@ pub struct Jobs {
     pub(crate) audio_ambiguous_keys: BTreeSet<String>,
     pub(crate) writing: BTreeMap<Id, crate::writing::Run>,
     pub(crate) receipts: VecDeque<Receipt>,
+    // A lookup has an ID for task_get but never owns a second provider
+    // receipt. Keep finished lookups out of the list of creative tasks.
+    finished_lookups: VecDeque<(Id, Receipt)>,
     dismissed_failures: BTreeSet<Id>,
     pub ready_projects: Vec<PathBuf>,
     pub ready_posters: Vec<PathBuf>,
@@ -263,6 +266,7 @@ impl Jobs {
             audio_ambiguous_keys: BTreeSet::new(),
             writing: BTreeMap::new(),
             receipts: VecDeque::new(),
+            finished_lookups: VecDeque::new(),
             dismissed_failures: BTreeSet::new(),
             ready_projects: Vec::new(),
             ready_posters: vec![],
@@ -282,7 +286,20 @@ impl Jobs {
         self.changed = Instant::now();
     }
     pub fn receipt(&self, id: Id) -> Option<&Receipt> {
-        self.receipts.iter().find(|r| r.task_id == id)
+        self.receipts
+            .iter()
+            .chain(self.finished_lookups.iter().map(|(_, lookup)| lookup))
+            .find(|r| r.task_id == id)
+    }
+    fn finish_lookup(&mut self, source: Id, id: Id) {
+        if let Some(pos) = self.receipts.iter().position(|r| r.task_id == id)
+            && let Some(lookup) = self.receipts.remove(pos)
+        {
+            if self.finished_lookups.len() >= 64 {
+                self.finished_lookups.pop_front();
+            }
+            self.finished_lookups.push_back((source, lookup));
+        }
     }
     pub fn receipts(&self) -> impl Iterator<Item = &Receipt> {
         self.receipts.iter().rev()
@@ -311,7 +328,7 @@ impl Jobs {
         let node_id = target.node();
         self.waiting.insert(id, (target.clone(), stop));
         self.task_pages.insert(id, canvas_id);
-        while self.receipts.len() >= 64 {
+        while self.receipts.len() >= 64 && !matches!(&target, Destination::Recover { .. }) {
             let Some(pos) = self
                 .receipts
                 .iter()
@@ -501,6 +518,7 @@ impl Session {
                     r.updated_epoch_s = current_epoch_s();
                 }
                 self.jobs.note("已停止核对，外部任务状态未变更");
+                self.jobs.finish_lookup(source_task_id, done.id);
                 return;
             }
             match done.response {
@@ -520,6 +538,7 @@ impl Session {
                     );
                 }
             }
+            self.jobs.finish_lookup(source_task_id, done.id);
             return;
         }
         if let Ok(ResultMedia::Copy(path)) = done.response {
