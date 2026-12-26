@@ -439,6 +439,14 @@ jobs:
           export PAIDA_EVIDENCE="$WS/evidence"
           mkdir -p evidence
           cargo test --locked --release --features verify --test color -- --ignored --nocapture 2>&1 | tee evidence/windows-color.log
+      - name: Check gray playback in all three modes with independent failure records
+        if: "!cancelled() && inputs.platform == 'windows-color' && steps.harness.outcome == 'success'"
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p evidence
+          python -X utf8 tools/test_playback_color.py -v
+          python -X utf8 tools/check-playback-color.py --all-themes --evidence evidence/gray 2>&1 | tee evidence/gray-playback.log
       - name: Compare silent HD playback clocks on the same Windows desktop
         if: "!cancelled() && inputs.platform == 'windows-color' && inputs.windows_clock_base != '' && steps.harness.outcome == 'success'"
         shell: bash
@@ -499,7 +507,9 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-24.04"]' || inputs.platform == 'windows' && '["windows-2025"]' || '["ubuntu-24.04","windows-2025"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 145
+    # Allow for the full 31-minute soak after the Windows capture matrix.
+    # Individual deadlines and all frame/color tolerances remain unchanged.
+    timeout-minutes: ${{ matrix.os == 'windows-2025' && inputs.soak && !inputs.skip_performance && 180 || 145 }}
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       RUNE_GPU_LOG: "1"
@@ -760,9 +770,9 @@ jobs:
           set -eo pipefail
           py=python
           if [[ "$RUNNER_OS" == Linux ]]; then py=python3; fi
-          "$py" tools/check-playback-color.py
-          "$py" tools/check-playback-color.py --theme dark
-          "$py" tools/check-playback-color.py --theme light
+          mkdir -p evidence
+          "$py" -X utf8 tools/test_playback_color.py -v
+          "$py" -X utf8 tools/check-playback-color.py --all-themes --evidence evidence/gray 2>&1 | tee evidence/gray-playback.log
       - name: Check rendered swatches in the Windows desktop build
         if: "!cancelled() && runner.os == 'Windows' && steps.built.outcome == 'success'"
         timeout-minutes: 15
@@ -848,6 +858,10 @@ jobs:
         with:
           name: previews-${{ runner.os }}
           path: |
+            evidence/gray/
+            evidence/stage3d/checks.json
+            evidence/stage3d/*.log
+            evidence/readbacks/*.json
             evidence/*.png
             evidence/*.json
             evidence/load-*.txt

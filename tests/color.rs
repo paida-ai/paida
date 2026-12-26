@@ -386,14 +386,52 @@ fn readback(case: &str) -> Value {
     }
     result
 }
+
+// A failed child or an incomplete readback must fail the suite without
+// suppressing later, independent fixtures. The child diagnostics and panic
+// hook still run. Never use a partial set of pixels for the color comparison.
+fn complete_sample(
+    name: &'static str,
+    failures: &mut Vec<&'static str>,
+    capture: impl FnOnce() -> Value + std::panic::UnwindSafe,
+) -> Option<Value> {
+    match std::panic::catch_unwind(capture) {
+        Ok(value) if value.get("error").is_some_and(Value::is_null) => return Some(value),
+        Ok(value) => eprintln!("{name}: incomplete readback: {}", value["error"]),
+        Err(_) => eprintln!("{name}: readback failed, retaining diagnostics"),
+    }
+    failures.push(name);
+    None
+}
+
+#[test]
+fn incomplete_readbacks_remain_failures_while_later_samples_run() {
+    let mut failures = Vec::new();
+    let mut tested = Vec::new();
+    for case in ["timeout", "exit", "empty", "next"] {
+        let sample = complete_sample(case, &mut failures, || match case {
+            "timeout" => serde_json::json!({"error": "timed out", "inspection": {"samples": []}}),
+            "exit" => panic!("simulated failed child"),
+            "empty" => serde_json::json!({}),
+            _ => serde_json::json!({"error": null}),
+        });
+        if sample.is_some() {
+            tested.push(case);
+        }
+    }
+    assert_eq!(failures, ["timeout", "exit", "empty"]);
+    assert_eq!(tested, ["next"]);
+}
+
 #[test]
 #[ignore = "requires a native display and local FFmpeg tools"]
 fn poster_first_video_frame_and_running_video_agree() {
     let filter = std::env::var("PAIDA_COLOR_CASES").ok();
     let mut failures = vec![];
     for case in selected_cases(filter.as_deref()) {
-        let result = readback(case);
-        assert!(result["error"].is_null(), "{case}: {}", result["error"]);
+        let Some(result) = complete_sample(case, &mut failures, || readback(case)) else {
+            continue;
+        };
         assert_eq!(
             result["inspection"]["previewed"],
             case == "hover",
@@ -514,7 +552,7 @@ fn poster_first_video_frame_and_running_video_agree() {
         }
         println!("AUDITION verified 9 source pictures across A → B → A");
     }
-    assert!(failures.is_empty(), "poster / frame mismatch: {failures:?}");
+    assert!(failures.is_empty(), "failed playback checks: {failures:?}");
 }
 
 #[test]
