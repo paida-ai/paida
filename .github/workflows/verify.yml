@@ -408,6 +408,19 @@ jobs:
           python -X utf8 tools/record-studio12.py target/release/paida.exe evidence/studio-12
           python -X utf8 tools/test_director_flow.py -v
           python -X utf8 tools/check-director-flow.py target/release/paida.exe evidence/director-flow
+      - name: Verify Studio 12 captures on the Windows native renderer
+        if: "!cancelled() && inputs.platform == 'windows-studio' && steps.harness.outcome == 'success'"
+        run: python -X utf8 tools/record-studio12.py target/release/paida.exe evidence/studio-12
+      - name: Verify Stage3D separately on the selected Windows renderer
+        if: "!cancelled() && (inputs.platform == 'windows-auto' || inputs.platform == 'windows-studio') && steps.harness.outcome == 'success'"
+        shell: bash
+        env:
+          CHECK_AUTO: ${{ inputs.platform == 'windows-auto' }}
+        run: |
+          set -eo pipefail
+          options=()
+          if [[ "$CHECK_AUTO" == true ]]; then options+=(--expect-auto-cpu); fi
+          python -X utf8 tools/record-stage3d.py target/release/paida.exe evidence/stage3d "${options[@]}"
       - name: Check all 14 Windows swatches independently
         if: inputs.platform == 'windows-color'
         shell: bash

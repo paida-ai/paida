@@ -128,6 +128,11 @@ def isolated_env(
     )
     if project is not None:
         env["PAIDA_PROJECT_DIR"] = str(project.resolve())
+    # Preserve the driver module and exception code even though this fixture
+    # intentionally drops all PAIDA_* variables inherited from the caller.
+    if platform.system() == "Windows":
+        env["PAIDA_CRASH_DIAG"] = "1"
+        env["RUNE_GPU_LOG"] = "1"
     return env
 
 

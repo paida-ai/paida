@@ -47,7 +47,16 @@ def sample(path, bounds, scale, pip):
             "sha256": hashlib.sha256(rgb).hexdigest()}
 
 
-def capture(binary, output, scene, theme, scale, cpu):
+def check_renderer(log, expect_auto_cpu):
+    if expect_auto_cpu:
+        text = log.read_text(encoding="utf8", errors="replace")
+        if "paida: no hardware DXGI adapter, using software preview" not in text:
+            raise RuntimeError(f"{log.name} missing automatic software preview selection")
+        if 'rune: GPU "' in text:
+            raise RuntimeError(f"{log.name} unexpectedly initialized a GPU renderer")
+
+
+def capture(binary, output, scene, theme, scale, cpu, expect_auto_cpu=False):
     name = ("cpu-" if cpu else "") + f"{theme}-stage3d-{scene}"
     png = output / (name + ".png")
     tree = output / (name + ".json")
@@ -64,8 +73,10 @@ def capture(binary, output, scene, theme, scale, cpu):
         with log.open("wb") as fh:
             proc = subprocess.run(cmd, env=env, stdout=fh, stderr=fh, timeout=120)
         if proc.returncode != 0:
-            raise RuntimeError(f"{name} exited {proc.returncode}: " +
+            code = f"{proc.returncode} (0x{proc.returncode & 0xffffffff:08X})"
+            raise RuntimeError(f"{name} exited {code}: " +
                                log.read_text(encoding="utf8", errors="replace")[-750:])
+    check_renderer(log, expect_auto_cpu and not cpu)
     check_png(png, scale)
     data = json.loads(tree.read_bytes())
     rects = {item.get("key"): item["rect"] for item in data["elements"] if item.get("key")}
@@ -89,6 +100,8 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--expect-auto-cpu", action="store_true",
+                        help="require the unpinned Windows software-only path on every default capture")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -102,7 +115,8 @@ def main():
             for theme in ("dark", "light"):
                 name = f"{key}/{theme}"
                 try:
-                    pair[theme] = capture(args.binary.resolve(), output, scene, theme, args.scale, cpu)
+                    pair[theme] = capture(args.binary.resolve(), output, scene, theme, args.scale,
+                                          cpu, args.expect_auto_cpu)
                     report["captures"][name] = pair[theme]
                 except (KeyError, ValueError, RuntimeError, OSError, AssertionError, subprocess.SubprocessError) as e:
                     report["failures"][name] = str(e)

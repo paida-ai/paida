@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import struct
 import sys
 import tempfile
@@ -62,6 +63,29 @@ def _parse_sse(raw: str) -> list[dict]:
 
 
 class FixtureTests(unittest.TestCase):
+    def test_windows_test_environment_collects_faults_without_selecting_a_renderer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(fix.platform, "system", return_value="Windows"):
+            host = Path(tmp) / "home"
+            with mock.patch.dict(os.environ, {"PAIDA_CPU_PREVIEW": "1", "PAIDA_CRASH_DIAG": "0"}):
+                env = fix.isolated_env(Path(tmp), host=host)
+            self.assertNotIn("PAIDA_CPU_PREVIEW", env)
+            self.assertEqual(env["PAIDA_CRASH_DIAG"], "1")
+            self.assertEqual(env["RUNE_GPU_LOG"], "1")
+
+    def test_automatic_stage_preview_requires_actual_renderer_log(self) -> None:
+        check = runpy.run_path(str(TOOLS_DIR / "record-stage3d.py"))["check_renderer"]
+        auto = "paida: no hardware DXGI adapter, using software preview\n"
+        gpu = 'rune: GPU "Microsoft Basic Render Driver" (wgpu; Dx12, Cpu)\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "stage.log"
+            for content in ("", gpu, auto + gpu):
+                log.write_text(content, encoding="utf8")
+                with self.assertRaises(RuntimeError):
+                    check(log, True)
+                check(log, False)
+            log.write_text(auto, encoding="utf8")
+            check(log, True)
+
     def test_default_config_dir_per_os(self) -> None:
         host = Path("/tmp/isolated-host")
         self.assertEqual(
