@@ -108,7 +108,9 @@ def config(host: Path, server: LocalDirector, phase: str):
         signature = "estimate: function (input) {"
         require(raw.count(signature) == 1, "Missing sample quote method")
         script = host.parent / "no-price.js"
-        script.write_text(raw.replace(signature, signature + "\n      return null;"), encoding="utf8")
+        # The fixture and its digest must match across Windows and Unix.
+        modified = raw.replace(signature, signature + "\n      return null;")
+        script.write_bytes(modified.encode("utf8"))
     fix.write_default_config(host, server.base_url, plugin_path=script, include_plugin=phase != "no-media")
 
 

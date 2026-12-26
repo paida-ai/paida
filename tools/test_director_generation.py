@@ -73,6 +73,31 @@ class DirectorGenerationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "references"):
             server.chat(data)
 
+    def test_unknown_quote_script_is_byte_stable_with_windows_text_output(self):
+        # Emulate Windows text mode even when the checks run on a Unix host.
+        write = Path.write_text
+
+        def windows_text(path, data, *args, **kwargs):
+            if path.suffix == ".js":
+                data = data.replace("\n", "\r\n")
+            return write(path, data, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            host = base / "host"
+            server = fixture.LocalDirector()
+            server.base_url = "http://127.0.0.1:33003/v1"
+            plugin = base / "windows-source.js"
+            plugin.write_bytes(fixture.fix.PLUGIN_PATH.read_text(encoding="utf8").replace("\n", "\r\n").encode())
+            with patch.object(fixture.fix, "PLUGIN_PATH", plugin), patch.object(Path, "write_text", windows_text):
+                DRIVER["config"](host, server, "unknown")
+            raw = (base / "no-price.js").read_bytes()
+            self.assertTrue(b"\r" not in raw, "Host newline translation modified the pinned fixture")
+            config_path = fixture.fix.default_config_dir(host) / "generation.json"
+            settings = json.loads(config_path.read_text(encoding="utf8"))
+            self.assertEqual(settings["services"][1]["plugin"]["source"].encode(), raw)
+            fixture.fix.assert_local_config(settings)
+
     def test_reversed_first_last_frames_fail_even_with_two_png_parts(self):
         server = fixture.LocalDirector()
         server.args = fixture.proposal(True)
