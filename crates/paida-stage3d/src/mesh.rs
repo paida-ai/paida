@@ -272,9 +272,9 @@ impl MeshData {
             let p10 = ring(a, rx_a, rz_a, i + 1);
             let p01 = ring(b, rx_b, rz_b, i);
             let p11 = ring(b, rx_b, rz_b, i + 1);
-            let n = (p10 - p00).cross(p01 - p00).normalized().to_array();
+            let n = (p01 - p00).cross(p10 - p00).normalized().to_array();
             let base = self.vertices.len() as u32;
-            for p in [p00, p10, p01, p11] {
+            for p in [p00, p01, p10, p11] {
                 self.vertices.push(Vertex {
                     pos: p.to_array(),
                     normal: n,

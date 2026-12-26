@@ -16,6 +16,7 @@ pub struct CpuRasterScratch {
     pub color: Vec<u8>,
     pub depth: Vec<f32>,
     pub pick_ids: Vec<u32>,
+    projected: Vec<[f32; 3]>,
     tris: Vec<ProjectedTri>,
     bins: Vec<Vec<u32>>,
 }
@@ -207,9 +208,11 @@ pub(super) fn rasterize_fused_bands(
 
     scratch.tris.clear();
     let est_tris: usize = instances.iter().map(|i| i.mesh.indices.len() / 3).sum();
-    scratch.tris.reserve(est_tris / 2);
+    // Many copies of a large GLB may be outside the frame. Grow beyond this
+    // initial budget only as visible triangles actually enter the bins.
+    scratch.tris.reserve(est_tris.min(8192));
 
-    // Stage 1: Project, backface/frustum cull, and pre-shade flat triangles ONCE
+    // Stage 1: Project, frustum cull, and pre-shade flat triangles ONCE
     for (inst_idx, inst) in instances.iter().enumerate() {
         let mvp = vp.mul_mat4(inst.model);
         let mesh: &MeshData = &inst.mesh;
@@ -226,71 +229,75 @@ pub(super) fn rasterize_fused_bands(
                 [0.0, 0.0, 0.0, 1.0],
             ];
 
-        for tri in mesh.indices.chunks_exact(3) {
-            let v0 = mesh.vertices[tri[0] as usize];
-            let v1 = mesh.vertices[tri[1] as usize];
-            let v2 = mesh.vertices[tri[2] as usize];
-
-            let c0 = mvp.mul_vec4(Vec4 {
-                x: v0.pos[0],
-                y: v0.pos[1],
-                z: v0.pos[2],
-                w: 1.0,
-            });
-            let c1 = mvp.mul_vec4(Vec4 {
-                x: v1.pos[0],
-                y: v1.pos[1],
-                z: v1.pos[2],
-                w: 1.0,
-            });
-            let c2 = mvp.mul_vec4(Vec4 {
-                x: v2.pos[0],
-                y: v2.pos[1],
-                z: v2.pos[2],
-                w: 1.0,
-            });
-            if c0.w <= 0.08 || c1.w <= 0.08 || c2.w <= 0.08 {
-                continue;
+        let project = |[x, y, z]: [f32; 3]| {
+            let c = mvp.mul_vec4(Vec4 { x, y, z, w: 1.0 });
+            if c.w <= 0.08 {
+                // Non-finite area below rejects every triangle sharing this vertex.
+                return [f32::NAN; 3];
             }
-            let inv_w0 = 1.0 / c0.w;
-            let inv_w1 = 1.0 / c1.w;
-            let inv_w2 = 1.0 / c2.w;
+            let inv_w = 1.0 / c.w;
+            [
+                (c.x * inv_w * 0.5 + 0.5) * wf,
+                (0.5 - c.y * inv_w * 0.5) * hf,
+                c.z * inv_w,
+            ]
+        };
+        // Shared vertices only need one projection. Reuse one instance's
+        // storage, and skip the cache for sparse or unindexed model data.
+        scratch.projected.clear();
+        if mesh.vertices.len() < mesh.indices.len() {
+            scratch
+                .projected
+                .extend(mesh.vertices.iter().map(|v| project(v.pos)));
+        }
 
-            let s0 = [
-                (c0.x * inv_w0 * 0.5 + 0.5) * wf,
-                (0.5 - c0.y * inv_w0 * 0.5) * hf,
-                c0.z * inv_w0,
-            ];
-            let s1 = [
-                (c1.x * inv_w1 * 0.5 + 0.5) * wf,
-                (0.5 - c1.y * inv_w1 * 0.5) * hf,
-                c1.z * inv_w1,
-            ];
-            let s2 = [
-                (c2.x * inv_w2 * 0.5 + 0.5) * wf,
-                (0.5 - c2.y * inv_w2 * 0.5) * hf,
-                c2.z * inv_w2,
-            ];
+        for tri in mesh.indices.chunks_exact(3) {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            let (s0, s1, s2) = if scratch.projected.is_empty() {
+                (
+                    project(mesh.vertices[i0].pos),
+                    project(mesh.vertices[i1].pos),
+                    project(mesh.vertices[i2].pos),
+                )
+            } else {
+                (
+                    scratch.projected[i0],
+                    scratch.projected[i1],
+                    scratch.projected[i2],
+                )
+            };
 
             let area = edge_fn(s0, s1, s2);
-            if area >= -1e-3 {
+            if !area.is_finite() || area.abs() <= 1e-3 {
                 continue;
             }
             let min_xf = s0[0].min(s1[0]).min(s2[0]);
             let max_xf = s0[0].max(s1[0]).max(s2[0]);
             let min_yf = s0[1].min(s1[1]).min(s2[1]);
             let max_yf = s0[1].max(s1[1]).max(s2[1]);
-            if max_xf < 0.0 || min_xf >= wf || max_yf < 0.0 || min_yf >= hf {
+            // The rasterizer samples at half-pixel centers. Reject subpixel
+            // bounds containing no sample before computing world-space shading.
+            if max_xf < 0.5 || min_xf > wf - 0.5 || max_yf < 0.5 || min_yf > hf - 0.5 {
                 continue;
             }
-            let min_x = min_xf.floor().max(0.0) as u32;
-            let max_x = max_xf.ceil().min(wf - 1.0) as u32;
-            let min_y = min_yf.floor().max(0.0) as u32;
-            let max_y = max_yf.ceil().min(hf - 1.0) as u32;
+            let min_x = (min_xf - 0.5).ceil().max(0.0) as u32;
+            let max_x = (max_xf - 0.5).floor().min(wf - 1.0) as u32;
+            let min_y = (min_yf - 0.5).ceil().max(0.0) as u32;
+            let max_y = (max_yf - 0.5).floor().min(hf - 1.0) as u32;
             if min_x > max_x || min_y > max_y {
                 continue;
             }
 
+            let v0 = mesh.vertices[i0];
+            let v1 = mesh.vertices[i1];
+            let v2 = mesh.vertices[i2];
+            // Desktop draws both windings. Canonicalize once for the scanline
+            // kernels (inside <= 0), keeping UVs, colors and normals attached.
+            let (s1, s2, v1, v2) = if area > 0.0 {
+                (s2, s1, v2, v1)
+            } else {
+                (s1, s2, v1, v2)
+            };
             let flat_color = v0.color == v1.color && v1.color == v2.color;
             let (wn0, wn1, wn2, tri_view, tri_half, flat_px) = if is_shadow {
                 (Vec3::Y, Vec3::Y, Vec3::Y, Vec3::Y, Vec3::Y, None)
@@ -353,7 +360,7 @@ pub(super) fn rasterize_fused_bands(
                 (n0, n1, n2, tv, th, fp)
             };
 
-            let inv_area = 1.0 / area;
+            let inv_area = -1.0 / area.abs();
             let dw0_dx = s2[1] - s1[1];
             let dw0_dy = s1[0] - s2[0];
             let dw1_dx = s0[1] - s2[1];

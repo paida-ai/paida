@@ -208,7 +208,7 @@ pub fn load_glb_bytes(bytes: &[u8]) -> Result<LoadedGlb, GlbError> {
             }
 
             let base = out.vertices.len() as u32;
-            for i in 0..positions.len() {
+            let mut vertex = |i: usize| {
                 let p = world.transform_point(Vec3::from_array(positions[i]));
                 min_p = min_p.min(p);
                 max_p = max_p.max(p);
@@ -227,29 +227,35 @@ pub fn load_glb_bytes(bytes: &[u8]) -> Result<LoadedGlb, GlbError> {
                     .and_then(|arr| arr.get(i))
                     .copied()
                     .unwrap_or([0.0, 0.0]);
-                out.vertices.push(Vertex {
+                Vertex {
                     pos: p.to_array(),
                     normal: n,
                     uv,
                     color,
-                });
+                }
+            };
+            if normals.is_some() {
+                out.vertices.extend((0..positions.len()).map(&mut vertex));
             }
             for tri in raw_indices.chunks_exact(3) {
                 let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                 if i0 >= positions.len() || i1 >= positions.len() || i2 >= positions.len() {
                     return Err(GlbError("GLB 顶点索引越界".into()));
                 }
-                if normals.is_none() {
-                    let a = Vec3::from_array(out.vertices[base as usize + i0].pos);
-                    let b = Vec3::from_array(out.vertices[base as usize + i1].pos);
-                    let c = Vec3::from_array(out.vertices[base as usize + i2].pos);
-                    let fnrm = (b - a).cross(c - a).normalized().to_array();
-                    for k in [i0, i1, i2] {
-                        out.vertices[base as usize + k].normal = fnrm;
-                    }
+                if normals.is_some() {
+                    out.indices
+                        .extend_from_slice(&[base + tri[0], base + tri[1], base + tri[2]]);
+                    continue;
                 }
-                out.indices
-                    .extend_from_slice(&[base + tri[0], base + tri[1], base + tri[2]]);
+                // A shared position may meet several flat faces. Keep a copy
+                // per corner so one face never overwrites the previous normal.
+                let corners = [i0, i1, i2].map(&mut vertex);
+                let [a, b, c] = corners.map(|v| Vec3::from_array(v.pos));
+                let normal = (b - a).cross(c - a).normalized().to_array();
+                for corner in corners {
+                    out.indices.push(out.vertices.len() as u32);
+                    out.vertices.push(Vertex { normal, ..corner });
+                }
             }
         }
     }
