@@ -11,6 +11,10 @@ on:
         description: "Optional successful packaged-media run on this branch for Windows pilot validation"
         type: string
         required: false
+      windows_clock_base:
+        description: "Optional ancestor commit (40 hex characters) for same-host silent HD traces after windows-color"
+        type: string
+        required: false
       retention_package_run:
         description: "Optional successful Ubuntu x64 package run for a playback memory comparison"
         type: string
@@ -310,6 +314,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.platform == 'windows-color' && inputs.windows_clock_base != '' && '0' || '1' }}
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: |
@@ -413,6 +418,35 @@ jobs:
           export PAIDA_EVIDENCE="$WS/evidence"
           mkdir -p evidence
           cargo test --locked --release --features verify --test color -- --ignored --nocapture 2>&1 | tee evidence/windows-color.log
+      - name: Compare silent HD playback clocks on the same Windows desktop
+        if: "!cancelled() && inputs.platform == 'windows-color' && inputs.windows_clock_base != '' && steps.harness.outcome == 'success'"
+        shell: bash
+        env:
+          BASE: ${{ inputs.windows_clock_base }}
+        run: |
+          set -eo pipefail
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$BASE" HEAD
+          base_dir="$(cygpath -u "$RUNNER_TEMP")/clock-base"
+          git worktree add --detach "$base_dir" "$BASE"
+          (cd "$base_dir" && cargo build --locked --release --features verify --bin paida)
+          mkdir -p evidence/clock
+          # Both executables run under the same driver with their own local dependencies.
+          # Keep the standard suite above unchanged. Also collect traces after a failure.
+          sha256sum "$base_dir/target/release/paida.exe" target/release/paida.exe > evidence/clock/binaries.txt
+          printf '%s\n' "$BASE" "$GITHUB_SHA" > evidence/clock/revisions.txt
+          export RUNE_VIDEO_LOG=frames PAIDA_COLOR_CASES=hd
+          status=0
+          for trial in base-1 current-1 current-2 base-2; do
+            exe="$PWD/target/release/paida.exe"
+            if [[ "$trial" == base-* ]]; then exe="$base_dir/target/release/paida.exe"; fi
+            log_dir="evidence/clock/$trial"
+            mkdir -p "$log_dir"
+            export PAIDA_TEST_EXE="$(cygpath -w "$exe")"
+            export PAIDA_EVIDENCE="$(cygpath -w "$PWD/$log_dir")"
+            cargo test --locked --release --features verify --test color -- --ignored --nocapture 2>&1 | tee "$log_dir/color.log" || status=1
+          done
+          exit "$status"
       - name: Compare default and serialized DX12 pipeline startup
         if: inputs.platform == 'windows-capture'
         shell: bash
