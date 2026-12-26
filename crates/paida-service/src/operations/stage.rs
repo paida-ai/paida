@@ -8,6 +8,15 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct StageGet {
+    pub node_id: Id,
+    /// Optionally verify 2 to 8 color captures in the requested order and prepare
+    /// a frame-indexed guide. Local only. No workflow is changed or submitted.
+    pub guide_node_ids: Option<Vec<Id>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StageCreate {
     pub position: Point,
     pub title: Option<String>,
@@ -70,6 +79,12 @@ pub struct StageCapture {
 pub struct StageRenderVideo {
     pub node_id: Id,
     pub camera_id: Option<String>,
+    /// Verify the first frame against a color capture from this stage. Both dimensions
+    /// default to that capture's dimensions. A mismatch stops the local export.
+    pub opening_node_id: Option<Id>,
+    /// Explicit local audio node covering the full preview, starting at sample zero.
+    /// Omit for a silent export. This never invokes an external provider.
+    pub ambience_node_id: Option<Id>,
     /// Follow the timeline's storyboard ShotCutTrack when non-empty.
     #[serde(default)]
     pub use_shot_cuts: bool,

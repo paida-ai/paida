@@ -9,6 +9,29 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Hold new media until it commits to the originating canvas. Cancellation
+/// or changed audio after the worker finished must not leave orphan assets.
+#[derive(Debug)]
+pub(crate) struct PendingVideo {
+    pub(crate) root: PathBuf,
+    pub(crate) rel: PathBuf,
+    pub(crate) attached: AtomicBool,
+}
+
+impl Drop for PendingVideo {
+    fn drop(&mut self) {
+        if self.attached.load(Ordering::Acquire) {
+            return;
+        }
+        for suffix in ["mp4", "poster.png", "preview.mp4", "display.mp4"] {
+            let rel = self.rel.with_extension(suffix);
+            if let Ok(Some(_)) = crate::stage::check_safe_existing_file(&self.root, &rel) {
+                let _ = fs::remove_file(self.root.join(rel));
+            }
+        }
+    }
+}
+
 pub fn capture(command: &mut Command) -> Result<Output, String> {
     command
         .env_remove("PAIDA_ACCESS_TOKEN")

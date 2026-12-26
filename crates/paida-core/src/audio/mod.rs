@@ -16,10 +16,12 @@ use std::{
     time::Duration,
 };
 
+pub(crate) mod ambience;
 mod jobs;
 mod normalize;
 pub use jobs::AudioOptions;
 pub(crate) use jobs::{AudioBinding, AudioOutcome, finalize_audio_bytes};
+pub(crate) use normalize::open_normalized_wav;
 pub use normalize::{normalize_audio_bytes, normalize_audio_file};
 
 pub const AUDIO_EXTENSIONS: [&str; 6] = ["wav", "mp3", "m4a", "ogg", "flac", "aac"];

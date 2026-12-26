@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod card;
 pub mod compositor;
+mod export;
 mod generation;
 mod gpu;
 mod gpu_buffers;
@@ -90,6 +91,7 @@ pub struct StageWorkspace {
     pub main_rect: Cell<[f32; 4]>,
     pub drag: Option<DragState>,
     pub pending_video_task: Option<Id>,
+    export_options: Option<export::Options>,
     proposal_sources: Option<generation::Sources>,
     pub dirty_gesture: bool,
     pub last_tick: Option<Instant>,
@@ -116,6 +118,7 @@ impl Default for StageWorkspace {
             main_rect: Cell::new([0.0, 0.0, 900.0, 560.0]),
             drag: None,
             pending_video_task: None,
+            export_options: None,
             proposal_sources: None,
             dirty_gesture: false,
             last_tick: None,
@@ -233,6 +236,7 @@ impl Studio {
         // A per-scene selection or a photo tray must never carry references
         // from another stage, even when two templates reuse actor IDs.
         if self.stage3d.editor_scene_id.as_deref() != Some(scene.id.as_str()) {
+            self.stage3d.pending_video_task = None;
             self.stage3d.ui = StageEditorState::default();
             self.stage3d.editor_scene_id = Some(scene.id.clone());
             self.stage3d.asset_search = TextEdit::new("");
@@ -241,6 +245,7 @@ impl Studio {
             self.stage3d.thumbs.clear();
         }
         self.stage3d.blur_searches();
+        self.stage3d.export_options = None;
         self.stage3d.proposal_sources = None;
         self.stage3d
             .ui
@@ -270,6 +275,10 @@ impl Studio {
     }
 
     fn release_stage_view(&mut self) {
+        // Local jobs still belong to their source canvas. Do not show a
+        // previous editor's completion notice in the next stage.
+        self.stage3d.pending_video_task = None;
+        self.stage3d.export_options = None;
         self.stage3d.proposal_sources = None;
         self.stage3d.ui.close();
         self.stage3d.scene = None;
@@ -481,7 +490,9 @@ impl Studio {
                                 id: next_id,
                                 node_id: created_id,
                                 title: n.title.clone(),
-                                camera_name: res.history_entries.iter()
+                                camera_name: res
+                                    .history_entries
+                                    .iter()
                                     .find(|entry| entry.node_id == Some(created_id))
                                     .map(|entry| entry.camera_name.clone())
                                     .unwrap_or_else(|| cam_name.clone()),
@@ -501,32 +512,6 @@ impl Studio {
                 self.session.jobs.note(msg);
             }
             Err(e) => self.stage3d.set_notice(format!("拍照失败：{e}")),
-        }
-    }
-
-    pub(super) fn stage_export_video_now(&mut self) {
-        let Some(nid) = self.stage3d.ui.open_node_id else {
-            return;
-        };
-        if self.stage_flush_pending().is_err() {
-            return;
-        }
-        let opts = StageVideoOptions {
-            camera_id: self.stage3d.ui.active_camera_id.clone(),
-            use_shot_cuts: self.stage3d.ui.use_shot_cuts,
-            start_frame: None,
-            end_frame: None,
-            fps: None,
-            width: None,
-            height: None,
-            target_video_node: None,
-        };
-        match self.session.stage_render_video(nid, opts) {
-            Ok(task_id) => {
-                self.stage3d.pending_video_task = Some(task_id);
-                self.stage3d.set_notice("正在后台导出预演视频…");
-            }
-            Err(e) => self.stage3d.set_notice(format!("导出失败：{e}")),
         }
     }
 

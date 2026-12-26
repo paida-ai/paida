@@ -3,7 +3,7 @@ mod camera;
 use super::{ApplyReport, StageOp, presets};
 use crate::{
     math::{Transform3D, Vec3},
-    rig::{preset_pose_state, solve_limb_ik},
+    rig::{END_PHONE_CALL, NOD, action_presets, preset_pose_state, solve_limb_ik},
     scene::{
         ActorEntity, BackgroundMode, CameraEntity, EnvironmentSpec, GeometrySource,
         MeasuredConstraint, PropEntity, RoomBounds, StageGroup, StageScene, TrajectoryPath,
@@ -542,9 +542,27 @@ pub(super) fn apply_one(
             speed,
             loops,
         } => {
+            let actor = s
+                .actors
+                .iter()
+                .find(|a| a.id == actor_id)
+                .ok_or_else(|| format!("找不到角色 {actor_id}"))?;
+            let action = action_presets()
+                .iter()
+                .find(|a| a.id == action_id)
+                .ok_or_else(|| format!("动作库中找不到动作 {action_id}"))?;
+            let gesture = matches!(action.id, END_PHONE_CALL | NOD);
+            if gesture && actor.model_asset.is_some() {
+                return Err(format!(
+                    "{}需要内置人偶骨骼，静态 GLB 模型无法执行",
+                    action.name
+                ));
+            }
             let cid = id.unwrap_or_else(|| {
                 next_id("clip", s.timeline.action_clips.iter().map(|c| c.id.clone()))
             });
+            // Keep the historical implicit looping default for existing actions.
+            let loops = loops.unwrap_or(if gesture { action.loops } else { true });
             s.timeline.action_clips.retain(|c| c.id != cid);
             s.timeline.action_clips.push(ActionClip {
                 id: cid.clone(),
@@ -553,7 +571,7 @@ pub(super) fn apply_one(
                 start_frame,
                 end_frame,
                 speed: speed.unwrap_or(1.0),
-                loops: loops.unwrap_or(true),
+                loops,
             });
             report.created_ids.push(cid);
         }

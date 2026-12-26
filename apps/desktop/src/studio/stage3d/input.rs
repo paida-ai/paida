@@ -22,6 +22,13 @@ impl Studio {
         if !self.stage3d.owns_keys() {
             return false;
         }
+        if self.stage3d.export_options.is_some() {
+            if e.key == Key::Escape {
+                self.dismiss_stage_export(tx);
+                return true;
+            }
+            return !matches!(e.key, Key::Tab | Key::Enter);
+        }
         if self.stage3d.proposal_sources.is_some() {
             if e.key == Key::Escape {
                 self.stage3d.proposal_sources = None;

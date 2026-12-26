@@ -2,7 +2,10 @@
 //! and storyboard camera-cut switcher (default 30 fps, 0..150 up to 900 frames).
 use crate::{
     math::{Mat4, Transform3D, Vec3, sample_spline, smooth_bezier},
-    rig::{BoneId, PoseState, SkeletonWorld, compute_skeleton_world, sample_action_pose},
+    rig::{
+        BoneId, END_PHONE_CALL, NOD, PoseState, SkeletonWorld, compute_skeleton_world,
+        end_phone_call, nod, sample_action_pose,
+    },
     scene::{ActorEntity, CameraEntity, PropEntity, StageAspect, StageScene},
 };
 use schemars::JsonSchema;
@@ -72,6 +75,44 @@ impl Default for ActionClip {
     }
 }
 
+impl ActionClip {
+    fn phase(&self, frame: u32) -> f32 {
+        let elapsed = frame.saturating_sub(self.start_frame) as f32 * self.speed;
+        let span = self.end_frame.saturating_sub(self.start_frame).max(1) as f32;
+        let cycle_frames = match self.action_id.as_str() {
+            "walk_cycle" => 36.0,
+            "run_cycle" => 24.0,
+            "wave_hand" => 48.0,
+            _ => span,
+        };
+        if self.loops {
+            (elapsed / cycle_frames).rem_euclid(1.0)
+        } else {
+            (elapsed / span).clamp(0.0, 1.0)
+        }
+    }
+
+    // Gestures always resolve at the clip boundary. Below 1×, ease into the
+    // movement more slowly. Above 1×, hold the rest pose after a complete cycle.
+    fn gesture_phase(&self, frame: u32) -> (f32, bool) {
+        if frame >= self.end_frame {
+            return (1.0, false);
+        }
+        let span = self.end_frame.saturating_sub(self.start_frame).max(1) as f32;
+        let u = (frame.saturating_sub(self.start_frame) as f32 / span).clamp(0.0, 1.0);
+        if self.speed < 1.0 {
+            return (u * (self.speed + (1.0 - self.speed) * u), false);
+        }
+        let elapsed = u * self.speed;
+        let cycles = if self.loops { self.speed.floor() } else { 1.0 };
+        if elapsed >= cycles {
+            (1.0, false)
+        } else {
+            (elapsed.fract(), elapsed >= 1.0)
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ShotCut {
     pub start_frame: u32,
@@ -137,6 +178,60 @@ impl StageTimeline {
             .iter()
             .find(|c| frame >= c.start_frame && frame <= c.end_frame)
             .map(|c| c.camera_id.as_str())
+    }
+
+    /// Resolve the call and release from the timeline, not the previously
+    /// displayed frame. Removing a release thus restores the original call.
+    fn apply_actor_actions(&self, actor: &str, frame: u32, pose: &mut PoseState) {
+        let begun = self
+            .action_clips
+            .iter()
+            .filter(|c| c.actor_id == actor && c.start_frame <= frame);
+        let release = begun
+            .clone()
+            .filter(|c| c.action_id == END_PHONE_CALL)
+            .max_by_key(|c| c.start_frame);
+        let mut response = None;
+        for clip in begun.clone().filter(|c| frame <= c.end_frame) {
+            match clip.action_id.as_str() {
+                END_PHONE_CALL => continue,
+                "phone_call" if release.is_some_and(|r| r.start_frame >= clip.start_frame) => {
+                    continue;
+                }
+                NOD => response = Some(clip),
+                _ => {
+                    let overlay = sample_action_pose(&clip.action_id, clip.phase(frame));
+                    *pose = blend_pose(pose, &overlay);
+                }
+            }
+        }
+        if let Some(r) = release.filter(|r| frame <= r.end_frame) {
+            // Only the most recent phone event can feed this release, so a
+            // previously interrupted long call cannot raise the hand again.
+            let previous = begun
+                .filter(|c| {
+                    c.start_frame < r.start_frame
+                        && matches!(c.action_id.as_str(), "phone_call" | END_PHONE_CALL)
+                })
+                .max_by_key(|c| (c.start_frame, c.action_id == END_PHONE_CALL))
+                .filter(|c| {
+                    c.action_id == "phone_call" && c.end_frame.saturating_add(1) >= r.start_frame
+                });
+            let phase = previous.map_or(0.0, |c| c.phase(r.start_frame.min(c.end_frame)));
+            let (mut t, repeated) = r.gesture_phase(frame);
+            if repeated || (previous.is_none() && r.start_frame > self.start_frame) {
+                // Standalone gestures first bring the hand up from its current pose.
+                t = if t < 0.35 {
+                    1.0 - t / 0.35
+                } else {
+                    (t - 0.35) / 0.65
+                };
+            }
+            end_phone_call(pose, t, phase);
+        }
+        if let Some(clip) = response {
+            nod(pose, clip.gesture_phase(frame).0);
+        }
     }
 }
 
@@ -235,7 +330,13 @@ fn blend_pose(base: &PoseState, overlay: &PoseState) -> PoseState {
     PoseState {
         preset_id: overlay.preset_id.clone(),
         bone_euler_deg,
-        hip_offset_y: overlay.hip_offset_y,
+        // A phone call moves only the upper body. Keeping the authored pelvis
+        // offset prevents a seated actor from floating until the release.
+        hip_offset_y: if overlay.preset_id == "phone_call" {
+            base.hip_offset_y
+        } else {
+            overlay.hip_offset_y
+        },
     }
 }
 
@@ -278,25 +379,9 @@ pub fn evaluate_frame(scene: &StageScene, frame: u32) -> EvaluatedFrame {
                 }
             }
         }
-        // Explicit action clips on the timeline.
-        for clip in &scene.timeline.action_clips {
-            if clip.actor_id == actor.id && frame >= clip.start_frame && frame <= clip.end_frame {
-                let elapsed = (f - clip.start_frame as f32) * clip.speed;
-                let span = (clip.end_frame.saturating_sub(clip.start_frame)).max(1) as f32;
-                let cycle_frames = match clip.action_id.as_str() {
-                    "walk_cycle" => 36.0,
-                    "run_cycle" => 24.0,
-                    "wave_hand" => 48.0,
-                    _ => span,
-                };
-                let phase = if clip.loops {
-                    (elapsed / cycle_frames).rem_euclid(1.0)
-                } else {
-                    (elapsed / span).clamp(0.0, 1.0)
-                };
-                pose = blend_pose(&pose, &sample_action_pose(&clip.action_id, phase));
-            }
-        }
+        scene
+            .timeline
+            .apply_actor_actions(&actor.id, frame, &mut pose);
         let skeleton = compute_skeleton_world(tr, actor.preset.height_m(), &pose);
         let focus = skeleton
             .positions

@@ -319,6 +319,7 @@ fn stage_render_video_exports_real_h264_mp4_with_poster() {
                 width: Some(320),
                 height: Some(180),
                 target_video_node: None,
+                ..Default::default()
             },
         )
         .unwrap();

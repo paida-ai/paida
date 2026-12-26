@@ -1,6 +1,6 @@
 //! 19-joint articulated humanoid rig, 16 Jimeng-aligned static pose presets,
 //! procedural motion clips, Mixamo name mapping, and analytic 2-bone limb IK.
-use crate::math::{Quat, Transform3D, Vec3};
+use crate::math::{Quat, Transform3D, Vec3, smooth_bezier};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -211,6 +211,9 @@ pub struct ActionPreset {
     pub loops: bool,
 }
 
+pub(crate) const END_PHONE_CALL: &str = "end_phone_call";
+pub(crate) const NOD: &str = "nod";
+
 pub fn pose_presets() -> &'static [PosePreset] {
     &[
         PosePreset {
@@ -328,6 +331,18 @@ pub fn action_presets() -> &'static [ActionPreset] {
             id: "turn_around",
             name: "回身转向",
             default_frames: 45,
+            loops: false,
+        },
+        ActionPreset {
+            id: END_PHONE_CALL,
+            name: "放下电话",
+            default_frames: 45,
+            loops: false,
+        },
+        ActionPreset {
+            id: NOD,
+            name: "点头回应",
+            default_frames: 29,
             loops: false,
         },
     ]
@@ -477,7 +492,51 @@ pub fn preset_pose_state(id: &str) -> PoseState {
     }
 }
 
-/// Evaluate a procedural action clip overlay at normalized phase `phase_rad` (or `t in [0,1]`).
+/// Pitch the chin first, then let the neck follow. Never reset the actor's
+/// authored yaw, seated hip height, or a simultaneous arm gesture.
+pub(crate) fn nod(pose: &mut PoseState, t: f32) {
+    if t <= 0.0 || t >= 1.0 {
+        return;
+    }
+    let dip = |down: f32, hold: f32| {
+        smooth_bezier(t / down) * (1.0 - smooth_bezier((t - hold) / (1.0 - hold)))
+    };
+    for (joint, angle) in [
+        (BoneId::Head, 19.0 * dip(0.34, 0.44)),
+        (BoneId::Neck, 13.0 * dip(0.40, 0.49)),
+    ] {
+        pose.bone_euler_deg.entry(joint).or_default()[0] += angle;
+    }
+    pose.preset_id = NOD.into();
+}
+
+/// The incoming phone pose is sampled at the cut, even when scrubbing backwards.
+/// Relax the shoulder before the elbow so that the wrist clears the desktop.
+pub(crate) fn end_phone_call(pose: &mut PoseState, t: f32, phone_phase: f32) {
+    if t >= 1.0 {
+        return;
+    }
+    let incoming = sample_action_pose("phone_call", phone_phase);
+    for (bone, start) in incoming.bone_euler_deg {
+        let progress = match bone {
+            BoneId::Head => smooth_bezier((t - 0.18) / 0.65),
+            BoneId::RightUpperArm => smooth_bezier(t / 0.90),
+            BoneId::RightLowerArm => smooth_bezier((t - 0.11) / 0.89),
+            _ => smooth_bezier(t),
+        };
+        if progress < 1.0 {
+            let rest = pose.bone_euler_deg.entry(bone).or_default();
+            for (angle, from) in rest.iter_mut().zip(start) {
+                *angle = from + (*angle - from) * progress;
+            }
+        }
+    }
+    let wrist = pose.bone_euler_deg.entry(BoneId::RightHand).or_default();
+    wrist[0] -= 6.0 * (std::f32::consts::PI * t).sin().powi(2);
+    pose.preset_id = END_PHONE_CALL.into();
+}
+
+/// Evaluate a procedural action clip overlay at normalized phase in [0, 1].
 pub fn sample_action_pose(action_id: &str, phase_01: f32) -> PoseState {
     let mut base = PoseState::default();
     let p = phase_01.rem_euclid(1.0);
@@ -485,6 +544,11 @@ pub fn sample_action_pose(action_id: &str, phase_01: f32) -> PoseState {
     let s = tau.sin();
     let c = tau.cos();
     match action_id {
+        NOD => nod(&mut base, phase_01),
+        END_PHONE_CALL => {
+            base = preset_pose_state("stand");
+            end_phone_call(&mut base, phase_01, 0.0);
+        }
         "walk_cycle" => {
             base.preset_id = "walk_cycle".into();
             base.hip_offset_y = -0.025 + 0.02 * (tau * 2.0).sin().abs();

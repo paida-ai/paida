@@ -81,7 +81,7 @@ fn parse_opts(args: &[&str], desktop: bool) -> Result<Options, String> {
 fn director_and_audio_player_auth_matrix_discovery_and_cli_options() {
     let all = catalogue(full_access());
     let again = catalogue(full_access());
-    assert_eq!(all.len(), 72);
+    assert_eq!(all.len(), 73);
     assert_eq!(
         all.iter()
             .map(|s| (s.name, &s.input_schema))

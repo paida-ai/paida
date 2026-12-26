@@ -1,4 +1,4 @@
-//! Built-in 3D Director Stage catalog presets (actors, props, 16 poses, 8 actions,
+//! Built-in 3D Director Stage catalog presets (actors, props, 16 poses, 10 actions,
 //! 10 static camera angles + 5 dynamic camera motions).
 use crate::{
     rig::{action_presets, pose_presets},

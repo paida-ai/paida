@@ -150,3 +150,77 @@ fn cancelling_an_orbit_restores_the_saved_view_without_a_new_revision() {
         assert!(!s.stage3d.dirty_gesture);
     });
 }
+
+#[test]
+fn export_keyboard_returns_to_same_edit_and_clears_on_scene_switch() {
+    use rune::{Env, Runtime};
+    fn view(s: &Studio, cx: &mut rune::Cx<Studio>) -> rune::El {
+        crate::studio::view(s, cx).key_layer(crate::studio::on_key)
+    }
+    fn press(rt: &mut Runtime<Studio>, key: Key) {
+        rt.key(KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        rt.invalidate();
+        rt.frame(0.02);
+    }
+    fn click(rt: &mut Runtime<Studio>, id: &str) {
+        let (x, y) = rt.find(id).unwrap_or_else(|| panic!("no such button {id}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.invalidate();
+        rt.frame(0.02);
+    }
+    let root = std::env::temp_dir().join(format!("paida-export-keys-{}", crate::project::uid()));
+    let mut studio = Studio::open_project(root.clone()).unwrap();
+    let id = studio
+        .stage_create([20., 20.], None, Some("dialogue"))
+        .unwrap();
+    let second = studio
+        .stage_create([420., 20.], None, Some("office"))
+        .unwrap();
+    studio.stage_open(id);
+    studio
+        .stage3d
+        .ui
+        .set_mode(paida_feature_stage3d::StageMode::Dynamic);
+    studio.stage3d.ui.select_entity(Some("actor-1".into()));
+    studio.stage3d.ui.current_frame = 11;
+    let original = change_view(&mut studio);
+    let mut rt = Runtime::new(studio, view, (900., 620.), Env::new(true, 1.));
+    rt.frame(0.);
+    click(&mut rt, "stage3d-export-video");
+    assert_eq!(rt.state.stage_load(id).unwrap(), original);
+    assert!(rt.state.stage3d.export_options.is_some());
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.stage3d.export_options.is_none());
+    assert_eq!(rt.state.stage3d.ui.current_frame, 11);
+    assert_eq!(
+        rt.state.stage3d.ui.selected_entity.as_deref(),
+        Some("actor-1")
+    );
+    assert_eq!(rt.state.stage3d.scene.as_ref(), Some(&original));
+    assert_eq!(rt.state.jobs.receipts().count(), 0);
+
+    click(&mut rt, "stage3d-export-video");
+    // The first keyboard target is the safe return action, never Confirm.
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.stage3d.export_options.is_none());
+    assert_eq!(rt.state.jobs.receipts().count(), 0);
+
+    click(&mut rt, "stage3d-export-video");
+    assert!(rt.state.stage3d.export_options.is_some());
+    submit(
+        &mut rt.state,
+        "stage_viewport",
+        json!({"action":"open","node_id":second}),
+    )
+    .unwrap();
+    assert_eq!(rt.state.stage3d.ui.open_node_id, Some(second));
+    assert!(rt.state.stage3d.export_options.is_none());
+    assert_eq!(rt.state.jobs.receipts().count(), 0);
+    drop(rt);
+    std::fs::remove_dir_all(root).unwrap();
+}

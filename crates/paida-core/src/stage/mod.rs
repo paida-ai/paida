@@ -3,7 +3,10 @@
 pub mod capture;
 mod fork;
 mod portable;
-pub use capture::{StageCaptureOptions, StageCaptureResult, StageVideoOptions, StageVideoResult};
+pub use capture::{
+    GuideFrame, GuidePlan, StageCaptureOptions, StageCaptureResult, StageVideoOptions,
+    StageVideoResult,
+};
 pub(crate) use portable::StageCopy;
 
 use crate::{

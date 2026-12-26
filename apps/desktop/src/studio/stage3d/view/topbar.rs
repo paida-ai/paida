@@ -14,7 +14,7 @@ use rune::{Cursor, El, Tx, el, row};
 
 pub fn draw(s: &Studio, w: f32) -> El {
     let mode = s.stage3d.ui.mode;
-    let exporting = s.stage3d.pending_video_task.is_some();
+    let exporting = s.stage_export_busy();
     let dirty = s.stage3d.dirty_gesture;
 
     let left = row()
@@ -110,39 +110,7 @@ pub fn draw(s: &Studio, w: f32) -> El {
         .items_center();
 
     if mode == StageMode::Dynamic {
-        right = right.child(
-            row()
-                .key("stage3d-export-video")
-                .button_role()
-                .label("导出视频")
-                .h(26.0)
-                .px(10.0)
-                .gap(5.0)
-                .center()
-                .radius(radius::ELEMENT)
-                .fill(c(if exporting {
-                    tone::ACCENT_ACTIVE
-                } else {
-                    tone::CARD
-                }))
-                .hover(c(tone::HOVER))
-                .cursor(Cursor::Pointer)
-                .child(glyph("download", 12.5, tone::INK))
-                .child(caption(
-                    if exporting {
-                        "导出中…"
-                    } else {
-                        "导出视频"
-                    },
-                    font::MICRO,
-                    font::MEDIUM,
-                    tone::INK,
-                ))
-                .on_press(|s: &mut Studio, tx: &mut Tx| {
-                    s.stage_export_video_now();
-                    tx.instant();
-                }),
-        );
+        right = right.child(super::super::export::entry(exporting));
     }
 
     // Compact icon-only grouped `[📷 | 🖼️]` pill matching Jimeng `jm_deep_10_static_actor_selected.png`

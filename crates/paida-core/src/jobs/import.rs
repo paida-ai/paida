@@ -237,6 +237,9 @@ impl Session {
         if let ResultMedia::Audio(asset) = media {
             return self.attach_audio(target, asset);
         }
+        if let ResultMedia::Recut(result) = media {
+            return self.publish_recut(*result);
+        }
         if let ResultMedia::StageVideo(video) = media {
             return self.publish_stage_video(*video);
         }
@@ -247,6 +250,7 @@ impl Session {
             | ResultMedia::Audio(_)
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
+            | ResultMedia::Recut(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }
@@ -314,6 +318,7 @@ impl Session {
             | ResultMedia::Audio(_)
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
+            | ResultMedia::Recut(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }
@@ -415,6 +420,7 @@ impl Session {
             | Destination::AudioGenerate(_)
             | Destination::Picture(_)
             | Destination::StageVideo(_)
+            | Destination::Recut(_)
             | Destination::Recover { .. } => Err("无效的音频导入目标".into()),
         };
         if outcome.is_err() {
@@ -433,6 +439,7 @@ impl Session {
             | ResultMedia::Recovery(_)
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
+            | ResultMedia::Recut(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }

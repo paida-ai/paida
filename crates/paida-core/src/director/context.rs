@@ -139,16 +139,52 @@ pub(crate) fn role_str(role: AssetRole) -> &'static str {
     }
 }
 
-/// Validate explicit reference IDs, sort deterministically, snapshot safe
-/// metadata and revision fingerprints, and load bounded inline images only
-/// when `include_images` is explicitly true.
+/// A retaken opening can have a higher ID than the end pose. Only an
+/// explicitly attached set of color shots from one stage is a sequence.
+/// No titles, other nodes' contents or additional assets are consulted.
+fn stage_photo_sequence(board: &Board, ids: &[u64]) -> bool {
+    fn group(node: &Node) -> Option<(u64, &str)> {
+        let recipe = node.recipe.as_ref()?;
+        let crate::imagery::Operation::StageShot {
+            stage_node_id,
+            stage_id,
+            ..
+        } = &recipe.operation
+        else {
+            return None;
+        };
+        // Color and depth share the same operation. Only the former has
+        // the stage-shot filename produced by capture and history resend.
+        (node.kind == Kind::Image
+            && node.image.as_ref() == Some(&recipe.source)
+            && recipe
+                .source
+                .file_name()?
+                .to_str()?
+                .starts_with("stage-shot-"))
+        .then_some((*stage_node_id, stage_id.as_str()))
+    }
+    if !(2..=MAX_IMAGES_PER_TURN).contains(&ids.len()) {
+        return false;
+    }
+    let Some(owner) = board.get(ids[0]).and_then(group) else {
+        return false;
+    };
+    ids[1..]
+        .iter()
+        .all(|id| board.get(*id).and_then(group) == Some(owner))
+}
+
+/// Validate explicit references, snapshot their safe metadata and revision
+/// fingerprints, and only load images after the caller's explicit opt-in.
 pub(crate) fn prepare_references(
     board: &Board,
     root: &Path,
     raw_ids: &[u64],
     include_images: bool,
 ) -> Result<PreparedRefs, String> {
-    prepare_with_original(board, root, raw_ids, include_images, None)
+    let sequence = include_images && stage_photo_sequence(board, raw_ids);
+    prepare(board, root, raw_ids, include_images, None, sequence)
 }
 
 /// The text card's own body is separate from its limit of 32 upstream inputs.
@@ -158,6 +194,17 @@ pub(crate) fn prepare_with_original(
     raw_ids: &[u64],
     include_images: bool,
     original: Option<u64>,
+) -> Result<PreparedRefs, String> {
+    prepare(board, root, raw_ids, include_images, original, false)
+}
+
+fn prepare(
+    board: &Board,
+    root: &Path,
+    raw_ids: &[u64],
+    include_images: bool,
+    original: Option<u64>,
+    sequence: bool,
 ) -> Result<PreparedRefs, String> {
     if raw_ids.len() > MAX_REFERENCES {
         return Err(format!("单次对话最多引用 {MAX_REFERENCES} 个节点"));
@@ -177,7 +224,16 @@ pub(crate) fn prepare_with_original(
     let mut images = Vec::new();
     let mut total_image_bytes = 0usize;
 
-    for id in &unique {
+    // The allowlist is always a set. Keep the historical deterministic order
+    // for text tools, mixed inputs, ordinary stills and metadata-only turns.
+    let sorted: Vec<_>;
+    let ordered = if sequence {
+        raw_ids
+    } else {
+        sorted = unique.iter().copied().collect();
+        &sorted
+    };
+    for id in ordered {
         let node = board
             .get(*id)
             .ok_or_else(|| format!("找不到引用节点 {id}"))?;
@@ -205,14 +261,13 @@ pub(crate) fn prepare_with_original(
             kind: kind.to_owned(),
             version: version.clone(),
         });
-        items.push(build_ref_data_entry(
-            node,
-            root,
-            kind,
-            &version,
-            has_asset,
-            image_attached,
-        ));
+        let mut data = build_ref_data_entry(node, root, kind, &version, has_asset, image_attached);
+        if sequence && image_attached {
+            // Protocol image blocks contain only MIME and bytes. Number the
+            // matching DATA rows explicitly, starting with the first image.
+            data["image_number"] = json!(images.len());
+        }
+        items.push(data);
     }
 
     let context_json = if items.is_empty() {

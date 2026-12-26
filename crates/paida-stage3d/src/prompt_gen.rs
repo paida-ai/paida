@@ -2,11 +2,12 @@
 //! directly from evaluated 3D stage geometry, camera lens, and bound references.
 use crate::{
     math::Vec3,
-    rig::pose_presets,
+    rig::{END_PHONE_CALL, action_presets, pose_presets},
     scene::StageScene,
     timeline::{EvaluatedFrame, evaluate_frame},
 };
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ShotSummary {
@@ -21,6 +22,17 @@ pub fn describe_shot(
     eval: &EvaluatedFrame,
     camera_id: Option<&str>,
     frame_range: Option<[u32; 2]>,
+) -> ShotSummary {
+    describe_shot_at_fps(scene, eval, camera_id, frame_range, scene.timeline.fps)
+}
+
+/// A preview may play the same inclusive frame range at a different export rate.
+pub fn describe_shot_at_fps(
+    scene: &StageScene,
+    eval: &EvaluatedFrame,
+    camera_id: Option<&str>,
+    frame_range: Option<[u32; 2]>,
+    fps: u32,
 ) -> ShotSummary {
     let Some(cam) = eval.camera(camera_id) else {
         return ShotSummary {
@@ -66,7 +78,9 @@ pub fn describe_shot(
             let pose_name = pose_presets()
                 .iter()
                 .find(|p| p.id == a.pose.preset_id)
-                .map_or("站立", |p| p.name);
+                .map(|p| p.name)
+                .or_else(|| action_name(&a.pose.preset_id))
+                .unwrap_or("站立");
             let side = if sx < 0.36 {
                 "画面左侧"
             } else if sx > 0.64 {
@@ -150,17 +164,21 @@ pub fn describe_shot(
             }
             _ => "动态运镜",
         };
-        let secs = (f1 - f0) as f32 / scene.timeline.fps.max(1) as f32;
+        let frames = u64::from(f1 - f0) + 1;
+        let fps = fps.max(1);
+        let secs = frames as f64 / fps as f64;
+        let timing = format!("{frames} 帧，{fps} 帧/秒，{secs:.2} 秒");
         if scene.timeline.shot_cuts.len() > 1 {
             parts.push(format!(
-                "参考动态预演视频（{secs:.1} 秒，含 {} 段分镜切镜与人物走位节奏）",
+                "参考动态预演视频（{timing}，含 {} 段分镜切镜与人物走位节奏）",
                 scene.timeline.shot_cuts.len()
             ));
         } else {
             parts.push(format!(
-                "参考动态预演视频（{secs:.1} 秒，{move_desc}，严格保持白模走位与遮挡关系）"
+                "参考动态预演视频（{timing}，{move_desc}，严格保持白模走位与遮挡关系）"
             ));
         }
+        parts.extend(action_summary(scene, f0, f1));
     }
 
     ShotSummary {
@@ -169,6 +187,74 @@ pub fn describe_shot(
         camera_angle,
         focal_mm,
     }
+}
+
+fn action_name(id: &str) -> Option<&'static str> {
+    action_presets().iter().find(|a| a.id == id).map(|a| a.name)
+}
+
+/// Use scene frame numbers in both the assistant context and the exported take.
+/// A phone release supersedes the old call, even when the old clip is longer.
+fn action_summary(scene: &StageScene, first: u32, last: u32) -> Option<String> {
+    action_summary_from(scene, first, last, 0)
+}
+
+/// All guide timings start at the first chosen photo, even for an excerpt.
+pub fn guide_actions(scene: &StageScene, first: u32, last: u32) -> Option<String> {
+    action_summary_from(scene, first, last, first)
+}
+
+fn action_summary_from(scene: &StageScene, first: u32, last: u32, origin: u32) -> Option<String> {
+    let clips = &scene.timeline.action_clips;
+    let releases: BTreeSet<_> = clips
+        .iter()
+        .filter(|c| c.action_id == END_PHONE_CALL)
+        .map(|c| (&c.actor_id, c.start_frame))
+        .collect();
+    let mut cues = Vec::new();
+    for clip in clips {
+        let start = clip.start_frame.max(first);
+        let mut end = clip.end_frame.min(last);
+        if start > end {
+            continue;
+        }
+        let Some(action) = action_name(&clip.action_id) else {
+            continue;
+        };
+        let Some(actor) = scene
+            .actors
+            .iter()
+            .find(|a| a.id == clip.actor_id && a.visible && a.model_asset.is_none())
+        else {
+            continue;
+        };
+        if clip.action_id == "phone_call"
+            && let Some(&(_, cut)) = releases
+                .range((&actor.id, clip.start_frame)..=(&actor.id, end))
+                .next()
+        {
+            end = cut;
+        }
+        if start <= end {
+            cues.push((start - origin, end - origin, &actor.name, action));
+        }
+    }
+    if cues.is_empty() {
+        return None;
+    }
+    cues.sort_unstable();
+    let lines: Vec<_> = cues
+        .into_iter()
+        .take(8)
+        .map(|(start, end, name, action)| {
+            if start == end {
+                format!("第 {start} 帧，{name}{action}")
+            } else {
+                format!("第 {start}–{end} 帧，{name}{action}")
+            }
+        })
+        .collect();
+    Some(format!("片场动作时序：{}", lines.join("；")))
 }
 
 /// Concise read-only text summary fed to Director Assistant when a 3D stage node is `@`-referenced.
@@ -227,5 +313,10 @@ pub fn summarize_scene_for_director(scene: &StageScene) -> String {
             .collect();
         lines.push(format!("机位：{}", cs.join("；")));
     }
+    lines.extend(action_summary(
+        scene,
+        scene.timeline.start_frame,
+        scene.timeline.end_frame,
+    ));
     lines.join("\n")
 }

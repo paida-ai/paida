@@ -349,18 +349,55 @@ fn transcode_to_wav(
     media::capture_bounded(&mut cmd, MAX_AUDIO_RUNTIME, Some(stop)).map(drop)
 }
 
-fn parse_wav_and_peaks(
-    path: &Path,
-    expected_channels: u8,
-    bins: usize,
-    stop: &AtomicBool,
-) -> Result<(u64, u32, u8, Vec<u8>), String> {
+/// A validated, normalized project WAV. The handle is positioned at its first
+/// sample, so consumers can freeze a bounded range without reopening the path.
+pub(crate) struct NormalizedWav {
+    file: File,
+    pub(crate) duration_ms: u64,
+    pub(crate) channels: u8,
+    pub(crate) frames: u64,
+}
+
+impl NormalizedWav {
+    pub(crate) fn prefix(
+        mut self,
+        frames: u64,
+        expected_peaks: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> {
+        if frames > self.frames {
+            return Err("音频时长不足以覆盖全部画面".into());
+        }
+        // The input is already limited to ten minutes of PCM16 mono/stereo.
+        let mut samples = vec![0; frames as usize * usize::from(self.channels) * 2];
+        self.file
+            .read_exact(&mut samples)
+            .map_err(|_| "无法读取音频采样")?;
+        if let Some(expected) = expected_peaks.filter(|p| p.len() == DEFAULT_PEAK_BINS) {
+            // Recheck the imported waveform where the selected range covers
+            // complete bins. A partial final bin may still grow, never shrink.
+            let mut actual = vec![0; expected.len()];
+            update_peaks(&samples, self.channels, 0, self.frames, &mut actual);
+            let filled = frames * expected.len() as u64;
+            let complete = (filled / self.frames) as usize;
+            let touched = filled.div_ceil(self.frames) as usize;
+            for (idx, &peak) in actual.iter().enumerate().take(touched) {
+                let peak = scale_peak(peak);
+                if peak > expected[idx] || (idx < complete && peak != expected[idx]) {
+                    return Err("环境声文件与导入波形不符，可能已替换，请重新导入".into());
+                }
+            }
+        }
+        Ok(samples)
+    }
+}
+
+pub(crate) fn open_normalized_wav(path: &Path, stop: &AtomicBool) -> Result<NormalizedWav, String> {
     let meta = path.symlink_metadata().map_err(|_| "输出音频不可读")?;
     if !meta.is_file() || meta.is_symlink() {
         return Err("输出音频文件类型异常".into());
     }
     let file_len = meta.len();
-    if file_len < 44 || file_len > MAX_WAV_BYTES {
+    if !(44..=MAX_WAV_BYTES).contains(&file_len) {
         return Err("输出音频大小超出限制".into());
     }
     let mut file = File::open(path).map_err(|_| "无法读取输出音频")?;
@@ -420,7 +457,7 @@ fn parse_wav_and_peaks(
     let expected_align = channels.saturating_mul(2);
     if audio_format != 1
         || bits != 16
-        || channels != u16::from(expected_channels)
+        || !matches!(channels, 1 | 2)
         || sample_rate != NORMALIZED_SAMPLE_RATE
         || block_align != expected_align
         || data_len == 0
@@ -436,32 +473,46 @@ fn parse_wav_and_peaks(
         return Err("音频时长超过 10 分钟限制".into());
     }
 
-    let peak_bins = bins.clamp(1, MAX_AUDIO_PEAKS);
-    let mut bin_max = vec![0u16; peak_bins];
     file.seek(SeekFrom::Start(data_start))
         .map_err(|_| "无法定位 WAV 采样数据")?;
-    let frame_bytes = usize::from(block_align);
+    Ok(NormalizedWav {
+        file,
+        channels: channels as u8,
+        duration_ms,
+        frames,
+    })
+}
+
+fn parse_wav_and_peaks(
+    path: &Path,
+    expected_channels: u8,
+    bins: usize,
+    stop: &AtomicBool,
+) -> Result<(u64, u32, u8, Vec<u8>), String> {
+    let NormalizedWav {
+        mut file,
+        duration_ms,
+        channels,
+        frames,
+    } = open_normalized_wav(path, stop)?;
+    if channels != expected_channels {
+        return Err("输出 WAV 声道数与预期不一致".into());
+    }
+    let peak_bins = bins.clamp(1, MAX_AUDIO_PEAKS);
+    let mut bin_max = vec![0u16; peak_bins];
+    let frame_bytes = usize::from(channels) * 2;
     let buf_frames = (64 * 1024) / frame_bytes;
     let mut buf = vec![0u8; buf_frames * frame_bytes];
     let mut frame_index = 0u64;
-    let mut remaining = data_len;
+    let mut remaining = frames * frame_bytes as u64;
     while remaining > 0 {
         check_stop(stop)?;
         let to_read = remaining.min(buf.len() as u64) as usize;
         let aligned = (to_read / frame_bytes) * frame_bytes;
         file.read_exact(&mut buf[..aligned])
             .map_err(|_| "WAV 采样读取失败")?;
-        for frame in buf[..aligned].chunks_exact(frame_bytes) {
-            let mut amp = 0u16;
-            for sample in frame.chunks_exact(2) {
-                let s = i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs();
-                amp = amp.max(s);
-            }
-            let bin = ((u128::from(frame_index) * peak_bins as u128) / u128::from(frames)) as usize;
-            let idx = bin.min(peak_bins - 1);
-            bin_max[idx] = bin_max[idx].max(amp);
-            frame_index += 1;
-        }
+        update_peaks(&buf[..aligned], channels, frame_index, frames, &mut bin_max);
+        frame_index += (aligned / frame_bytes) as u64;
         remaining -= aligned as u64;
     }
 
@@ -477,7 +528,20 @@ fn parse_wav_and_peaks(
     } else {
         bin_max.into_iter().map(scale_peak).collect()
     };
-    Ok((duration_ms, sample_rate, channels as u8, peaks))
+    Ok((duration_ms, NORMALIZED_SAMPLE_RATE, channels, peaks))
+}
+
+fn update_peaks(pcm: &[u8], channels: u8, offset: u64, total: u64, peaks: &mut [u16]) {
+    let width = usize::from(channels) * 2;
+    for (i, frame) in pcm.chunks_exact(width).enumerate() {
+        let mut amp = i16::from_le_bytes([frame[0], frame[1]]).unsigned_abs();
+        if channels == 2 {
+            amp = amp.max(i16::from_le_bytes([frame[2], frame[3]]).unsigned_abs());
+        }
+        // 600 s × 44,100 Hz × 256 bins is safely within a u64.
+        let bin = ((offset + i as u64) * peaks.len() as u64 / total) as usize;
+        peaks[bin] = peaks[bin].max(amp);
+    }
 }
 
 fn scale_peak(amp: u16) -> u8 {

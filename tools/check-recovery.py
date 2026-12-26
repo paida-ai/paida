@@ -262,26 +262,26 @@ def check_permission_matrix(cmd: list[str], root: Path, env: dict[str, str], liv
     cases = [
         ("Read", [], 6),
         ("Read+Media", ["--read-media"], 7),
-        ("Write", ["--write"], 50 + d),
-        ("Write+Media", ["--write", "--read-media"], 51 + d),
-        ("Write+Media+Copy", ["--write", "--read-media", "--copy-to", str(copies.absolute())], 52 + d),
-        ("Write+Generation", ["--write", "--allow-generation"], 57 + d),
-        ("Write+Media+Generation", ["--write", "--read-media", "--allow-generation"], 58 + d),
+        ("Write", ["--write"], 51 + d),
+        ("Write+Media", ["--write", "--read-media"], 52 + d),
+        ("Write+Media+Copy", ["--write", "--read-media", "--copy-to", str(copies.absolute())], 53 + d),
+        ("Write+Generation", ["--write", "--allow-generation"], 58 + d),
+        ("Write+Media+Generation", ["--write", "--read-media", "--allow-generation"], 59 + d),
         (
             "Write+Media+Copy+Generation",
             ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation"],
-            59 + d,
+            60 + d,
         ),
-        ("Write+Generation+Director", ["--write", "--allow-generation", "--allow-director"], 67 + d),
+        ("Write+Generation+Director", ["--write", "--allow-generation", "--allow-director"], 68 + d),
         (
             "Write+Media+Generation+Director",
             ["--write", "--read-media", "--allow-generation", "--allow-director"],
-            68 + d,
+            69 + d,
         ),
         (
             "Write+Media+Copy+Generation+Director",
             ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation", "--allow-director"],
-            69 + d,
+            70 + d,
         ),
     ]
     observed: dict[str, int] = {}
@@ -289,6 +289,7 @@ def check_permission_matrix(cmd: list[str], root: Path, env: dict[str, str], liv
         with api.start(cmd, proj, flags, env) as c:
             names = c.initialize()
             expect(len(names) == want, f"{label}: expected {want} tools, got {len(names)}: {sorted(names)}")
+            expect(("video_recut" in names) == ("--write" in flags), f"{label}: local recut permission")
             expected_stage = {"stage_catalog", "stage_get"}
             if "--write" in flags:
                 expected_stage.update({

@@ -22,7 +22,7 @@ pub use director::{
 };
 pub use paida_core::writing::GenerateText as TextGenerate;
 pub use stage::{
-    StageApply, StageCapture, StageCreate, StageImportModel, StageRenderVideo,
+    StageApply, StageCapture, StageCreate, StageGet, StageImportModel, StageRenderVideo,
     StageSnapshotRestore, StageViewport, StageViewportAction,
 };
 
@@ -503,6 +503,7 @@ operations! {
     AudioGenerate(AudioGenerate) "audio_generate" Generation "提交独立语音、音乐或音效生成，仅发送所选文本提示词与参数，返回任务号。已有音频会保留。";
     ImageGenerate(Generate) "image_generate" Generation "提交文生图或带参考的图片编辑。文字参考 text_reference_ids 仅从显式选择的直连文本读取。返回任务号，保留原图。";
     Generate(Generate) "video_generate" Generation "提交文生视频、图生视频、首尾帧或全能多图参考视频。文字参考 text_reference_ids 与图片 reference_ids 分开选择，可选 video_mode（reference / first_last_frame）。追加候选，保留原选片。";
+    Recut(paida_core::video::Recut) "video_recut" Write "按指定帧区间在本机重剪定帧率 H.264 MP4，明确用项目环境声替换音轨。仅追加新候选，保留当前主片，返回任务号。";
     Choose(Choose) "video_choose" Write "选用已有视频候选，不会生成新片。";
     Task(Task) "task_get" Read "查询任务进度、输出节点与候选编号。";
     TaskList(TaskFilter) "task_list" Read "列出当前项目的持久化与在途任务及可恢复数量，不含地址、密钥与宿主机路径。";
@@ -523,11 +524,11 @@ operations! {
     AudioPlayer(AudioPlayer) "audio_player" Display "控制已连接桌面的独立音频播放、暂停、定位、停止和状态查询。";
     StageCatalog(Empty) "stage_catalog" Read "列出 3D 导演台内置白模角色、道具、动作姿势、机位运镜预设与本项目已导入的共享 3D 模型资产。";
     StageCreate(StageCreate) "stage_create" Write "在画布上创建 3D 导演台节点并初始化独立片场场景（支持 blank/dialogue/office 模板）。";
-    StageGet(One) "stage_get" Read "读取 3D 导演台节点的完整场景数据、拍摄历史、项目共享模型库与当前镜头描述。";
+    StageGet(StageGet) "stage_get" Read "读取 3D 场景、拍摄历史、模型和镜头描述。可用 guide_node_ids 按时间核对同一机位的 2 到 8 份彩色照片并准备动作引导，不发单。";
     StageApply(StageApply) "stage_apply" Write "原子提交一批 3D 片场结构化操作（摆位、机位、姿态、轨迹、关键帧、校准尺寸），默认保护实测几何不被覆盖。";
     StageImportModel(StageImportModel) "stage_import_model" Write "将 Base64 编码的二进制 .glb 模型校验并去重导入项目共享 library/models/ 资产库。";
     StageSnapshotRestore(StageSnapshotRestore) "stage_snapshot_restore" Write "按快照编号将 3D 导演台恢复到历史拍摄时刻的完整场景，可单步撤销。";
     StageCapture(StageCapture) "stage_capture" Write "将 3D 导演台当前或全部机位离线渲染为画布图片节点（可选深度图），冻结快照并附带中文影视提示词。";
-    StageRenderVideo(StageRenderVideo) "stage_render_video" Write "后台导出 3D 导演台时间轴预演 MP4，默认沿用场景帧率，回填画布视频节点，返回可轮询任务号。";
+    StageRenderVideo(StageRenderVideo) "stage_render_video" Write "在本机导出 3D 预演 MP4，可指定本片场照片核对起幅、指定项目音频作为环境声。默认无声并沿用片场帧率，返回可轮询任务号。";
     StageViewport(StageViewport) "stage_viewport" Display "控制已连接桌面的 3D 导演台整窗视图打开、关闭、视角切换、选中对象与时间轴预览。";
 }

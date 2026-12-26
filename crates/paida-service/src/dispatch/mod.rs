@@ -550,6 +550,7 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                 None,
             )?)
         }
+        Op::Recut(a) => queued(s.video_recut(a)?),
         Op::Choose(a) => {
             if !s.choose(a.node_id, a.take_id) {
                 return Err("节点或候选不存在".into());

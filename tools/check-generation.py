@@ -596,7 +596,7 @@ def check(command, root, server):
             panorama_capture panorama_create panorama_view project_rename project_save task_cancel
             stage_catalog stage_get stage_create stage_apply stage_import_model
             stage_snapshot_restore stage_capture stage_render_video
-            task_dismiss task_get task_list task_reconcile video_choose video_generate
+            task_dismiss task_get task_list task_reconcile video_choose video_generate video_recut
         """.split())
         if "--mcp-window" in command:
             expected.update({"video_player", "audio_player", "stage_viewport"})

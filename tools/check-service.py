@@ -134,6 +134,32 @@ def stage_triangle():
     return base64.b64encode(struct.pack("<4sII", b"glTF", 2, len(chunks) + 12) + chunks).decode("ascii")
 
 
+def exercise_recut(wire, receipt):
+    # A bounded, local non-musical test signal. No file path or provider grant.
+    import io
+    import random
+    import wave
+    rng = random.Random(125)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as audio:
+        audio.setparams((1, 2, 44100, 22050, "NONE", "not compressed"))
+        pcm = b"".join(rng.randint(-1400, 1400).to_bytes(2, "little", signed=True) for _ in range(22050))
+        audio.writeframes(pcm)
+    track = wire.task("media_import", extension="wav", data_base64=base64.b64encode(buf.getvalue()).decode())
+    args = dict(node_id=receipt["node_id"], take_id=receipt["take_id"], fps=24,
+                ambience_node_id=track["node_id"], spans=[
+                    dict(source_start=0, source_end=2, output_start=0, output_end=3),
+                    dict(source_start=4, source_end=6, output_start=5, output_end=8),
+                ])
+    wire.denied("video_recut", **args, if_revision=0)
+    extra = wire.task("video_recut", **args)
+    expect(extra["take_id"] != receipt["take_id"], "recut overwrote source")
+    checked = wire.call("node_get", node_id=receipt["node_id"])
+    expect(checked["main_take"] == receipt["take_id"] and len(checked["takes"]) == 2,
+           "local recut changed the selection")
+    expect(all(row["available"] for row in checked["takes"]), "missing recut")
+
+
 def exercise_stage(command, parent, live, media):
     project = parent / "两集预演"
     doc = project / "episodes" / "ep01" / "canvases" / "main.canvas.json"
@@ -186,10 +212,12 @@ def exercise_stage(command, parent, live, media):
         scene = wire.call("stage_get", node_id=fork)["scene"]
         expect(any(p["id"] == "board" for p in scene["props"]), "missing fork model")
         if media:
+            local = wire.call("stage_capture", node_id=fork, width=320, height=180)
             receipt = wire.task("stage_render_video", node_id=fork, start_frame=0, end_frame=6,
-                                width=320, height=180, fps=24)
+                                opening_node_id=local["created_nodes"][0], fps=24)
             vid = wire.call("node_get", node_id=receipt["node_id"])
             expect(vid["takes"][0]["available"] and fork in vid["inputs"], vid)
+            exercise_recut(wire, receipt)
         wire.call("canvas_switch", canvas_id=0)
         original = wire.call("stage_get", node_id=sid)["scene"]
         expect(not any(p["id"] == "board" for p in original["props"]), "fork changed original")
@@ -198,6 +226,7 @@ def exercise_stage(command, parent, live, media):
         successful = set(wire.successful)
     with start(command, project, [], env) as wire:
         expect(wire.initialize() == READ_ONLY_TOOLS, "stage grants after reopen")
+        wire.send("tools/call", {"name": "video_recut", "arguments": {}}, unlisted=True)
         info = wire.call("stage_get", node_id=fork)
         expect(info["scene"]["id"] == copy["stage_id"], "wrong restored scene")
         expect(len(info["models"]) == 1, "model not shared")

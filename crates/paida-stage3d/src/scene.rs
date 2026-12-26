@@ -715,6 +715,9 @@ pub struct StageHistoryEntry {
     pub id: String,
     pub snapshot_id: String,
     pub kind: StageHistoryKind,
+    /// Optional display hint for older histories. Decisions still re-read the snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_range: Option<[u32; 2]>,
     pub camera_id: String,
     pub camera_name: String,
     #[serde(with = "crate::paths")]

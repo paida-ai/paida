@@ -35,6 +35,9 @@ pub const LEFT_W: f32 = 206.0;
 pub const RIGHT_W: f32 = 236.0;
 
 pub fn draw(s: &Studio, w: f32, h: f32) -> El {
+    if let Some(options) = &s.stage3d.export_options {
+        return super::export::draw(s, options, w, h);
+    }
     if let Some(sources) = &s.stage3d.proposal_sources {
         return super::generation::draw(s, sources, w, h);
     }
@@ -74,7 +77,7 @@ pub fn draw(s: &Studio, w: f32, h: f32) -> El {
         s.session.revision,
         s.session.can_undo(),
         s.session.can_redo(),
-        s.stage3d.pending_video_task.is_some(),
+        s.stage_export_busy(),
     );
     let mut root = el()
         .key("stage3d-workspace")

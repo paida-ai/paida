@@ -378,3 +378,146 @@ fn generation_review_blocks_stale_approval_and_preserves_the_proposal() {
     escape(&mut ui);
     assert!(first_card(&build_timeline_vm(&ui.state), "cost").can_decide);
 }
+
+/// Real color shots from one frozen timeline. The first also has a depth
+/// companion, which is permitted as a normal reference but never as a pose.
+fn frame_guides(dir: PathBuf, dark: bool, frames: &[u32]) -> (Runtime<Studio>, u64, Vec<u64>, u64) {
+    use paida_core::{stage::StageCaptureOptions, stage3d::StageOp};
+    let mut ui = open_studio(dir, (840., 560.), dark);
+    let s = &mut ui.state.session;
+    let owner = s.stage_create([0., 0.], None, Some("dialogue")).unwrap();
+    s.stage_apply(
+        owner,
+        &[StageOp::SetTimelineRange {
+            fps: Some(24),
+            start_frame: Some(0),
+            end_frame: Some(150),
+        }],
+        false,
+    )
+    .unwrap();
+    let mut photos = Vec::new();
+    let mut depth = None;
+    for &frame in frames {
+        let shot = s
+            .stage_capture(
+                owner,
+                StageCaptureOptions {
+                    frame,
+                    camera_id: Some("cam-1".into()),
+                    width: Some(192),
+                    height: Some(128),
+                    include_depth: depth.is_none(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        photos.push(shot.created_nodes[0]);
+        if depth.is_none() {
+            depth = shot.depth_nodes.first().copied();
+        }
+    }
+    ui.state.stage_open(owner);
+    (ui, owner, photos, depth.unwrap())
+}
+
+fn select_frame(ui: &mut Runtime<Studio>, id: u64) {
+    let key = format!("stage3d-generation-source-{id}");
+    scroll_into_view(ui, &key, "stage3d-generation-guide-sources-0");
+    click(ui, &key);
+}
+
+#[test]
+fn stage_frame_guide_uses_exact_frame_order_and_preserves_text_without_sending() {
+    let env = TrialEnv::new("guide-order");
+    let (mut ui, owner, photos, depth) =
+        frame_guides(env.project("shots"), false, &[0, 39, 61, 87, 123, 136, 146]);
+    let expected = ui
+        .state
+        .session
+        .stage_guide_plan(owner, &photos[..5])
+        .unwrap();
+    assert_eq!(expected.fps, 24);
+    assert_eq!(
+        expected.frames.iter().map(|f| f.frame).collect::<Vec<_>>(),
+        [0, 39, 61, 87, 123]
+    );
+    let prior = "保留此前的文字。";
+    ui.state.shell.work.message = rune::TextEdit::new(prior).with_return_inserts_newline(true);
+    click(&mut ui, "stage3d-generation");
+    click(&mut ui, "stage3d-generation-guide");
+    for disallowed in [depth, owner] {
+        assert!(
+            ui.presented(&format!("stage3d-generation-source-{disallowed}"))
+                .is_none()
+        );
+    }
+    let pane = rect(&ui, "stage3d-generation-picker");
+    let mut right = pane[0];
+    for key in ["image", "video", "first-last", "guide", "prev", "next"] {
+        let [x, _, w, _] = rect(&ui, &format!("stage3d-generation-{key}"));
+        assert!(
+            x >= right - 1. && x + w <= pane[0] + pane[2],
+            "mode or pager overlapped {key}"
+        );
+        right = x + w;
+    }
+    click(&mut ui, "stage3d-generation-next");
+    assert!(
+        ui.presented(&format!("stage3d-generation-source-{}", photos[6]))
+            .is_some()
+    );
+    click(&mut ui, "stage3d-generation-prev");
+    for &id in &photos[..5] {
+        select_frame(&mut ui, id);
+    }
+    click(&mut ui, "stage3d-generation-video");
+    click(&mut ui, "stage3d-generation-guide");
+    click(&mut ui, "stage3d-generation-draft");
+    assert!(!ui.state.stage_is_open());
+    assert_eq!(ui.state.director_refs(), &photos[..5]);
+    assert_eq!(
+        ui.state.director_draft_text(),
+        format!("{prior}\n{}", expected.instruction)
+    );
+    assert!(ui.state.session.director_current().is_none());
+    assert_eq!(ui.state.jobs.receipts().count(), 0);
+    assert!(ui.find("director-confirm-send").is_none());
+}
+
+#[test]
+fn stage_frame_guide_blocks_reversed_frames_and_unrelated_or_reordered_refs() {
+    let env = TrialEnv::new("guide-errors");
+    let (mut ui, _, photos, depth) = frame_guides(env.project("shots"), true, &[12, 32]);
+    click(&mut ui, "stage3d-generation");
+    click(&mut ui, &format!("stage3d-generation-source-{depth}"));
+    click(&mut ui, "stage3d-generation-guide");
+    select_frame(&mut ui, photos[1]);
+    select_frame(&mut ui, photos[0]);
+    click(&mut ui, "stage3d-generation-draft");
+    assert!(ui.state.stage_is_open());
+    assert!(ui.state.director_refs().is_empty());
+    assert!(ui.state.director_draft_text().is_empty());
+    select_frame(&mut ui, photos[1]);
+    select_frame(&mut ui, photos[1]);
+    for prior in [vec![depth], vec![photos[1], photos[0]]] {
+        ui.state.shell.work.refs = prior.clone();
+        step(&mut ui);
+        let [x, y, w, h] = rect(&ui, "stage3d-generation-draft");
+        ui.pointer_move(x + w / 2., y + h / 2.);
+        ui.pointer_down(x + w / 2., y + h / 2.);
+        ui.pointer_up(x + w / 2., y + h / 2.);
+        step(&mut ui);
+        assert!(ui.state.stage_is_open());
+        assert_eq!(ui.state.director_refs(), prior);
+        assert!(ui.state.director_draft_text().is_empty());
+    }
+    ui.state.shell.work.refs.clear();
+    click(&mut ui, "stage3d-generation-draft");
+    let expected = ui.state.director_draft_text();
+    assert!(expected.contains(&format!("节点 {} 对应第 0 帧", photos[0])));
+    assert!(expected.contains(&format!("节点 {} 对应第 20 帧", photos[1])));
+    assert_eq!(ui.state.director_refs(), photos);
+    assert!(ui.state.session.director_current().is_none());
+    assert_eq!(ui.state.jobs.receipts().count(), 0);
+}

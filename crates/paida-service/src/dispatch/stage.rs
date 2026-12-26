@@ -1,6 +1,6 @@
 //! Dispatch handlers for 3D Director Stage operations.
 use crate::operations::{
-    One, StageApply, StageCapture, StageCreate, StageImportModel, StageRenderVideo,
+    StageApply, StageCapture, StageCreate, StageGet, StageImportModel, StageRenderVideo,
     StageSnapshotRestore,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -47,19 +47,23 @@ pub(super) fn create(s: &mut Session, a: StageCreate) -> Result<Value> {
     }))
 }
 
-pub(super) fn get(s: &Session, a: One) -> Result<Value> {
+pub(super) fn get(s: &Session, a: StageGet) -> Result<Value> {
     let scene = s.stage_load(a.node_id)?;
     let history = s.stage_list_history(a.node_id)?;
     let models = s.stage_list_models()?;
     let eval = stage3d::evaluate_frame(&scene, scene.timeline.start_frame);
     let shot = stage3d::describe_shot(&scene, &eval, scene.active_camera_id.as_deref(), None);
-    Ok(json!({
+    let mut response = json!({
         "node_id": a.node_id,
         "scene": scene,
         "history": history,
         "models": models,
         "shot_summary": shot,
-    }))
+    });
+    if let Some(ids) = a.guide_node_ids {
+        response["guide_plan"] = json!(s.stage_guide_plan(a.node_id, &ids)?);
+    }
+    Ok(response)
 }
 
 pub(super) fn apply(s: &mut Session, a: StageApply) -> Result<Value> {
@@ -118,6 +122,8 @@ pub(super) fn render_video(s: &mut Session, a: StageRenderVideo) -> Result<Id> {
         a.node_id,
         StageVideoOptions {
             camera_id: a.camera_id,
+            opening_node_id: a.opening_node_id,
+            ambience_node_id: a.ambience_node_id,
             use_shot_cuts: a.use_shot_cuts,
             start_frame: a.start_frame,
             end_frame: a.end_frame,
