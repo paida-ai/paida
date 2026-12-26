@@ -296,6 +296,9 @@ impl Studio {
         self.shell.shelf.hide();
     }
     fn go_home(&mut self) {
+        if !self.leave_stage_editor() {
+            return;
+        }
         self.sync_text();
         self.shell.work.suspend();
         self.shell.shelf.suspend();

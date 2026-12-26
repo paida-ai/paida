@@ -23,6 +23,12 @@ pub struct Request {
     access: Access,
 }
 impl Request {
+    /// Hosts may use the checked permission to synchronize local edits.
+    /// Do not expose mutable access to a queued operation.
+    pub fn permission(&self) -> Permission {
+        self.operation.permission()
+    }
+
     pub fn parse(access: Access, name: &str, mut args: Value) -> Result<Self> {
         let expected = args
             .as_object_mut()

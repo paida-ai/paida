@@ -83,6 +83,9 @@ impl Studio {
     }
 
     fn show_stage(&mut self, next: Stage, from_home: bool) {
+        if !self.leave_stage_editor() {
+            return;
+        }
         self.sync_text();
         self.editor.view_menu = None;
         self.editor.tag_picker = None;

@@ -30,6 +30,13 @@ impl Studio {
             }
             return false;
         }
+        if e.is_command('s') {
+            if self.flush().is_ok() {
+                self.stage3d.set_notice("已保存片场和画布");
+            }
+            tx.instant();
+            return true;
+        }
         let cmd = e.mods.cmd || e.mods.ctrl;
         let Some(action) = self.stage3d.ui.handle_key_down(&e.key, cmd, e.mods.shift) else {
             return true;
@@ -221,7 +228,7 @@ impl Studio {
     pub(in crate::studio) fn stage_insert_keyframe_for_selected(&mut self) {
         let Some(sel) = self.stage3d.ui.selected_entity.clone() else {
             self.stage3d
-                .set_notice("请先选中角色、道具或机位再打关键帧 (I)");
+                .set_notice("请先选中角色、道具或机位再打关键帧 (Shift + I)");
             return;
         };
         let Some(scene) = self.stage3d.scene.as_ref() else {
@@ -246,6 +253,11 @@ impl Studio {
                 interp: Interpolation::Bezier,
             });
         } else if let Some(p) = eval.props.iter().find(|p| p.entity.id == sel) {
+            if p.entity.source == paida_core::stage3d::GeometrySource::Measured {
+                self.stage3d
+                    .set_notice("请先解除道具的实测锁定，再打关键帧");
+                return;
+            }
             ops.push(StageOp::SetKeyframe {
                 entity_id: sel.clone(),
                 channel: AnimChannel::Position,
@@ -278,8 +290,10 @@ impl Studio {
         }
         if !ops.is_empty() {
             self.stage_apply_ops(&ops, false);
-            self.stage3d
-                .set_notice(format!("已在第 {frame} 帧写入关键帧"));
+            if self.stage3d.ui.notice.is_none() {
+                self.stage3d
+                    .set_notice(format!("已在第 {frame} 帧写入关键帧"));
+            }
         }
     }
 

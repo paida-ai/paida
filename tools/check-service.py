@@ -154,7 +154,18 @@ def exercise_stage(command, parent, live, media):
         if live:
             view = wire.call("stage_viewport", action="open", node_id=sid)
             expect(view["open"] and view["node_id"] == sid, view)
-            expect(not wire.call("stage_viewport", action="close")["open"], "stage still open")
+            wire.denied("stage_viewport", action="open", node_id=sid + 99, view_mode="plan2d")
+            wire.denied("stage_viewport", action="open", node_id=sid, view_mode="unexpected")
+            wire.denied("stage_viewport", action="close", node_id=sid + 99)
+            wire.denied("stage_viewport", action="focus", node_id=sid, entity_id="absent")
+            status = wire.call("stage_viewport", action="status")
+            expect(status["node_id"] == sid and status["view_mode"] == view["view_mode"], status)
+            actor = wire.call("stage_get", node_id=sid)["scene"]["actors"][0]["id"]
+            selected = wire.call("stage_viewport", action="select", node_id=sid, entity_id=actor)
+            expect(selected["selected_entity"] == actor, selected)
+            wire.call("stage_viewport", action="focus", node_id=sid)
+            expect(not wire.call("stage_viewport", action="close", node_id=sid)["open"], "stage still open")
+            wire.denied("stage_viewport", action="play", node_id=sid)
         pos = wire.call("canvas_state")["revision"]
         prop = {"op": "add_prop", "id": "board", "name": "三角牌", "shape": "glb_model",
                 "position": [0.0, 0.0, 0.0], "model_asset": model["file"]}

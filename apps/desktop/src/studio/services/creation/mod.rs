@@ -474,6 +474,9 @@ impl Studio {
     }
 
     pub(in crate::studio) fn open_creation(&mut self, mode: CreateMode) {
+        if !self.leave_stage_editor() {
+            return;
+        }
         self.sync_text();
         self.bridge.menu = false;
         self.tasks_menu = false;

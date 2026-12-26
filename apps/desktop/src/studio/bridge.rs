@@ -211,7 +211,7 @@ impl Studio {
                     let mut adapter = BridgeHostAdapter { studio: self };
                     mark_live_closed(&mut adapter);
                     if self.bridge.from_cli {
-                        tx.quit();
+                        tx.request_quit();
                     } else {
                         self.session.jobs.note("本机 MCP 服务已结束");
                     }

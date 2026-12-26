@@ -130,7 +130,11 @@ pub fn launch() {
     } else {
         app
     };
-    let app = app.cpu_first(rune::CpuFirst::Off).compositor(stage3d::StageCompositor::default());
+    let app = app
+        .cpu_first(rune::CpuFirst::Off)
+        .compositor(stage3d::StageCompositor::default())
+        .on_close_request(Studio::on_close_request)
+        .on_quit_request(Studio::on_quit_request);
     let app = app.on_window_event(|s, event, tx| {
         match event {
             rune::WindowEvent::Key(k)

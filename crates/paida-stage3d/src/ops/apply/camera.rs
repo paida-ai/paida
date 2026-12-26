@@ -19,7 +19,7 @@ pub(super) fn apply_camera_preset(
     let cid = match camera_id {
         Some(id) => id,
         None => {
-            let cid = next_id("cam", s.cameras.iter().map(|c| c.id.clone()));
+            let cid = next_camera_id(s);
             s.cameras.push(CameraEntity {
                 id: cid.clone(),
                 name: preset.name.into(),

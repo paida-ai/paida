@@ -73,6 +73,7 @@ pub enum DragState {
 
 pub struct StageWorkspace {
     pub ui: StageEditorState,
+    editor_scene_id: Option<String>,
     pub scene: Option<StageScene>,
     pub models_cache: HashMap<PathBuf, LoadedGlb>,
     pub bg_cache: Option<(u64, Option<PathBuf>, RgbaImage)>,
@@ -97,6 +98,7 @@ impl Default for StageWorkspace {
     fn default() -> Self {
         Self {
             ui: StageEditorState::default(),
+            editor_scene_id: None,
             scene: None,
             models_cache: HashMap::new(),
             bg_cache: None,
@@ -202,34 +204,68 @@ impl StageWorkspace {
 
 impl Studio {
     pub(super) fn stage_open(&mut self, node_id: Id) {
-        match self.session.stage_load(node_id) {
-            Ok(scene) => {
-                let active_cam = scene.active_camera_id.clone();
-                let show_grid = scene.environment.ground_visible;
-                let show_labels = scene.environment.show_labels;
-                let show_skeleton = scene.environment.show_skeleton;
-                let start_frame = scene.timeline.start_frame;
-                self.stage3d.ui.open(node_id, active_cam);
-                self.stage3d.ui.show_grid = show_grid;
-                self.stage3d.ui.show_labels = show_labels;
-                self.stage3d.ui.show_skeleton = show_skeleton;
-                self.stage3d.ui.current_frame = start_frame;
-                self.stage3d.scene = Some(scene);
-                self.stage3d.dirty_gesture = false;
-                self.stage3d.drag = None;
-                self.stage3d.last_tick = None;
-                self.stage3d.play_accum = 0.0;
-                self.stage_sync_assets();
-                self.stage3d.bump();
+        if let Err(error) = self.try_open_stage(node_id) {
+            if self.stage3d.is_open() {
+                self.stage3d.set_notice(error);
+            } else {
+                self.session.jobs.note(error);
             }
-            Err(e) => self.session.jobs.note(format!("无法打开 3D 导演台：{e}")),
         }
     }
 
-    pub(super) fn stage_close(&mut self) {
-        if self.stage3d.dirty_gesture {
-            self.stage_commit_working();
+    fn try_open_stage(&mut self, node_id: Id) -> Result<(), String> {
+        let load = |s: &Self| {
+            s.session
+                .stage_load(node_id)
+                .map_err(|e| format!("无法打开 3D 导演台：{e}"))
+        };
+        let scene = if self.stage3d.ui.open_node_id == Some(node_id) {
+            self.save_open_stage()?;
+            load(self)?
+        } else {
+            let scene = load(self)?;
+            self.save_open_stage()?;
+            scene
+        };
+        // A per-scene selection or a photo tray must never carry references
+        // from another stage, even when two templates reuse actor IDs.
+        if self.stage3d.editor_scene_id.as_deref() != Some(scene.id.as_str()) {
+            self.stage3d.ui = StageEditorState::default();
+            self.stage3d.editor_scene_id = Some(scene.id.clone());
+            self.stage3d.asset_search = TextEdit::new("");
+            self.stage3d.outliner_search = TextEdit::new("");
+            self.stage3d.pose_search = TextEdit::new("");
+            self.stage3d.thumbs.clear();
         }
+        self.stage3d.blur_searches();
+        self.stage3d
+            .ui
+            .open(node_id, scene.active_camera_id.clone());
+        self.stage3d.ui.show_grid = scene.environment.ground_visible;
+        self.stage3d.ui.show_labels = scene.environment.show_labels;
+        self.stage3d.ui.show_skeleton = scene.environment.show_skeleton;
+        self.stage3d.ui.current_frame = scene.timeline.start_frame;
+        self.stage3d.scene = Some(scene);
+        self.stage3d.drag = None;
+        self.stage3d.last_tick = None;
+        self.stage3d.play_accum = 0.0;
+        self.stage_sync_assets();
+        self.stage3d.bump();
+        Ok(())
+    }
+
+    pub(super) fn stage_close(&mut self) {
+        // A failed save leaves both the working scene and its error visible.
+        let _ = self.try_close_stage();
+    }
+
+    fn try_close_stage(&mut self) -> Result<(), String> {
+        self.save_open_stage()?;
+        self.release_stage_view();
+        Ok(())
+    }
+
+    fn release_stage_view(&mut self) {
         self.stage3d.ui.close();
         self.stage3d.scene = None;
         self.stage3d.models_cache.clear();
@@ -273,6 +309,9 @@ impl Studio {
     }
 
     fn replay_stage_edit(&mut self, redo: bool) {
+        if self.stage_flush_pending().is_err() {
+            return;
+        }
         let result = if redo {
             self.session.try_redo()
         } else {
@@ -295,31 +334,75 @@ impl Studio {
             .get(nid)
             .is_none_or(|n| n.kind != Kind::Stage3D)
         {
-            self.stage_close();
+            // The initiating edit was flushed before the canvas changed.
+            self.release_stage_view();
             return;
         }
-        if let Ok(scene) = self.session.stage_load(nid) {
-            self.stage3d.ui.active_camera_id = scene.active_camera_id.clone();
-            self.stage3d.scene = Some(scene);
-            self.stage3d.dirty_gesture = false;
-            self.stage_sync_assets();
-            self.stage3d.bump();
-        }
+        let scene = match self.session.stage_load(nid) {
+            Ok(scene) => scene,
+            Err(error) => {
+                self.stage3d
+                    .set_notice(format!("无法重新读取片场：{error}"));
+                return;
+            }
+        };
+        self.stage3d.ui.active_camera_id = scene.active_camera_id.clone();
+        self.stage3d.ui.show_grid = scene.environment.ground_visible;
+        self.stage3d.ui.show_labels = scene.environment.show_labels;
+        self.stage3d.ui.show_skeleton = scene.environment.show_skeleton;
+        self.stage3d.ui.current_frame = self
+            .stage3d
+            .ui
+            .current_frame
+            .clamp(scene.timeline.start_frame, scene.timeline.end_frame);
+        self.stage3d.scene = Some(scene);
+        self.stage3d.dirty_gesture = false;
+        self.stage3d.drag = None;
+        self.stage_sync_assets();
+        self.stage3d.bump();
     }
 
-    pub(super) fn stage_commit_working(&mut self) {
-        let Some(nid) = self.stage3d.ui.open_node_id else {
+    /// Finish a gesture before another command can replace its scene. Do not
+    /// clear the working copy on failure: the user can fix storage and retry.
+    pub(super) fn stage_flush_pending(&mut self) -> Result<(), String> {
+        if !self.stage3d.dirty_gesture {
+            return Ok(());
+        }
+        let result = self.save_pending_stage();
+        if let Err(error) = &result {
+            self.stage3d.set_notice(error.clone());
+        }
+        result
+    }
+
+    fn save_pending_stage(&mut self) -> Result<(), String> {
+        let nid = self
+            .stage3d
+            .ui
+            .open_node_id
+            .ok_or("找不到正在编辑的导演台")?;
+        let scene = self.stage3d.scene.as_ref().ok_or("找不到正在编辑的片场")?;
+        let target = self.session.node(nid)?.stage.as_ref();
+        if target.is_none_or(|r| r.stage_id != scene.id) {
+            return Err("片场已更换，未覆盖其他场景".into());
+        }
+        self.session
+            .stage_save_scene(nid, scene.clone())
+            .map_err(|e| format!("保存失败：{e}"))?;
+        self.stage3d.dirty_gesture = false;
+        self.stage3d.drag = None;
+        self.stage3d.bump();
+        Ok(())
+    }
+
+    fn stage_finish_drag(&mut self, cancelled: bool) {
+        if self.stage3d.drag.take().is_none() || !self.stage3d.dirty_gesture {
             return;
-        };
-        let Some(scene) = self.stage3d.scene.clone() else {
-            return;
-        };
-        match self.session.stage_save_scene(nid, scene) {
-            Ok(_) => {
-                self.stage3d.dirty_gesture = false;
-                self.stage3d.bump();
-            }
-            Err(e) => self.stage3d.set_notice(format!("保存失败：{e}")),
+        }
+        if cancelled {
+            self.stage_reload_if_open();
+        } else {
+            let _ = self.stage_flush_pending();
         }
     }
 
@@ -327,8 +410,8 @@ impl Studio {
         let Some(nid) = self.stage3d.ui.open_node_id else {
             return;
         };
-        if self.stage3d.dirty_gesture {
-            self.stage_commit_working();
+        if self.stage_flush_pending().is_err() {
+            return;
         }
         match self.session.stage_apply(nid, ops, override_measured) {
             Ok(report) => {
@@ -354,8 +437,8 @@ impl Studio {
         let Some(nid) = self.stage3d.ui.open_node_id else {
             return;
         };
-        if self.stage3d.dirty_gesture {
-            self.stage_commit_working();
+        if self.stage_flush_pending().is_err() {
+            return;
         }
         let opts = StageCaptureOptions {
             camera_id: self.stage3d.ui.active_camera_id.clone(),
@@ -417,8 +500,8 @@ impl Studio {
         let Some(nid) = self.stage3d.ui.open_node_id else {
             return;
         };
-        if self.stage3d.dirty_gesture {
-            self.stage_commit_working();
+        if self.stage_flush_pending().is_err() {
+            return;
         }
         let opts = StageVideoOptions {
             camera_id: self.stage3d.ui.active_camera_id.clone(),
@@ -441,13 +524,17 @@ impl Studio {
 
     pub(super) fn stage_import_glb_dialog(&mut self, tx: &mut Tx) {
         let project = self.session.root.clone();
+        let target = self.stage3d.ui.open_node_id;
         let options = FileDialogOptions {
             title: "导入 3D 模型 (.glb)".into(),
             filters: vec![("3D 模型 (GLB)".into(), vec!["glb".into()])],
             ..Default::default()
         };
         tx.open_files(options, move |s: &mut Studio, res, tx| {
-            if s.project_transition_pending() || s.session.root != project {
+            if s.project_transition_pending()
+                || s.session.root != project
+                || s.stage3d.ui.open_node_id != target
+            {
                 return;
             }
             let Ok(Some(paths)) = res else { return };
@@ -566,6 +653,14 @@ impl Studio {
     /// Handles desktop-connected `stage_viewport` Display commands over MCP/HTTP.
     pub(super) fn external_stage_viewport(&mut self, cmd: StageViewport) -> paida_service::Output {
         use StageViewportAction::*;
+        if !matches!(cmd.action, Open) {
+            if cmd.node_id.is_some() && cmd.node_id != self.stage3d.ui.open_node_id {
+                return Err("指定的 3D 导演台不是当前打开的节点".into());
+            }
+            if !matches!(cmd.action, Status) && !self.stage3d.is_open() {
+                return Err("请先打开 3D 导演台".into());
+            }
+        }
         match cmd.action {
             Status => {}
             Open => {
@@ -573,15 +668,21 @@ impl Studio {
                     .node_id
                     .or_else(|| self.session.selected.first().copied())
                     .ok_or("请指定要打开的 3D 导演台节点编号")?;
-                self.stage_open(id);
-                if let Some(ref vm) = cmd.view_mode
-                    && let Some(parsed) = paida_feature_stage3d::ViewMode::parse(vm)
-                {
+                let mode = cmd
+                    .view_mode
+                    .as_deref()
+                    .map(|raw| {
+                        paida_feature_stage3d::ViewMode::parse(raw)
+                            .ok_or("view_mode 需为 director3d、camera 或 plan2d")
+                    })
+                    .transpose()?;
+                self.try_open_stage(id)?;
+                if let Some(parsed) = mode {
                     self.stage3d.ui.view_mode = parsed;
                     self.stage3d.bump();
                 }
             }
-            Close => self.stage_close(),
+            Close => self.try_close_stage()?,
             ViewMode => {
                 let raw = cmd.view_mode.as_deref().ok_or("缺少 view_mode 参数")?;
                 let parsed = paida_feature_stage3d::ViewMode::parse(raw)
@@ -590,22 +691,23 @@ impl Studio {
                 self.stage3d.bump();
             }
             Select => {
+                if let Some(id) = cmd.entity_id.as_deref() {
+                    self.stage_focus_point(id)?;
+                }
                 self.stage3d.ui.select_entity(cmd.entity_id);
                 self.stage3d.bump();
             }
             Focus => {
-                if let (Some(scene), Some(eid)) = (
-                    self.stage3d.scene.as_mut(),
-                    cmd.entity_id
-                        .as_deref()
-                        .or(self.stage3d.ui.selected_entity.as_deref()),
-                ) && let Some(pt) =
-                    pick::entity_focus_point(scene, self.stage3d.ui.current_frame, eid)
-                {
-                    scene.director_view.target = pt.to_array();
-                    self.stage3d.dirty_gesture = true;
-                    self.stage3d.bump();
-                }
+                let id = cmd
+                    .entity_id
+                    .as_deref()
+                    .or(self.stage3d.ui.selected_entity.as_deref())
+                    .ok_or("请指定或选中一个角色、道具或机位")?;
+                let target = self.stage_focus_point(id)?;
+                let scene = self.stage3d.scene.as_mut().ok_or("找不到当前片场")?;
+                scene.director_view.target = target.to_array();
+                self.stage3d.dirty_gesture = true;
+                self.stage3d.bump_view();
             }
             Seek => {
                 let frame = cmd.frame.ok_or("缺少 frame 参数")?;
@@ -639,6 +741,12 @@ impl Studio {
         }))
     }
 
+    fn stage_focus_point(&self, entity: &str) -> Result<Vec3, String> {
+        let scene = self.stage3d.scene.as_ref().ok_or("找不到当前片场")?;
+        pick::entity_focus_point(scene, self.stage3d.ui.current_frame, entity)
+            .ok_or_else(|| "当前片场没有该角色、道具或机位".to_owned())
+    }
+
     pub fn stage_is_open(&self) -> bool {
         self.stage3d.is_open()
     }
@@ -654,3 +762,6 @@ impl Studio {
         }
     }
 }
+
+#[cfg(test)]
+mod viewport_tests;

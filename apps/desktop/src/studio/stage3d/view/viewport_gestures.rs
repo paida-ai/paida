@@ -112,6 +112,10 @@ pub(super) fn handle_drag(s: &mut Studio, d: &mut Drag, tx: &mut Tx) {
 
     match d.phase {
         Phase::Down => {
+            if s.stage_flush_pending().is_err() {
+                tx.instant();
+                return;
+            }
             s.stage3d.ui.close_popups();
             let Some(scene) = s.stage3d.scene.as_ref() else {
                 return;
@@ -413,12 +417,7 @@ pub(super) fn handle_drag(s: &mut Studio, d: &mut Drag, tx: &mut Tx) {
             tx.instant();
         }
         Phase::Up => {
-            s.stage3d.drag = None;
-            if !d.cancelled() && s.stage3d.dirty_gesture {
-                s.stage_commit_working();
-            } else {
-                s.stage3d.dirty_gesture = false;
-            }
+            s.stage_finish_drag(d.cancelled());
             tx.instant();
         }
     }

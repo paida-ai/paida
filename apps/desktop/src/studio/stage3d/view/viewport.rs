@@ -359,8 +359,9 @@ pub fn draw(s: &Studio, w: f32, h: f32) -> El {
                             .child(caption("导演助手", 10.0, font::MEDIUM, tone::ON_MEDIA))
                             .on_press(|s: &mut Studio, tx: &mut Tx| {
                                 let nid = s.stage3d.ui.open_node_id;
-                                s.stage_close();
-                                if let Some(id) = nid {
+                                if s.leave_stage_editor()
+                                    && let Some(id) = nid
+                                {
                                     s.show_director(Some(id));
                                 }
                                 tx.instant();

@@ -587,7 +587,9 @@ impl Session {
         self.validate_stage_op_refs(ops)?;
         let mut scene = self.stage_load(node_id)?;
         let report = apply_ops(&mut scene, ops, override_measured)?;
-        self.stage_save_scene(node_id, scene)?;
+        if report.applied > 0 {
+            self.stage_save_scene(node_id, scene)?;
+        }
         Ok(report)
     }
 

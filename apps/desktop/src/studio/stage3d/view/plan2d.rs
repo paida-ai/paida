@@ -343,6 +343,10 @@ fn drag_plan_entity(
 ) {
     match d.phase {
         Phase::Down => {
+            if s.stage_flush_pending().is_err() {
+                tx.instant();
+                return;
+            }
             s.stage3d.ui.select_entity(Some(entity_id.to_owned()));
             if let Some(scene) = s.stage3d.scene.as_ref() {
                 if scene.cameras.iter().any(|c| c.id == entity_id) {
@@ -409,12 +413,7 @@ fn drag_plan_entity(
             tx.instant();
         }
         Phase::Up => {
-            s.stage3d.drag = None;
-            if !d.cancelled() && s.stage3d.dirty_gesture {
-                s.stage_commit_working();
-            } else {
-                s.stage3d.dirty_gesture = false;
-            }
+            s.stage_finish_drag(d.cancelled());
             tx.instant();
         }
     }

@@ -663,3 +663,4 @@ mod canvas;
 mod canvases;
 mod inspector;
 mod media;
+mod stage_lifecycle;

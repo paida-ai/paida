@@ -165,7 +165,9 @@ pub fn draw_left_panel(s: &Studio, w: f32, h: f32) -> El {
                                 .child(caption("应用版本", font::MICRO, font::MEDIUM, tone::INK))
                                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
                                     if let Some(nid) = s.stage3d.ui.open_node_id {
-                                        match s.session.stage_snapshot_restore(nid, &snap_id) {
+                                        match s.stage_flush_pending().and_then(|()| {
+                                            s.session.stage_snapshot_restore(nid, &snap_id)
+                                        }) {
                                             Ok(_) => {
                                                 s.stage_reload_if_open();
                                                 s.stage3d
@@ -236,7 +238,10 @@ pub fn draw_left_panel(s: &Studio, w: f32, h: f32) -> El {
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut Studio, tx: &mut Tx| {
                 if let Some(nid) = s.stage3d.ui.open_node_id {
-                    match s.session.stage_snapshot_restore(nid, &sid) {
+                    match s
+                        .stage_flush_pending()
+                        .and_then(|()| s.session.stage_snapshot_restore(nid, &sid))
+                    {
                         Ok(_) => {
                             s.stage_reload_if_open();
                             s.stage3d.ui.history_open = false;

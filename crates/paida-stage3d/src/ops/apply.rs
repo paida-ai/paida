@@ -25,12 +25,69 @@ fn next_id(prefix: &str, existing: impl Iterator<Item = String>) -> String {
     format!("{prefix}-extra")
 }
 
+// Motion tracks and trajectories use entity IDs across all three object types.
+fn next_camera_id(scene: &StageScene) -> String {
+    next_id(
+        "cam",
+        scene
+            .cameras
+            .iter()
+            .map(|c| c.id.clone())
+            .chain(scene.actors.iter().map(|a| a.id.clone()))
+            .chain(scene.props.iter().map(|p| p.id.clone())),
+    )
+}
+
+/// A shot may override the static transform through a track or a path. Protect
+/// both the existing target of a replaced path and its new target.
+fn measured_motion_target<'a>(scene: &'a StageScene, op: &StageOp) -> Option<&'a str> {
+    let measured = |id: &str| {
+        scene
+            .props
+            .iter()
+            .find(|p| p.source == GeometrySource::Measured && p.id == id)
+            .map(|p| p.id.as_str())
+    };
+    let prior_path_target = |id: &str| {
+        scene
+            .trajectories
+            .iter()
+            .filter(|path| path.id == id)
+            .filter_map(|path| path.target_entity.as_deref())
+            .find_map(measured)
+    };
+    match op {
+        StageOp::SetKeyframe { entity_id, .. } | StageOp::RemoveKeyframe { entity_id, .. } => {
+            measured(entity_id)
+        }
+        StageOp::AddTrajectory {
+            id, target_entity, ..
+        } => id
+            .as_deref()
+            .and_then(prior_path_target)
+            .or_else(|| target_entity.as_deref().and_then(measured)),
+        StageOp::RemoveTrajectory { id } => prior_path_target(id),
+        // Removing an actor clears its tracks. A preset can add a camera path.
+        // A legacy scene might have reused a prop ID for either entity.
+        StageOp::RemoveActor { id }
+        | StageOp::ApplyCameraPreset {
+            camera_id: Some(id),
+            ..
+        } => measured(id),
+        _ => None,
+    }
+}
+
 pub(super) fn apply_one(
     s: &mut StageScene,
     op: &StageOp,
     override_measured: bool,
     report: &mut ApplyReport,
 ) -> Result<(), String> {
+    if !override_measured && let Some(id) = measured_motion_target(s, op) {
+        report.skipped_measured.push(id.to_owned());
+        return Ok(());
+    }
     match op.clone() {
         StageOp::AddActor {
             id,
@@ -228,21 +285,27 @@ pub(super) fn apply_one(
                 .iter_mut()
                 .find(|p| p.id == id)
                 .ok_or_else(|| format!("找不到道具 {id}"))?;
-            let changing_geom = position.is_some()
+            // Only the caller can authorize a remeasurement. A source label
+            // cannot grant permission, or downgrade the lock for the next op.
+            let changes_measurement = position.is_some()
                 || rotation_deg.is_some()
                 || scale.is_some()
-                || dimensions.is_some();
-            if prop.source == GeometrySource::Measured
-                && changing_geom
-                && !override_measured
-                && source != Some(GeometrySource::Measured)
+                || dimensions.is_some()
+                || source.is_some_and(|value| value != prop.source);
+            if prop.source == GeometrySource::Measured && changes_measurement && !override_measured
             {
                 report.skipped_measured.push(prop.id.clone());
+                if material_node.is_none() && material_label.is_none() && color_index.is_none() {
+                    return Ok(());
+                }
                 if let Some(v) = material_node {
                     prop.material_node = Some(v);
                 }
                 if let Some(v) = material_label {
                     prop.material_label = Some(v);
+                }
+                if let Some(v) = color_index {
+                    prop.color_index = v;
                 }
                 report.applied += 1;
                 return Ok(());
@@ -305,7 +368,7 @@ pub(super) fn apply_one(
             aspect,
             preset_id,
         } => {
-            let cid = id.unwrap_or_else(|| next_id("cam", s.cameras.iter().map(|c| c.id.clone())));
+            let cid = id.unwrap_or_else(|| next_camera_id(s));
             if s.cameras.iter().any(|c| c.id == cid) {
                 return Err(format!("机位标识 {cid} 已存在"));
             }
@@ -571,7 +634,6 @@ pub(super) fn apply_one(
                 .room
                 .as_ref()
                 .is_some_and(|r| r.source == GeometrySource::Measured)
-                && source != GeometrySource::Measured
                 && !override_measured
             {
                 report.skipped_measured.push("calibration.room".into());
@@ -608,7 +670,6 @@ pub(super) fn apply_one(
                 .measurements
                 .iter()
                 .any(|m| m.id == mid && m.source == GeometrySource::Measured)
-                && source != GeometrySource::Measured
                 && !override_measured
             {
                 report.skipped_measured.push(mid);

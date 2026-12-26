@@ -347,3 +347,29 @@ fn stage_render_video_exports_real_h264_mp4_with_poster() {
     assert_eq!(hist.len(), 1);
     assert_eq!(hist[0].kind, paida_core::stage3d::StageHistoryKind::Video);
 }
+
+#[test]
+fn skipped_remeasurements_do_not_take_an_undo_step() {
+    let dir = TempDir::new("measured-history");
+    let mut s = Session::open(dir.0.clone()).unwrap();
+    let id = s.stage_create([0., 0.], None, Some("blank")).unwrap();
+    let initial = s.stage_load(id).unwrap();
+    let room = |width_m| StageOp::SetCalibrationRoom {
+        width_m,
+        depth_m: 5.,
+        height_m: 3.,
+        source: GeometrySource::Measured,
+    };
+    s.stage_apply(id, &[room(6.)], true).unwrap();
+    let revision = s.revision;
+    let calibrated = s.stage_load(id).unwrap();
+    let report = s.stage_apply(id, &[room(8.)], false).unwrap();
+    assert_eq!(report.applied, 0);
+    assert_eq!(report.skipped_measured, ["calibration.room"]);
+    assert_eq!(s.revision, revision);
+    assert_eq!(s.stage_load(id).unwrap(), calibrated);
+    assert!(s.try_undo().unwrap());
+    assert_eq!(s.stage_load(id).unwrap(), initial);
+    assert!(s.try_redo().unwrap());
+    assert_eq!(s.stage_load(id).unwrap(), calibrated);
+}

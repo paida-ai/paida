@@ -141,6 +141,7 @@ fn director_stage_apply_proposal_protects_measured_and_undoes_in_one_step() {
                     "op": "update_prop",
                     "id": "measured-table",
                     "position": [4.0, 0.0, 4.0],
+                    "source": "measured",
                     "material_label": "深灰岩板"
                 },
                 {

@@ -2,7 +2,7 @@
 //! fixed before a request enters the inbox. Never upgrade an incoming grant.
 use super::Studio;
 use paida_service::{
-    Access, Operation, Output,
+    Access, Operation, Output, Permission,
     dispatch::Request,
     host::{self, Reply},
 };
@@ -13,6 +13,14 @@ impl Studio {
     }
 
     fn submit(&mut self, request: Request) -> Result<(serde_json::Value, Option<u64>), String> {
+        // Queries must never force a write. Save a pending edit before a
+        // mutation so host::commit also sees its revision for if_revision.
+        if !matches!(
+            request.permission(),
+            Permission::Read | Permission::Media | Permission::Display
+        ) {
+            self.stage_flush_pending()?;
+        }
         self.sync_text();
         self.update_viewport();
         let previous = self.board.active_canvas_id();

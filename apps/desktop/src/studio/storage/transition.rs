@@ -94,6 +94,9 @@ impl Studio {
                 return Err("有项目正在处理任务，完成后才能关闭".into());
             }
         }
+        // Project loading is asynchronous. A held camera key must not edit
+        // the outgoing scene again after ready_to_replace saved it.
+        self.stage3d.ui.roam.clear();
         self.session.save_soon();
         for path in &closing {
             if let Some(other) = self.shell.desk.get_mut(path) {

@@ -181,6 +181,7 @@ impl Studio {
         if self.lab.expanded || self.gen_ui.visible() {
             return Err("请先完成当前编辑或任务".into());
         }
+        self.save_open_stage()?;
         self.sync_text();
         Ok(())
     }
@@ -252,8 +253,48 @@ impl Studio {
         ))
     }
     pub fn flush(&mut self) -> io::Result<()> {
+        self.stage_flush_pending().map_err(io::Error::other)?;
         self.sync_text();
-        self.session.flush()
+        self.session.flush().map_err(|error| {
+            if !self.stage_is_open() {
+                return error;
+            }
+            self.session.storage.error = Some(error.to_string());
+            let message = format!("项目保存失败：{error}");
+            self.stage3d.set_notice(message.clone());
+            io::Error::new(error.kind(), message)
+        })
+    }
+    // A stage gesture lives outside Session until it is committed. Persist its
+    // updated canvas reference too, before releasing this editor or its tab.
+    pub(super) fn save_open_stage(&mut self) -> Result<(), String> {
+        if self.stage_is_open()
+            && (self.stage3d.dirty_gesture
+                || self.session.is_saving()
+                || self.session.storage.error.is_some())
+        {
+            self.flush().map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+    pub(super) fn leave_stage_editor(&mut self) -> bool {
+        if self.stage_is_open() {
+            self.stage_close();
+        }
+        !self.stage_is_open()
+    }
+    pub(super) fn on_close_request(&mut self, tx: &mut Tx) -> rune::CloseResponse {
+        if self.save_open_stage().is_err() {
+            tx.instant();
+            return rune::CloseResponse::Defer;
+        }
+        rune::CloseResponse::Close
+    }
+    pub(super) fn on_quit_request(&mut self, tx: &mut Tx) -> rune::QuitResponse {
+        match self.on_close_request(tx) {
+            rune::CloseResponse::Close => rune::QuitResponse::Quit,
+            rune::CloseResponse::Defer => rune::QuitResponse::Defer,
+        }
     }
     pub(super) fn storage_tick(&mut self, tx: &mut Tx) -> bool {
         let changed = self.session.storage_tick();
