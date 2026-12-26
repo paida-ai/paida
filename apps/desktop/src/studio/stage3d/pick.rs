@@ -4,7 +4,7 @@
 use paida_core::stage3d::{
     Aabb, BoneId, EvaluatedFrame, Mat4, Ray, StageScene, Vec3, evaluate_frame,
 };
-use paida_feature_stage3d::{StageEditorState, ViewMode};
+use paida_feature_stage3d::{GizmoTool, StageEditorState, ViewMode};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ViewportCamera {
@@ -16,6 +16,15 @@ pub struct ViewportCamera {
 }
 
 impl ViewportCamera {
+    pub(super) fn gizmo_length(self, origin: Vec3) -> f32 {
+        ((self.eye - origin).length() * 0.118).clamp(0.42, 1.38)
+    }
+
+    pub(super) fn gizmo_vertex(self, v: &[f32], width: f32, height: f32) -> Option<[f32; 2]> {
+        let [x, y, z] = self.project(Vec3::new(v[0], v[1], v[2]), width, height)?;
+        (x.is_finite() && y.is_finite() && (0.0..=1.0).contains(&z)).then_some([x, y])
+    }
+
     pub fn forward(self) -> Vec3 {
         (self.target - self.eye).normalized()
     }
@@ -58,7 +67,8 @@ pub fn resolve_camera(
     active_cam_override: Option<&str>,
     aspect: f32,
 ) -> ViewportCamera {
-    let aspect = aspect.clamp(0.25, 4.0);
+    // Match Mat4::perspective_rh and the software viewport even on ultrawide displays.
+    let aspect = aspect.max(1e-3);
     let (eye, target, fov_deg) = if view_mode == ViewMode::Camera {
         let cid = active_cam_override.or(scene.active_camera_id.as_deref());
         if let Some(cam) = eval.camera(cid) {
@@ -201,6 +211,43 @@ pub const IK_HANDLES: &[BoneId] = &[
     BoneId::RightFoot,
 ];
 
+/// Test the displayed handle at the current animation frame. The rotation
+/// gesture changes yaw and starts on any of the four visible rings.
+pub(super) fn pick_handle(
+    eval: &EvaluatedFrame,
+    cam: ViewportCamera,
+    ui: &StageEditorState,
+    width: f32,
+    height: f32,
+    lx: f32,
+    ly: f32,
+) -> Option<GizmoAxis> {
+    use super::gpu_lines::{GizmoGeometry, build_gizmo_geometry, eval_entity_origin};
+    if ui.view_mode != ViewMode::Director3D || ui.is_pose_mode() {
+        return None;
+    }
+    match ui.tool {
+        GizmoTool::Move | GizmoTool::Select | GizmoTool::Scale => {
+            let origin = eval_entity_origin(eval, ui.selected_entity.as_deref()?)?;
+            pick_gizmo_axis(origin, cam, width, height, lx, ly)
+        }
+        GizmoTool::Rotate => {
+            let mut geometry = GizmoGeometry::default();
+            build_gizmo_geometry(eval, cam, ui, &mut geometry);
+            let project = |v| cam.gizmo_vertex(v, width, height);
+            for segment in geometry.lines.chunks_exact(14) {
+                if let (Some([ax, ay]), Some([bx, by])) = (project(segment), project(&segment[7..]))
+                    && point_to_segment_dist(lx, ly, ax, ay, bx, by) < 10.0
+                {
+                    return Some(GizmoAxis::Y);
+                }
+            }
+            None
+        }
+        GizmoTool::PoseIk | GizmoTool::Trajectory => None,
+    }
+}
+
 /// Screen-space hit test against the selected entity's 3D X/Y/Z gizmo shafts.
 #[allow(clippy::too_many_arguments)]
 pub fn pick_gizmo_axis(
@@ -211,8 +258,7 @@ pub fn pick_gizmo_axis(
     lx: f32,
     ly: f32,
 ) -> Option<GizmoAxis> {
-    let dist = (cam.eye - origin).length().max(0.8);
-    let len = (dist * 0.17).clamp(0.55, 2.2);
+    let len = cam.gizmo_length(origin);
     let [ox, oy, od] = cam.project(origin, width, height)?;
     if !(0.0..=1.0).contains(&od) {
         return None;

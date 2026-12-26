@@ -186,13 +186,13 @@ pub(super) fn handle_drag(s: &mut Studio, d: &mut Drag, tx: &mut Tx) {
                 }
             }
 
-            // 4. Direct 3D X/Y/Z Gizmo shaft hit-test on currently selected entity
+            // 4. Pick the visible handle at its evaluated position.
             if !s.stage3d.ui.is_pose_mode()
                 && let Some(sel) = s.stage3d.ui.selected_entity.clone()
                 && !is_entity_locked(scene, &sel)
                 && let Some(start_pos) = entity_position(scene, &sel)
-                && let Some(axis) =
-                    pick::pick_gizmo_axis(Vec3::from_array(start_pos), cam, rw, rh, lx, ly)
+                && let Some(eval) = s.stage3d.eval_frame()
+                && let Some(axis) = pick::pick_handle(&eval, cam, &s.stage3d.ui, rw, rh, lx, ly)
             {
                 match s.stage3d.ui.tool {
                     GizmoTool::Select | GizmoTool::Move => {

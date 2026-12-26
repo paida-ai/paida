@@ -1,18 +1,33 @@
 //! Dual-backend Rune `Compositor<Studio>` driving the 3D Director Stage
 //! viewport and Picture-in-Picture preview on both GPU (`rune::wgpu`) and CPU
 //! (`CpuFirst::Only` / `PAIDA_CPU_PREVIEW=1`) paths, with zero overhead when closed.
+mod gizmo;
 use super::gpu::StageGpuRenderer;
+use super::gpu_lines::GizmoGeometry;
 use crate::studio::Studio;
 use paida_core::stage3d::{CpuRasterScratch, RenderOptions, render_frame_into};
 use paida_feature_stage3d::{STAGE_MAIN_SLOT, STAGE_PIP_SLOT, ViewMode};
 use rune::compose::{CacheTrim, Compositor, CpuFrame, Frame};
 use std::collections::HashMap;
 
+#[derive(Default)]
 struct CpuSlotCache {
     key: (u64, u64),
     width: u32,
     height: u32,
     scratch: CpuRasterScratch,
+    gizmo: GizmoGeometry,
+}
+
+fn cpu_size(width: f32, height: f32, scale: f32) -> (u32, u32) {
+    // Fit both limits with the same factor so blitting back to the slot preserves
+    // the camera projection used by the logical pointer and label coordinates.
+    let scale = if scale > 1.25 { scale * 0.65 } else { scale };
+    let fit = scale.min(1280.0 / width).min(960.0 / height);
+    (
+        ((width * fit).round() as u32).clamp(16, 1280),
+        ((height * fit).round() as u32).clamp(16, 960),
+    )
 }
 
 #[derive(Default)]
@@ -182,27 +197,18 @@ impl Compositor<Studio> for StageCompositor {
                 let Some((rect, scale)) = slot_opt else {
                     continue;
                 };
-                // On CPU software fallback, cap logical render scale cleanly so @2x
-                // Retina stays blazing fast while preserving crisp deterministic pixels.
-                let eff_scale = if scale > 1.25 { scale * 0.65 } else { scale };
-                let w = ((rect[2] * eff_scale).round() as u32).clamp(16, 1280);
-                let h = ((rect[3] * eff_scale).round() as u32).clamp(16, 960);
+                let (w, h) = cpu_size(rect[2], rect[3], scale);
                 let key = if is_pip {
                     (scene_ver, 0)
                 } else {
                     (scene_ver, view_ver)
                 };
 
-                let slot = self.cpu_slots.entry(mark).or_insert_with(|| CpuSlotCache {
-                    key: (u64::MAX, u64::MAX),
-                    width: 0,
-                    height: 0,
-                    scratch: CpuRasterScratch::default(),
-                });
+                let slot = self.cpu_slots.entry(mark).or_default();
                 if slot.key != key || slot.width != w || slot.height != h {
                     let use_dir = !is_pip && ui.view_mode != ViewMode::Camera;
                     // Zero-allocation direct-BGRA fused-band render (skips pick_ids & swizzle!)
-                    render_frame_into(
+                    let meta = render_frame_into(
                         scene,
                         &RenderOptions {
                             width: w,
@@ -230,6 +236,7 @@ impl Compositor<Studio> for StageCompositor {
                         true,
                         false,
                     );
+                    gizmo::draw(slot, mark, &f.rt.state.stage3d, &meta);
                     slot.key = key;
                     slot.width = w;
                     slot.height = h;

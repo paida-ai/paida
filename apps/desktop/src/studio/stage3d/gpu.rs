@@ -7,8 +7,8 @@ use super::{
         upload_rgba_texture, write_f32_buf,
     },
     gpu_lines::{
-        PackedMeshes, build_gizmo_geometry, build_grid_lines, build_overlay_lines_into,
-        pack_render_scene_into,
+        GizmoGeometry, PackedMeshes, build_gizmo_geometry, build_grid_lines,
+        build_overlay_lines_into, pack_render_scene_into,
     },
     pick::{ViewportCamera, resolve_camera, resolve_pip_camera},
 };
@@ -28,6 +28,7 @@ pub struct StageGpuRenderer {
     slots: HashMap<u32, SlotTarget>,
     bg_tex: Option<BgGpuTexture>,
     packed: PackedMeshes,
+    gizmo: GizmoGeometry,
     lines_scratch: Vec<f32>,
     scratch: Vec<u8>,
 }
@@ -40,6 +41,7 @@ impl Default for StageGpuRenderer {
             slots: HashMap::new(),
             bg_tex: None,
             packed: PackedMeshes::default(),
+            gizmo: GizmoGeometry::default(),
             lines_scratch: Vec::with_capacity(4096),
             scratch: Vec::with_capacity(64 * 1024),
         }
@@ -247,15 +249,14 @@ impl StageGpuRenderer {
         }
 
         // Gizmo is screen-distance-scaled to current camera
-        if show_overlays && ui.view_mode != ViewMode::Camera {
-            let (gizmo_tris, gizmo_lines) =
-                build_gizmo_geometry(eval, cam, selected.as_deref(), ui.tool, ui.is_pose_mode());
+        if show_overlays && ui.view_mode == ViewMode::Director3D {
+            build_gizmo_geometry(eval, cam, ui, &mut self.gizmo);
             target
                 .gizmo_tri_vb
-                .upload_f32(device, queue, &gizmo_tris, 7, &mut self.scratch);
+                .upload_f32(device, queue, &self.gizmo.tris, 7, &mut self.scratch);
             target
                 .gizmo_line_vb
-                .upload_f32(device, queue, &gizmo_lines, 7, &mut self.scratch);
+                .upload_f32(device, queue, &self.gizmo.lines, 7, &mut self.scratch);
         } else {
             target.gizmo_tri_vb.count = 0;
             target.gizmo_line_vb.count = 0;

@@ -6,7 +6,7 @@ use super::pick::ViewportCamera;
 use paida_core::stage3d::{
     BoneId, EvaluatedFrame, GeometrySource, RenderScene, StageScene, Vec3, math::sample_spline,
 };
-use paida_feature_stage3d::GizmoTool;
+use paida_feature_stage3d::{GizmoTool, StageEditorState, ViewMode};
 
 #[derive(Default)]
 pub(super) struct PackedMeshes {
@@ -304,58 +304,59 @@ pub(super) fn build_overlay_lines_into(
     }
 }
 
-/// Returns `(gizmo_solid_tri_verts, gizmo_line_verts)` matching Jimeng's crisp
-/// solid-cone Move arrows + translucent XY/XZ/YZ drag squares, Rotate rings with
-/// solid diamond handles + 4 outer ring arrowheads, and solid Scale tip cubes.
+/// Position (XYZ) and straight RGBA, seven floats per vertex in both renderers.
+#[derive(Default)]
+pub(super) struct GizmoGeometry {
+    pub tris: Vec<f32>,
+    pub lines: Vec<f32>,
+}
+
 pub(super) fn build_gizmo_geometry(
     eval: &EvaluatedFrame,
     cam: ViewportCamera,
-    selected_id: Option<&str>,
-    tool: GizmoTool,
-    pose_mode: bool,
-) -> (Vec<f32>, Vec<f32>) {
-    let mut tris = Vec::new();
-    let mut lines = Vec::new();
-    if pose_mode || matches!(tool, GizmoTool::Trajectory | GizmoTool::PoseIk) {
-        return (tris, lines);
+    ui: &StageEditorState,
+    out: &mut GizmoGeometry,
+) {
+    let GizmoGeometry { tris, lines } = out;
+    tris.clear();
+    lines.clear();
+    if ui.view_mode != ViewMode::Director3D || ui.is_pose_mode() {
+        return;
     }
-    let Some(sel) = selected_id else {
-        return (tris, lines);
+    let Some(sel) = ui.selected_entity.as_deref() else {
+        return;
     };
     let Some(origin) = eval_entity_origin(eval, sel) else {
-        return (tris, lines);
+        return;
     };
-
-    let dist = (cam.eye - origin).length().max(0.8);
-    // Crisp Jimeng proportions: sleek refined arrows & tight torso-hugging rotation rings
-    let len = (dist * 0.118).clamp(0.42, 1.38);
+    let len = cam.gizmo_length(origin);
     let col_x = [0.95, 0.25, 0.25, 1.0];
     let col_y = [0.24, 0.86, 0.42, 1.0];
     let col_z = [0.22, 0.50, 0.98, 1.0];
 
-    match tool {
+    match ui.tool {
         GizmoTool::Select | GizmoTool::Move => {
             // Solid translucent XY (yellow), XZ (magenta), YZ (cyan) plane quads
             let sq = len * 0.25;
             push_plane_handle(
-                &mut tris,
-                &mut lines,
+                tris,
+                lines,
                 origin,
                 Vec3::X * sq,
                 Vec3::Y * sq,
                 [0.96, 0.88, 0.26, 0.46],
             );
             push_plane_handle(
-                &mut tris,
-                &mut lines,
+                tris,
+                lines,
                 origin,
                 Vec3::X * sq,
                 Vec3::Z * sq,
                 [0.90, 0.30, 0.88, 0.46],
             );
             push_plane_handle(
-                &mut tris,
-                &mut lines,
+                tris,
+                lines,
                 origin,
                 Vec3::Y * sq,
                 Vec3::Z * sq,
@@ -363,16 +364,16 @@ pub(super) fn build_gizmo_geometry(
             );
 
             // Sleek shafts + sharp solid filled cones for X / Y / Z
-            push_solid_arrow(&mut tris, origin, Vec3::X, Vec3::Y, Vec3::Z, len, col_x);
-            push_solid_arrow(&mut tris, origin, Vec3::Y, Vec3::X, Vec3::Z, len, col_y);
-            push_solid_arrow(&mut tris, origin, Vec3::Z, Vec3::X, Vec3::Y, len, col_z);
+            push_solid_arrow(tris, origin, Vec3::X, Vec3::Y, Vec3::Z, len, col_x);
+            push_solid_arrow(tris, origin, Vec3::Y, Vec3::X, Vec3::Z, len, col_y);
+            push_solid_arrow(tris, origin, Vec3::Z, Vec3::X, Vec3::Y, len, col_z);
         }
         GizmoTool::Rotate => {
             // Lift Rotate ring origin to actor torso center just like Jimeng `jm_deep_04_rotate_gizmo.png`
             let center = origin + Vec3::new(0.0, 0.78, 0.0);
             let rad = len * 0.96;
             push_circle(
-                &mut lines,
+                lines,
                 center,
                 Vec3::Y,
                 Vec3::Z,
@@ -381,7 +382,7 @@ pub(super) fn build_gizmo_geometry(
                 64,
             );
             push_circle(
-                &mut lines,
+                lines,
                 center,
                 Vec3::X,
                 Vec3::Z,
@@ -390,7 +391,7 @@ pub(super) fn build_gizmo_geometry(
                 64,
             );
             push_circle(
-                &mut lines,
+                lines,
                 center,
                 Vec3::X,
                 Vec3::Y,
@@ -401,7 +402,7 @@ pub(super) fn build_gizmo_geometry(
 
             // Solid colored directional diamond markers on X, Y, Z rings
             push_ring_arrow(
-                &mut tris,
+                tris,
                 center + Vec3::Z * rad,
                 Vec3::Y,
                 Vec3::Z,
@@ -409,7 +410,7 @@ pub(super) fn build_gizmo_geometry(
                 col_x,
             );
             push_ring_arrow(
-                &mut tris,
+                tris,
                 center + Vec3::X * rad,
                 Vec3::Z,
                 Vec3::X,
@@ -417,7 +418,7 @@ pub(super) fn build_gizmo_geometry(
                 col_y,
             );
             push_ring_arrow(
-                &mut tris,
+                tris,
                 center + Vec3::X * rad,
                 Vec3::Y,
                 Vec3::X,
@@ -428,15 +429,7 @@ pub(super) fn build_gizmo_geometry(
             // Outer yellow screen-aligned ring with 4 slim pointed triangular ticks
             let outer_r = rad * 1.18;
             let yellow = [0.94, 0.86, 0.30, 0.88];
-            push_circle(
-                &mut lines,
-                center,
-                cam.right(),
-                cam.up(),
-                outer_r,
-                yellow,
-                64,
-            );
+            push_circle(lines, center, cam.right(), cam.up(), outer_r, yellow, 64);
             let tick = outer_r * 0.11;
             for (dir, perp) in [
                 (cam.right(), cam.up()),
@@ -447,7 +440,7 @@ pub(super) fn build_gizmo_geometry(
                 let tip = center + dir * (outer_r + tick);
                 let b0 = center + dir * (outer_r - tick * 0.12) + perp * (tick * 0.34);
                 let b1 = center + dir * (outer_r - tick * 0.12) - perp * (tick * 0.34);
-                push_tri(&mut tris, tip, b0, b1, [0.96, 0.88, 0.34, 0.98]);
+                push_tri(tris, tip, b0, b1, [0.96, 0.88, 0.34, 0.98]);
             }
         }
         GizmoTool::Scale => {
@@ -458,15 +451,13 @@ pub(super) fn build_gizmo_geometry(
                 (Vec3::Z, Vec3::X, Vec3::Y, col_z),
             ] {
                 let tip = origin + axis * len;
-                push_solid_rod(&mut tris, origin, tip - axis * s, u, v, len * 0.014, col);
-                push_solid_cube(&mut tris, tip, s, col);
+                push_solid_rod(tris, origin, tip - axis * s, u, v, len * 0.014, col);
+                push_solid_cube(tris, tip, s, col);
             }
-            push_solid_cube(&mut tris, origin, s * 0.72, [0.92, 0.93, 0.96, 0.96]);
+            push_solid_cube(tris, origin, s * 0.72, [0.92, 0.93, 0.96, 0.96]);
         }
         _ => {}
     }
-
-    (tris, lines)
 }
 
 pub(super) fn eval_entity_origin(eval: &EvaluatedFrame, id: &str) -> Option<Vec3> {
