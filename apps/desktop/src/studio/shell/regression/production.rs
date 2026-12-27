@@ -640,7 +640,12 @@ fn long_asset_prompts_scroll_inside_the_panel_with_two_complete_lines() {
             blank(ui);
             click(ui, "start-asset-0-1");
             let field = rect(ui, "node-prompt-scroll-1");
-            assert!((field[3] - 2. * metrics::PROMPT_LINE).abs() < 0.6);
+            let lines = field[3] / metrics::MEDIA_PROMPT_LINE;
+            assert!(
+                lines >= 2. && (lines - lines.round()).abs() < 0.01,
+                "expected at least two whole lines at {size:?}, got {field:?}"
+            );
+            separate(ui, "node-reference-strip", "node-prompt-scroll-1");
             separate(ui, "node-prompt-scroll-1", "generate");
             separate(ui, "edit-panel", "production-dock");
             separate(ui, "edit-panel", "node-body-1");
@@ -664,3 +669,4 @@ mod canvases;
 mod inspector;
 mod media;
 mod stage_lifecycle;
+mod story;

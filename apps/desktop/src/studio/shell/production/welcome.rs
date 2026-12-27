@@ -123,7 +123,7 @@ impl Studio {
         match action {
             Start::Draft(role, prompt) => self.add_asset(role, None, prompt),
             Start::Stage(stage) => self.enter_stage(stage),
-            Start::New(kind) => self.add_node(kind),
+            Start::New(kind) => self.add_drama_media(kind),
             Start::Reference => {
                 let root = self.session.root.clone();
                 tx.open_files(

@@ -13,8 +13,8 @@ mod canvas;
 mod director;
 mod stage;
 pub use canvas::{
-    ApplyTemplate, ArrangeMode, ArrangeNodes, CloneNodes, GroupNodes, GroupUpdate, Reconnect,
-    TemplateKind, Ungroup,
+    ApplyTemplate, ArrangeMode, ArrangeNodes, CloneNodes, CopyToCanvas, GroupNodes, GroupUpdate,
+    Reconnect, TemplateKind, Ungroup,
 };
 pub use director::{
     AudioPlayer, AudioPlayerAction, DirectorDecide, DirectorGenerationPlan,
@@ -125,7 +125,26 @@ args!(TaskReconcile{
 });
 args!(Many{pub node_ids:Vec<Id>,});
 args!(Link{pub from:Id,pub to:Id,});
+args!(ConnectCreated{
+    /// Index of an earlier create edit in the same batch, starting at zero.
+    pub from_edit:usize,
+    /// Index of another earlier create edit in the same batch, starting at zero.
+    pub to_edit:usize,
+});
+args!(ConnectCreatedTo{
+    /// Index of an earlier create edit in the same batch, starting at zero.
+    pub from_edit:usize,
+    /// ID of a node that already exists in the active canvas.
+    pub to:Id,
+});
 args!(Move{pub node_ids:Vec<Id>,pub delta:Point,});
+args!(Resize{
+    pub node_id:Id,
+    /// Optional top-left corner in canvas coordinates. Omit to keep it fixed.
+    pub position:Option<Point>,
+    /// Plain text cards 120×80 to 8192×8192. Timeline width 840–8192, height unchanged.
+    pub size:Point,
+});
 args!(Text{
     pub node_id:Id,
     pub title:Option<String>,
@@ -147,6 +166,8 @@ pub enum Type {
     Video,
     Audio,
     Stage3d,
+    // A live view of the project's ordered short-drama edit.
+    Timeline,
 }
 args!(Create{
     pub kind: Type,
@@ -168,9 +189,14 @@ pub enum GraphEdit {
     Create(Create),
     Text(Text),
     Move(Move),
+    Resize(Resize),
     Delete(Many),
     Duplicate(One),
     Connect(Link),
+    /// Link two nodes just created in this transaction without guessing their ids.
+    ConnectCreated(ConnectCreated),
+    /// Link a newly created node to an existing node in the same batch.
+    ConnectCreatedTo(ConnectCreatedTo),
     Disconnect(Link),
     Group(GroupNodes),
     GroupUpdate(GroupUpdate),
@@ -364,9 +390,13 @@ args!(Import{
     pub extension:String,
     /// File content without a data URI prefix, at most 16 MiB decoded.
     pub data_base64:String,
-    /// Optional canvas coordinate used when node_id is omitted.
+    /// Optional canvas coordinate used when node_id and reference_for are omitted.
     #[serde(default)]
     pub position:Option<Point>,
+    /// Create an upstream media card connected to this active-canvas node. Mutually exclusive with node_id and position.
+    pub reference_for:Option<Id>,
+    /// For PNG/JPEG/WebP imports to a video configured with shot.video_mode=first_last_frame only. Requires reference_for.
+    pub frame_role:Option<paida_core::jobs::FrameRole>,
 });
 #[derive(Debug, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
@@ -486,21 +516,23 @@ operations! {
     ProjectCut(ProjectCut) "project_set_cut" Write "设置本短剧的剪辑序列，按顺序提交不重复的视频节点编号。";
     CanvasSwitch(CanvasSwitch) "canvas_switch" Write "在当前项目内切换到 canvas_state 列出的画布，恢复独立视野并清除选区。";
     Node(One) "node_get" Read "查看单个节点的内容、资产类别、所属编组、上下游关系、候选、素材状态和全景相机。";
-    Create(Create) "node_create" Write "在画布上创建文字、图片、视频或音频节点，可选资产类别并连接已有输入。";
+    Create(Create) "node_create" Write "创建文字、图片、视频、音频或 3D 节点。短剧项目还可创建 timeline 剪辑器，显示项目剪辑顺序并接入视频或最多两条同画布声音轨。";
     Duplicate(One) "node_duplicate" Write "复制节点和输入连线，保留原素材。";
     CloneNodes(CloneNodes) "nodes_clone" Write "克隆多个节点并复制内部连线及完全选中的编组，不接受宿主机路径。";
+    CopyToCanvas(CopyToCanvas) "nodes_copy_to_canvas" Write "在同一短剧项目的另一张画布上复制当前画布节点，保留原节点、选区和素材，目标页可撤销。遗漏上游时默认拒绝，可显式设置 include_upstream 将关联节点一起复制。";
     Text(Text) "node_update" Write "修改标题、提示词、资产类别、颜色标签、文本背景色或 shot 镜头草稿。省略字段保持原值，不触发生成。";
     Move(Move) "nodes_move" Write "按画布坐标的相对位移移动一个或多个节点。";
+    Resize(Resize) "node_resize" Write "调整短剧普通文本卡范围 120×80 至 8192×8192，可同时移动左上角。多轨剪辑器可水平调整，宽度 840 至 8192。单次撤销同时还原位置和尺寸。";
     Delete(Many) "nodes_delete" Write "移除节点及关联线，同步从编组摘除，保留素材文件，可以撤销。";
     GroupNodes(GroupNodes) "nodes_group" Write "将 1 至 200 个节点编为一组，已在旧组中的节点会自动迁入。";
     GroupUpdate(GroupUpdate) "group_update" Write "修改编组名称或语义色索引（0 至 4），可清除颜色。";
     Ungroup(Ungroup) "nodes_ungroup" Write "解散指定编组，保留全部节点与连线。";
     ArrangeNodes(ArrangeNodes) "nodes_arrange" Write "对齐、均匀分布或按网格整理多个节点，无位移变化时不升版本。";
     ApplyTemplate(ApplyTemplate) "canvas_apply_template" Write "在画布添加结构化节点模板（含连线与编组），单次撤销整组清空，不含示例媒体。";
-    Connect(Link) "nodes_connect" Write "添加有向引用，拒绝循环或重复连线。";
-    Disconnect(Link) "nodes_disconnect" Write "移除指定的引用连线。";
+    Connect(Link) "nodes_connect" Write "添加有向引用，拒绝循环或重复连线。连接视频到剪辑器会追加到项目剪辑序列，连接音频会加入该剪辑器的声音轨。";
+    Disconnect(Link) "nodes_disconnect" Write "移除引用。断开剪辑器的视频输入会从项目剪辑序列移除该镜头，音频则仅从该剪辑器移除。";
     Reconnect(Reconnect) "nodes_reconnect" Write "事务内先断开旧线再连接新线，若成环、重复或缺节点则回滚保留旧线。";
-    Batch(Batch) "canvas_batch" Write "原子执行最多 32 条画布命令，可整体撤销。输入操作顺序与结果一一对应。";
+    Batch(Batch) "canvas_batch" Write "原子执行最多 32 条画布命令，可整体撤销。connect_created 的 from_edit 与 to_edit 按从 0 开始的下标连接此前 create 的两个节点。connect_created_to 使用 from_edit 和已有节点 ID to。结果顺序与输入一致。";
     Select(Many) "canvas_select" Write "选中一组节点。空数组表示取消选中。";
     View(Viewport) "canvas_view" Write "调整缩放和平移，或用 fit 适应整张画布。";
     Undo(Empty) "canvas_undo" Write "撤销上一次画布修改，不重新提交生成任务。";
@@ -522,6 +554,7 @@ operations! {
     ImageGenerate(Generate) "image_generate" Generation "提交文生图或带参考的图片编辑。文字参考 text_reference_ids 仅从显式选择的直连文本读取。返回任务号，保留原图。";
     Generate(Generate) "video_generate" Generation "提交文生视频、图生视频、首尾帧或全能参考。视频仅发主候选画面，音频须另选。模型内部参数由服务应用。追加候选，保留原选片。";
     Recut(paida_core::video::Recut) "video_recut" Write "按指定帧区间在本机重剪定帧率 H.264 MP4，明确用项目环境声替换音轨。仅追加新候选，保留当前主片，返回任务号。";
+    TimelineExport(paida_core::video::TimelineExport) "timeline_export" Write "在本机按当前剪辑顺序合成 1 至 32 个主片和至多两条同步声音轨，最长 10 分钟。输出项目内新的 H.264 MP4 视频节点，返回任务号，不接受路径。";
     Choose(Choose) "video_choose" Write "选用已有视频候选，不会生成新片。";
     Task(Task) "task_get" Read "查询任务进度、输出节点与候选编号。";
     TaskList(TaskFilter) "task_list" Read "列出当前项目的持久化与在途任务及可恢复数量，不含地址、密钥与宿主机路径。";

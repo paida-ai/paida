@@ -126,6 +126,15 @@ impl Session {
 
     pub fn set_project_cut(&mut self, ids: Vec<Id>) -> Result<()> {
         self.ensure_canvas_navigation()?;
+        self.replace_project_cut(ids)
+    }
+
+    // Timeline input edits can be part of a reversible graph transaction.
+    // Only the existing project order changes; the active canvas never moves.
+    pub(super) fn replace_project_cut(&mut self, ids: Vec<Id>) -> Result<()> {
+        if self.board.project_kind() != crate::canvas::ProjectKind::Drama {
+            return Err("多轨剪辑器仅用于短剧项目".into());
+        }
         self.board.validate_cut(&ids, false)?;
         if ids == self.board.cut_ids() {
             return Ok(());
@@ -137,13 +146,43 @@ impl Session {
                 sequence.insert(pos.min(sequence.len()), id);
             }
         }
-        for history in self.histories.values_mut() {
-            history.undo.retain(|c| !matches!(c, Change::Cut(_)));
-            history.redo.retain(|c| !matches!(c, Change::Cut(_)));
-        }
         let before = std::mem::replace(&mut self.board.cut, sequence);
         self.record(Change::Cut(before));
         Ok(())
+    }
+
+    pub(super) fn invalidate_other_cuts(&mut self) {
+        for history in self.histories.values_mut() {
+            history.undo.retain_mut(Change::retain_without_cut);
+            history.redo.retain_mut(Change::retain_without_cut);
+        }
+    }
+
+    /// The transport's undo button must not undo unrelated writing or
+    /// canvas edits. Global keyboard undo keeps the regular project order.
+    pub fn can_undo_timeline(&self, id: Id) -> bool {
+        self.undo
+            .last()
+            .is_some_and(|c| self.is_timeline_edit(id, c))
+    }
+    pub fn can_redo_timeline(&self, id: Id) -> bool {
+        self.redo
+            .last()
+            .is_some_and(|c| self.is_timeline_edit(id, c))
+    }
+    fn is_timeline_edit(&self, id: Id, change: &Change) -> bool {
+        if self.board.get(id).is_none_or(|n| n.kind != Kind::Timeline) {
+            return false;
+        }
+        match change {
+            Change::Cut(_) => true,
+            Change::Link(_, target, _) => *target == id,
+            Change::Main(clip, _) => self.board.cut.contains(clip),
+            Change::Group(items) => {
+                !items.is_empty() && items.iter().all(|c| self.is_timeline_edit(id, c))
+            }
+            _ => false,
+        }
     }
 
     // A title freed on A can be taken by B. Do not let an old undo on A
@@ -207,6 +246,26 @@ impl Session {
         for history in self.histories.values_mut() {
             history.undo.retain(|c| !matches!(c, Change::Title(_)));
             history.redo.retain(|c| !matches!(c, Change::Title(_)));
+        }
+    }
+}
+
+impl Change {
+    pub(super) fn contains_cut(&self) -> bool {
+        match self {
+            Self::Cut(_) => true,
+            Self::Group(items) => items.iter().any(Self::contains_cut),
+            _ => false,
+        }
+    }
+    fn retain_without_cut(&mut self) -> bool {
+        match self {
+            Self::Cut(_) => false,
+            Self::Group(items) => {
+                items.retain_mut(Self::retain_without_cut);
+                !items.is_empty()
+            }
+            _ => true,
         }
     }
 }

@@ -1,14 +1,34 @@
 use super::*;
+use paida_ui::tokens::drama;
 use rune::{PixelsWrap, PointerButton};
 use std::collections::BTreeSet;
+
+mod cards;
+mod character;
+mod grid;
+mod manuscript;
+mod script;
+#[cfg(test)]
+mod tests;
 
 /// Titles normally shrink more slowly than the card. In a dense column the
 /// next title can then reach the film above it. Query just the title strip in
 /// the spatial index. Use saved positions so a passing drag cannot resize rows.
 fn title_metrics(s: &Studio, id: Id, active: bool) -> Option<(f32, f32, f32)> {
     let zoom = s.board.view.zoom;
-    let scale = zoom.sqrt().clamp(0.48, 1.18);
-    let gap = tone::space::XXS * scale;
+    let drama = s.drama_canvas();
+    let scale = if drama && active && zoom < 0.65 && s.board.nodes[&id].size[0] * zoom > 94. {
+        0.65
+    } else if drama {
+        zoom.clamp(0.48, 1.18)
+    } else {
+        zoom.sqrt().clamp(0.48, 1.18)
+    };
+    let gap = if drama {
+        tone::space::XS
+    } else {
+        tone::space::XXS
+    } * scale;
     let line = (tone::space::LG * scale).max(tone::font::DETAIL);
     if zoom < 1. {
         let node = &s.board.nodes[&id];
@@ -40,8 +60,9 @@ fn title_metrics(s: &Studio, id: Id, active: bool) -> Option<(f32, f32, f32)> {
 pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
     s.editor.viewport.set([w, h]);
     let eye = s.session.board.view;
+    let drama = s.drama_canvas();
     let empty = s.board.nodes.is_empty();
-    let gap = if empty {
+    let gap = if empty && !drama {
         18.
     } else {
         (18. * eye.zoom).clamp(10., 40.)
@@ -70,7 +91,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         })
         .absolute(0., 0.)
         .size(w, h)
-        .fill(c(tone::CANVAS))
+        .fill(c(if drama { drama::CANVAS } else { tone::CANVAS }))
         .cursor(pan_cursor)
         .clip_rounded(0.)
         .on_layout_tx(|s: &mut Studio, [_, _, width, height], tx| {
@@ -92,16 +113,20 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             s.backdrop_context([p.x, p.y], tx);
         })
         .on_drag(Studio::secondary_pan_drag);
-    canvas_layer = canvas_layer.child(
-        el().key("background")
-            .absolute(0., 0.)
-            .size(w, h)
+    let backdrop = el().key("background").absolute(0., 0.).size(w, h);
+    let backdrop = if drama {
+        grid::draw(backdrop, [dx, dy, gap, gap])
+    } else {
+        backdrop
             .pixels_wrap(
                 &s.editor.grid[usize::from(paida_ui::appearance::dark())],
                 [dx, dy, gap, gap],
                 PixelsWrap::Repeat,
             )
             .layer_opacity(grid)
+    };
+    canvas_layer = canvas_layer.child(
+        backdrop
             .cursor(pan_cursor)
             .pointer_buttons([PointerButton::Middle])
             .on_drag(Studio::backdrop),
@@ -115,7 +140,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         .in_rect(eye.world([-32., -66.]), eye.world([w + 32., h + 62.]))
         .into_iter()
         .collect();
-    if s.editor.drag.is_some() || s.editor.group_drag.is_some() {
+    if s.moving_nodes() {
         ids.extend(s.session.selected.iter().copied());
     }
     canvas_layer = groups::draw_frames(s, w, h, canvas_layer);
@@ -131,7 +156,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
     let mut full = Vec::with_capacity(order.len());
     for id in order {
         let n = &s.board.nodes[&id];
-        let [nw, nh] = n.size.map(|side| side * eye.zoom);
+        let [nw, nh] = resize::size(s, id).map(|side| side * eye.zoom);
         if nw >= 12. && nh >= 7. {
             full.push(id);
             continue;
@@ -159,14 +184,36 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         let n = &s.session.board.nodes[&id];
         let [x, y] = s.location(id);
         let selected = selection.contains(&id);
-        let (nw, nh) = (n.size[0] * eye.zoom, n.size[1] * eye.zoom);
+        let [nw, nh] = resize::size(s, id).map(|side| side * eye.zoom);
         let main = s.visible_clip(n);
-        let radius = tone::radius::node(nw, nh);
+        let radius = if n.kind == Kind::Timeline {
+            tone::radius::WINDOW * eye.zoom
+        } else if drama {
+            (tone::radius::CONTROL * eye.zoom).min(nw.min(nh) / 2.)
+        } else {
+            tone::radius::node(nw, nh)
+        };
         let hovered = s.editor.hovered_node == Some(id);
         if selected || hovered {
-            let pad = (eye.zoom * 3.).clamp(1.5, 3.);
-            let stroke = (eye.zoom * 1.5).clamp(0.65, 1.5);
-            let ink = if selected {
+            let pad = if drama {
+                (eye.zoom * tone::space::XXS).clamp(1.5, 4.)
+            } else {
+                (eye.zoom * 3.).clamp(1.5, 3.)
+            };
+            let stroke = if drama {
+                eye.zoom.clamp(0.65, 1.25)
+            } else {
+                (eye.zoom * 1.5).clamp(0.65, 1.5)
+            };
+            let ink = if selected && n.kind == Kind::Text && resize::enabled(s, id) {
+                drama::INK
+            } else if drama {
+                if selected {
+                    drama::CARD_EDGE
+                } else {
+                    drama::TRACK_FILL
+                }
+            } else if selected {
                 tone::CANVAS_RING
             } else {
                 tone::DISABLED
@@ -179,7 +226,43 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     .radius(radius + pad),
             );
         }
-        let body = if n.kind == Kind::Audio {
+        let is_waiting = s.session.jobs.waiting(id);
+        let rec_count = s.session.jobs.recoverable_for(id).len();
+        let failed_gen = (!is_waiting)
+            .then(|| s.session.jobs.latest_failed_generation(id))
+            .flatten();
+        let body = if n.kind == Kind::Timeline {
+            let mut preview;
+            let timeline = if s.editor.resize.is_some_and(|r| r.id == id) {
+                preview = n.clone();
+                preview.size = resize::size(s, id);
+                &preview
+            } else {
+                n
+            };
+            el().size(nw, nh)
+                .key(format!("node-body-{id}"))
+                .on_drag(move |s: &mut Studio, d, tx| s.drag_node(id, d, tx))
+                .on_secondary_press_local(move |s: &mut Studio, p, tx| {
+                    if s.shell.enabled {
+                        s.open_node_popup(id, [x + p.x, y + p.y]);
+                        tx.instant();
+                    }
+                })
+                .child(crate::studio::timeline::view(s, timeline, eye.zoom))
+        } else if drama
+            && s.shell.enabled
+            && (cards::blank(n, main.is_some()) || character::is_character(n) || cards::is_scene(n))
+        {
+            cards::media(
+                s,
+                n,
+                [x, y, nw, nh],
+                radius,
+                is_waiting,
+                usize::from(rec_count > 0) + usize::from(is_waiting || failed_gen.is_some()),
+            )
+        } else if n.kind == Kind::Audio {
             super::audio::card(s, n, x, y, nw, nh)
         } else if n.kind == Kind::Stage3D {
             super::super::stage3d::card::card(s, n, x, y, nw, nh)
@@ -237,10 +320,19 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             let card = el()
                 .key(format!("node-body-{id}"))
                 .size(nw, nh)
-                .fill(c(super::super::panel::paper(n.paper)))
+                .fill(c(
+                    if drama && n.paper == crate::canvas::TextPaper::Default {
+                        drama::BAR
+                    } else {
+                        super::super::panel::paper(n.paper)
+                    },
+                ))
                 .clip_rounded(radius)
                 .radius(radius)
-                .border(eye.zoom.clamp(0.5, 1.), c(tone::EDGE))
+                .border(
+                    eye.zoom.clamp(0.5, 1.),
+                    c(if drama { drama::BAR_EDGE } else { tone::EDGE }),
+                )
                 .on_drag(move |s: &mut Studio, d, tx| {
                     s.drag_node(id, d, tx);
                     if text
@@ -324,9 +416,11 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         canvas_layer = canvas_layer.child(body.absolute(x, y));
         canvas_layer = drop::draw_node_badge(s, id, n.kind, x, y, nw, nh, canvas_layer);
 
-        if n.camera().is_some() && nw > 126. {
+        let badge_busy = nw > 154. && (is_waiting || failed_gen.is_some() || rec_count > 0);
+        if n.camera().is_some() && nw > 126. && !(drama && badge_busy) {
             canvas_layer = canvas_layer.child(
                 rune::row()
+                    .key(format!("pano-badge-{id}"))
                     .gap(5.)
                     .items_center()
                     .center()
@@ -340,6 +434,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             if s.lab.in_card(id) && nw > 230. {
                 canvas_layer = canvas_layer.child(
                     el().size(161., 25.)
+                        .key(format!("pano-guide-{id}"))
                         .absolute(x + (nw - 161.) * 0.5, y + nh - 33.)
                         .center()
                         .radius(12.)
@@ -348,11 +443,11 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 );
             }
         }
-        let is_waiting = s.session.jobs.waiting(id);
-        let rec_count = s.session.jobs.recoverable_for(id).len();
-        let failed_gen = (!is_waiting)
-            .then(|| s.session.jobs.latest_failed_generation(id))
-            .flatten();
+        let status_y = y + if drama && character::is_character(n) && badge_busy {
+            character::status_offset(s, id, [nw, nh])
+        } else {
+            0.
+        };
         if nw > 154. && is_waiting && s.session.jobs.text_task(id).is_none() {
             let pending_n = s.session.jobs.pending_count(id);
             let active_task = s.session.jobs.active_generating(id);
@@ -389,11 +484,16 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .key(format!("working-{id}"))
                 .size(bw, 27.)
                 .radius(13.5)
-                .absolute(x + 10., y + 10.)
+                .absolute(x + 10., status_y + 10.)
                 .fill(c(tone::MEDIA).alpha(0.91))
                 .center()
                 .gap(6.)
-                .child(el().size(6., 6.).radius(3.).fill(c(tone::MEDIA_ACTIVE)).shrink_by(0.))
+                .child(
+                    el().size(6., 6.)
+                        .radius(3.)
+                        .fill(c(tone::MEDIA_ACTIVE))
+                        .shrink_by(0.),
+                )
                 .child(
                     label(badge_text, 12., tone::ON_MEDIA)
                         .max_w(text_max)
@@ -483,7 +583,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     .key(format!("failed-work-{id}"))
                     .size(bw, 26.)
                     .radius(13.)
-                    .absolute(x + 10., y + 10.)
+                    .absolute(x + 10., status_y + 10.)
                     .fill(c(tone::DANGER_BG))
                     .border(1., c(tone::DANGER))
                     .items_center()
@@ -499,11 +599,12 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         if nw > 154. && rec_count > 0 {
             let rtext = format!("待核对 {rec_count}");
             let rw = (rtext.chars().count() as f32 * 10.5 + 26.).max(86.);
-            let ry = y + if is_waiting || failed_gen.is_some() {
-                42.
-            } else {
-                10.
-            };
+            let ry = status_y
+                + if is_waiting || failed_gen.is_some() {
+                    42.
+                } else {
+                    10.
+                };
             canvas_layer = canvas_layer.child(
                 rune::row()
                     .key(format!("reconcile-badge-{id}"))
@@ -532,22 +633,48 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             && let Some((scale, line, gap)) = title_metrics(s, id, selected || hovered)
         {
             let size = tone::font::BODY * scale;
-            let icon = size + scale;
-            let top = y - line - gap;
-            let tag_width =
-                if s.shell.enabled && (selected || n.tag != crate::canvas::NodeTag::None) {
-                    line
-                } else {
-                    0.
-                };
-            let kind_icon = match n.kind {
-                Kind::Text => "text",
-                Kind::Image => "image",
-                Kind::Video => "video",
-                Kind::Audio => "wave",
-                Kind::Stage3D => "stage3d",
+            let icon = if drama {
+                tone::font::SECTION * scale
+            } else {
+                size + scale
             };
-            let title_ink = if selected || hovered {
+            let top = y - line - gap;
+            let tag_width = if s.shell.enabled
+                && (n.tag != crate::canvas::NodeTag::None
+                    || selected
+                        && !(drama
+                            && matches!(
+                                n.role(),
+                                crate::canvas::AssetRole::Script
+                                    | crate::canvas::AssetRole::Storyboard
+                            ))) {
+                if drama && nw >= 145. * scale {
+                    60. * scale
+                } else {
+                    line
+                }
+            } else {
+                0.
+            };
+            let kind_icon = if drama {
+                cards::glyph(n)
+            } else {
+                match n.kind {
+                    Kind::Text => "text",
+                    Kind::Image => "image",
+                    Kind::Video => "video",
+                    Kind::Audio => "wave",
+                    Kind::Stage3D => "stage3d",
+                    Kind::Timeline => "filmstrip",
+                }
+            };
+            let title_ink = if drama {
+                if selected || hovered {
+                    drama::INK
+                } else {
+                    drama::PLACEHOLDER
+                }
+            } else if selected || hovered {
                 tone::LESS
             } else {
                 tone::SUBTLE
@@ -557,9 +684,9 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     .key(format!("handle-{id}"))
                     .absolute(x, top)
                     .size(nw - tag_width, line)
-                    .px(gap)
+                    .px(if drama { 0. } else { gap })
                     .items_center()
-                    .gap(gap)
+                    .gap(if drama { tone::space::XXS * scale } else { gap })
                     .cursor(Cursor::Grab)
                     .child(
                         paida_ui::glyph::scaled(kind_icon, icon, title_ink)
@@ -591,9 +718,12 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             );
             if tag_width > 0. {
                 let picker = tags::Picker { id, library: false };
-                canvas_layer = canvas_layer.child(
-                    tags::trigger(picker, n.tag, tag_width).absolute(x + nw - tag_width, top),
-                );
+                let trigger = if drama && tag_width > line {
+                    tags::drama_trigger(picker, n.tag, tag_width, line, scale)
+                } else {
+                    tags::trigger(picker, n.tag, tag_width)
+                };
+                canvas_layer = canvas_layer.child(trigger.absolute(x + nw - tag_width, top));
             }
         }
     }
@@ -601,6 +731,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
     for id in order {
         canvas_layer = wires::draw_ports(s, id, selection.contains(&id), canvas_layer);
     }
+    canvas_layer = resize::handles(s, canvas_layer);
     canvas_layer = wires::wire_handles(s, canvas_layer);
 
     let (mut canvas_layer, headers) = groups::draw_headers(s, w, h, canvas_layer);

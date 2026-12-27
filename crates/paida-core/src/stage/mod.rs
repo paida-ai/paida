@@ -500,10 +500,21 @@ impl Session {
         let label = title.unwrap_or("3D 导演台");
         scene.title = label.to_owned();
         save_stage_scene_file(&self.root, &stage_id, &scene)?;
-        let poster = render_stage_poster(&self.root, &self.board, &stage_id, &scene)?;
+        // A new blank drama stage has no composition to preview. The first
+        // scene edit renders the poster through the regular stage save path.
+        let poster = if self.keep_drama_card_size() && matches!(template, None | Some("blank")) {
+            None
+        } else {
+            Some(render_stage_poster(
+                &self.root,
+                &self.board,
+                &stage_id,
+                &scene,
+            )?)
+        };
         let stage_ref = StageRef {
             stage_id,
-            poster: Some(poster),
+            poster,
             active_camera: scene.active_camera_id.clone(),
             camera_count: scene.cameras.len() as u32,
             latest_snapshot: None,
@@ -514,7 +525,7 @@ impl Session {
             label,
             "",
             None,
-            Kind::Stage3D.default_size(),
+            self.creative_size(Kind::Stage3D, None),
         )?;
         if let Some(node) = self.board.nodes.get_mut(&id) {
             node.stage = Some(stage_ref);

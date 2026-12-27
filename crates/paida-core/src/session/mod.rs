@@ -10,6 +10,8 @@ use crate::{
 use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
 
 mod canvases;
+mod copy;
+pub use copy::CanvasCopy;
 mod history;
 mod ops;
 pub use ops::CloneResult;
@@ -45,6 +47,7 @@ pub(crate) enum Change {
     CanvasName(String),
     Cut(Vec<Id>),
     Move(Vec<(Id, Point)>),
+    Resize(Id, Point, Point),
     Restore(Vec<Node>, Vec<(Id, Id)>),
     Remove(Vec<Id>),
     Link(Id, Id, bool),
@@ -168,6 +171,11 @@ impl Session {
         !self.redo.is_empty()
     }
     pub(crate) fn record(&mut self, change: Change) {
+        // A failed graph transaction must leave other canvases' histories
+        // untouched. Invalidate old project-wide orders only at commit.
+        if !self.collecting && change.contains_cut() {
+            self.invalidate_other_cuts();
+        }
         self.changed();
         self.redo.clear();
         self.undo.push(change);
@@ -192,10 +200,19 @@ impl Session {
                 }
                 Change::Move(entries)
             }
+            Change::Resize(id, mut position, mut size) => {
+                if let Some(node) = self.board.get(id) {
+                    let mut changed = node.clone();
+                    std::mem::swap(&mut changed.pos, &mut position);
+                    std::mem::swap(&mut changed.size, &mut size);
+                    self.board.put(changed);
+                }
+                Change::Resize(id, position, size)
+            }
             Change::Remove(ids) => {
                 let wires = self
                     .board
-                    .touching(&ids.iter().copied().collect())
+                    .stored_touching(&ids.iter().copied().collect())
                     .collect();
                 let nodes = ids.iter().filter_map(|id| self.board.remove(*id)).collect();
                 self.selected.retain(|id| !ids.contains(id));
@@ -314,21 +331,55 @@ impl Session {
     pub fn node(&self, id: Id) -> Result<&Node> {
         self.board.get(id).ok_or_else(|| format!("找不到节点 {id}"))
     }
+    /// Initial card size on a short-drama canvas. Imported media and existing
+    /// layouts keep their stored size. Use this for placement and persistence.
+    pub fn creative_size(&self, kind: Kind, role: Option<AssetRole>) -> Point {
+        if self.board.project_kind() != crate::canvas::ProjectKind::Drama {
+            return kind.default_size();
+        }
+        match (kind, role) {
+            (Kind::Image, Some(AssetRole::Character)) => [472., 406.],
+            (Kind::Image, Some(AssetRole::Prop)) | (Kind::Audio, _) => [360., 360.],
+            (Kind::Image, Some(AssetRole::Scene)) => [392., 456.],
+            (Kind::Video | Kind::Image, _) => [568., 320.],
+            (Kind::Stage3D, _) => [420., 320.],
+            (Kind::Text, Some(AssetRole::Script)) => [480., 320.],
+            (Kind::Text, Some(AssetRole::Storyboard)) => [1200., 680.],
+            (Kind::Text, _) => [360., 270.],
+            _ => kind.default_size(),
+        }
+    }
+    /// In a drama, the role card has a stable header/footer and a media
+    /// viewport. Only regular-canvas cards resize to the media dimensions.
+    pub(crate) fn keep_drama_card_size(&self) -> bool {
+        self.board.project_kind() == crate::canvas::ProjectKind::Drama
+    }
     pub fn centered_placement(&self, kind: Kind, p: Point, name: &str) -> (Point, String) {
         let id = self.board.cursor() + 1;
         (
-            self.centered_slot(kind.default_size(), p),
+            self.centered_slot(self.creative_size(kind, None), p),
             format!("{name} {id:02}"),
         )
     }
     pub fn blank_placement(&self, kind: Kind, p: Point, name: &str) -> (Point, String) {
         let id = self.board.cursor() + 1;
         (
-            self.centered_slot(kind.blank_size(), p),
-            format!("{name} {id}"),
+            self.centered_slot(
+                if self.board.project_kind() == crate::canvas::ProjectKind::Drama {
+                    self.creative_size(kind, None)
+                } else {
+                    kind.blank_size()
+                },
+                p,
+            ),
+            if kind == Kind::Timeline {
+                name.into()
+            } else {
+                format!("{name} {id}")
+            },
         )
     }
-    fn centered_slot(&self, [width, height]: Point, p: Point) -> Point {
+    pub fn centered_slot(&self, [width, height]: Point, p: Point) -> Point {
         let base = [p[0] - width * 0.5, p[1] - height * 0.5];
         self.non_overlapping_slot(base, [width, height])
     }
@@ -414,7 +465,18 @@ impl Session {
             }
             return self.stage_create(pos, Some(title), None);
         }
-        self.create_sized(kind, pos, title, prompt, asset_role, kind.default_size())
+        if kind == Kind::Timeline && self.board.project_kind() != crate::canvas::ProjectKind::Drama
+        {
+            return Err("多轨剪辑器仅用于短剧项目".into());
+        }
+        self.create_sized(
+            kind,
+            pos,
+            title,
+            prompt,
+            asset_role,
+            self.creative_size(kind, asset_role),
+        )
     }
     pub fn create_writing_card(
         &mut self,
@@ -429,7 +491,11 @@ impl Session {
             title,
             prompt,
             asset_role,
-            Kind::Text.blank_size(),
+            if self.board.project_kind() == crate::canvas::ProjectKind::Drama {
+                self.creative_size(Kind::Text, asset_role)
+            } else {
+                Kind::Text.blank_size()
+            },
         )
     }
     pub(crate) fn create_sized(
@@ -584,6 +650,40 @@ impl Session {
         self.selected = vec![id];
         Ok(id)
     }
+    /// A corner drag commits position and extent together in world units.
+    /// Recording only geometry keeps later text and linked assets intact.
+    pub fn resize_node(&mut self, id: Id, position: Option<Point>, size: Point) -> Result<()> {
+        let node = self.node(id)?;
+        let position = position.unwrap_or(node.pos);
+        if !self.keep_drama_card_size() {
+            return Err("当前只支持调整短剧画布中的卡片尺寸".into());
+        }
+        match node.kind {
+            Kind::Text if node.role() == AssetRole::Plain => {
+                if !(120.0..=8192.).contains(&size[0]) || !(80.0..=8192.).contains(&size[1]) {
+                    return Err("文本卡宽度应为 120 至 8192，高度应为 80 至 8192".into());
+                }
+            }
+            Kind::Timeline => {
+                if !(840.0..=8192.).contains(&size[0])
+                    || size[1] != node.size[1]
+                    || position[1] != node.pos[1]
+                {
+                    return Err("多轨剪辑器只能水平调整，宽度应为 840 至 8192".into());
+                }
+            }
+            _ => return Err("当前只支持调整普通文本卡和多轨剪辑器".into()),
+        }
+        if !valid(position) || !valid([position[0] + size[0], position[1] + size[1]]) {
+            return Err("调整后的节点超出画布范围".into());
+        }
+        if node.pos == position && node.size == size {
+            return Ok(());
+        }
+        let inverse = self.apply(Change::Resize(id, position, size));
+        self.record(inverse);
+        Ok(())
+    }
     pub fn move_nodes(&mut self, ids: &[Id], delta: Point) -> Result<()> {
         let mut old = Vec::new();
         for &id in ids {
@@ -626,8 +726,43 @@ impl Session {
         })
     }
     pub fn link(&mut self, a: Id, b: Id, connect: bool) -> Result<()> {
-        self.node(a)?;
-        self.node(b)?;
+        let from = self.node(a)?.kind;
+        let to = self.node(b)?.kind;
+        if from == Kind::Timeline {
+            return Err("剪辑器不能作为素材来源".into());
+        }
+        if to == Kind::Timeline {
+            match from {
+                Kind::Video => {
+                    let mut order = self.board.cut_ids();
+                    if order.contains(&a) == connect {
+                        return Err(if connect {
+                            "该视频已在剪辑序列中"
+                        } else {
+                            "剪辑序列中没有该视频"
+                        }
+                        .into());
+                    }
+                    if connect {
+                        order.push(a);
+                    } else {
+                        order.retain(|&id| id != a);
+                    }
+                    return self.replace_project_cut(order);
+                }
+                Kind::Audio => {
+                    if connect
+                        && self
+                            .board
+                            .timeline(b)
+                            .is_some_and(|t| t.audio.len() >= crate::canvas::TIMELINE_AUDIO_TRACKS)
+                    {
+                        return Err("剪辑器已有两条声音轨，请先移除一条".into());
+                    }
+                }
+                _ => return Err("剪辑器只接收视频或音频节点".into()),
+            }
+        }
         if connect {
             if !self.board.connect(a, b) {
                 return Err("连线重复或形成循环".into());

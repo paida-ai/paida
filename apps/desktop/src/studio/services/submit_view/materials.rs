@@ -4,9 +4,25 @@ use paida_ui::{
     tokens::{font, metrics, radius, space},
 };
 pub(super) fn references(s: &Studio, r: &Review, w: f32, compact: bool) -> El {
+    let anchored =
+        r.kind == Kind::Video && r.video_mode == paida_core::render::VideoMode::FirstLastFrame;
     let title = match r.operation {
         Some(Capability::Panorama) => "发送投影图与补全区域蒙版，原图保留".to_owned(),
         Some(_) => "发送完整原图与修改区域蒙版，原图保留".to_owned(),
+        None if anchored => {
+            let text = if r.text_choices.is_empty() {
+                String::new()
+            } else {
+                format!("{} 条文字 · ", r.text_ids.len())
+            };
+            let frames = match r.uploads.len() {
+                0 if r.binding.tail.is_some() => "已保留尾帧，请补选首帧",
+                0 => "请先选择首帧",
+                1 => "仅发送首帧 · 点击图片可调整",
+                _ => "按首帧、尾帧顺序发送 · 点击可调整",
+            };
+            format!("{text}{frames}")
+        }
         None if !r.text_choices.is_empty() => format!(
             "已选 {} 条文字 · {} 张图片    点击切换，按编号发送，连线保持不变",
             r.text_ids.len(),
@@ -75,7 +91,6 @@ pub(super) fn references(s: &Studio, r: &Review, w: f32, compact: bool) -> El {
             .absolute(w - 116., -3.),
         );
     }
-    let text_count = r.text_choices.len();
     if total == 0 {
         return panel.child(
             el().absolute(0., tile_y)
@@ -86,13 +101,34 @@ pub(super) fn references(s: &Studio, r: &Review, w: f32, compact: bool) -> El {
                 .child(label("要使用参考图，请返回画布连接图片节点。", 12.5, DIM)),
         );
     }
-    let sources = r
-        .text_choices
+    // Frame roles may be the reverse of file arrival or link order. Lead
+    // with selected roles even when there are enough sources for many pages.
+    // Keep every ref-{id} key and the user-selected upload order unchanged.
+    let order = |id| {
+        r.uploads
+            .iter()
+            .position(|&v| v == id)
+            .or_else(|| (r.binding.tail == Some(id)).then_some(1))
+    };
+    let frames = r
+        .uploads
         .iter()
-        .chain(&r.available)
-        .chain(extras.iter().map(|v| &v.0));
-    for (i, &id) in sources.skip(r.first).take(6).enumerate() {
-        if i + r.first < text_count {
+        .copied()
+        .chain(r.binding.tail)
+        .filter(|id| anchored && r.available.contains(id))
+        .map(|id| (false, id));
+    let sources = frames
+        .chain(r.text_choices.iter().map(|&id| (true, id)))
+        .chain(
+            r.available
+                .iter()
+                .copied()
+                .filter(|&id| !anchored || order(id).is_none())
+                .map(|id| (false, id)),
+        )
+        .chain(extras.iter().map(|v| (false, v.0)));
+    for (i, (is_text, id)) in sources.skip(r.first).take(6).enumerate() {
+        if is_text {
             panel = panel.child(
                 submit_sources::text_tile(s, r, id, 71., tile_h).absolute(i as f32 * 81., tile_y),
             );
@@ -108,15 +144,17 @@ pub(super) fn references(s: &Studio, r: &Review, w: f32, compact: bool) -> El {
         let Some(path) = n.image.as_ref() else {
             continue;
         };
-        let idx = r
-            .uploads
-            .iter()
-            .position(|v| *v == id)
-            .or_else(|| (r.binding.tail == Some(id)).then_some(1));
+        let idx = order(id);
+        let name = match (anchored, idx) {
+            (true, Some(0)) => format!("首帧 · {}", n.title),
+            (true, Some(1)) => format!("尾帧 · {}", n.title),
+            _ => n.title.clone(),
+        };
         let mut tile = el()
             .key(format!("ref-{id}"))
-            .label(n.title.clone())
+            .label(name)
             .button_role()
+            .a11y_selected(idx.is_some())
             .disabled(r.operation.is_some())
             .size(71., tile_h)
             .radius(10.)
@@ -129,9 +167,7 @@ pub(super) fn references(s: &Studio, r: &Review, w: f32, compact: bool) -> El {
                     .pixels_fit(&s.still_card(id, path, 360.), SurfaceFit::Fill),
             );
         if let Some(order) = idx {
-            let badge = if r.kind == Kind::Video
-                && r.video_mode == paida_core::render::VideoMode::FirstLastFrame
-            {
+            let badge = if anchored {
                 match order {
                     0 => "首".to_owned(),
                     1 => "尾".to_owned(),

@@ -14,6 +14,7 @@ mod files;
 mod landing;
 mod launch;
 mod library;
+mod project;
 pub(super) use dialogs::overlay;
 pub(super) use drama::studio;
 pub(super) use files::{Attachment, FileList};
@@ -72,6 +73,10 @@ pub(in crate::studio) enum Source {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::studio) enum Dialog {
     Help,
+    DramaGuide,
+    ProjectMemory,
+    Inspiration,
+    ShootingIdeas,
     Skills(Source),
     Pick(Source),
     Files(Source),

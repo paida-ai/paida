@@ -6,7 +6,7 @@ pub(super) fn header(s: &Studio, w: f32, list: bool) -> El {
     let x = metrics::STUDIO_RAIL + space::SM;
     let y = metrics::TITLE_BAR + 14.;
     let compact = w < 975.;
-    let selector_w = if compact { 156. } else { 232. };
+    let selector_w = if compact { 156. } else { 218. };
     let title_w = paida_ui::tabs::measure(&s.project_title()).ceil() + space::LG;
     let title_w = title_w.clamp(72., (w - 410. - x - selector_w - 38.).clamp(92., 210.));
     let sx = x + title_w + space::XXL;
@@ -21,7 +21,7 @@ pub(super) fn header(s: &Studio, w: f32, list: bool) -> El {
             (w - sx - 434.).clamp(selector_w, metrics::CANVAS_LIST),
         )
     };
-    let bg = if list { BG } else { CANVAS_GLASS };
+    let bg = if list { BG } else { drama::TOP_GROUP };
     let mut bar = box_at(0., 0., w, y + metrics::ROW)
         .child(s.canvas_heading(title_w).absolute(x, y))
         .child(
@@ -42,7 +42,7 @@ pub(super) fn header(s: &Studio, w: f32, list: bool) -> El {
         .label("制作资产库视图")
         .border(space::HAIR, c(EDGE_SOFT))
         .child(super::super::panel_backing(selector_w, metrics::ROW));
-    let tab_width = if compact { 60. } else { 62. };
+    let tab_width = if compact { 56. } else { 65. };
     for (i, (key, text, glyph, target)) in [
         ("production-list", "列表", "grid", Stage::AssetList),
         ("production-canvas", "画布", "project-mark", Stage::Assets),
@@ -64,7 +64,7 @@ pub(super) fn header(s: &Studio, w: f32, list: bool) -> El {
                 width,
                 28.,
                 radius::SMALL,
-                PAPER,
+                drama::TOP_ACTIVE,
             ));
         }
         mode = mode.child(
@@ -159,16 +159,49 @@ pub(super) fn header(s: &Studio, w: f32, list: bool) -> El {
     );
     bar = bar.child(mode);
     let after = sx + selector_w + space::SM;
-    if !list && after + 86. < w - 425. {
+    if list {
+        bar
+    } else {
+        board_options(s, w, y, after, bar)
+    }
+}
+
+fn board_options(s: &Studio, w: f32, y: f32, x: f32, mut bar: El) -> El {
+    let reserve = if w < metrics::CANVAS_HEADER_COMPACT {
+        metrics::CANVAS_ACTIONS_COMPACT
+    } else {
+        metrics::TASKS_RIGHT + metrics::TASKS_MAX_WIDTH
+    };
+    let right = w - reserve - space::XS;
+    let room = (right - x).max(0.);
+    let (btn_width, search_x) = if room >= 278. {
+        (116., right - 272.)
+    } else if room >= 114. {
+        (36., right - 112.)
+    } else {
+        (0., right - 36.)
+    };
+    let count_space = search_x - x;
+    if count_space > 58. {
         bar = bar.child(txt(
             format!("节点 {}", s.board.nodes.len()),
             font::MICRO,
             MUTED,
-            after,
+            x,
             y + 10.,
         ));
+        if count_space > 175.
+            && s.board.nodes.values().any(|n| {
+                n.generation.is_some()
+                    || n.roll.main().is_some_and(|take| take.generation.is_some())
+            })
+        {
+            bar = bar
+                .child(border(x + 54., y + 12., space::HAIR, 12.))
+                .child(txt("包含AI生成内容", font::MICRO, MUTED, x + 64., y + 10.));
+        }
     }
-    if !list && after + metrics::HIT < w - 388. {
+    if room >= 36. {
         bar = bar.child(
             controls::tool(
                 "production-find",
@@ -181,23 +214,99 @@ pub(super) fn header(s: &Studio, w: f32, list: bool) -> El {
                     let state = &mut s.shell.work.production;
                     state.open = true;
                     state.folders = false;
+                    state.search = true;
                     tx.focus("production-search", false);
                 },
             )
-            .absolute(w - 422., y + 2.),
+            .absolute(search_x, y + 2.),
         );
     }
-    bar
+    if btn_width == 0. {
+        return bar;
+    }
+    let compact = btn_width < 60.;
+    let at = right - btn_width * 2.;
+    for (i, (key, glyph, which, tip, title)) in [
+        (
+            "production-style",
+            "palette",
+            Menu::Style,
+            "本项目风格",
+            s.drama_style().unwrap_or("选择风格"),
+        ),
+        (
+            "production-ratio",
+            "style-frame",
+            Menu::Ratio,
+            "默认比例",
+            s.drama_ratio().unwrap_or("默认比例"),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let px = at + i as f32 * btn_width;
+        let name = format!("{tip} · {title}");
+        let on = s
+            .shell
+            .work
+            .production
+            .menu
+            .is_some_and(|(m, _)| m == which);
+        let mut button = controls::action(
+            key,
+            &name,
+            btn_width,
+            metrics::HIT,
+            move |s: &mut Studio, tx| {
+                s.draft.close_popover();
+                tx.blur();
+                s.shell.work.production.show_menu(
+                    which,
+                    [
+                        px + btn_width - which.width(),
+                        y + metrics::ROW + space::XXS,
+                    ],
+                );
+            },
+        )
+        .a11y_selected(on)
+        .radius(radius::SMALL)
+        .hover(c(ROW.hover))
+        .press(c(ROW.pressed));
+        if on {
+            button = button.fill(c(drama::TOP_ACTIVE));
+        }
+        let content = rune::row()
+            .size(btn_width, metrics::HIT)
+            .center()
+            .gap(space::XXS)
+            .child(icon(glyph, 16., drama::INK));
+        button = if compact {
+            button.child(content)
+        } else {
+            button.child(
+                content.child(
+                    label(title, font::BODY, drama::INK)
+                        .single_line()
+                        .truncate_fade(),
+                ),
+            )
+        };
+        bar = bar.child(paida_ui::hint::<Studio>(button, key, &name).absolute(px, y + 2.));
+    }
+    bar.child(border(at + btn_width, y + 11., space::HAIR, 14.))
 }
 
 pub(super) fn tools(s: &Studio, w: f32, h: f32, mut root: El) -> El {
     let [dw, dh] = metrics::PRODUCTION_DOCK;
     let x = (w + metrics::STUDIO_RAIL - dw) * 0.5;
     let y = h - dh - space::SM;
-    let mut dock = rect(x, y, dw, dh, radius::MENU, SURF)
+    let mut dock = rect(x, y, dw, dh, radius::MENU, drama::BAR)
         .key("production-dock")
         .role("toolbar")
         .label("短剧创作工具")
+        .border(space::HAIR, c(drama::BAR_EDGE))
         .elevation(BUTTON_SHADOW)
         .child(super::super::panel_backing(dw, dh));
     let tab = s.editor.select_tool;
@@ -220,16 +329,12 @@ pub(super) fn tools(s: &Studio, w: f32, h: f32, mut root: El) -> El {
     );
     for (i, (key, glyph, name)) in [
         ("production-toolbox", "toolkit", "工具箱"),
-        ("production-upload", "import", "从本机导入素材"),
+        ("production-guide", "academy", "短剧创作指南"),
         ("production-keys", "keyboard", "查看快捷键与鼠标操作"),
         (
             "production-pointer",
             if tab { "pointer" } else { "hand" },
-            if tab {
-                "切换为平移 · H"
-            } else {
-                "切换为框选 · V"
-            },
+            "指针工具 · 框选与平移",
         ),
     ]
     .into_iter()
@@ -245,91 +350,18 @@ pub(super) fn tools(s: &Studio, w: f32, h: f32, mut root: El) -> El {
                 Style::Plain,
                 move |s: &mut Studio, tx| match i {
                     0 => s.shell.work.production.show_menu(Menu::Tools, [x, y]),
-                    1 => s.pick(None, tx),
+                    1 => s.show_dialog(hub::Dialog::DramaGuide),
                     2 => s.show_dialog(hub::Dialog::Help),
-                    _ => s.editor.select_tool = !s.editor.select_tool,
+                    _ => {
+                        s.draft.close_popover();
+                        s.editor.view_menu = Some(crate::studio::controls::view::Menu::Pointer);
+                        tx.blur();
+                    }
                 },
             )
             .absolute(44. + 40. * i as f32, 4.),
         );
     }
-    let bar_width = if w < 970. { 246. } else { 286. };
-    let mut viewport = rect(
-        metrics::STUDIO_RAIL + space::MD,
-        h - 48.,
-        bar_width,
-        metrics::ROW,
-        radius::ELEMENT,
-        CANVAS_GLASS,
-    )
-    .key("view-controls")
-    .role("toolbar")
-    .label("短剧视野和编辑")
-    .border(space::HAIR, c(EDGE_SOFT))
-    .child(super::super::panel_backing(bar_width, metrics::ROW));
-    for (i, (key, glyph, name, enabled)) in [
-        ("undo", "undo", "撤销", s.can_undo()),
-        ("redo", "redo", "重做", s.can_redo()),
-        ("fit", "fit", "适应全部 · F", !s.board.nodes.is_empty()),
-        ("production-images", "person", "查看角色资产", true),
-        ("zoom-out", "minus", "缩小", true),
-        ("zoom-in", "add", "放大", true),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let pitch = if w < 970. { 30. } else { 36. };
-        viewport = viewport.child(
-            controls::tool(
-                key,
-                glyph,
-                name,
-                30.,
-                30.,
-                if enabled {
-                    Style::Plain
-                } else {
-                    Style::Disabled
-                },
-                move |s: &mut Studio, _| match i {
-                    0 => s.undo(),
-                    1 => s.redo(),
-                    2 => s.fit(),
-                    3 => {
-                        let state = &mut s.shell.work.production;
-                        state.open = true;
-                        state.folders = false;
-                        state.reset_filter();
-                        state.grid = true;
-                        state.category = Category::Role(AssetRole::Character);
-                    }
-                    4 => s.zoom(1. / 1.18),
-                    _ => s.zoom(1.18),
-                },
-            )
-            .absolute(4. + i as f32 * pitch, 3.),
-        );
-    }
-    let pct = controls::action(
-        "zoom-reset",
-        "恢复 100%",
-        54.,
-        30.,
-        |s: &mut Studio, _| s.zoom(1. / s.board.view.zoom),
-    )
-    .center()
-    .radius(radius::SMALL)
-    .hover(c(TOOL.hover))
-    .press(c(TOOL.pressed))
-    .child(label(
-        format!("{}%", (s.board.view.zoom * 100.).round()),
-        font::CAPTION,
-        INK,
-    ));
-    viewport = viewport.child(
-        paida_ui::hint::<Studio>(pct, "zoom-reset", "恢复 100% · Ctrl + 滚轮缩放")
-            .absolute(bar_width - 58., 3.),
-    );
-    root = root.child(viewport);
+    root = root.child(viewport::tools(s, w, h));
     root.child(dock)
 }

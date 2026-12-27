@@ -22,6 +22,7 @@ use std::{
 
 mod generate;
 mod import;
+pub use import::FrameRole;
 pub mod journal;
 mod recover;
 pub use journal::{
@@ -54,6 +55,7 @@ pub(crate) enum ResultMedia {
     Derived(Box<crate::imagery::Output>, Option<crate::render::Origin>),
     StageVideo(Box<crate::stage::StageVideoResult>),
     Recut(Box<crate::video::RecutResult>),
+    Timeline(Box<crate::video::TimelineResult>),
     Recovery(Box<RecoveryOutcome>),
 }
 #[derive(Clone, PartialEq)]
@@ -62,13 +64,14 @@ pub(crate) enum Destination {
     New,
     NewAt(Point),
     Into(Id),
-    ReferenceFor(Id),
+    ReferenceFor(Id, Option<Box<import::FrameBinding>>),
     Generate(Id),
     AudioGenerate(Id),
     TextGenerate(Id),
     Picture(Id),
     StageVideo(Id),
     Recut(Id),
+    Timeline(Id),
     Recover {
         source_task_id: Id,
         attach_as_new: bool,
@@ -80,12 +83,13 @@ impl Destination {
         match self {
             Self::New | Self::NewAt(_) | Self::Copy => None,
             Self::Into(n)
-            | Self::ReferenceFor(n)
+            | Self::ReferenceFor(n, _)
             | Self::Generate(n)
             | Self::AudioGenerate(n)
             | Self::TextGenerate(n)
             | Self::StageVideo(n)
             | Self::Recut(n)
+            | Self::Timeline(n)
             | Self::Picture(n) => Some(*n),
             Self::Recover {
                 attach_as_new,
@@ -385,6 +389,7 @@ impl Jobs {
                     | Destination::Picture(_)
                     | Destination::StageVideo(_)
                     | Destination::Recut(_)
+                    | Destination::Timeline(_)
                     | Destination::Recover { .. }
             ) {
                 stop.store(true, Ordering::Release);

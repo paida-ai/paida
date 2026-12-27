@@ -20,13 +20,10 @@ pub(super) enum DropHover {
 impl Studio {
     pub(super) fn drop_files_on_canvas(&mut self, files: &[PathBuf], tx: &mut Tx) {
         self.editor.drop_hover = None;
-        let screen = tx
-            .drop_point()
-            .map(|p| [p.x, p.y])
-            .unwrap_or_else(|| {
-                let [w, h] = self.editor.viewport.get();
-                [w * 0.5, h * 0.5]
-            });
+        let screen = tx.drop_point().map(|p| [p.x, p.y]).unwrap_or_else(|| {
+            let [w, h] = self.editor.viewport.get();
+            [w * 0.5, h * 0.5]
+        });
         let base = self.session.board.view.world(screen);
         for (idx, path) in files.iter().enumerate() {
             let world = [base[0] + idx as f32 * 40., base[1] + idx as f32 * 40.];
@@ -44,7 +41,9 @@ impl Studio {
     pub(super) fn drop_files_on_node(&mut self, id: Id, files: &[PathBuf], tx: &mut Tx) {
         self.editor.drop_hover = None;
         if let Some(first) = files.first()
-            && let Err(err) = self.session.queue_import_at(Some(id), first.to_owned(), None)
+            && let Err(err) = self
+                .session
+                .queue_import_at(Some(id), first.to_owned(), None)
         {
             self.session.jobs.note(err);
         }
@@ -58,9 +57,9 @@ impl Studio {
             .and_then(|p| p.extension())
             .and_then(|e| e.to_str())
             .unwrap_or("未知");
-        self.session
-            .jobs
-            .note(format!("不支持 .{ext_hint} 格式，请拖入常用图片、视频或音频"));
+        self.session.jobs.note(format!(
+            "不支持 .{ext_hint} 格式，请拖入常用图片、视频或音频"
+        ));
         tx.instant();
     }
 }
@@ -75,7 +74,13 @@ pub(super) fn attach_canvas_drop(page: El) -> El {
                         rejected: false,
                     });
                 }
-            } else if matches!(s.editor.drop_hover, Some(DropHover::Canvas { rejected: false, .. })) {
+            } else if matches!(
+                s.editor.drop_hover,
+                Some(DropHover::Canvas {
+                    rejected: false,
+                    ..
+                })
+            ) {
                 s.editor.drop_hover = None;
             }
             tx.instant();
@@ -95,7 +100,10 @@ pub(super) fn attach_canvas_drop(page: El) -> El {
                         rejected: true,
                     });
                 }
-            } else if matches!(s.editor.drop_hover, Some(DropHover::Canvas { rejected: true, .. })) {
+            } else if matches!(
+                s.editor.drop_hover,
+                Some(DropHover::Canvas { rejected: true, .. })
+            ) {
                 s.editor.drop_hover = None;
             }
             tx.instant();
@@ -109,7 +117,7 @@ pub(super) fn attach_node_drop(el: El, id: Id, kind: Kind) -> El {
         Kind::Image => IMAGE_EXTS,
         Kind::Video => VIDEO_EXTS,
         Kind::Audio => AUDIO_EXTS,
-        Kind::Text | Kind::Stage3D => return el,
+        Kind::Text | Kind::Stage3D | Kind::Timeline => return el,
     };
     el.accepts_extensions(exts)
         .on_drop_hover(move |s: &mut Studio, over, tx| {
@@ -162,7 +170,16 @@ pub(super) fn draw_indicator(s: &Studio, mut page: El) -> El {
     page
 }
 
-pub(super) fn draw_node_badge(s: &Studio, id: Id, kind: Kind, x: f32, y: f32, nw: f32, nh: f32, mut page: El) -> El {
+pub(super) fn draw_node_badge(
+    s: &Studio,
+    id: Id,
+    kind: Kind,
+    x: f32,
+    y: f32,
+    nw: f32,
+    nh: f32,
+    mut page: El,
+) -> El {
     let Some(DropHover::Node { id: cur, rejected }) = s.editor.drop_hover else {
         return page;
     };

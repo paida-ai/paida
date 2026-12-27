@@ -1,6 +1,6 @@
 //! Inspiration is labelled as such. The editing desk only ever sees user projects.
 use super::*;
-const IDEAS: [(usize, &str, &str); 8] = [
+pub(super) const IDEAS: [(usize, &str, &str); 8] = [
     (
         15,
         "雪夜归人",

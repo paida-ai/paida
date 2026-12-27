@@ -92,9 +92,9 @@ pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compa
         .key("node-reference-strip")
         .gap(SLOT_GAP)
         .items_center()
-        .absolute(STRIP_LEFT, y);
-    if !refs_first {
-        refs = refs.child(add_button(id, media_target, side, large));
+        .absolute(if s.drama_canvas() { 21. } else { STRIP_LEFT }, y);
+    if !refs_first && !(s.drama_canvas() && matches!(n.kind, Kind::Text | Kind::Stage3D)) {
+        refs = refs.child(add_button(id, media_target, side, large, s.drama_canvas()));
     }
 
     let mut valid_refs = s.session.board.inputs(id);
@@ -135,27 +135,71 @@ pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compa
         ));
     }
     if refs_first {
-        refs = refs.child(add_button(id, media_target, side, large));
+        refs = refs.child(add_button(id, media_target, side, large, s.drama_canvas()));
     }
     refs
 }
 
+const IMAGES: &[&str] = &["png", "jpg", "jpeg", "webp"];
+const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "webm", "mkv"];
+fn filters(name: &str, extensions: &[&str]) -> Vec<(String, Vec<String>)> {
+    vec![(
+        name.into(),
+        extensions.iter().map(|&value| value.to_owned()).collect(),
+    )]
+}
+pub(super) fn image_filters() -> Vec<(String, Vec<String>)> {
+    filters("参考图片", IMAGES)
+}
 pub(in crate::studio::panel) fn open_reference_files(id: Id, studio: &mut Studio, tx: &mut Tx) {
+    open_files(id, studio, tx, false)
+}
+pub(super) fn open_files(id: Id, studio: &mut Studio, tx: &mut Tx, video_only: bool) {
     let source = studio.session.root.clone();
+    let canvas = studio.board.active_canvas_id();
+    let image_only = studio
+        .board
+        .get(id)
+        .is_some_and(|n| matches!(n.kind, Kind::Stage3D | Kind::Text));
+    let (title, filters) = if video_only {
+        ("添加参考视频并连接到节点", filters("参考视频", VIDEOS))
+    } else if image_only {
+        ("添加参考图并连接到节点", image_filters())
+    } else {
+        ("添加参考素材并连接到节点", vec![])
+    };
     tx.open_files(
         FileDialogOptions {
-            title: "添加参考素材并连接到节点".into(),
+            title: title.into(),
+            filters,
             ..Default::default()
         },
         move |s: &mut Studio, result, tx| {
             if !s.accepts_picker(&source) {
                 return;
             }
+            if s.board.active_canvas_id() != canvas || s.board.get(id).is_none() {
+                return s.session.jobs.note("画布或目标已更改，本次未导入素材");
+            }
             match result {
                 Ok(Some(files)) => {
+                    if video_only
+                        && files.iter().any(|f| {
+                            f.extension()
+                                .and_then(|ext| ext.to_str())
+                                .is_none_or(|ext| {
+                                    !VIDEOS.contains(&ext.to_ascii_lowercase().as_str())
+                                })
+                        })
+                    {
+                        return s
+                            .session
+                            .jobs
+                            .note("参考视频仅支持 MP4、M4V、MOV、WebM 或 MKV");
+                    }
                     for file in files {
-                        if let Err(err) = s.import_reference(id, file) {
-                            s.session.jobs.note(err);
+                        if let Err(reason) = s.session.queue_reference(id, file) {
+                            s.session.jobs.note(reason);
                             break;
                         }
                     }
@@ -168,7 +212,7 @@ pub(in crate::studio::panel) fn open_reference_files(id: Id, studio: &mut Studio
     );
 }
 
-fn add_button(id: Id, media_target: bool, side: f32, large: bool) -> El {
+fn add_button(id: Id, media_target: bool, side: f32, large: bool, drama: bool) -> El {
     let tip = if media_target {
         "从画布选择或导入本机素材"
     } else {
@@ -200,8 +244,19 @@ fn add_button(id: Id, media_target: bool, side: f32, large: bool) -> El {
     )
     .shrink_by(0.)
     .radius(tone::radius::ELEMENT)
-    .fill(c(tone::HOVER_SOFT))
-    .border(tone::space::HAIR, c(tone::SLOT))
+    .fill(c(if drama {
+        tone::drama::ADD
+    } else {
+        tone::HOVER_SOFT
+    }))
+    .border(
+        tone::space::HAIR,
+        c(if drama {
+            tone::drama::TRACK
+        } else {
+            tone::SLOT
+        }),
+    )
 }
 
 pub(super) fn text_ref_thumb(s: &Studio, r: &Node, side: f32) -> El {
@@ -235,6 +290,7 @@ fn ref_thumb(s: &Studio, r: &Node, side: f32, order: Option<usize>) -> El {
         Kind::Video => format!("视频参考 · {}", r.title),
         Kind::Audio => format!("音频参考 · {}", r.title),
         Kind::Stage3D => format!("定位 3D 导演台 · {}", r.title),
+        Kind::Timeline => format!("定位多轨剪辑器 · {}", r.title),
     };
     let tip = if let Some(i) = order {
         format!("{tip} · 第 {i} 个 · Shift + 方向键排序")
@@ -298,6 +354,11 @@ fn ref_thumb(s: &Studio, r: &Node, side: f32, order: Option<usize>) -> El {
                     .child(glyph("video", icon_size, tone::SECONDARY))
             }
         }
+        Kind::Timeline => thumb
+            .fill(c(tone::PAPER))
+            .hover(c(tone::ROW.hover))
+            .press(c(tone::ROW.pressed))
+            .child(glyph("filmstrip", icon_size, tone::SECONDARY)),
         Kind::Stage3D => thumb
             .fill(c(tone::PAPER))
             .hover(c(tone::ROW.hover))

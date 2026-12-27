@@ -170,7 +170,7 @@ impl Studio {
         match node.kind {
             Kind::Text => self.shell.work.script_id = Some(id),
             Kind::Video => self.shell.work.shot_id = Some(id),
-            Kind::Image | Kind::Audio | Kind::Stage3D => {}
+            Kind::Image | Kind::Audio | Kind::Stage3D | Kind::Timeline => {}
         }
         self.session.selected = vec![id];
         self.sync_text();
@@ -373,7 +373,7 @@ pub(super) fn rail(s: &Studio, h: f32) -> El {
         .size(w, h)
         .key("production-rail")
         .fill(c(if s.shell.work.stage == Stage::Assets {
-            PANEL_SIDE
+            drama::RAIL
         } else {
             BG
         }))
@@ -426,28 +426,46 @@ pub(super) fn rail(s: &Studio, h: f32) -> El {
         )
         .a11y_selected(active)
         .fill(c(if active {
-            PAPER
+            drama::POPOVER
         } else if s.shell.work.stage == Stage::Assets {
-            PANEL_SIDE
+            drama::RAIL
         } else {
             BG
         }));
         rail = rail.child(button.absolute(8., 75. + 52. * i as f32));
     }
-    rail.child(border(20., 283., 16., 1.))
-        .child(
-            controls::tool(
-                "project-help",
-                "help",
-                "帮助与快捷键",
-                40.,
-                40.,
+    rail = rail.child(border(20., 285., 16., space::HAIR));
+    if s.shell.work.stage == Stage::Assets {
+        let first = if h < 530. { 292. } else { 303. };
+        let pitch = ((h - first - 100.) / 2.).clamp(40., 52.);
+        for (i, (key, ic, tip)) in [
+            ("project-history", "clock", "生成历史"),
+            ("project-memory", "memory", "项目记忆"),
+            ("project-ideas", "spark-bulb", "灵感库"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let button = controls::scaled_tool(
+                key,
+                ic,
+                tip,
+                [40., 40.],
+                metrics::TOOL_ICON,
                 Style::Plain,
-                |s: &mut Studio, _| s.show_dialog(hub::Dialog::Help),
-            )
-            .absolute(8., h - 54.),
-        )
-        .child(
+                move |s: &mut Studio, tx| {
+                    match i {
+                        0 => s.toggle_task_menu(),
+                        1 => s.show_dialog(hub::Dialog::ProjectMemory),
+                        _ => s.show_dialog(hub::Dialog::Inspiration),
+                    }
+                    tx.instant();
+                },
+            );
+            rail = rail.child(button.absolute(space::XS, first + i as f32 * pitch));
+        }
+    } else {
+        rail = rail.child(
             controls::tool(
                 "project-services",
                 "sliders",
@@ -458,5 +476,18 @@ pub(super) fn rail(s: &Studio, h: f32) -> El {
                 |s: &mut Studio, _| s.open_settings(SettingsSection::MediaModels),
             )
             .absolute(8., h - 99.),
+        );
+    }
+    rail.child(
+        controls::tool(
+            "project-help",
+            "help",
+            "帮助与快捷键",
+            40.,
+            40.,
+            Style::Plain,
+            |s: &mut Studio, _| s.show_dialog(hub::Dialog::Help),
         )
+        .absolute(8., h - 48.),
+    )
 }

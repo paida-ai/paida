@@ -196,7 +196,11 @@ pub(super) fn toolbar(s: &Studio, w: f32, h: f32, stage: El) -> El {
 
     let center = (l + r) * 0.5;
     let lane = super::placement::Lane::for_node(s, w, h, center);
-    let full = if group_id.is_some() { 548. } else { 516. };
+    let mut full = if group_id.is_some() { 548. } else { 516. };
+    if s.drama_canvas() {
+        actions = actions.child(super::drama::send_selection(s, s.session.selected[0]));
+        full += metrics::HIT;
+    }
     let compact = lane.width() < full;
     let bar_w = if compact { 300. } else { full };
     let bar_h = if compact { 80. } else { 44. };

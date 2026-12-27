@@ -67,6 +67,65 @@ fn best_free_x(
 }
 
 impl Lane {
+    /// A long formatting bar can cover a neighbour's drag handle. Include
+    /// the title strips above and below candidate toolbar positions in the
+    /// same collision test as group labels. The query stays spatially bounded.
+    pub fn clear_drama_titles(
+        self,
+        s: &Studio,
+        id: Id,
+        origin: [f32; 2],
+        width: f32,
+        card: [f32; 4],
+        headers: &[[f32; 4]],
+    ) -> [f32; 2] {
+        let eye = s.board.view;
+        let mut occupied = headers.to_vec();
+        let visible = eye.zoom.clamp(0.48, 1.18);
+        let line = (space::LG * visible).max(tone::font::DETAIL);
+        let top = origin[1] - metrics::COMMAND * 2.;
+        let bottom = origin[1] + metrics::COMMAND + line + space::XS * visible;
+        for other in s
+            .board
+            .in_rect(eye.world([self.left, top]), eye.world([self.right, bottom]))
+        {
+            if other == id {
+                continue;
+            }
+            let [x, y] = s.location(other);
+            let w = s.board.nodes[&other].size[0] * eye.zoom;
+            if w >= 42. {
+                occupied.push([x, y - line - space::XS * visible, w, line]);
+            }
+        }
+        let placed = self.clear_titles(origin, width, card, &occupied);
+        // Last chance on short screens, still within the queried strip.
+        // A more distant toolbar is too far from the selected card.
+        let min_top = metrics::TITLE_BAR + metrics::ROW + space::MD;
+        if placed == origin
+            && top <= min_top
+            && origin[1] > min_top
+            && best_free_x(
+                origin[1],
+                width,
+                origin[0],
+                (origin[0], origin[0]),
+                &occupied,
+            )
+            .is_none()
+            && let Some(left) = best_free_x(
+                min_top,
+                width,
+                origin[0],
+                (self.left, self.right - width),
+                &occupied,
+            )
+        {
+            return [left, min_top];
+        }
+        placed
+    }
+
     pub fn clear_titles(
         self,
         base: [f32; 2],

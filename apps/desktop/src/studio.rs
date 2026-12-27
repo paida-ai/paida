@@ -30,6 +30,7 @@ pub use stage3d::StageCompositor;
 mod storage;
 mod surface;
 mod tasks;
+mod timeline;
 use crate::canvas::{Board, Kind};
 use crate::video::{Clip, Deck, Mode, Target};
 use rune::{
@@ -55,6 +56,7 @@ pub struct Studio {
     bridge: bridge::Bridge,
     gen_ui: services::Services,
     audio: audio::AudioState,
+    timeline: timeline::State,
     lab: lab::Lab,
     pub(super) stage3d: stage3d::StageWorkspace,
     covered: Option<Instant>,
@@ -245,6 +247,7 @@ impl Studio {
             bridge: Default::default(),
             gen_ui: Default::default(),
             audio: Default::default(),
+            timeline: Default::default(),
             lab: Default::default(),
             stage3d: Default::default(),
             covered: None,
@@ -341,6 +344,7 @@ pub(in crate::studio) fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
     media_change |= s.copies_tick(tx);
     media_change |= s.gen_ui_poll(clock, reduce, tx);
     media_change |= s.poll_audio(clock, tx);
+    media_change |= timeline::tick(s, tx);
     media_change |= s.editor_poll(clock, reduce, tx);
     media_change |= s.drain_bridge(tx);
     media_change |= s.poll_recut(tx);
@@ -474,6 +478,9 @@ fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.stage3d.owns_keys() {
         return s.stage_key(e, tx);
     }
+    if timeline::expanded(s) {
+        return timeline::full_key(s, e, tx);
+    }
     if s.tasks_menu {
         if e.key == Key::Escape {
             s.tasks_menu = false;
@@ -545,6 +552,9 @@ fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
     ) || s.draft.input.focused
     {
         return false;
+    }
+    if timeline::key(s, e, tx) {
+        return true;
     }
     if e.is_command('o') {
         if e.mods.shift {
@@ -643,6 +653,7 @@ fn workspace(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El {
         return compare;
     }
     let content = lab::status(s, w, h, root.child(surface::draw(s, w, h)));
+    let content = timeline::overlay(s, w, h, content);
     if s.shell.enabled {
         content
     } else {

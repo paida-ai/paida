@@ -23,6 +23,7 @@ fn rgba(src: RgbaImage) -> Pixels {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Entry {
     Edit,
+    Inpaint,
     Scene,
     Viewer,
 }
@@ -229,7 +230,7 @@ impl Studio {
             .session
             .services
             .resolve(
-                if load.entry == Entry::Edit {
+                if matches!(load.entry, Entry::Edit | Entry::Inpaint) {
                     paida_generation::Capability::Inpaint
                 } else {
                     paida_generation::Capability::Panorama
@@ -238,7 +239,13 @@ impl Studio {
             )
             .is_ok();
         let view = match load.entry {
-            Entry::Edit => Stage::Edit(Box::new(Paint::new(image, dims))),
+            Entry::Edit | Entry::Inpaint => {
+                let mut paint = Paint::new(image, dims);
+                if load.entry == Entry::Inpaint {
+                    paint.adjust(Edit::Inpaint);
+                }
+                Stage::Edit(Box::new(paint))
+            }
             Entry::Scene => {
                 let method = if dims[0] == dims[1] * 2 {
                     Method::Existing

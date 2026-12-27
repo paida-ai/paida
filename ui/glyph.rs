@@ -24,6 +24,21 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "refresh" => {
             "M19.7 9A8.2 8.2 0 0 0 5 7.7L3.4 10M3.4 5V10H8.5M4.3 15A8.2 8.2 0 0 0 19 16.3L20.6 14M20.6 19V14H15.5"
         }
+        "cursor-mouse" => "M6 9a6 6 0 0 1 12 0v6a6 6 0 0 1-12 0ZM12 3v6",
+        "touchpad" => "M3 4h18v16H3ZM10 17h4M6 7h.1",
+        "snap-grid" => "M6 2v2M18 2v2M6 20v2M18 20v2M2 6h2M2 18h2M20 6h2M20 18h2M7 7h10v10H7Z",
+        "academy" => "M2 8l10-5 10 5-10 5ZM6 10v6q6 5 12 0v-6M21 9v8",
+        "spark-bulb" => "M8 17c0-3-3-3.5-3-8a7 7 0 0 1 14 0c0 4.5-3 5-3 8ZM9 20h6M12 6v6M9 9h6",
+        "style-frame" => "M6 2H3v5M18 2h3v5M6 22H3v-5M18 22h3v-5M7 8h10v8H7Z",
+        "display" => "M3.5 4h17v12h-17ZM9 20h6M12 16v4",
+        "day" => {
+            "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"
+        }
+        "night" => "M20.8 13.4A9 9 0 0 1 10.6 3.2 9 9 0 1 0 20.8 13.4ZM18 3v6M15 6h6",
+        "board-links" => {
+            "M3 16a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M16 8a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M8 16C13 16 11 8 16 8"
+        }
+        "board-layout" => "M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM17.5 13v9M13 17.5h9",
         "text-ref" => "M4 6H20M4 12H20M4 18H11",
         "remove-item" => "M4 5.5H19.5M4 12H13M4 18.5H10M15 15L21 21M15 21L21 15",
         "project-mark" => "M6.5 3V20.7M17.4 3V12M3 6.5H20.8M3 17.4H12.5",

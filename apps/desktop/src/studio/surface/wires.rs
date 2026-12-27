@@ -4,6 +4,7 @@ use paida_service::{
     Operation,
     operations::{Link, Reconnect},
 };
+use paida_ui::tokens::drama;
 use rune::{Color, Drag, Shape, canvas};
 
 pub(super) const HIT_RADIUS: f32 = 7.;
@@ -27,7 +28,7 @@ pub(super) struct ReconnectDrag {
 fn node_edge(s: &Studio, id: Id, output: bool) -> Point {
     let p = s.location(id);
     let zoom = s.session.board.view.zoom;
-    let size = s.session.board.nodes[&id].size;
+    let size = resize::size(s, id);
     [
         p[0] + if output { zoom * size[0] } else { 0. },
         p[1] + zoom * size[1] * 0.5,
@@ -40,7 +41,18 @@ fn port_scale(zoom: f32) -> f32 {
 
 pub(super) fn port_pos(s: &Studio, id: Id, output: bool) -> Point {
     let [x, y] = node_edge(s, id, output);
-    let offset = 18. * port_scale(s.board.view.zoom);
+    let offset = if s.drama_canvas() {
+        let gutter = if s.board.nodes[&id].kind == Kind::Timeline {
+            38.
+        } else if s.board.nodes[&id].role() == crate::canvas::AssetRole::Script {
+            22.
+        } else {
+            tone::space::XL
+        };
+        gutter * s.board.view.zoom.clamp(0.48, 1.1)
+    } else {
+        18. * port_scale(s.board.view.zoom)
+    };
     [x + if output { offset } else { -offset }, y]
 }
 
@@ -263,6 +275,9 @@ impl Studio {
         if !self.shell.enabled || self.editor.hide_wires || self.board.get(id).is_none() {
             return;
         }
+        if output && self.board.nodes[&id].kind == Kind::Timeline {
+            return;
+        }
         tx.blur();
         if output {
             self.downstream_menu(id, anchor, false);
@@ -315,6 +330,10 @@ impl Studio {
                 } else {
                     (other, id)
                 };
+                if self.board.nodes[&from].kind == Kind::Timeline {
+                    self.session.jobs.note("多轨剪辑器只接收视频和音频");
+                    return;
+                }
                 let connect = !self.session.board.inputs(to).contains(&from);
                 let link = Link { from, to };
                 self.edit(if connect {
@@ -365,6 +384,10 @@ impl Studio {
                     WireEnd::From => (target, old_to),
                     WireEnd::To => (old_from, target),
                 };
+                if self.board.nodes[&new_from].kind == Kind::Timeline {
+                    self.session.jobs.note("多轨剪辑器只接收视频和音频");
+                    return;
+                }
                 self.edit(Operation::Reconnect(Reconnect {
                     old_from,
                     old_to,
@@ -387,7 +410,11 @@ impl Studio {
     pub(super) fn find_drop_node(&self, screen_pt: Point, exclude: Id) -> Option<Id> {
         let view = self.board.view;
         let [x, y] = view.world(screen_pt);
-        let pad = 24. * port_scale(view.zoom) / view.zoom;
+        let pad = if self.drama_canvas() {
+            41. * view.zoom.clamp(0.48, 1.1)
+        } else {
+            24. * port_scale(view.zoom)
+        } / view.zoom;
         // At overview scale several cards can share one port's hit region.
         // Prefer the nearest card, using paint order only for overlapping cards.
         self.board
@@ -539,11 +566,18 @@ fn near_card(s: &Studio, id: Id, [x, y]: Point) -> bool {
     let [l, t] = s.location(id);
     let [w, h] = s.board.nodes[&id].size;
     let z = s.board.view.zoom;
-    let margin = 36. * port_scale(z);
+    let margin = if s.board.nodes[&id].kind == Kind::Timeline {
+        46.
+    } else {
+        36.
+    } * port_scale(z);
     (l - margin..=l + w * z + margin).contains(&x) && (t - margin..=t + h * z + margin).contains(&y)
 }
 
 pub(super) fn draw_ports(s: &Studio, id: Id, selected: bool, mut page: El) -> El {
+    if s.editor.resize.is_some() {
+        return page;
+    }
     let hovered = s.editor.hovered_node == Some(id);
     let wiring = s.editor.wire.is_some() || s.editor.reconnect.is_some();
     let z = s.board.view.zoom;
@@ -555,18 +589,32 @@ pub(super) fn draw_ports(s: &Studio, id: Id, selected: bool, mut page: El) -> El
             .is_some_and(|r| near_card(s, id, r.cursor))
     };
     let show_port = selected || hovered || near_drag;
-    if s.editor.hide_wires || (!show_port && z < 0.4) || z < 0.06 {
+    let drama = s.drama_canvas();
+    if s.editor.hide_wires || (!show_port && (drama || z < 0.4)) || z < 0.06 {
         return page;
     }
-    let scale = port_scale(z);
-    let diameter = 18. * scale;
-    let hit = (diameter + 8.).min(36. * scale);
+    let scale = if drama {
+        z.clamp(0.48, 1.1)
+    } else {
+        port_scale(z)
+    };
+    let diameter = if drama { tone::space::XL } else { 18. } * scale;
+    let hit = if drama && s.board.nodes[&id].kind == Kind::Timeline {
+        diameter + 8.
+    } else if drama {
+        diameter * 2.
+    } else {
+        (diameter + 8.).min(36. * scale)
+    };
     let port_cursor = if s.editor.right_pan.is_some() || s.editor.panning {
         Cursor::Grabbing
     } else {
         Cursor::Pointer
     };
     for output in [false, true] {
+        if output && s.board.nodes[&id].kind == Kind::Timeline {
+            continue;
+        }
         // When a wire is selected, its reconnect handle owns this port's anchor.
         if s.editor
             .selected_link
@@ -579,29 +627,43 @@ pub(super) fn draw_ports(s: &Studio, id: Id, selected: bool, mut page: El) -> El
             .size(diameter, diameter)
             .radius(diameter * 0.5)
             .center()
-            .fill(c(tone::CANVAS_PORT))
+            .fill(c(if drama {
+                drama::CANVAS
+            } else {
+                tone::CANVAS_PORT
+            }))
             .border(
                 scale,
                 c(if wiring {
                     tone::WIRE_FLOW
+                } else if drama {
+                    drama::CARD_EDGE
                 } else {
                     tone::SUBTLE
                 }),
             )
             .child(paida_ui::glyph::scaled(
                 "plus",
-                11. * scale,
-                if wiring { tone::WIRE_FLOW } else { tone::LESS },
+                if drama { tone::font::LEAD } else { 11. } * scale,
+                if wiring {
+                    tone::WIRE_FLOW
+                } else if drama {
+                    drama::INK
+                } else {
+                    tone::LESS
+                },
             ))
             .layer_opacity(if show_port { 1. } else { 0. });
         let key = format!("port-{id}-{output}");
-        let label = if output {
+        let label = if s.board.nodes[&id].kind == Kind::Timeline {
+            "拖入或选择视频、音频"
+        } else if output {
             "拖动连线或点击创建下游节点"
         } else {
             "拖动连线或点击选择输入参考"
         };
         let port = el()
-            .key(key)
+            .key(key.clone())
             .size(hit, hit)
             .absolute(anchor[0] - hit * 0.5, anchor[1] - hit * 0.5)
             .center()
@@ -609,12 +671,16 @@ pub(super) fn draw_ports(s: &Studio, id: Id, selected: bool, mut page: El) -> El
             .button_role()
             .focusable(selected)
             .radius(hit * 0.5)
-            .hover(c(tone::ROW.hover))
-            .press(c(tone::ROW.pressed))
+            .hover(c(tone::ROW.hover).alpha(if drama { 0.44 } else { 1. }))
+            .press(c(tone::ROW.pressed).alpha(if drama { 0.68 } else { 1. }))
             .label(label)
             .help(label)
             .on_press(move |s: &mut Studio, tx: &mut Tx| s.open_port(id, output, anchor, tx))
             .on_hover_change(move |s: &mut Studio, over, tx| {
+                if drama {
+                    paida_ui::Window::hints(s).enter(&key, label, over);
+                    tx.wake_after(std::time::Duration::ZERO);
+                }
                 if over {
                     s.editor.hovered_node = Some(id);
                 } else if s.editor.hovered_node == Some(id) {

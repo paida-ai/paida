@@ -93,6 +93,14 @@ pub(super) fn menu_button(s: &Studio, right_x: f32, header_y: f32) -> El {
     } else {
         76.
     };
+    let drama = s.drama_canvas();
+    let height = if drama {
+        tone::metrics::ROW
+    } else {
+        tone::metrics::HIT
+    };
+    let surface = if drama { tone::drama::BAR } else { tone::PANEL };
+    let ink = if drama { tone::INK } else { tone::SECONDARY };
     let mut btn = row()
         .key("tasks-menu")
         .label(if recoverable > 0 {
@@ -104,13 +112,13 @@ pub(super) fn menu_button(s: &Studio, right_x: f32, header_y: f32) -> El {
         })
         .button_role()
         .absolute(right_x - bw, header_y)
-        .size(bw, 32.)
+        .size(bw, height)
         .gap(5.)
         .center()
         .fill(c(if s.tasks_menu {
             tone::ACCENT_SOFT
         } else {
-            tone::PANEL
+            surface
         }))
         .border(
             1.,
@@ -119,11 +127,20 @@ pub(super) fn menu_button(s: &Studio, right_x: f32, header_y: f32) -> El {
             } else if s.tasks_menu {
                 tone::BLUE
             } else {
-                tone::EDGE
+                if drama {
+                    tone::drama::BAR_EDGE
+                } else {
+                    tone::EDGE
+                }
             }),
         )
         .hover(c(tone::ACCENT_ACTIVE))
-        .radius(16.)
+        .press(c(tone::ROW.pressed))
+        .radius(if drama {
+            tone::radius::ELEMENT
+        } else {
+            height * 0.5
+        })
         .cursor(Cursor::Pointer)
         .child(paida_ui::glyph::scaled(
             "task-compact",
@@ -133,10 +150,10 @@ pub(super) fn menu_button(s: &Studio, right_x: f32, header_y: f32) -> El {
             } else if running > 0 {
                 tone::BLUE
             } else {
-                tone::SECONDARY
+                ink
             },
         ))
-        .child(label("任务", tone::font::BODY, tone::SECONDARY));
+        .child(label("任务", tone::font::BODY, ink));
     if recoverable > 0 {
         btn = btn
             .child(el().size(6., 6.).radius(3.).fill(c(tone::WARNING)))

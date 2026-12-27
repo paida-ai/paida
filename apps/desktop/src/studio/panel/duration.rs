@@ -43,6 +43,9 @@ fn nearest(x: f32, width: f32, count: usize) -> usize {
 }
 
 pub(in crate::studio) fn key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if super::drama::duration_key(s, e, tx) {
+        return true;
+    }
     if s.draft.popover != Some(NodePopover::Duration) || tx.focused() != Some(TRACK) {
         return false;
     }

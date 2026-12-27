@@ -258,12 +258,14 @@ def main():
             lambda url: verify(url, token),
         )
         expect("video_recut" in write_names, "missing local recut permission")
+        expect("timeline_export" in write_names, "missing local timeline export permission")
+        expect({"node_resize", "nodes_copy_to_canvas"} <= set(write_names), "missing canvas edits")
         expect("task_list" in write_names and "task_dismiss" in write_names, write_names)
         expect("task_reconcile" not in write_names, "task_reconcile leaked without --allow-generation")
         expect(all(not n.startswith("director_") for n in write_names), write_names)
         expect("text_generate" not in write_names and "text_generation_status" not in write_names, write_names)
         expect({"audio_player", "stage_viewport"}.isdisjoint(write_names), write_names)
-        expect(write_count == 51, f"unexpected write tool count: {write_count}")
+        expect(write_count == 54, f"unexpected write tool count: {write_count}")
 
         ro_count = run_server(
             args.binary, project, [], env,
@@ -284,12 +286,12 @@ def main():
         )
         expect(all(not n.startswith("director_") for n in gen_names), gen_names)
         expect("text_generate" not in gen_names and "text_generation_status" not in gen_names, gen_names)
-        expect(gen_count == 58, f"unexpected write+generation tool count: {gen_count}")
+        expect(gen_count == 61, f"unexpected write+generation tool count: {gen_count}")
 
         def verify_director(url):
             c = HTTP(url, token)
             schemas = c.initialize()
-            expect(len(schemas) == 68, f"unexpected director tool count: {len(schemas)}")
+            expect(len(schemas) == 71, f"unexpected director tool count: {len(schemas)}")
             expect(
                 {
                     "director_send",
@@ -310,9 +312,11 @@ def main():
             expect(cur["busy"] is False and cur["thread"] is None, cur)
             proposal = {"thread_id": 1, "message_id": 2, "call_id": "probe"}
             plan_schema = schemas["director_generation_plan"]
-            parameters = plan_schema["$defs"]["GenerationParameters"]
+            parameters = plan_schema["$defs"]["ShotParameters"]
+            parameter_schema = json.dumps(plan_schema["properties"]["parameters"])
+            expect("#/$defs/ShotParameters" in parameter_schema, "director bypasses shot parameters")
             expect(parameters["additionalProperties"] is False, "open parameter overrides")
-            expect(set(parameters["properties"]) == {"aspect_ratio", "resolution", "seconds", "generate_audio"},
+            expect(set(parameters["properties"]) == {"aspect_ratio", "resolution", "seconds", "generate_audio", "seed"},
                    "unsupported director generation parameter override")
             submit_schema = schemas["director_generation_submit"]
             expect(set(submit_schema["required"]) == set(proposal) | {"plan_id", "confirm"},
@@ -338,12 +342,12 @@ def main():
 
         media_flags = ["--write", "--read-media", "--allow-generation", "--allow-director"]
         media_count = run_server(args.binary, project, media_flags, gen_env, verify_media_director)
-        expect(media_count == (69, False), "unexpected director+media catalogue")
+        expect(media_count == (72, False), "unexpected director+media catalogue")
         copies = root / "copies"
         copies.mkdir()
         full_count = run_server(args.binary, project, media_flags + ["--copy-to", str(copies)],
                                 gen_env, verify_media_director)
-        expect(full_count == (70, True), "unexpected fully authorized headless catalogue")
+        expect(full_count == (73, True), "unexpected fully authorized headless catalogue")
 
         print(
             "Shared MCP/HTTP verified: readonly=", ro_count,

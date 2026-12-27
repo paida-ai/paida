@@ -26,8 +26,11 @@ fn project_canvas_selector_changes_the_graph_not_the_tab_or_project_title() {
             let project = ui.state.root.clone();
             let name = ui.state.project_title();
             let tabs = ui.state.shell.desk.order.clone();
-            let view = ui.state.board.view;
             click(ui, "start-asset-1-0");
+            // A new scene is fitted below the shot toolbar. Switching pages
+            // must preserve that actual working view, even at laptop height.
+            within(ui, &["node-body-1", "shot-tools", "edit-panel"], size);
+            let view = ui.state.board.view;
             let original = ui.state.board.nodes.clone();
             assert_eq!(original.len(), 1);
             add_page(ui, "角色设计");
@@ -645,8 +648,10 @@ fn all_canvas_tools_stay_inside_the_rail_when_stage_is_available() {
             let [rx, ry, rw, rh] = rect(ui, "canvas-tools");
             for name in ["add-text", "add-stage3d", "image-scene", "import"] {
                 let [x, y, w, h] = rect(ui, name);
-                assert!(x >= rx && y >= ry && x + w <= rx + rw + 0.5 && y + h <= ry + rh + 0.5,
-                    "{name} outside the tool rail at {size:?}");
+                assert!(
+                    x >= rx && y >= ry && x + w <= rx + rw + 0.5 && y + h <= ry + rh + 0.5,
+                    "{name} outside the tool rail at {size:?}"
+                );
             }
             click(ui, "add-stage3d");
             let stage = ui.state.selected[0];

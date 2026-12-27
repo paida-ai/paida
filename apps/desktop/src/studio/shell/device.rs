@@ -21,6 +21,8 @@ struct Device {
     active: Option<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     production_views: Vec<(PathBuf, bool)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    drama_choices: Vec<(PathBuf, production::Local)>,
     // None on a pre-07 device.
     restore_tabs: Option<bool>,
 }
@@ -156,6 +158,12 @@ impl Shell {
                 .into_iter()
                 .filter(|(p, _)| self.recent.contains(p))
                 .collect();
+            self.drama_choices = state
+                .drama_choices
+                .into_iter()
+                .filter(|(path, _)| self.recent.contains(path))
+                .map(|(p, choice)| (p, choice.validated()))
+                .collect();
             self.favorites = unique(state.favorites)
                 .into_iter()
                 .filter(|p| self.recent.contains(p))
@@ -180,6 +188,9 @@ impl Shell {
         self.recent.retain(|p| p != &old);
         if let Some(list) = self.production_views.remove(&old) {
             self.production_views.insert(new.clone(), list);
+        }
+        if let Some(local) = self.drama_choices.remove(&old) {
+            self.drama_choices.insert(new.clone(), local);
         }
         if self.favorites.remove(&old) {
             self.favorites.insert(new.clone());
@@ -208,6 +219,12 @@ impl Shell {
                 .iter()
                 .filter(|(p, _)| self.recent.contains(p))
                 .map(|(p, v)| (p.clone(), *v))
+                .collect(),
+            drama_choices: self
+                .drama_choices
+                .iter()
+                .filter(|(path, _)| self.recent.contains(path))
+                .map(|(p, v)| (p.clone(), v.clone()))
                 .collect(),
             favorites: self.favorites.iter().cloned().collect(),
             tabs: if self.skip_restore {

@@ -166,12 +166,13 @@ pub(super) fn mention_candidates(s: &Studio) -> Vec<MentionCandidate> {
         .nodes
         .values()
         .rev()
-        .map(|node| {
+        .filter_map(|node| {
             let (kind, has_image_bytes) = match node.kind {
                 Kind::Text => (MentionKind::Text, false),
                 Kind::Image => (MentionKind::Image, node.image.is_some()),
                 Kind::Video => (MentionKind::Video, node.roll.main().is_some()),
                 Kind::Audio => (MentionKind::Audio, false),
+                Kind::Timeline => return None,
                 Kind::Stage3D => (
                     MentionKind::Image,
                     node.stage.as_ref().is_some_and(|st| st.poster.is_some()),
@@ -188,13 +189,13 @@ pub(super) fn mention_candidates(s: &Studio) -> Vec<MentionCandidate> {
                 AssetRole::Note => "手记",
                 AssetRole::Storyboard => "分镜",
             };
-            MentionCandidate {
+            Some(MentionCandidate {
                 id: node.id,
                 title: node.title.clone(),
                 kind,
                 role_label: role_label.to_owned(),
                 has_image_bytes,
-            }
+            })
         })
         .collect()
 }

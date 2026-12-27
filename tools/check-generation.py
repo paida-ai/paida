@@ -591,12 +591,12 @@ def check(command, root, server):
             canvas_pin canvas_move canvas_delete canvas_restore project_set_cut
             generation_plan generation_services group_update
             image_generate image_retouch media_import media_read media_upload node_create
-            node_duplicate node_get node_update nodes_arrange nodes_clone nodes_connect
-            nodes_delete nodes_disconnect nodes_group nodes_move nodes_reconnect nodes_ungroup
+            node_duplicate node_get node_resize node_update nodes_arrange nodes_clone nodes_connect
+            nodes_copy_to_canvas nodes_delete nodes_disconnect nodes_group nodes_move nodes_reconnect nodes_ungroup
             panorama_capture panorama_create panorama_view project_rename project_save task_cancel
             stage_catalog stage_get stage_create stage_apply stage_import_model
             stage_snapshot_restore stage_capture stage_render_video
-            task_dismiss task_get task_list task_reconcile video_choose video_generate video_recut
+            task_dismiss task_get task_list task_reconcile timeline_export video_choose video_generate video_recut
         """.split())
         if "--mcp-window" in command:
             expected.update({"video_player", "audio_player", "stage_viewport"})

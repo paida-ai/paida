@@ -21,8 +21,18 @@ pub(in crate::studio::shell) enum Arrival {
     Mention,
     Character,
     Retouch(Tool),
+    CardRetouch,
 }
 impl Studio {
+    /// The same user-picked image opens in the existing local mask editor
+    /// only if its project, canvas and selection are still current.
+    pub(in crate::studio) fn retouch_after_upload(&mut self, task: Id) {
+        self.shell
+            .work
+            .incoming
+            .push_back((task, Arrival::CardRetouch));
+    }
+
     pub(in crate::studio::shell) fn launch(&mut self, path: Option<PathBuf>, intent: Intent) {
         if self.project_transition_pending() {
             return;
@@ -275,19 +285,20 @@ impl Studio {
                         }
                     }
                 }
-                Arrival::Retouch(tool)
-                    if !self.shell.home_visible
+                Arrival::Retouch(_) | Arrival::CardRetouch => {
+                    let active = !self.shell.home_visible
                         && !self.shell.blocking()
                         && self.shell.work.stage.on_canvas()
                         && self.gen_ui.page().is_none()
-                        && self.session.selected.as_slice() == [id] =>
-                {
-                    self.edit_image(id, tool)
+                        && self.session.selected.as_slice() == [id];
+                    if !active {
+                        self.session.jobs.note("参考图已导入，可在图片节点上继续");
+                    } else if let Arrival::Retouch(tool) = after {
+                        self.edit_image(id, tool);
+                    } else {
+                        self.open_sheet(id, lab::Entry::Inpaint, true);
+                    }
                 }
-                Arrival::Retouch(_) => self
-                    .session
-                    .jobs
-                    .note("参考图已导入，可在图片节点上继续".to_owned()),
             }
         }
         self.shell.work.incoming = pending;

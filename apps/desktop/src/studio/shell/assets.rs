@@ -192,6 +192,7 @@ impl Shelf {
             (Some(Kind::Text), _) => "文本",
             (Some(Kind::Audio), _) => "音频",
             (Some(Kind::Stage3D), _) => "3D 导演台",
+            (Some(Kind::Timeline), _) => "多轨剪辑器",
         }
     }
 
@@ -204,6 +205,7 @@ impl Shelf {
             (Some(Kind::Text), _) => 4,
             (Some(Kind::Audio), _) => 5,
             (Some(Kind::Stage3D), _) => 2,
+            (Some(Kind::Timeline), _) => 0,
         }
     }
 

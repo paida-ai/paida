@@ -268,7 +268,11 @@ impl Studio {
                     Entry::Stage3D => Kind::Stage3D,
                     _ => Kind::Video,
                 };
-                let [w, h] = kind.blank_size();
+                let [w, h] = if self.drama_canvas() {
+                    self.session.creative_size(kind, None)
+                } else {
+                    kind.blank_size()
+                };
                 let name = match kind {
                     Kind::Text if action == Entry::Sound => "对白与声音",
                     Kind::Text if action == Entry::Note => "便签",
@@ -277,6 +281,7 @@ impl Studio {
                     Kind::Video => "视频",
                     Kind::Audio => "音频",
                     Kind::Stage3D => "3D 导演台",
+                    Kind::Timeline => "多轨剪辑器",
                 };
                 if let Target::Downstream { source, at_drop } = target {
                     let (mut pos, title) = self.session.blank_placement(kind, world, name);
@@ -298,6 +303,14 @@ impl Studio {
             }
             Entry::Asset(role) => self.add_asset(role, Some(world), ""),
             Entry::Subject => self.show_dialog(hub::Dialog::Subject),
+            Entry::Timeline if self.drama_canvas() => {
+                let [width, height] = self.session.creative_size(Kind::Timeline, None);
+                self.create_node(
+                    Kind::Timeline,
+                    [world[0] - width * 0.5, world[1] - height * 0.5],
+                    "多轨剪辑器".into(),
+                );
+            }
             Entry::Timeline => self.enter_stage(Stage::Edit),
             Entry::Scene => self.choose_tool(hub::Tool::Scene, tx),
             Entry::Assets => self.shell.open_assets(),

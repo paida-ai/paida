@@ -6,7 +6,7 @@ use super::ref_picker::downstream_ids;
 use super::references::text_ref_thumb;
 use crate::canvas::{Id, Kind, Node};
 use crate::studio::*;
-use paida_core::render::VideoMode;
+use paida_core::{jobs::FrameRole, render::VideoMode};
 use paida_service::{Operation, operations::Link};
 use paida_ui::{
     appearance::Elevation,
@@ -87,6 +87,11 @@ pub(in crate::studio) fn invalid_frame(s: &Studio, id: Id) -> Option<&'static st
     if prefs.video_mode != VideoMode::FirstLastFrame {
         return None;
     }
+    if s.session.pending_keyframe(id, FrameRole::First)
+        || s.session.pending_keyframe(id, FrameRole::Last)
+    {
+        return Some("首尾帧图片正在导入，请稍后预检");
+    }
     let expected = prefs.keyframes?;
     let active = resolve_keyframes(s, id);
     if expected.0 != active.0 {
@@ -135,45 +140,56 @@ pub(in crate::studio) fn set_keyframe(s: &mut Studio, id: Id, is_first: bool, so
 }
 
 fn open_keyframe_file(id: Id, is_first: bool, studio: &mut Studio, tx: &mut Tx) {
+    studio.sync_text();
     let source = studio.session.root.clone();
+    let canvas = studio.board.active_canvas_id();
+    let role = if is_first {
+        FrameRole::First
+    } else {
+        FrameRole::Last
+    };
+    let snapshot = move |s: &Studio| {
+        let shot = s.board.get(id)?.shot.as_deref()?;
+        let pair = shot.keyframes.unwrap_or_default();
+        Some((
+            shot.video_mode,
+            shot.service_id.clone(),
+            shot.model_id.clone(),
+            if is_first { pair.0 } else { pair.1 },
+        ))
+    };
+    let original = snapshot(studio);
     let title = if is_first {
         "导入首帧图片并连接到节点"
     } else {
         "导入尾帧图片并连接到节点"
     };
-    tx.open_files(
+    tx.open_file(
         FileDialogOptions {
             title: title.into(),
+            filters: super::references::image_filters(),
             ..Default::default()
         },
         move |s: &mut Studio, result, tx| {
-            if s.session.root != source || s.project_transition_pending() {
-                s.session.jobs.note("项目已切换，本次未导入素材");
+            let file = match result {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(e) => return s.session.jobs.note(format!("选择文件失败 · {e}")),
+            };
+            if !s.accepts_picker(&source) {
                 return;
             }
-            match result {
-                Ok(Some(files)) => {
-                    if let Some(file) = files.into_iter().next() {
-                        let before = s.session.linked_images(id);
-                        match s.import_reference(id, file) {
-                            Ok(()) => {
-                                if let Some(added) = s
-                                    .session
-                                    .linked_images(id)
-                                    .into_iter()
-                                    .find(|nid| !before.contains(nid))
-                                {
-                                    set_keyframe(s, id, is_first, Some(added));
-                                }
-                            }
-                            Err(err) => s.session.jobs.note(err),
-                        }
-                    }
-                }
-                Err(e) => s.session.jobs.note(format!("选择文件失败 · {e}")),
-                Ok(None) => (),
+            s.sync_text();
+            if canvas != s.board.active_canvas_id() || original.is_none() || original != snapshot(s)
+            {
+                return s.session.jobs.note("目标画布、镜头或帧已更改，本次未导入");
             }
-            tx.wake_after(Duration::from_millis(50));
+            // The role travels with the job. Reading the current selection or
+            // looking for the next linked image here races decoding.
+            match s.session.queue_keyframe(id, role, file) {
+                Ok(_) => tx.wake_after(Duration::from_millis(50)),
+                Err(reason) => s.session.jobs.note(reason),
+            }
         },
     );
 }
@@ -202,10 +218,21 @@ pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compa
         .key("node-reference-strip")
         .gap(SLOT_GAP)
         .items_center()
-        .absolute(STRIP_LEFT, y);
+        .absolute(if s.drama_canvas() { 21. } else { STRIP_LEFT }, y);
 
     let texts = s.session.linked_texts(id);
-    let cap = text_slot_budget(pw, side);
+    let width = if s.drama_canvas() {
+        if large { 80. } else { 62. }
+    } else {
+        side
+    };
+    let cap = if s.drama_canvas() {
+        // Keep space for both named frames, the optional swap and the +.
+        let free = (pw - 68. - 2. * width - side - 3. * SLOT_GAP - SWAP_W).max(0.);
+        (free / (side + SLOT_GAP)).floor() as usize
+    } else {
+        text_slot_budget(pw, side)
+    };
     if cap > 0 && !texts.is_empty() {
         let (visible, hidden) = if texts.len() <= cap {
             (texts.len(), 0)
@@ -275,10 +302,33 @@ pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compa
     .shrink_by(0.)
     .radius(radius::SMALL);
 
-    items
-        .child(frame_slot(s, id, true, first, side, large))
-        .child(swap_btn)
-        .child(frame_slot(s, id, false, last, side, large))
+    if s.drama_canvas() {
+        let mut row = items
+            .child(frame_slot(s, id, true, first, side, large))
+            .child(frame_slot(s, id, false, last, side, large));
+        if swap_enabled {
+            row = row.child(swap_btn);
+        }
+        row.child(
+            kit::scaled_tool(
+                "add-ref",
+                "plus",
+                "选择或更换首尾帧素材",
+                [side; 2],
+                if large { 22. } else { metrics::TOOL_ICON },
+                Style::Plain,
+                move |s: &mut Studio, tx| s.open_card_references(id, tx),
+            )
+            .radius(radius::ELEMENT)
+            .fill(c(tone::drama::ADD))
+            .border(space::HAIR, c(tone::drama::TRACK)),
+        )
+    } else {
+        items
+            .child(frame_slot(s, id, true, first, side, large))
+            .child(swap_btn)
+            .child(frame_slot(s, id, false, last, side, large))
+    }
 }
 
 fn frame_slot(
@@ -331,7 +381,13 @@ fn frame_slot(
         Some(node) => format!("{name} · {}（点击更换或清除）", node.title),
         None => format!("选择或导入{name}图片"),
     };
-    let mut btn = kit::action(key, &tip, side, side, move |studio: &mut Studio, tx| {
+    let drama = s.drama_canvas();
+    let width = if drama {
+        if large { 80. } else { 62. }
+    } else {
+        side
+    };
+    let mut btn = kit::action(key, &tip, width, side, move |studio: &mut Studio, tx| {
         studio
             .draft
             .toggle_popover(NodePopover::FrameSlot(is_first));
@@ -369,7 +425,10 @@ fn frame_slot(
     if let Some(picture) = picture {
         btn = btn
             .fill(c(tone::MEDIA_TILE))
-            .child(el().size(side, side).pixels_fit(&picture, SurfaceFit::Fill))
+            .child(
+                el().size(width, side)
+                    .pixels_fit(&picture, SurfaceFit::Fill),
+            )
             .child(
                 el().size(18., 15.)
                     .radius(4.)
@@ -378,6 +437,35 @@ fn frame_slot(
                     .absolute(2., side - 17.)
                     .child(caption(tag, font::MICRO, font::MEDIUM, tone::ON_MEDIA)),
             );
+    } else if drama {
+        let color = if enabled {
+            tone::drama::MUTED
+        } else {
+            tone::drama::PLACEHOLDER
+        };
+        let mut body = col()
+            .size(width, side)
+            .center()
+            .gap(if large { space::XXS } else { 0. });
+        if side >= 36. {
+            body = body.child(glyph("image", font::SECTION, color));
+        }
+        body = body.child(caption(
+            format!("{name}图"),
+            font::MICRO,
+            font::NORMAL,
+            color,
+        ));
+        btn = btn
+            .fill(c(if open {
+                tone::drama::SELECTED
+            } else {
+                tone::drama::ADD
+            }))
+            .border(space::HAIR, c(tone::drama::TRACK))
+            .hover_fill(c(tone::ROW.hover))
+            .press_fill(c(tone::ROW.pressed))
+            .child(body);
     } else {
         btn = btn
             .fill(c(if open {

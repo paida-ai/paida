@@ -46,6 +46,7 @@ pub(in crate::studio) struct Review {
     pub(super) model: Option<String>,
     pub(super) seconds: Option<u32>,
     pub(super) aspect_ratio: Option<String>,
+    inherited_ratio: Option<&'static str>,
     pub(super) resolution: Option<String>,
     pub(super) generate_audio: Option<bool>,
     pub(super) count: u32,
@@ -121,6 +122,7 @@ impl Review {
             && self.uploads.len() == 2
         {
             self.uploads.swap(0, 1);
+            self.first = 0;
             self.invalidate_plan();
             self.error.clear();
         }
@@ -555,7 +557,9 @@ impl Studio {
             self.edit(Operation::Cancel(Task { task_id }));
             return;
         }
-        if node.kind == Kind::Text || node.camera().is_some() {
+        if matches!(node.kind, Kind::Text | Kind::Stage3D | Kind::Timeline)
+            || node.camera().is_some()
+        {
             return;
         }
         if let Some(note) = self.director_reuse_issue(id) {
@@ -565,6 +569,7 @@ impl Studio {
         let mut text_choices = self.session.ordered_text_inputs(id);
         self.draft.order_director_sources(id, &mut text_choices);
         let (available, uploads) = crate::studio::panel::composer::image_inputs(self, node);
+        let (prompt, inherited_ratio) = self.drama_shot_prompt(node);
         let kind = node.kind;
         let prefs = self.draft.prefs_for(id).cloned();
         let video_mode = if kind == Kind::Video {
@@ -580,7 +585,7 @@ impl Studio {
             revision: self.session.revision,
             operation: None,
             video_mode,
-            prompt: crate::studio::panel::media_editor(&node.prompt),
+            prompt: crate::studio::panel::media_editor(&prompt),
             binding: Binding::new(self, id, prefs.as_ref(), video_mode),
             available,
             uploads,
@@ -591,7 +596,11 @@ impl Studio {
             selected: prefs.as_ref().and_then(|p| p.service_id.clone()),
             model: prefs.as_ref().and_then(|p| p.model_id.clone()),
             seconds: prefs.as_ref().and_then(|p| p.seconds),
-            aspect_ratio: prefs.as_ref().and_then(|p| p.aspect_ratio.clone()),
+            inherited_ratio,
+            aspect_ratio: prefs
+                .as_ref()
+                .and_then(|p| p.aspect_ratio.clone())
+                .or_else(|| inherited_ratio.map(str::to_owned)),
             resolution: prefs.as_ref().and_then(|p| p.resolution.clone()),
             generate_audio: prefs.as_ref().and_then(|p| p.generate_audio),
             count: prefs.as_ref().map(|p| p.count.clamp(1, 4)).unwrap_or(1),
@@ -631,6 +640,7 @@ impl Studio {
             model: None,
             seconds: None,
             aspect_ratio: None,
+            inherited_ratio: None,
             resolution: None,
             generate_audio: None,
             count: 1,
@@ -820,7 +830,13 @@ impl Studio {
                     .note(format!("已提交 {sent} 份独立视频生成请求，结果乱序返回"));
             }
             if typed {
-                review.remember_shot(self.draft.prefs_mut(node_id));
+                let prefs = self.draft.prefs_mut(node_id);
+                review.remember_shot(prefs);
+                if review.inherited_ratio.is_some()
+                    && prefs.aspect_ratio.as_deref() == review.inherited_ratio
+                {
+                    prefs.aspect_ratio = None;
+                }
             }
             if is_video {
                 let prefs = self.draft.prefs_mut(node_id);

@@ -27,6 +27,13 @@ pub(in crate::studio) struct Picker {
 }
 
 impl Picker {
+    fn open(self, s: &mut Studio, tx: &mut Tx) {
+        s.sync_text();
+        s.draft.close_popover();
+        s.editor.tag_picker = Some(self);
+        tx.blur();
+    }
+
     fn trigger(self) -> String {
         if self.library {
             format!("library-tag-{}", self.id)
@@ -157,10 +164,7 @@ pub(in crate::studio) fn trigger(picker: Picker, tag: NodeTag, size: f32) -> El 
     let name = CHOICES.iter().find(|v| v.0 == tag).unwrap().1;
     let tip = format!("标签颜色 · {name}");
     let cell = kit::action(&key, &tip, size, size, move |s: &mut Studio, tx| {
-        s.sync_text();
-        s.draft.close_popover();
-        s.editor.tag_picker = Some(picker);
-        tx.blur();
+        picker.open(s, tx);
     })
     .center()
     .radius(radius::CHIP)
@@ -172,5 +176,38 @@ pub(in crate::studio) fn trigger(picker: Picker, tag: NodeTag, size: f32) -> El 
     } else {
         mark(tag, (size * 0.47).min(9.))
     });
+    paida_ui::hint::<Studio>(cell, &key, &tip)
+}
+
+pub(super) fn drama_trigger(
+    picker: Picker,
+    tag: NodeTag,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> El {
+    use paida_ui::tokens::drama;
+    let key = picker.trigger();
+    let name = CHOICES.iter().find(|v| v.0 == tag).unwrap().1;
+    let tip = format!("标签颜色 · {name}");
+    let badge = if tag == NodeTag::None {
+        scaled("tag", font::CONTROL * scale, drama::MUTED)
+    } else {
+        mark(tag, font::DETAIL * scale)
+    };
+    let cell = kit::action(&key, &tip, width, height, move |s: &mut Studio, tx| {
+        picker.open(s, tx)
+    })
+    .center()
+    .radius(radius::CHIP * scale)
+    .hover(c(drama::ACTION.hover))
+    .press(c(drama::ACTION.pressed))
+    .child(
+        row()
+            .items_center()
+            .gap(space::XXS * scale)
+            .child(label("标签", font::BODY * scale, drama::MUTED))
+            .child(badge),
+    );
     paida_ui::hint::<Studio>(cell, &key, &tip)
 }

@@ -1,6 +1,9 @@
 mod recut;
+mod timeline;
 pub(crate) use recut::RecutResult;
 pub use recut::{Recut, RecutRecord, RecutSource, RecutSpan, probe_recut_source};
+pub(crate) use timeline::TimelineResult;
+pub use timeline::{TimelineAspect, TimelineExport, timeline_export_available};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

@@ -8,6 +8,7 @@ use crate::{
     canvas::{Id, Kind, Point},
     media::inspect_video,
     project::{import_file, uid},
+    render::{ShotSettings, VideoMode},
     session::Change,
 };
 use std::{
@@ -30,18 +31,164 @@ fn new_destination(target: Option<Id>, position: Option<Point>) -> Result<Destin
     }
 }
 
+/// A frame is a role in an existing shot. File arrival order never picks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameRole {
+    First,
+    Last,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct FrameBinding {
+    role: FrameRole,
+    expected: Option<Id>,
+    linked: bool,
+    service: Option<String>,
+    model: Option<String>,
+}
+
 impl Session {
     pub fn import_reference(&mut self, input_for: Id, path: PathBuf) -> Result<(), String> {
-        if !self
-            .board
-            .get(input_for)
-            .is_some_and(|n| matches!(n.kind, Kind::Video | Kind::Image | Kind::Audio))
-        {
-            return Err("请先选择目标图片、视频或音频节点".into());
-        }
-        self.import_to(Destination::ReferenceFor(input_for), path, None)
-            .map(drop)
+        self.queue_reference(input_for, path).map(drop)
     }
+
+    pub fn queue_reference(&mut self, owner: Id, path: PathBuf) -> Result<Id, String> {
+        let target = self.reference_target(owner, None)?;
+        self.import_to(target, path, None)
+    }
+
+    pub fn queue_keyframe(
+        &mut self,
+        owner: Id,
+        role: FrameRole,
+        path: PathBuf,
+    ) -> Result<Id, String> {
+        let target = self.reference_target(owner, Some(role))?;
+        self.import_to(target, path, None)
+    }
+
+    /// A byte upload shares the desktop import path and its input/size checks.
+    /// The transport never supplies a path on the machine running the service.
+    pub fn upload_reference(
+        &mut self,
+        owner: Id,
+        role: Option<FrameRole>,
+        extension: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Id, String> {
+        let target = self.reference_target(owner, role)?;
+        self.upload_into(target, extension, bytes)
+    }
+
+    fn frame_settings(&self, id: Id) -> Result<&ShotSettings, String> {
+        let node = self.node(id)?;
+        node.shot
+            .as_deref()
+            .filter(|shot| node.kind == Kind::Video && shot.video_mode == VideoMode::FirstLastFrame)
+            .ok_or_else(|| "请先将目标视频设为首尾帧模式".into())
+    }
+
+    fn frame_slots(&self, id: Id, settings: &ShotSettings) -> (Option<Id>, Option<Id>) {
+        if let Some(pair) = settings.keyframes {
+            return pair;
+        }
+        let explicit = settings
+            .service_id
+            .as_deref()
+            .zip(settings.model_id.as_deref())
+            .is_some_and(|(service, model)| {
+                self.services
+                    .profiles()
+                    .iter()
+                    .any(|p| p.id == service && p.has_model_routes(model))
+            });
+        if explicit {
+            return (None, None);
+        }
+        // Older shots inferred the first two slots from the ordered links.
+        // Preserve the opposite slot when one frame is replaced.
+        let existing = self.linked_images(id);
+        (existing.first().copied(), existing.get(1).copied())
+    }
+
+    pub fn pending_keyframe(&self, id: Id, role: FrameRole) -> bool {
+        self.jobs.waiting.values().any(|(target, _)| {
+            matches!(target,
+            Destination::ReferenceFor(owner,Some(binding)) if *owner==id && binding.role==role)
+        })
+    }
+
+    fn frame_binding(&self, id: Id, role: FrameRole) -> Result<FrameBinding, String> {
+        let settings = self.frame_settings(id)?;
+        let (first, last) = self.frame_slots(id, settings);
+        let expected = match role {
+            FrameRole::First => first,
+            FrameRole::Last => last,
+        };
+        Ok(FrameBinding {
+            role,
+            expected,
+            linked: expected.is_some_and(|source| self.board.has_link(source, id)),
+            model: settings.model_id.clone(),
+            service: settings.service_id.clone(),
+        })
+    }
+
+    fn reference_target(&self, id: Id, role: Option<FrameRole>) -> Result<Destination, String> {
+        if self.board.get(id).is_none_or(|n| {
+            !matches!(
+                n.kind,
+                Kind::Text | Kind::Video | Kind::Image | Kind::Audio | Kind::Stage3D
+            )
+        }) {
+            return Err("请先选择可连接参考素材的目标节点".into());
+        }
+        let binding = if let Some(role) = role {
+            if self.pending_keyframe(id, role) {
+                return Err("该帧正在导入，请等待完成后再更换".into());
+            }
+            Some(Box::new(self.frame_binding(id, role)?))
+        } else {
+            None
+        };
+        Ok(Destination::ReferenceFor(id, binding))
+    }
+
+    fn attach_keyframe(
+        &mut self,
+        owner: Id,
+        binding: &FrameBinding,
+        media: ResultMedia,
+    ) -> Result<(Id, Option<Id>, &'static str), String> {
+        if !matches!(media, ResultMedia::Still(..)) {
+            return Err("首尾帧仅支持图片".into());
+        }
+        // The other slot may have completed while this file was decoding.
+        // Preserve that change and every shot parameter outside this slot.
+        if self.frame_binding(owner, binding.role)? != *binding {
+            return Err("目标帧或模型已更改，保留新选择，未绑定导入图片".into());
+        }
+        let mut shot = self.frame_settings(owner)?.clone();
+        let mut frames = self.frame_slots(owner, &shot);
+        self.transaction(move |s| {
+            let (source, _, _) = s.attach(Destination::ReferenceFor(owner, None), media)?;
+            let message = match binding.role {
+                FrameRole::First => {
+                    frames.0 = Some(source);
+                    "已绑定首帧"
+                }
+                FrameRole::Last => {
+                    frames.1 = Some(source);
+                    "已绑定尾帧"
+                }
+            };
+            shot.keyframes = Some(frames);
+            s.update_node_with_shot(owner, None, None, None, None, None, Some(shot))?;
+            Ok((source, None, message))
+        })
+    }
+
     pub fn import_media(&mut self, target: Option<Id>, file: PathBuf) -> Result<(), String> {
         self.queue_import(target, file).map(drop)
     }
@@ -72,6 +219,16 @@ impl Session {
         bytes: Vec<u8>,
         position: Option<Point>,
     ) -> Result<Id, String> {
+        let dest = new_destination(target, position)?;
+        self.upload_into(dest, extension, bytes)
+    }
+
+    fn upload_into(
+        &mut self,
+        dest: Destination,
+        extension: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Id, String> {
         let ext = extension.to_ascii_lowercase();
         if !(matches!(
             ext.as_str(),
@@ -82,7 +239,6 @@ impl Session {
         {
             return Err("请选择 16 MiB 以内的常用图片、视频或音频".into());
         }
-        let dest = new_destination(target, position)?;
         let rel = PathBuf::from(crate::project::MEDIA).join(format!("{}.{ext}", uid()));
         self.import_to(dest, rel, Some(Origin::Bytes(bytes)))
     }
@@ -147,6 +303,12 @@ impl Session {
             .to_ascii_lowercase();
         let img = matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp");
         let is_audio = is_audio_extension(&ext);
+        if let Destination::ReferenceFor(id, binding) = &target
+            && !img
+            && (binding.is_some() || matches!(self.node(*id)?.kind, Kind::Text | Kind::Stage3D))
+        {
+            return Err("此参考位置仅支持 PNG、JPEG 或 WebP 图片".into());
+        }
         if let Destination::Into(id) = target {
             let kind = self.board.get(id).ok_or("找不到导入目标")?.kind;
             if img && self.jobs.waiting(id) {
@@ -231,6 +393,9 @@ impl Session {
         target: Destination,
         media: ResultMedia,
     ) -> Result<(Id, Option<Id>, &'static str), String> {
+        if let Destination::ReferenceFor(owner, Some(binding)) = &target {
+            return self.attach_keyframe(*owner, binding, media);
+        }
         if let ResultMedia::Generated(data) = media {
             return self.publish_generation(*data);
         }
@@ -239,6 +404,9 @@ impl Session {
         }
         if let ResultMedia::Recut(result) = media {
             return self.publish_recut(*result);
+        }
+        if let ResultMedia::Timeline(result) = media {
+            return self.publish_timeline(*result);
         }
         if let ResultMedia::StageVideo(video) = media {
             return self.publish_stage_video(*video);
@@ -251,6 +419,7 @@ impl Session {
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
             | ResultMedia::Recut(_)
+            | ResultMedia::Timeline(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }
@@ -284,7 +453,7 @@ impl Session {
         let id = if let Some(id) = target.node() {
             self.node(id)
                 .map_err(|_| "目标已移除，素材已保存在项目目录")?;
-            if let Destination::ReferenceFor(owner) = target {
+            if let Destination::ReferenceFor(owner, _) = target {
                 self.link_import(owner, &media)
             } else {
                 id
@@ -295,7 +464,7 @@ impl Session {
             } else {
                 "视频"
             };
-            let [w, h] = kind.default_size();
+            let [w, h] = self.creative_size(kind, None);
             let title = format!("{name} {:02}", self.board.cursor() + 1);
             self.create(kind, [anchor[0] - w * 0.5, anchor[1] - h * 0.5], &title, "")?
         } else {
@@ -319,6 +488,7 @@ impl Session {
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
             | ResultMedia::Recut(_)
+            | ResultMedia::Timeline(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }
@@ -327,13 +497,15 @@ impl Session {
                 node.image = Some(path);
                 node.recipe = None;
                 node.generation = None;
-                node.size = size;
+                if !self.keep_drama_card_size() {
+                    node.size = size;
+                }
                 self.board.put(node);
                 (id, None, "图片已导入")
             }
             ResultMedia::Video(clip) => {
                 let count = before.roll.len();
-                if count == 0 {
+                if count == 0 && !self.keep_drama_card_size() {
                     let mut n = before.clone();
                     let aspect = clip.width as f32 / clip.height as f32;
                     let w = 426_f32.min(430. * aspect);
@@ -386,7 +558,7 @@ impl Session {
                         })
                 }
             }
-            Destination::ReferenceFor(owner) => self.transaction(|s| {
+            Destination::ReferenceFor(owner, _) => self.transaction(|s| {
                 s.node(owner).map_err(|_| "目标已移除，未写入画布")?;
                 let media = ResultMedia::Audio(asset.clone());
                 let id = s.link_import(owner, &media);
@@ -421,6 +593,7 @@ impl Session {
             | Destination::Picture(_)
             | Destination::StageVideo(_)
             | Destination::Recut(_)
+            | Destination::Timeline(_)
             | Destination::Recover { .. } => Err("无效的音频导入目标".into()),
         };
         if outcome.is_err() {
@@ -440,6 +613,7 @@ impl Session {
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
             | ResultMedia::Recut(_)
+            | ResultMedia::Timeline(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
             }
@@ -448,6 +622,11 @@ impl Session {
                 let width = 426_f32.min(430. * ratio);
                 (Kind::Video, [width, width / ratio], "参考视频")
             }
+        };
+        let size = if self.keep_drama_card_size() {
+            self.creative_size(kind, None)
+        } else {
+            size
         };
         let x = source.pos[0] - size[0] - 110.;
         let y = source.pos[1] + (source.size[1] - size[1]) * 0.5;
@@ -461,6 +640,11 @@ impl Session {
             })
             .unwrap_or([x, y]);
         let new_id = self.board.add(kind, pos, title);
+        if self.keep_drama_card_size() {
+            let mut node = self.board.nodes[&new_id].clone();
+            node.size = size;
+            self.board.put(node);
+        }
         self.board.connect(new_id, owner);
         self.record(Change::Remove(vec![new_id]));
         new_id

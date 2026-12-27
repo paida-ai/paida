@@ -393,7 +393,12 @@ fn empty_media_text_audio_and_drama_assets_stay_unchanged() {
                 within(ui, &["shot-tools", "edit-panel", "node-prompt"], size);
                 assert!(ui.find("edit-generation").is_none());
                 assert!(ui.find("fold-generator").is_none());
-                click(ui, "delete-node");
+                // Destructive commands moved into the selected asset's More
+                // menu. They must still act on that node alone.
+                click(ui, "media-more");
+                click(ui, "menu-delete");
+                assert!(ui.state.board.get(media).is_none());
+                assert!(ui.state.board.get(anchor).is_some());
             }
         });
     }

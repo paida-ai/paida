@@ -39,6 +39,7 @@ const ALLOWED_PROPOSAL_NAMES: &[&str] = &[
     "nodes_clone",
     "node_update",
     "nodes_move",
+    "node_resize",
     "nodes_delete",
     "nodes_group",
     "group_update",

@@ -1,12 +1,12 @@
 //! The card is the document. Its lower composer is a separate, tab-local
 //! writing instruction. Only the final successful write enters project history.
 use super::*;
-use crate::canvas::Id;
+use crate::canvas::{AssetRole, Id};
 use paida_ui::{
     appearance::Elevation,
     controls::{self as kit, Style},
     paint::{caption, rect, text_viewport},
-    tokens::{font, metrics, radius, space},
+    tokens::{drama, font, metrics, radius, space},
 };
 use rune::{TextStyle, text_input};
 
@@ -166,6 +166,20 @@ impl Studio {
         if let Some(task) = self.session.jobs.text_task(id) {
             return writing_progress(self, card, id, task, [width, height], pad, size);
         }
+        if self.drama_canvas()
+            && let Some(node) = self.board.get(id)
+        {
+            if node.role() == AssetRole::Storyboard {
+                return crate::studio::shell::storyboard_card(self, node, card, [width, height]);
+            }
+            if node.role() == AssetRole::Script && original.is_empty() {
+                return self.blank_script(card, node, [width, height]);
+            }
+            if node.role() == AssetRole::Plain && original.is_empty() {
+                return self.blank_text(card, node, [width, height]);
+            }
+            return drama_text(card, node, original, [w, h], pad, size);
+        }
         let value = if original.is_empty() {
             "双击编辑文本"
         } else {
@@ -247,6 +261,138 @@ impl Studio {
     }
 }
 
+/// These are editing prompts, never synthetic screenplay content. The entire
+/// original document remains the source for the composer, inline and full view.
+fn writing_kind(role: AssetRole) -> (&'static str, &'static str, &'static str) {
+    match role {
+        AssetRole::Script => ("script", "编写剧本", "写下场景、人物动作和对白"),
+        AssetRole::Storyboard => ("board", "编写分镜", "逐镜记录景别、画面和运镜"),
+        AssetRole::Dialogue => ("wave", "编写对白", "按角色记录台词、语气和停顿"),
+        AssetRole::Note => ("note", "写导演手记", "记录表演、调度和拍摄想法"),
+        _ => ("text", "编辑文本", "双击编辑文本"),
+    }
+}
+
+fn drama_text(card: El, node: &Node, original: &str, [w, h]: [f32; 2], pad: f32, size: f32) -> El {
+    use paida_ui::glyph::scaled;
+    let id = node.id;
+    let role = node.role();
+    let (icon, action, hint) = writing_kind(role);
+    let scale = (size / font::BODY).min(1.5).min(w / 182.).min(h / 114.);
+    let blank = original.is_empty();
+    if blank && scale >= 0.48 {
+        let width = 160. * scale;
+        let height = metrics::ROW * scale;
+        let button = kit::action(
+            format!("card-write-{id}"),
+            action,
+            width,
+            height,
+            move |s: &mut Studio, tx| {
+                if s.project_transition_pending()
+                    || s.prompt_composing()
+                    || s.board.get(id).is_none_or(|n| n.kind != Kind::Text)
+                {
+                    return;
+                }
+                if s.current() != Some(id) {
+                    s.sync_text();
+                    s.editor.selected_link = None;
+                    s.session.selected = vec![id];
+                    s.after_edit();
+                }
+                s.edit_text_card(id, false, tx);
+            },
+        )
+        .center()
+        .radius(radius::ELEMENT * scale)
+        .fill(c(drama::CONTROL))
+        .hover(c(drama::ACTION.hover))
+        .press(c(drama::ACTION.pressed))
+        .child(
+            rune::row()
+                .items_center()
+                .gap(space::XS * scale)
+                .child(scaled("pencil", font::SECTION * scale, drama::INK))
+                .child(label(action, font::CONTROL * scale, drama::INK)),
+        );
+        return card.child(
+            rune::col()
+                .size(w, h)
+                .absolute(pad, pad)
+                .center()
+                .gap(space::SM * scale)
+                .child(scaled(icon, space::XXL * scale, drama::MUTED))
+                .child(
+                    label(hint, font::BODY * scale, drama::MUTED)
+                        .key(format!("node-content-{id}"))
+                        .max_w(w)
+                        .single_line()
+                        .truncate_fade(),
+                )
+                .child(button),
+        );
+    }
+    let ink = if blank {
+        drama::PLACEHOLDER
+    } else {
+        drama::INK
+    };
+    let mut area = el().size(w, h).absolute(pad, pad).clip_rounded(0.);
+    let mut inset = 0.;
+    let mut top = 0.;
+    if !blank && scale >= 0.55 {
+        match role {
+            AssetRole::Script => {
+                top = metrics::ROW * scale;
+                area = area
+                    .child(
+                        rune::row()
+                            .key(format!("card-heading-{id}"))
+                            .absolute(0., 0.)
+                            .items_center()
+                            .gap(space::XS * scale)
+                            .child(scaled(icon, font::SECTION * scale, drama::MUTED))
+                            .child(label("剧本", font::BODY * scale, drama::MUTED)),
+                    )
+                    .child(
+                        el().size(w, space::HAIR * scale)
+                            .absolute(0., top - space::SM * scale)
+                            .fill(c(drama::TRACK)),
+                    );
+            }
+            AssetRole::Dialogue => {
+                inset = space::MD * scale;
+                area = area.child(
+                    el().size(2. * scale, h)
+                        .absolute(0., 0.)
+                        .radius(space::HAIR * scale)
+                        .fill(c(drama::TRACK_FILL)),
+                );
+            }
+            AssetRole::Note => {
+                inset = space::XL * scale;
+                area =
+                    area.child(scaled(icon, font::SECTION * scale, drama::MUTED).absolute(0., 0.));
+            }
+            _ => {}
+        }
+    }
+    let text = if role == AssetRole::Plain && !blank {
+        Studio::manuscript_preview(original, size)
+    } else {
+        label(if blank { hint } else { original }, size, ink)
+    };
+    card.child(
+        area.child(
+            text.key(format!("node-content-{id}"))
+                .max_w((w - inset).max(1.))
+                .wrap()
+                .absolute(inset, top),
+        ),
+    )
+}
+
 fn body_field(s: &Studio, width: f32, height: f32, size: f32, inline: bool) -> El {
     let field = text_input(&s.draft.input, TextStyle::new(size, font::NORMAL))
         .key("text-body-input")
@@ -261,7 +407,24 @@ fn body_field(s: &Studio, width: f32, height: f32, size: f32, inline: bool) -> E
             false
         })
         .label("文本正文")
-        .placeholder("输入正文", c(tone::PLACEHOLDER))
+        .placeholder(
+            if s.drama_canvas() {
+                s.draft
+                    .owner
+                    .and_then(|id| s.board.get(id))
+                    .map(|n| {
+                        if n.role() == AssetRole::Plain {
+                            "输入正文"
+                        } else {
+                            writing_kind(n.role()).2
+                        }
+                    })
+                    .unwrap_or("输入正文")
+            } else {
+                "输入正文"
+            },
+            c(tone::PLACEHOLDER),
+        )
         .color(c(tone::INK))
         .caret(c(tone::BLUE), c(tone::SELECTION))
         .on_edit(|s: &mut Studio| &mut s.draft.input)

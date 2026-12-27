@@ -34,7 +34,7 @@ pub(super) fn prompt_height(text: &str, width: f32, available: f32) -> f32 {
 impl Studio {
     pub(in crate::studio) fn ordinary_media(&self, n: &Node) -> bool {
         self.shell.enabled
-            && self.shell.work.stage == shell::Stage::Canvas
+            && (self.shell.work.stage == shell::Stage::Canvas || self.drama_canvas())
             && matches!(n.kind, Kind::Image | Kind::Video)
             && n.camera().is_none()
     }
@@ -52,6 +52,11 @@ impl Studio {
             if let Some(open) = self.draft.media_prompt {
                 return open;
             }
+        }
+        // In a short drama the selected asset remains ready for a prompt,
+        // including a plain import. Respect a manual fold for this selection.
+        if self.drama_canvas() {
+            return true;
         }
         let authored = match n.kind {
             Kind::Image => n.image.is_none() || n.generation.is_some() || n.recipe.is_some(),

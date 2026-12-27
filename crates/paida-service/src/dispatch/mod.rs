@@ -159,7 +159,7 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         })
     });
     Ok(
-        json!({"node_id":id,"group_id":session.board.group_of(id),"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image",Kind::Audio=>"audio",Kind::Stage3D=>"stage3d"}},
+        json!({"node_id":id,"group_id":session.board.group_of(id),"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image",Kind::Audio=>"audio",Kind::Stage3D=>"stage3d",Kind::Timeline=>"timeline"}},
         "asset_role":n.role(),
         "paper": (n.kind == Kind::Text).then_some(n.paper),
         "tag": n.tag,
@@ -168,6 +168,7 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         "has_image":n.image.is_some(),"image_available":n.image.as_ref().is_some_and(|f|session.root.join(f).is_file()),
         "has_audio":n.audio.is_some(),"audio_available":audio_available,"audio":audio,
         "has_stage":n.stage.is_some(),"stage":stage,
+        "timeline":session.board.timeline(id),
         "recipe":detail,"generation":n.generation,"shot":n.shot,"busy":session.jobs.waiting(id),
         "pending_tasks":session.jobs.pending_count(id),"recoverable_tasks":session.jobs.recoverable_for(id).len()}),
     )
@@ -219,6 +220,7 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
                 Type::Image => Kind::Image,
                 Type::Audio => Kind::Audio,
                 Type::Stage3d => Kind::Stage3D,
+                Type::Timeline => Kind::Timeline,
             };
             let title = a.title.as_deref().unwrap_or(match kind {
                 Kind::Text => "灵感",
@@ -226,6 +228,7 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
                 Kind::Video => "视频",
                 Kind::Audio => "音频",
                 Kind::Stage3D => "3D 导演台",
+                Kind::Timeline => "多轨剪辑器",
             });
             let prompt = a.prompt.as_deref().unwrap_or("");
             let id = if a.square_text {
@@ -236,7 +239,16 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
             } else {
                 s.create_with_role(kind, a.position, title, prompt, a.asset_role)?
             };
+            let mut seen = std::collections::BTreeSet::new();
             for src in a.inputs {
+                if kind == Kind::Timeline {
+                    if !seen.insert(src) {
+                        return Err("请勿重复添加同一素材".into());
+                    }
+                    if s.board.has_link(src, id) {
+                        continue;
+                    }
+                }
                 s.link(src, id, true)?;
             }
             json!({"node_id":id})
@@ -257,6 +269,11 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
             s.move_nodes(&a.node_ids, a.delta)?;
             json!({"moved":a.node_ids})
         }
+        GraphEdit::Resize(a) => {
+            s.resize_node(a.node_id, a.position, a.size)?;
+            let node = s.node(a.node_id)?;
+            json!({"node_id":a.node_id,"position":node.pos,"size":node.size})
+        }
         GraphEdit::Delete(a) => {
             s.delete(&a.node_ids)?;
             json!({"removed":a.node_ids})
@@ -265,6 +282,9 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
         GraphEdit::Connect(a) => {
             s.link(a.from, a.to, true)?;
             json!({"connected":true})
+        }
+        GraphEdit::ConnectCreated(_) | GraphEdit::ConnectCreatedTo(_) => {
+            return Err("连接新建节点仅可用于同一批次".into());
         }
         GraphEdit::Disconnect(a) => {
             s.link(a.from, a.to, false)?;
@@ -421,8 +441,10 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         Op::Create(a) => s.transaction(|s| edit(s, GraphEdit::Create(a)))?,
         Op::Duplicate(a) => edit(s, GraphEdit::Duplicate(a))?,
         Op::CloneNodes(a) => edit(s, GraphEdit::Clone(a))?,
+        Op::CopyToCanvas(a) => canvas::copy_to_canvas(s, a)?,
         Op::Text(a) => edit(s, GraphEdit::Text(a))?,
         Op::Move(a) => edit(s, GraphEdit::Move(a))?,
+        Op::Resize(a) => edit(s, GraphEdit::Resize(a))?,
         Op::Delete(a) => edit(s, GraphEdit::Delete(a))?,
         Op::GroupNodes(a) => edit(s, GraphEdit::Group(a))?,
         Op::GroupUpdate(a) => edit(s, GraphEdit::GroupUpdate(a))?,
@@ -437,10 +459,37 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                 return Err("每批需要 1 至 32 条命令".into());
             }
             let results = s.transaction(|s| {
-                a.edits
-                    .into_iter()
-                    .map(|item| edit(s, item))
-                    .collect::<Result<Vec<_>>>()
+                let mut created = Vec::<Option<u64>>::with_capacity(a.edits.len());
+                let mut results = Vec::with_capacity(a.edits.len());
+                for action in a.edits {
+                    let prior = |index| {
+                        created
+                            .get(index)
+                            .copied()
+                            .flatten()
+                            .ok_or("只能引用本批次中此前 create 的操作下标")
+                    };
+                    let action = match action {
+                        GraphEdit::ConnectCreated(link) => GraphEdit::Connect(Link {
+                            from: prior(link.from_edit)?,
+                            to: prior(link.to_edit)?,
+                        }),
+                        GraphEdit::ConnectCreatedTo(link) => GraphEdit::Connect(Link {
+                            from: prior(link.from_edit)?,
+                            to: link.to,
+                        }),
+                        action => action,
+                    };
+                    let is_create = matches!(action, GraphEdit::Create(_));
+                    let result = edit(s, action)?;
+                    created.push(if is_create {
+                        result["node_id"].as_u64()
+                    } else {
+                        None
+                    });
+                    results.push(result);
+                }
+                Ok(results)
             })?;
             json!({"results":results})
         }
@@ -511,16 +560,20 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             if a.data_base64.len() > 22_369_624 {
                 return Err("单个上传不能超过 16 MiB".into());
             }
-            queued(
-                s.upload_at(
-                    a.node_id,
-                    &a.extension,
-                    STANDARD
-                        .decode(a.data_base64)
-                        .map_err(|_| "无效的 Base64 内容")?,
-                    a.position,
-                )?,
-            )
+            if a.reference_for.is_some() && (a.node_id.is_some() || a.position.is_some()) {
+                return Err("reference_for 不能和 node_id 或 position 同时设置".into());
+            }
+            if a.frame_role.is_some() && a.reference_for.is_none() {
+                return Err("frame_role 需要 reference_for 指定视频节点".into());
+            }
+            let bytes = STANDARD
+                .decode(a.data_base64)
+                .map_err(|_| "无效的 Base64 内容")?;
+            let task = match a.reference_for {
+                Some(owner) => s.upload_reference(owner, a.frame_role, &a.extension, bytes)?,
+                None => s.upload_at(a.node_id, &a.extension, bytes, a.position)?,
+            };
+            queued(task)
         }
         Op::Retouch(a) => {
             let base = if let Some(id) = a.mask_node_id {
@@ -572,6 +625,7 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             )?)
         }
         Op::Recut(a) => queued(s.video_recut(a)?),
+        Op::TimelineExport(a) => queued(s.timeline_export(a)?),
         Op::Choose(a) => {
             if !s.choose(a.node_id, a.take_id) {
                 return Err("节点或候选不存在".into());

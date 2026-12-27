@@ -90,6 +90,8 @@ pub(super) fn send_to_canvas(s: &mut Studio, entry: &HistoryEntry) -> Result<u64
             access,
             Operation::Import(Import {
                 node_id: Some(node_id),
+                reference_for: None,
+                frame_role: None,
                 extension: entry.extension.to_owned(),
                 data_base64: encode_base64(&bytes),
                 position: None,

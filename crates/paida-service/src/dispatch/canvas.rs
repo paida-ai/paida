@@ -1,7 +1,8 @@
 //! Canvas structure dispatch helpers for groups, cloning, arrangement,
 //! templates, and wire reconnect.
 use crate::operations::{
-    ApplyTemplate, ArrangeNodes, CloneNodes, GroupNodes, GroupUpdate, Reconnect, Ungroup,
+    ApplyTemplate, ArrangeNodes, CloneNodes, CopyToCanvas, GroupNodes, GroupUpdate, Reconnect,
+    Ungroup,
 };
 use paida_core::Session;
 use serde_json::{Value, json};
@@ -63,6 +64,16 @@ pub(super) fn clone_nodes(s: &mut Session, a: CloneNodes) -> Result<Value> {
 pub(super) fn arrange_nodes(s: &mut Session, a: ArrangeNodes) -> Result<Value> {
     let moved = s.arrange_nodes(&a.node_ids, a.mode.into(), a.gap, a.columns)?;
     Ok(json!({"moved": moved}))
+}
+
+pub(super) fn copy_to_canvas(s: &mut Session, a: CopyToCanvas) -> Result<Value> {
+    let copied = s.copy_to_canvas(
+        &a.node_ids,
+        a.target_canvas_id,
+        a.include_upstream,
+        a.anchor,
+    )?;
+    Ok(json!(copied))
 }
 
 pub(super) fn reconnect(s: &mut Session, a: Reconnect) -> Result<Value> {

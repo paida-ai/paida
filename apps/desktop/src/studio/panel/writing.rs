@@ -28,7 +28,7 @@ pub(in crate::studio) fn paper(choice: TextPaper) -> tone::Swatch {
 }
 
 pub(super) fn toolbar(s: &Studio, n: &Node, x: f32, y: f32) -> El {
-    let mut bar = row()
+    let bar = row()
         .key("shot-tools")
         .size(metrics::WRITING_BAR, metrics::COMMAND)
         .absolute(x, y)
@@ -69,12 +69,15 @@ pub(super) fn toolbar(s: &Studio, n: &Node, x: f32, y: f32) -> El {
         )
         .child(el().size(space::HAIR, space::SM).fill(c(tone::EDGE)))
         .child(expand("text-expand", false, metrics::HIT));
+    bar.child(download(s, metrics::HIT))
+}
+pub(super) fn download(s: &Studio, size: f32) -> El {
     let text = s.draft.input.text.clone();
-    bar = bar.child(kit::scaled_tool(
+    kit::scaled_tool(
         "download",
         "save-file",
         "导出文本文件",
-        [metrics::HIT; 2],
+        [size; 2],
         font::SECTION,
         if text.is_empty() {
             Style::Disabled
@@ -108,8 +111,7 @@ pub(super) fn toolbar(s: &Studio, n: &Node, x: f32, y: f32) -> El {
                 tx.instant();
             });
         },
-    ));
-    bar
+    )
 }
 
 pub(super) fn expand(key: &'static str, expanded: bool, size: f32) -> El {
@@ -207,9 +209,25 @@ pub(super) fn bottom(s: &Studio, n: &Node, pw: f32, ph: f32, stop_in_panel: bool
     let label_text = model.map_or("配置文本模型", ModelChoice::display_model);
     let open = s.draft.popover == Some(NodePopover::Model);
     let configured = model.is_some();
-    let y = ph - if ph >= 180. { 48. } else { 40. };
+    let drama = s.drama_canvas();
+    let y = ph
+        - if drama {
+            metrics::HIT + super::drama::gap(ph)
+        } else if ph >= 180. {
+            48.
+        } else {
+            40.
+        };
+    let (x, panel) = if drama {
+        (
+            space::MD + 68.,
+            panel.child(super::drama::reference_tools(s, id).absolute(space::MD, y)),
+        )
+    } else {
+        (space::MD, panel)
+    };
     let width = (paida_ui::tabs::measure(label_text) + space::XXL + space::XS)
-        .clamp(88., (pw - 2. * metrics::COMMAND - 2. * space::MD).max(88.));
+        .clamp(88., (pw - 2. * metrics::COMMAND - space::MD - x).max(88.));
     let level = model
         .and_then(|m| s.writing_level(id, m))
         .map(str::to_owned);
@@ -251,9 +269,8 @@ pub(super) fn bottom(s: &Studio, n: &Node, pw: f32, ph: f32, stop_in_panel: bool
     );
     let model_key = model.map(|m| (m.service_id.clone(), m.model_id.clone(), level));
     if s.separate_instruction(n) {
-        let panel = panel.child(
-            paida_ui::hint::<Studio>(picker, "pick-provider", &title).absolute(space::MD, y),
-        );
+        let panel =
+            panel.child(paida_ui::hint::<Studio>(picker, "pick-provider", &title).absolute(x, y));
         return super::text_card::buttons(s, n, pw, y, model_key, stop_in_panel, panel);
     }
     let enabled = !s.draft.input.text.trim().is_empty() && !s.session.director_busy();
@@ -287,6 +304,6 @@ pub(super) fn bottom(s: &Studio, n: &Node, pw: f32, ph: f32, stop_in_panel: bool
     }))
     .radius(radius::TILE);
     panel
-        .child(paida_ui::hint::<Studio>(picker, "pick-provider", &title).absolute(space::MD, y))
+        .child(paida_ui::hint::<Studio>(picker, "pick-provider", &title).absolute(x, y))
         .child(submit.absolute(pw - 48., y))
 }

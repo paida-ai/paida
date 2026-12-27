@@ -391,6 +391,23 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
         }
         return page;
     }
+    let drama = s.drama_canvas();
+    let height = if drama {
+        tone::metrics::ROW
+    } else {
+        tone::metrics::HIT
+    };
+    let corner = if drama {
+        tone::radius::ELEMENT
+    } else {
+        height * 0.5
+    };
+    let surface = if drama { tone::drama::BAR } else { tone::PANEL };
+    let stroke = if drama {
+        tone::drama::BAR_EDGE
+    } else {
+        tone::EDGE
+    };
     let root = root
         .child(super::tasks::menu_button(
             s,
@@ -403,16 +420,25 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
                 .label("生成服务")
                 .button_role()
                 .absolute(w - 263., header_y)
-                .size(105., 32.)
+                .size(105., height)
                 .gap(6.)
                 .center()
-                .fill(c(tone::PANEL))
-                .border(1., c(tone::EDGE))
-                .hover(c(tone::ACCENT_ACTIVE))
-                .radius(16.)
+                .fill(c(surface))
+                .border(1., c(stroke))
+                .hover(c(tone::TOOL.hover))
+                .press(c(tone::ROW.pressed))
+                .radius(corner)
                 .cursor(Cursor::Pointer)
-                .child(glyph("star", 15., tone::BLUE))
-                .child(label("生成服务", 13., tone::SECONDARY))
+                .child(glyph(
+                    "star",
+                    tone::font::SECTION,
+                    if drama { tone::INK } else { tone::BLUE },
+                ))
+                .child(label(
+                    "生成服务",
+                    tone::font::BODY,
+                    if drama { tone::INK } else { tone::SECONDARY },
+                ))
                 .on_press(|s: &mut Studio, tx: &mut Tx| {
                     s.tasks_menu = false;
                     s.tasks_filter_node = None;
@@ -426,24 +452,18 @@ pub(super) fn menu(s: &Studio, w: f32, h: f32, root: El) -> El {
                 .label("MCP 本机连接")
                 .button_role()
                 .absolute(w - 150., header_y)
-                .size(82., 32.)
+                .size(82., height)
                 .center()
                 .gap(7.)
                 .fill(if live {
                     c(tone::SUCCESS_BG)
                 } else {
-                    c(tone::PANEL)
+                    c(surface)
                 })
-                .border(
-                    1.,
-                    if live {
-                        c(tone::OUTLINE)
-                    } else {
-                        c(tone::EDGE)
-                    },
-                )
-                .hover(c(tone::ACCENT_ACTIVE))
-                .radius(16.)
+                .border(1., if live { c(tone::OUTLINE) } else { c(stroke) })
+                .hover(c(tone::TOOL.hover))
+                .press(c(tone::ROW.pressed))
+                .radius(corner)
                 .cursor(Cursor::Pointer)
                 .child(glyph("link", 16., accent))
                 .child(label("MCP", 12., accent))

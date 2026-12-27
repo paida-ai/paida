@@ -11,6 +11,8 @@ mod drop;
 mod groups;
 mod interact;
 mod keys;
+mod resize;
+mod send;
 pub(in crate::studio) mod tags;
 mod templates;
 mod wires;
@@ -31,6 +33,8 @@ struct RightPan {
 
 pub(super) struct Editor {
     pub(super) drag: Option<Point>,
+    resize: Option<resize::Preview>,
+    transfer: Option<send::Dialog>,
     pub(super) marquee: Option<(Point, Point)>,
     right_pan: Option<RightPan>,
     pub(super) panning: bool,
@@ -59,6 +63,8 @@ pub(super) struct Editor {
 impl Editor {
     pub(super) fn reset_canvas(&mut self) {
         self.drag = None;
+        self.resize = None;
+        self.transfer = None;
         self.marquee = None;
         self.right_pan = None;
         self.panning = false;
@@ -86,6 +92,8 @@ impl Editor {
     pub fn new() -> Self {
         Self {
             drag: None,
+            resize: None,
+            transfer: None,
             marquee: None,
             right_pan: None,
             panning: false,
@@ -115,6 +123,9 @@ impl Editor {
 
 impl Studio {
     pub(super) fn after_edit(&mut self) {
+        if self.editor.resize.is_some_and(|p| !p.current(self)) {
+            self.editor.resize = None;
+        }
         self.retain_valid_audio();
         if self.deck.active().is_some_and(|t| {
             self.session
@@ -194,6 +205,9 @@ impl Studio {
         }
     }
     pub(super) fn location(&self, id: Id) -> Point {
+        if let Some(p) = self.editor.resize.filter(|p| p.id == id) {
+            return self.board.view.screen(p.pos);
+        }
         let mut xy = self
             .session
             .board
@@ -218,7 +232,9 @@ impl Studio {
         xy
     }
     pub(super) fn moving_nodes(&self) -> bool {
-        self.editor.drag.is_some() || self.editor.group_drag.is_some()
+        self.editor.drag.is_some()
+            || self.editor.group_drag.is_some()
+            || self.editor.resize.is_some()
     }
     pub(super) fn manipulating_canvas(&self) -> bool {
         self.moving_nodes()
@@ -230,7 +246,9 @@ impl Studio {
     }
 
     pub(super) fn editor_blocking(&self) -> bool {
-        self.editor.template_open
+        self.editor.transfer.is_some()
+            || self.editor.resize.is_some()
+            || self.editor.template_open
             || self.editor.view_menu.is_some()
             || self.editor.tag_picker.is_some()
             || self.editor.group_rename.is_some()
@@ -261,6 +279,9 @@ impl Studio {
         false
     }
     pub(super) fn editor_overlay(&self, w: f32, h: f32) -> Option<El> {
+        if let Some(dialog) = &self.editor.transfer {
+            return Some(send::overlay(self, dialog, w, h));
+        }
         if let Some(picker) = self.editor.tag_picker {
             return picker.overlay(self, w, h);
         }
@@ -316,15 +337,20 @@ impl Studio {
             && self.board.get(source).is_none()
         {
             let [w, h] = self.editor.viewport.get();
-            let center = self.board.view.world([(w + self.shell.left(w)) * 0.5, h * 0.5]);
+            let center = self
+                .board
+                .view
+                .world([(w + self.shell.left(w)) * 0.5, h * 0.5]);
             let (position, _) = self.session.centered_placement(Kind::Stage3D, center, "");
-            self.edit(Operation::StageCreate(paida_service::operations::StageCreate {
-                position,
-                source_node_id: Some(source),
-                title: None,
-                template: None,
-                inputs: Vec::new(),
-            }));
+            self.edit(Operation::StageCreate(
+                paida_service::operations::StageCreate {
+                    position,
+                    source_node_id: Some(source),
+                    title: None,
+                    template: None,
+                    inputs: Vec::new(),
+                },
+            ));
             return;
         }
         let live: Vec<Id> = self

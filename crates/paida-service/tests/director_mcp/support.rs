@@ -292,10 +292,12 @@ pub fn http_request(
         ));
     }
     req.push_str("\r\n");
-    stream.write_all(req.as_bytes()).unwrap();
-    if !payload.is_empty() {
-        stream.write_all(&payload).unwrap();
-    }
+    // A denied request can receive its response before the body is read.
+    // Write the small fixture as one request so the server cannot close
+    // between separate header/body writes and reset this TCP connection.
+    let mut request = req.into_bytes();
+    request.extend_from_slice(&payload);
+    stream.write_all(&request).unwrap();
     stream.flush().unwrap();
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).unwrap();

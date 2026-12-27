@@ -311,3 +311,26 @@ pub(in crate::studio) fn marker_style(
             .fg(c(if valid { BLUE } else { DANGER }))
     }
 }
+
+/// Keep the version suffix readable when a model label cannot fit.
+pub(in crate::studio) fn model_caption(name: &str, width: f32) -> String {
+    use paida_ui::tabs::measure;
+    if measure(name) <= width {
+        return name.to_owned();
+    }
+    let end = name
+        .rsplit_once(' ')
+        .map(|(_, part)| format!(" {part}"))
+        .filter(|s| s.chars().any(|ch| ch.is_ascii_digit()) && measure(s) <= width * 0.48)
+        .unwrap_or_default();
+    let mut room = width - measure("…") - measure(&end);
+    let mut short = String::new();
+    for ch in name.chars() {
+        room -= measure(&ch.to_string());
+        if room < 0. {
+            break;
+        }
+        short.push(ch);
+    }
+    format!("{}…{end}", short.trim_end())
+}

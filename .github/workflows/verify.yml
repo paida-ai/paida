@@ -755,6 +755,23 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then py=python3; suffix=; fi
           "$py" -X utf8 tools/test_director_generation.py -v
           "$py" -X utf8 tools/check-director-generation.py "target/release/paida$suffix" evidence/director-generation
+      - name: Check ten drama nodes and both reference modes in light and dark
+        id: drama_nodes
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -eo pipefail
+          py=python
+          suffix=.exe
+          if [[ "$RUNNER_OS" == Linux ]]; then py=python3; suffix=; fi
+          "$py" -X utf8 tools/check-studio127-nodes.py --app "target/release/paida$suffix" --output evidence/drama-nodes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always() && steps.drama_nodes.outcome != 'skipped'
+        with:
+          name: drama-nodes-${{ runner.os }}
+          path: evidence/drama-nodes/
+          retention-days: 5
       - name: Retime a local take, switch ambience and choose only after review
         id: recut
         if: "!cancelled() && steps.built.outcome == 'success'"

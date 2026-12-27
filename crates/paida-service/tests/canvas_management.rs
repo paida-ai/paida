@@ -710,3 +710,8 @@ fn project_cut_is_explicit_ordered_and_rejects_foreign_deleted_or_nonvideo_sourc
     assert_eq!(state(&mut s)["cut_node_ids"], json!([]));
     assert_eq!(s.board.project_nodes().count(), 3);
 }
+
+#[path = "canvas_management/timeline.rs"]
+mod timeline;
+#[path = "canvas_management/geometry.rs"]
+mod geometry;

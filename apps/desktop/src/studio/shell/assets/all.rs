@@ -184,6 +184,7 @@ pub(super) fn draw(s: &Studio, mut panel: El, g: view::Layout, query: &str, w: f
                     Kind::Video => Some(("视频", false)),
                     Kind::Audio => Some(("音频", false)),
                     Kind::Stage3D => Some(("3D", true)),
+                    Kind::Timeline => Some(("剪辑", true)),
                     _ => None,
                 };
                 let card = view::Card {

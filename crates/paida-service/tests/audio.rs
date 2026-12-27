@@ -105,7 +105,7 @@ fn synth_bytes(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
 #[test]
 fn catalogue_count_and_audio_permissions_remain_unchanged() {
     let all = catalogue(full_access());
-    assert_eq!(all.len(), 73);
+    assert_eq!(all.len(), 76);
     let ro = catalogue(Access::default());
     assert_eq!(ro.len(), 6);
     assert!(ro.iter().all(|s| s.permission == Permission::Read));
@@ -117,14 +117,14 @@ fn catalogue_count_and_audio_permissions_remain_unchanged() {
         .len(),
         7
     );
-    assert_eq!(catalogue(write_only()).len(), 51);
-    assert_eq!(catalogue(write_and_media()).len(), 52);
+    assert_eq!(catalogue(write_only()).len(), 54);
+    assert_eq!(catalogue(write_and_media()).len(), 55);
 
     let create_spec = all.iter().find(|s| s.name == "node_create").unwrap();
     assert_eq!(create_spec.input_schema["additionalProperties"], false);
     assert_eq!(
         create_spec.input_schema["$defs"]["Type"]["enum"],
-        json!(["image", "text", "video", "audio", "stage3d"])
+        json!(["image", "text", "video", "audio", "stage3d", "timeline"])
     );
 
     // Read-only cannot create/import audio; write-only cannot read audio bytes.

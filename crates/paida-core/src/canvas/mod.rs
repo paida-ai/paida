@@ -8,9 +8,11 @@ mod library;
 mod pages;
 pub use pages::{CanvasInfo, ProjectKind, validate_canvas_name};
 mod role;
+mod timeline;
 pub use arrange::{ArrangeMode, compute_arrangement};
 pub use groups::{Group, validate_group_color, validate_group_title};
 pub use role::AssetRole;
+pub use timeline::{TIMELINE_AUDIO_TRACKS, TimelineInfo, TimelineItem};
 
 use crate::video::{Clip, Roll};
 
@@ -91,6 +93,7 @@ pub enum Kind {
     Text,
     Audio,
     Stage3D,
+    Timeline,
 }
 
 /// Store the choice, never a theme's resolved RGB value.
@@ -193,6 +196,8 @@ pub struct Canvas {
     #[serde(skip)]
     incoming: BTreeSet<(Id, Id)>,
     #[serde(skip)]
+    timeline_ids: BTreeSet<Id>,
+    #[serde(skip)]
     cells: HashMap<(i32, i32), BTreeSet<Id>>,
 }
 
@@ -212,6 +217,7 @@ impl Kind {
             Self::Video => [424., 238.5],
             Self::Audio => [300., 116.],
             Self::Stage3D => [280., 280.],
+            Self::Timeline => [1200., 232.],
         }
     }
 }
@@ -275,6 +281,12 @@ impl Board {
                     .is_some_and(|a| node.kind != Kind::Audio || !a.valid())
                 || (node.kind == Kind::Audio
                     && (node.image.is_some() || !node.roll.is_empty() || node.generation.is_some()))
+                || (node.kind == Kind::Timeline
+                    && (node.image.is_some()
+                        || !node.roll.is_empty()
+                        || node.generation.is_some()
+                        || node.shot.is_some()
+                        || node.asset_role.is_some_and(|r| r != AssetRole::Plain)))
                 || (node.kind == Kind::Stage3D
                     && (node.stage.as_ref().is_none_or(|s| !s.valid())
                         || node.image.is_some()
@@ -308,6 +320,9 @@ impl Board {
         for &(a, b) in &doc.current.links {
             doc.current.incoming.insert((b, a));
             *indegrees.entry(b).or_default() += 1;
+        }
+        if !doc.valid_timeline_edges() {
+            return Err(serde_json::Error::custom("无效的剪辑器输入或项目类型"));
         }
         let mut roots: Vec<_> = doc
             .nodes
@@ -378,13 +393,21 @@ impl Board {
         for key in tiles(node.pos, node.size) {
             self.cells.entry(key).or_default().insert(node.id);
         }
+        if node.kind == Kind::Timeline {
+            self.timeline_ids.insert(node.id);
+        } else {
+            self.timeline_ids.remove(&node.id);
+        }
         self.nodes.insert(node.id, node);
     }
     pub fn has_link(&self, from: Id, to: Id) -> bool {
-        self.links.contains(&(from, to))
+        self.links.contains(&(from, to)) || self.cut_endpoint(from, to) && self.cut.contains(&from)
     }
     pub(crate) fn can_connect(&self, from: Id, to: Id) -> bool {
-        if !self.nodes.contains_key(&from) || !self.nodes.contains_key(&to) {
+        if !self.nodes.contains_key(&from)
+            || !self.nodes.contains_key(&to)
+            || !self.timeline_input_allowed(from, to)
+        {
             return false;
         }
         let mut reached = BTreeSet::new();
@@ -403,22 +426,39 @@ impl Board {
         if !self.can_connect(from, to) {
             return false;
         }
+        if self.cut_endpoint(from, to) {
+            self.cut.push(from);
+            return true;
+        }
         self.incoming.insert((to, from));
         self.links.insert((from, to))
     }
     pub fn disconnect(&mut self, from: Id, to: Id) -> bool {
+        if self.cut_endpoint(from, to) && self.cut.contains(&from) {
+            self.cut.retain(|&id| id != from);
+            return true;
+        }
         self.incoming.remove(&(to, from));
         self.links.remove(&(from, to))
     }
     pub fn link_count(&self) -> usize {
-        self.links.len()
+        self.links.len() + self.timeline_wires().count()
     }
     /// A long link can cross the viewport while both of its nodes are outside it.
     pub fn links(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
-        self.links.iter().copied()
+        self.links.iter().copied().chain(self.timeline_wires())
     }
     /// Return each wire touching a visible node exactly once.
     pub fn touching<'a>(&'a self, ids: &'a BTreeSet<Id>) -> impl Iterator<Item = (Id, Id)> + 'a {
+        self.stored_touching(ids).chain(
+            self.timeline_wires()
+                .filter(|(from, to)| ids.contains(from) || ids.contains(to)),
+        )
+    }
+    pub(crate) fn stored_touching<'a>(
+        &'a self,
+        ids: &'a BTreeSet<Id>,
+    ) -> impl Iterator<Item = (Id, Id)> + 'a {
         ids.iter().flat_map(move |&n| {
             self.links.range((n, 0)..=(n, Id::MAX)).copied().chain(
                 self.incoming
@@ -432,6 +472,12 @@ impl Board {
         self.links
             .range((id, 0)..=(id, Id::MAX))
             .map(|&(_, to)| to)
+            .chain(
+                self.timeline_ids
+                    .iter()
+                    .copied()
+                    .filter(|&to| self.cut_endpoint(id, to) && self.has_link(id, to)),
+            )
             .collect()
     }
     pub(crate) fn cursor(&self) -> Id {
@@ -441,10 +487,21 @@ impl Board {
         self.next = cursor;
     }
     pub fn inputs(&self, id: Id) -> Vec<Id> {
-        self.incoming
-            .range((id, 0)..=(id, Id::MAX))
-            .map(|&(_, a)| a)
-            .collect()
+        let mut out = if self.timeline_ids.contains(&id) {
+            self.cut
+                .iter()
+                .copied()
+                .filter(|&src| self.cut_endpoint(src, id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        out.extend(
+            self.incoming
+                .range((id, 0)..=(id, Id::MAX))
+                .map(|&(_, a)| a),
+        );
+        out
     }
     pub fn move_by(&mut self, nodes: &[Id], delta: Point) {
         for &id in nodes {
@@ -493,6 +550,7 @@ impl Board {
     }
     pub fn remove(&mut self, id: Id) -> Option<Node> {
         let node = self.nodes.remove(&id)?;
+        self.timeline_ids.remove(&id);
         for key in tiles(node.pos, node.size) {
             if let Some(ids) = self.cells.get_mut(&key) {
                 ids.remove(&id);
@@ -501,7 +559,7 @@ impl Board {
                 }
             }
         }
-        let affected: Vec<_> = self.touching(&BTreeSet::from([id])).collect();
+        let affected: Vec<_> = self.stored_touching(&BTreeSet::from([id])).collect();
         for (from, to) in affected {
             self.disconnect(from, to);
         }

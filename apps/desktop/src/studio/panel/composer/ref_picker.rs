@@ -2,7 +2,7 @@
 //! Image and Video node composers (`+` and `@`).
 use super::super::params_popover::pop_y;
 use super::super::{NodePopover, panel_backing};
-use super::references::open_reference_files;
+use super::references::open_files;
 use super::shot;
 use crate::canvas::{Id, Kind, Node};
 use crate::studio::*;
@@ -298,10 +298,11 @@ pub(in crate::studio::panel) fn media_popover(
     let blocked = downstream_ids(&s.board, id);
     let mut text_nodes: Vec<&Node> = Vec::new();
     let mut image_nodes: Vec<&Node> = Vec::new();
+    let video_only = s.draft.video_references_only;
     let videos = shot::slot_available(s, id, Kind::Video);
     let audios = shot::slot_available(s, id, Kind::Audio);
     for other in s.board.nodes.values().rev() {
-        if blocked.contains(&other.id) {
+        if blocked.contains(&other.id) || (video_only && other.kind != Kind::Video) {
             continue;
         }
         match other.kind {
@@ -356,10 +357,18 @@ pub(in crate::studio::panel) fn media_popover(
     if t == 0 && m == 0 {
         list = list.child(
             el().size(inner_w, 44.).center().child(
-                label("画布上暂无可用文字或图片", font::CAPTION, tone::MUTED)
-                    .max_w((inner_w - space::MD).max(40.))
-                    .single_line()
-                    .truncate_fade(),
+                label(
+                    if video_only {
+                        "请先导入视频，再选作画面参考"
+                    } else {
+                        "画布上暂无可用文字或图片"
+                    },
+                    font::CAPTION,
+                    tone::MUTED,
+                )
+                .max_w((inner_w - space::MD).max(40.))
+                .single_line()
+                .truncate_fade(),
             ),
         );
     } else {
@@ -374,7 +383,9 @@ pub(in crate::studio::panel) fn media_popover(
             list = list.child(el().size(inner_w, space::XS).shrink_by(0.));
         }
         if m > 0 {
-            let header = if videos + audios > 0 {
+            let header = if video_only {
+                format!("参考视频 · 仅发送画面 · 最多 {videos} 段")
+            } else if videos + audios > 0 {
                 format!("图片 · 视频上限 {videos} · 音频上限 {audios}")
             } else {
                 format!("图片 · {m}")
@@ -387,10 +398,15 @@ pub(in crate::studio::panel) fn media_popover(
         }
     }
 
+    let import_label = if video_only {
+        "从本机导入参考视频"
+    } else {
+        "从本机导入素材"
+    };
     let import_btn = row()
         .key("node-ref-import")
         .button_role()
-        .label("从本机导入素材")
+        .label(import_label)
         .size(inner_w, metrics::HIT)
         .px(space::XS)
         .items_center()
@@ -402,14 +418,19 @@ pub(in crate::studio::panel) fn media_popover(
         .cursor(Cursor::Pointer)
         .child(glyph("import", metrics::LABEL_ICON, tone::INK).shrink_by(0.))
         .child(
-            caption("从本机导入素材…", font::CAPTION, font::MEDIUM, tone::INK)
-                .max_w((inner_w - 3. * space::XS - metrics::LABEL_ICON).max(40.))
-                .single_line()
-                .truncate_fade(),
+            caption(
+                format!("{import_label}…"),
+                font::CAPTION,
+                font::MEDIUM,
+                tone::INK,
+            )
+            .max_w((inner_w - 3. * space::XS - metrics::LABEL_ICON).max(40.))
+            .single_line()
+            .truncate_fade(),
         )
         .on_press(move |s: &mut Studio, tx: &mut Tx| {
             s.draft.close_popover();
-            open_reference_files(id, s, tx);
+            open_files(id, s, tx, video_only);
             tx.instant();
         });
 
@@ -427,7 +448,9 @@ pub(in crate::studio::panel) fn media_popover(
         .child(panel_backing(pop_w, pop_h))
         .child(
             caption(
-                if s.draft.popover == Some(NodePopover::RefPicker) {
+                if video_only {
+                    "添加参考视频 · 仅发送画面"
+                } else if s.draft.popover == Some(NodePopover::RefPicker) {
                     "引用文字或插入素材"
                 } else {
                     "添加参考"

@@ -8,6 +8,10 @@ pub(in crate::studio::shell) fn overlay(s: &Studio, body: El, w: f32, h: f32) ->
     let (heading, width, height) = match which {
         Dialog::More => ("更多工具", 452., 294.),
         Dialog::Help => ("帮助与快捷键", 505., 454.),
+        Dialog::DramaGuide => ("短剧创作指南", 500., 430.),
+        Dialog::ProjectMemory => ("项目记忆", 552., 466.),
+        Dialog::Inspiration => ("灵感库", 688., 494.),
+        Dialog::ShootingIdeas => ("创作建议", 480., 416.),
         Dialog::Skills(_) => ("创作技能", 480., 443.),
         Dialog::Files(_) => ("本地素材", 704., 538.),
         Dialog::Pick(Source::Director) => ("引用画布节点", 510., 484.),
@@ -40,6 +44,10 @@ pub(in crate::studio::shell) fn overlay(s: &Studio, body: El, w: f32, h: f32) ->
         );
     let window = match which {
         Dialog::Help => help(window, f),
+        Dialog::DramaGuide => drama_usage(window, f),
+        Dialog::ProjectMemory => project::memory(s, window, f, g),
+        Dialog::Inspiration => project::ideas(s, window, f, g),
+        Dialog::ShootingIdeas => project::suggestions(s, window, f, g),
         Dialog::Files(source) => media_list(s, window, f, g, source),
         Dialog::Skills(source) => {
             let mut panel = window.child(txt(
@@ -286,6 +294,7 @@ fn node_rows(s: &Studio, w: f32, h: f32, tool: Option<Tool>) -> El {
             Kind::Video => "video",
             Kind::Audio => "wave",
             Kind::Stage3D => "stage3d",
+            Kind::Timeline => "filmstrip",
         };
         let linked = s.shell.work.refs.contains(&id) && tool.is_none();
         let is_audio_pick = tool.is_none() && n.kind == Kind::Audio;
@@ -540,6 +549,50 @@ fn help(mut panel: El, w: f32) -> El {
                     .radius(radius::ELEMENT)
                     .absolute(w - 170., y - 4.),
             );
+    }
+    panel
+}
+
+fn drama_usage(mut panel: El, w: f32) -> El {
+    for (index, (glyph, title, details)) in [
+        (
+            "book",
+            "准备剧本与分镜",
+            "点击底部加号，放置剧本和分镜故事板。在左侧查看分镜。",
+        ),
+        (
+            "assets",
+            "制作角色与场景",
+            "在角色、场景节点导入图片，或选择媒体模型生成候选。",
+        ),
+        (
+            "stage3d",
+            "排演和拍摄",
+            "进入 3D 导演台摆放角色、安排机位，拍照或导出预演。",
+        ),
+        (
+            "video",
+            "选择创作模式",
+            "指定首尾帧，或按类型引用图片、无声画面与声音。确认后再发送。",
+        ),
+        (
+            "filmstrip",
+            "选片与剪辑",
+            "设置主候选，在多轨剪辑器添加素材。剪辑顺序与项目同步。",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 70. + index as f32 * 66.;
+        panel = panel
+            .child(
+                rect(24., y, 38., 38., radius::ELEMENT, ROW.hover)
+                    .center()
+                    .child(icon(glyph, 19., INK)),
+            )
+            .child(txt(title, font::NAV, INK, 76., y))
+            .child(txt(details, font::CAPTION, LESS, 76., y + 20.).max_w((w - 98.).max(150.)));
     }
     panel
 }

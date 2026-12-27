@@ -123,6 +123,7 @@ pub(crate) fn kind_str(kind: Kind) -> Result<&'static str, String> {
         Kind::Video => Ok("video"),
         Kind::Audio => Ok("audio"),
         Kind::Stage3D => Ok("stage3d"),
+        Kind::Timeline => Err("剪辑器只显示项目时间线，请选择具体的视频或音频素材".into()),
     }
 }
 
@@ -299,7 +300,7 @@ fn fingerprint_and_image(
 ) -> Result<(String, Option<ChatImage>, bool), String> {
     let kind = kind_str(node.kind)?;
     let (asset_meta, loaded_image, has_asset) = match node.kind {
-        Kind::Text => (Value::Null, None, false),
+        Kind::Text | Kind::Timeline => (Value::Null, None, false),
         Kind::Image => match node.image.as_deref() {
             Some(rel) => {
                 let (asset_digest, img) = inspect_asset(root, rel, load_image, "参考图片")?;
@@ -622,7 +623,7 @@ fn build_ref_data_entry(
             }
             obj.insert("audio_attached".into(), json!(false));
         }
-        Kind::Text => {}
+        Kind::Text | Kind::Timeline => {}
         Kind::Stage3D => {
             if let Some(stage) = &node.stage {
                 obj.insert("stage_id".into(), json!(stage.stage_id));

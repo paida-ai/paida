@@ -22,6 +22,7 @@ mod keyframes_tests;
 mod media;
 pub(super) mod ref_picker;
 mod references;
+pub(super) use references::open_reference_files;
 #[cfg(test)]
 mod references_tests;
 pub(super) mod shot;
@@ -34,6 +35,7 @@ pub(super) struct ResolvedMedia<'a> {
     pub tuple: MediaTuple,
     pub count: u32,
     pub values: shot_ui::ShotParameters,
+    pub inherited_ratio: Option<&'static str>,
     pub counts: shot_ui::Counts,
     pub spec: Option<paida_generation::CreationSpec>,
 }
@@ -149,7 +151,7 @@ pub(super) fn resolve_media<'a>(s: &'a Studio, n: &Node) -> ResolvedMedia<'a> {
     let constraints = profile
         .zip(model.as_ref())
         .map(|(p, m)| MediaConstraints::build(p, m, cap, None));
-    let raw = MediaTuple {
+    let mut raw = MediaTuple {
         seconds: prefs.seconds,
         resolution: prefs.resolution.clone(),
         aspect_ratio: prefs.aspect_ratio.clone(),
@@ -166,10 +168,30 @@ pub(super) fn resolve_media<'a>(s: &'a Studio, n: &Node) -> ResolvedMedia<'a> {
         Default::default()
     };
     let spec = typed.and_then(|(p, m)| counts.spec(p, &m.id, cap));
+    let inherited_ratio = s.drama_ratio().filter(|value| {
+        if raw.aspect_ratio.is_some() {
+            return false;
+        }
+        if let Some(spec) = &spec {
+            spec.choose_format(Some(*value), raw.resolution.as_deref())
+                .is_some()
+        } else {
+            typed.is_none()
+                && constraints.as_ref().is_some_and(|c| {
+                    let (ratios, constrained) =
+                        c.legal_ratios(raw.seconds, raw.resolution.as_deref());
+                    !constrained || ratios.iter().any(|r| r == value)
+                })
+        }
+    });
+    if let Some(ratio) = inherited_ratio {
+        raw.aspect_ratio = Some(ratio.into());
+    }
     let tuple = match (profile, constraints.as_ref()) {
-        _ if typed.is_some() => spec
-            .as_ref()
-            .map_or_else(|| raw.clone(), |spec| shot_ui::effective(&values, spec)),
+        _ if typed.is_some() => spec.as_ref().map_or_else(
+            || raw.clone(),
+            |spec| shot_ui::effective(&shot_ui::parameters(raw.clone(), prefs.seed), spec),
+        ),
         (Some(p), Some(mc)) => mc.reconcile_tuple(raw, p.seconds, true),
         (Some(p), None) => MediaTuple {
             seconds: if cap.video() {
@@ -200,6 +222,7 @@ pub(super) fn resolve_media<'a>(s: &'a Studio, n: &Node) -> ResolvedMedia<'a> {
         values,
         counts,
         spec,
+        inherited_ratio,
     }
 }
 
@@ -276,17 +299,47 @@ pub(super) fn build_panel(
     stop_in_panel: bool,
 ) -> El {
     let id = n.id;
+    use paida_ui::tokens::drama as d;
+    let drama = super::drama::panel_enabled(s, n);
+    let drama_media = drama && matches!(n.kind, Kind::Image | Kind::Video);
+    let lower_refs = drama && matches!(n.kind, Kind::Text | Kind::Stage3D);
+    let linked = lower_refs && !s.board.inputs(id).is_empty();
+    let character = drama_media && n.role() == crate::canvas::AssetRole::Character;
+    let with_sheet = character && ph >= 168.;
+    let (outer_y, outer_h) = (py, ph);
+    let (px_local, py, ph) = if with_sheet {
+        (0., 52., ph - 52.)
+    } else {
+        (px, py, ph)
+    };
     let mut panel = el()
-        .key("edit-panel")
+        .key(if with_sheet {
+            "character-composer-body"
+        } else {
+            "edit-panel"
+        })
         .size(pw, ph)
-        .absolute(px, py)
+        .absolute(px_local, py)
         .radius(tone::radius::PANEL)
-        .fill(c(tone::PROMPT_CARD))
+        .fill(c(if drama {
+            d::COMPOSER
+        } else {
+            tone::PROMPT_CARD
+        }))
         .elevation(tone::BUTTON_SHADOW)
         .hit()
         // Disabled controls have no action. Catch the pointer here, before it
         // can clear the selection on the canvas underneath the composer.
-        .child(super::panel_backing(pw, ph).on_press(|_: &mut Studio| {}));
+        .child(
+            super::panel_backing(pw, ph).on_press(move |s: &mut Studio| {
+                if drama {
+                    s.draft.close_popover();
+                }
+            }),
+        );
+    if drama {
+        panel = panel.border(tone::space::HAIR, c(d::COMPOSER_EDGE));
+    }
     let separate = s.separate_instruction(n);
     let field = if separate {
         s.instruction(id)
@@ -297,7 +350,7 @@ pub(super) fn build_panel(
     let copy_text = field.text.clone();
     let action_top = if compact { 6. } else { 10. };
     let foldable = s.ordinary_media(n) && !s.draft.expanded;
-    let action_right = if foldable {
+    let action_right = if foldable && !drama_media {
         panel = panel.child(
             kit::scaled_tool(
                 "fold-generator",
@@ -317,30 +370,37 @@ pub(super) fn build_panel(
     } else {
         pw
     };
-    panel = panel
-        .child(
-            kit::scaled_tool(
-                "node-copy-prompt",
-                "copy",
-                "复制提示词",
-                [28.; 2],
-                tone::font::CONTROL,
-                if has_prompt {
-                    Style::Plain
-                } else {
-                    Style::Disabled
-                },
-                move |studio: &mut Studio, tx| {
-                    tx.copy(copy_text.clone());
-                    studio.session.jobs.note("已复制提示词");
-                },
-            )
-            .absolute(action_right - 64., action_top),
-        )
-        .child(
+    if drama_media {
+        panel = panel.child(
             super::writing::expand("node-expand", s.draft.expanded, 28.)
-                .absolute(action_right - 36., action_top),
+                .absolute(pw - 41., if ph >= 180. { 13. } else { 6. }),
         );
+    } else {
+        panel = panel
+            .child(
+                kit::scaled_tool(
+                    "node-copy-prompt",
+                    "copy",
+                    "复制提示词",
+                    [28.; 2],
+                    tone::font::CONTROL,
+                    if has_prompt {
+                        Style::Plain
+                    } else {
+                        Style::Disabled
+                    },
+                    move |studio: &mut Studio, tx| {
+                        tx.copy(copy_text.clone());
+                        studio.session.jobs.note("已复制提示词");
+                    },
+                )
+                .absolute(action_right - 64., action_top),
+            )
+            .child(
+                super::writing::expand("node-expand", s.draft.expanded, 28.)
+                    .absolute(action_right - 36., action_top),
+            );
+    }
     let large = ph >= 180.;
     let side = if large {
         48.
@@ -349,12 +409,28 @@ pub(super) fn build_panel(
     } else {
         36.
     };
-    if n.kind != Kind::Audio {
+    if n.kind != Kind::Audio && (!lower_refs || linked) {
         panel = panel.child(references::strip(s, n, action_right, side, large, compact));
+        if character && s.board.inputs(id).is_empty() && pw >= 264. {
+            panel = panel.child(super::drama::idea_button(s).absolute(
+                side + 30.,
+                if large {
+                    16.
+                } else if compact {
+                    6.
+                } else {
+                    12.
+                },
+            ));
+        }
     }
 
-    let prompt_y = if n.kind == Kind::Audio {
+    let prompt_y = if lower_refs && !linked && (n.kind == Kind::Text || !large) {
+        tone::space::MD
+    } else if n.kind == Kind::Audio {
         14.
+    } else if drama && large {
+        86.
     } else if large {
         78.
     } else if compact {
@@ -369,28 +445,59 @@ pub(super) fn build_panel(
             .prefs_for(id)
             .is_some_and(|p| p.video_mode == render::VideoMode::FirstLastFrame);
     let placeholder = match n.kind {
+        Kind::Text if drama => match n.role() {
+            crate::canvas::AssetRole::Script => "描述故事设定、人物关系和这一场的剧情，@引用素材",
+            crate::canvas::AssetRole::Storyboard => "描述镜头、景别与动作，@引用剧本或角色",
+            crate::canvas::AssetRole::Dialogue => "描述说话人、语气和台词要求，@引用素材",
+            crate::canvas::AssetRole::Note => "记录调度、表演和拍摄要求，@引用素材",
+            _ => "描述你想创作的故事、场景或角色，例如：迷路的机器人在雨夜寻找回家的线索",
+        },
         Kind::Text => "描述你想写什么。添加文字、图像、视频或音频节点作为参考。",
+        Kind::Video if drama => "描述你想要生成的短片内容，@引用素材",
         Kind::Image if has_linked_text => "已连接文字参考，可直接生成，或补充画面描述…",
         Kind::Video if is_fl2v && has_linked_text => {
             "已连接文字参考，可直接生成，或补充首尾帧过渡描述…"
         }
         Kind::Video if is_fl2v => "结合首尾帧图片，描述画面过渡与镜头运动…",
         Kind::Video if has_linked_text => "已连接文字参考，可直接生成，或补充镜头描述…",
+        Kind::Image if drama => match n.role() {
+            crate::canvas::AssetRole::Character => "描述角色的外貌、神态和服饰，@引用素材",
+            crate::canvas::AssetRole::Scene => "描述场景的空间、时间和光线，@引用素材",
+            crate::canvas::AssetRole::Prop => "描述道具的造型、材质和细节，@引用素材",
+            _ => "描述你想要生成的画面内容，@引用素材",
+        },
         Kind::Image => "描述想要的画面，或添加一张参考图…",
         Kind::Video => "描述画面、人物和镜头运动…",
+        Kind::Audio if drama => "根据文字生成对白、音效和配乐。",
         Kind::Audio => "描述想要的语音、音乐或音效…",
+        Kind::Stage3D if drama => "描述想要搭建的场景，支持通过参考图创建",
         Kind::Stage3D => "3D 导演台场景描述…",
+        Kind::Timeline => "剪辑说明…",
     };
     // Use all space between the reference strip and the footer. Only the
     // text viewport scrolls, never the node controls.
-    let field_h =
-        if s.shell.work.stage == shell::Stage::Assets && !s.draft.expanded && n.kind != Kind::Audio
-        {
-            2. * tone::metrics::PROMPT_LINE
+    let field_h = if drama_media {
+        let room = ph - super::drama::gap(ph) - tone::metrics::HIT - prompt_y;
+        // At 116pt there is exactly enough space between the thumbnails
+        // and action row for two full lines. Only then use extra padding.
+        room - (room - 2. * tone::metrics::MEDIA_PROMPT_LINE).clamp(0., tone::space::XS)
+    } else if !drama
+        && s.shell.work.stage == shell::Stage::Assets
+        && !s.draft.expanded
+        && n.kind != Kind::Audio
+    {
+        2. * tone::metrics::PROMPT_LINE
+    } else {
+        (ph - prompt_y - if large { 58. } else { 48. }).max(tone::metrics::PROMPT_LINE)
+    };
+    let field_w = pw
+        - if n.kind == Kind::Audio || (lower_refs && !linked && !large) {
+            86.
+        } else if drama {
+            46.
         } else {
-            (ph - prompt_y - if large { 58. } else { 48. }).max(tone::metrics::PROMPT_LINE)
+            32.
         };
-    let field_w = pw - if n.kind == Kind::Audio { 86. } else { 32. };
     let mut style = TextStyle::new(tone::font::CONTROL, tone::font::NORMAL);
     let field_h = if s.ordinary_media(n) {
         let line = tone::metrics::MEDIA_PROMPT_LINE;
@@ -436,6 +543,12 @@ pub(super) fn build_panel(
             "节点描述"
         })
         .key("node-prompt")
+        .on_focus_change(move |s: &mut Studio, focused, tx| {
+            if drama && focused && s.draft.popover_open() {
+                s.draft.close_popover();
+                tx.instant();
+            }
+        })
         .pill_style(mark_style)
         .on_key_preview(move |s: &mut Studio, key, tx| {
             if media_prompt
@@ -470,20 +583,46 @@ pub(super) fn build_panel(
             }
             false
         })
-        .color(c(tone::INK))
-        .placeholder(placeholder, c(tone::PLACEHOLDER))
+        .color(c(if drama { d::INK } else { tone::INK }))
+        .placeholder(
+            placeholder,
+            c(if drama {
+                d::PLACEHOLDER
+            } else {
+                tone::PLACEHOLDER
+            }),
+        )
         .caret(c(tone::BLUE), c(tone::SELECTION));
     panel = panel.child(
         paida_ui::paint::text_viewport(format!("node-prompt-scroll-{id}"), input, field_w, field_h)
-            .absolute(tone::space::MD, prompt_y),
+            .absolute(
+                if drama && n.kind != Kind::Audio {
+                    23.
+                } else {
+                    tone::space::MD
+                },
+                prompt_y,
+            ),
     );
 
     // Bottom control bar by node kind.
-    match n.kind {
+    let panel = match n.kind {
+        Kind::Image | Kind::Video if drama_media => super::drama::footer(s, n, pw, ph, panel),
         Kind::Image | Kind::Video => media::bottom_bar(s, n, pw, ph, panel),
+        Kind::Audio if drama => super::drama::audio_footer(s, n, pw, ph, panel),
         Kind::Audio => audio_bottom_bar(s, n, pw, ph, panel),
+        Kind::Stage3D if drama => super::drama::stage_footer(s, n, pw, ph, panel),
         Kind::Text => super::writing::bottom(s, n, pw, ph, stop_in_panel, panel),
-        Kind::Stage3D => panel,
+        Kind::Stage3D | Kind::Timeline => panel,
+    };
+    if with_sheet {
+        el().key("edit-panel")
+            .size(pw, outer_h)
+            .absolute(px, outer_y)
+            .child(super::drama::character_actions(id, pw))
+            .child(panel)
+    } else {
+        panel
     }
 }
 

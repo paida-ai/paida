@@ -10,7 +10,12 @@ use paida_ui::{
 };
 use rune::{Cursor, El, SurfaceFit, Tx, col, el, row};
 
+mod drama;
+
 pub fn card(s: &Studio, n: &Node, x: f32, y: f32, nw: f32, nh: f32) -> El {
+    if s.drama_canvas() {
+        return drama::view(s, n, [x, y, nw, nh]);
+    }
     let id = n.id;
     let stage = n.stage.as_ref();
     let cam_count = stage.map_or(1, |st| st.camera_count.max(1));

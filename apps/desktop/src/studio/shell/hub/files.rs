@@ -193,7 +193,7 @@ impl FileEntry {
             Some(Kind::Image) => self.is_image,
             Some(Kind::Video) => self.is_video,
             Some(Kind::Audio) => self.is_audio,
-            Some(Kind::Text | Kind::Stage3D) => false,
+            Some(Kind::Text | Kind::Stage3D | Kind::Timeline) => false,
         };
         kind_ok && (query.is_empty() || self.name_lower.contains(query))
     }
@@ -627,6 +627,12 @@ fn read_script(path: &Path) -> Result<String, String> {
     Ok(script.to_owned())
 }
 impl Studio {
+    pub(in crate::studio) const SCRIPT_BYTES: usize = MAX_SCRIPT;
+
+    pub(in crate::studio) fn read_card_script(path: &Path) -> Result<String, String> {
+        read_script(path)
+    }
+
     pub(in crate::studio::shell) fn poll_links(&mut self, tx: &mut Tx) -> bool {
         let context_ok = self
             .shell
@@ -681,7 +687,8 @@ impl Studio {
         source: Source,
         tool: Option<Tool>,
     ) {
-        if !image(&path) && (tool.is_some() || (!video(&path) && !audio(&path))) || !path.is_file() {
+        if !image(&path) && (tool.is_some() || (!video(&path) && !audio(&path))) || !path.is_file()
+        {
             self.session.jobs.note(if tool.is_some() {
                 "请选择可读取的图片"
             } else {

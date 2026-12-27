@@ -94,6 +94,21 @@ pub struct CloneNodes {
     pub keep_external_inputs: bool,
 }
 
+/// Copy from the active canvas to another live canvas in this same project.
+/// Node IDs are the only inputs. Filesystem paths and media bytes are forbidden.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CopyToCanvas {
+    /// 1–64 distinct nodes, including dependencies if enabled.
+    pub node_ids: Vec<Id>,
+    pub target_canvas_id: Id,
+    /// Explicitly authorize adding missing upstream nodes to this copy.
+    #[serde(default)]
+    pub include_upstream: bool,
+    /// Top-left of the copied selection in target world coordinates.
+    pub anchor: Option<Point>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArrangeNodes {

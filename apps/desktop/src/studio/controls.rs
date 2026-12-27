@@ -40,6 +40,25 @@ pub(super) fn icon(
 }
 
 impl Studio {
+    /// Keep live corner motion local. Commit one atomic geometry change on release.
+    pub(super) fn commit_node_resize(
+        &mut self,
+        node_id: crate::canvas::Id,
+        position: crate::canvas::Point,
+        size: crate::canvas::Point,
+    ) -> bool {
+        let ok = self.edit(paida_service::Operation::Resize(
+            paida_service::operations::Resize {
+                node_id,
+                position: Some(position),
+                size,
+            },
+        ));
+        if ok {
+            self.session.save_soon();
+        }
+        ok
+    }
     pub(super) fn add_node(&mut self, kind: Kind) {
         let [w, h] = self.editor.viewport.get();
         // On the first blank writing card, leave room for the two fixed-size
@@ -66,6 +85,7 @@ impl Studio {
                 Kind::Video => "视频",
                 Kind::Audio => "音频",
                 Kind::Stage3D => "3D 导演台",
+                Kind::Timeline => "多轨剪辑器",
             },
         );
         self.create_node(kind, position, title);
@@ -92,6 +112,7 @@ impl Studio {
             Kind::Video => Type::Video,
             Kind::Audio => Type::Audio,
             Kind::Stage3D => Type::Stage3d,
+            Kind::Timeline => Type::Timeline,
         };
         self.edit(paida_service::Operation::Create(Create {
             square_text: matches!(kind, Type::Text),

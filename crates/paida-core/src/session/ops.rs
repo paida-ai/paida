@@ -186,7 +186,7 @@ impl Session {
             }
             let links_to_add: Vec<(Id, Id)> = s
                 .board
-                .touching(&unique)
+                .stored_touching(&unique)
                 .filter_map(|(a, b)| {
                     if let (Some(&na), Some(&nb)) = (map.get(&a), map.get(&b)) {
                         Some((na, nb))

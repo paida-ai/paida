@@ -51,8 +51,19 @@ pub(super) fn overlay(
     // Anchor directly above the bottom control bar (Jimeng Screenshots 2 & 3),
     // keeping the trigger pills visible underneath and giving generous headroom
     // below the top window header bar.
-    let anchor_y = py + ph - if ph >= 180. { 50. } else { 44. };
+    let drama = s.drama_canvas();
+    let anchor_y = py + ph
+        - if drama {
+            tone::metrics::HIT + super::drama::gap(ph)
+        } else if ph >= 180. {
+            50.
+        } else {
+            44.
+        };
+    let bounds = [left_safe, top_safe, right_safe, h];
     let pop = match which {
+        NodePopover::Drama(which) => super::drama::menu(s, n, which, bounds),
+        NodePopover::Character => super::drama::character_sheet(s, bounds),
         NodePopover::TextReference(source) => super::composer::ref_picker::preview(
             s,
             n.id,
@@ -65,9 +76,12 @@ pub(super) fn overlay(
             let top = if below + 60. <= h { below } else { bar_y - 52. };
             super::writing::paper_menu(n, left, top.max(top_safe))
         }
-        NodePopover::Model if n.kind == Kind::Text => s.writing_model_menu(
+        NodePopover::Model if matches!(n.kind, Kind::Text | Kind::Stage3D) => s.writing_model_menu(
             n.id,
-            [px + tone::space::MD, anchor_y],
+            [
+                px + tone::space::MD + if drama { 68. } else { 0. },
+                anchor_y,
+            ],
             [
                 left_safe,
                 top_safe,
@@ -75,13 +89,29 @@ pub(super) fn overlay(
                 h - tone::space::XS,
             ],
         ),
-        NodePopover::Model => model_popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe),
+        NodePopover::Model => {
+            let menu = model_popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe);
+            if drama && !avoiding {
+                menu.anchored(
+                    "pick-provider",
+                    rune::Side::Top,
+                    rune::Align::Start,
+                    tone::space::SM,
+                )
+                .anchored_in("surface")
+                .anchored_round()
+            } else {
+                menu
+            }
+        }
         NodePopover::Params if n.kind == Kind::Audio => {
             audio_params_popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe)
         }
+        NodePopover::Params if drama => super::drama::options(s, n, bounds),
         NodePopover::Params => {
             media_params_popover(s, n, px, anchor_y, right_safe, h, left_safe, top_safe)
         }
+        NodePopover::VideoMode if drama => super::drama::mode_menu(s, n, anchor_y, h),
         NodePopover::VideoMode => {
             let menu = super::composer::keyframes::mode_popover(
                 s, n, px, anchor_y, right_safe, h, left_safe, top_safe,
@@ -169,26 +199,40 @@ pub(super) fn overlay(
                 .anchored_round()
         }
     };
-    stage.child(
-        el().size(w, h)
-            .absolute(0., 0.)
-            .child(
-                el().key("dismiss-node-popover")
-                    .size(w, h)
-                    .absolute(0., 0.)
-                    .on_wheel_any(|_, _| true)
-                    .on_magnify(|_: &mut Studio, _, _| true)
-                    .on_press(|s: &mut Studio, tx: &mut Tx| {
-                        s.draft.close_popover();
-                        tx.instant();
-                    })
-                    .on_secondary_press_local(|s: &mut Studio, _, tx| {
-                        s.draft.close_popover();
-                        tx.instant();
-                    }),
-            )
-            .child(pop),
-    )
+    let stage = if keep_tools_live(s, n) {
+        stage
+    } else {
+        stage.child(dismiss(w, h))
+    };
+    stage.child(el().size(w, h).absolute(0., 0.).child(pop))
+}
+
+/// Place the outside-click target beneath the two live command bars so that
+/// moving directly from one picker to another takes a single press.
+pub(super) fn keep_tools_live(s: &Studio, n: &Node) -> bool {
+    s.drama_canvas()
+        && matches!(
+            n.kind,
+            Kind::Image | Kind::Video | Kind::Audio | Kind::Text | Kind::Stage3D
+        )
+        && n.camera().is_none()
+        && !s.draft.expanded
+        && matches!(s.draft.popover,Some(which) if which!=NodePopover::Character)
+}
+pub(super) fn dismiss(w: f32, h: f32) -> El {
+    el().key("dismiss-node-popover")
+        .size(w, h)
+        .absolute(0., 0.)
+        .on_wheel_any(|_, _| true)
+        .on_magnify(|_: &mut Studio, _, _| true)
+        .on_press(|s: &mut Studio, tx: &mut Tx| {
+            s.draft.close_popover();
+            tx.instant();
+        })
+        .on_secondary_press_local(|s: &mut Studio, _, tx| {
+            s.draft.close_popover();
+            tx.instant();
+        })
 }
 
 fn model_popover(
@@ -527,7 +571,12 @@ fn ref_popover(
             .nodes
             .values()
             .rev()
-            .filter(|other| !blocked.contains(&other.id) && (any_kind || other.kind == Kind::Image))
+            .filter(|other| {
+                !blocked.contains(&other.id)
+                    && other.kind != Kind::Timeline
+                    && (n.kind != Kind::Timeline || matches!(other.kind, Kind::Video | Kind::Audio))
+                    && (any_kind || other.kind == Kind::Image)
+            })
             .collect()
     };
     let pop_w = 276_f32.min(w - left_safe - 12.);
@@ -596,6 +645,7 @@ fn ref_popover(
                                 Kind::Video => "video",
                                 Kind::Audio => "wave",
                                 Kind::Stage3D => "stage3d",
+                                Kind::Timeline => "filmstrip",
                                 Kind::Text => "text",
                             }
                         },
@@ -664,6 +714,7 @@ fn linked_reference(target: Id, source: &Node, width: f32, height: f32) -> El {
         Kind::Video => "video",
         Kind::Audio => "wave",
         Kind::Stage3D => "stage3d",
+        Kind::Timeline => "filmstrip",
     };
     let body_w = width - metrics::HIT - space::XXS;
     let locate = action(

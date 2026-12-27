@@ -43,6 +43,24 @@ impl Studio {
         tx.instant();
     }
 
+    // Snap one anchor only. All selected cards share its delta so a drag
+    // never changes spacing inside a storyboard. The preview and the final
+    // project command use the same calculation.
+    fn snapped_drag(&self, id: crate::canvas::Id, delta: [f32; 2]) -> [f32; 2] {
+        if !self.drama_grid_enabled() || delta[0].hypot(delta[1]) < 4. {
+            return delta;
+        }
+        let Some(node) = self.board.get(id) else {
+            return delta;
+        };
+        let zoom = self.board.view.zoom;
+        let pitch = (18. * zoom).clamp(10., 40.);
+        std::array::from_fn(|i| {
+            let origin = node.pos[i] * zoom;
+            ((origin + delta[i]) / pitch).round() * pitch - origin
+        })
+    }
+
     pub(in crate::studio) fn drag_movie(&mut self, t: Target, d: &mut Drag, tx: &mut Tx) {
         if d.phase != Phase::Down && d.data == WIRE_GESTURE {
             return;
@@ -130,7 +148,7 @@ impl Studio {
                 {
                     self.editor.drag = Some([0., 0.]);
                 } else {
-                    self.editor.drag = Some([d.dx, d.dy]);
+                    self.editor.drag = Some(self.snapped_drag(id, [d.dx, d.dy]));
                 }
             }
             Phase::Up => {
@@ -143,15 +161,19 @@ impl Studio {
                     return;
                 }
                 let z = self.session.board.view.zoom;
+                let displacement = self.snapped_drag(id, [d.dx, d.dy]);
                 self.edit(Operation::Move(Move {
                     node_ids: self.session.selected.clone(),
-                    delta: [d.dx / z, d.dy / z],
+                    delta: displacement.map(|d| d / z),
                 }));
             }
         }
     }
 
     fn change_camera(&mut self, tx: &mut Tx, change: impl Fn(&mut Viewport)) {
+        if self.editor.resize.is_some() {
+            return;
+        }
         let before = self.session.board.view;
         change(&mut self.session.board.view);
         if let Some(pan) = &mut self.editor.right_pan {
@@ -169,7 +191,10 @@ impl Studio {
         if ev.cancelled || !ev.dy.is_finite() {
             return true;
         }
-        if ev.mods.ctrl || (cfg!(target_os = "macos") && ev.mods.cmd) {
+        if ev.mods.ctrl
+            || (cfg!(target_os = "macos") && ev.mods.cmd)
+            || self.drama_mouse_mode() && !ev.precise
+        {
             // Match the 20% notch used by Rune's native Ctrl-wheel pinch
             // path, irrespective of the OS preference for lines per notch.
             let factor = match ev.ticks {

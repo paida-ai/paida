@@ -10,10 +10,10 @@ use rune::{Phase, TextEdit};
 mod chat;
 mod composer;
 mod confirmation;
-mod generation;
 mod context;
 mod dock;
 mod floating;
+mod generation;
 pub(super) use dock::workspace_width;
 mod history;
 mod model_menu;
@@ -96,6 +96,29 @@ impl Studio {
             self.add_reference(id);
         }
         chat::sync_director_state(self);
+    }
+    /// Borrow the existing director for the full-screen cut without changing
+    /// its chat, configured model or permanent dock preference.
+    pub(in crate::studio) fn timeline_director(&mut self) -> (bool, bool) {
+        let previous = (
+            self.shell.work.assistant,
+            self.shell.work.floating.dock.pinned,
+        );
+        if dock::available(self, self.shell.work.window_width.get()) {
+            self.show_director(None);
+            self.shell.work.floating.dock.pinned = true;
+            self.shell.work.panel.snap(1.);
+        }
+        previous
+    }
+    pub(in crate::studio) fn restore_timeline_director(&mut self, previous: (bool, bool)) {
+        self.shell.work.floating.dock.pinned = previous.1;
+        if previous.0 && !self.shell.work.assistant {
+            self.show_director(None);
+        }
+        if !previous.0 && self.shell.work.assistant {
+            self.hide_director();
+        }
     }
     pub(in crate::studio::shell) fn hide_director(&mut self) {
         self.shell.work.assistant = false;
@@ -412,11 +435,38 @@ pub(super) fn draw(s: &Studio, mut root: El, w: f32, h: f32) -> El {
         } else {
             w - 522.
         };
-        let y = if in_canvas {
+        let y = if crate::studio::timeline::expanded(s) {
+            // Leave the two mixer tracks and transport controls accessible.
+            (h - bh - (w / 1200. * 232.).clamp(140., 246.) - 48.).max(62.)
+        } else if in_canvas {
             h - bh - space::MD
         } else {
             top + 12.
         };
+        if s.drama_canvas()
+            && !crate::studio::timeline::expanded(s)
+            && x > (w + metrics::STUDIO_RAIL + metrics::PRODUCTION_DOCK[0]) * 0.5 + 88.
+        {
+            let suggest = controls::action(
+                "project-suggestions",
+                "创作建议",
+                70.,
+                bh,
+                |s: &mut Studio, _| s.show_dialog(hub::Dialog::ShootingIdeas),
+            )
+            .radius(radius::PANEL)
+            .hover(c(ROW.hover))
+            .press(c(ROW.pressed))
+            .child(
+                rune::row()
+                    .size(70., bh)
+                    .center()
+                    .gap(space::XXS)
+                    .child(icon("up", font::SECTION, LESS))
+                    .child(label("建议", font::NAV, LESS)),
+            );
+            root = root.child(suggest.absolute(x - 80., y));
+        }
         root = root.child(paida_ui::hint::<Studio>(button, "agent-on", tip).absolute(x, y));
     }
     root

@@ -429,6 +429,9 @@ fn ref_badge(s: &Studio, node: Option<&crate::canvas::Node>) -> El {
         Kind::Text => rect(3., 3., SIZE, SIZE, radius::SMALL, CARD)
             .center()
             .child(icon("text", 13., LESS)),
+        Kind::Timeline => rect(3., 3., SIZE, SIZE, radius::SMALL, CARD)
+            .center()
+            .child(icon("filmstrip", 13., LESS)),
         Kind::Stage3D => rect(3., 3., SIZE, SIZE, radius::SMALL, CARD)
             .center()
             .child(icon("cube", 13., BLUE)),
@@ -474,6 +477,7 @@ fn reference_strip(s: &Studio, w: f32, two_rows: bool, images_on: bool) -> (El, 
                 },
                 Kind::Text => format!("移除引用 {title}"),
                 Kind::Stage3D => format!("移除 3D 导演台引用 {title}"),
+                Kind::Timeline => format!("移除剪辑器引用 {title}"),
             },
         };
         let name_w = name

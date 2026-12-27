@@ -164,7 +164,16 @@ pub(in crate::studio) fn overlay(s: &Studio, menu: Menu, window_w: f32, h: f32) 
     let items = menu.items();
     let mw = 188.;
     let mh = metrics::HIT * items.len() as f32 + space::XS;
-    let x = (left + if menu == Menu::Zoom { 76. } else { 0. }).min(w - mw - space::XS);
+    let x = if s.drama_canvas() {
+        if menu == Menu::Pointer {
+            (w + metrics::STUDIO_RAIL + metrics::PRODUCTION_DOCK[0]) * 0.5 - mw
+        } else {
+            metrics::STUDIO_RAIL + space::MD + (w * 0.5 - 192.).clamp(120., 346.) - mw
+        }
+    } else {
+        left + if menu == Menu::Zoom { 76. } else { 0. }
+    };
+    let x = x.clamp(space::XS, (w - mw - space::XS).max(space::XS));
     let y = (top - mh - space::XS).max(metrics::TITLE_BAR + space::XXS);
     let mut popup = rect(x, y, mw, mh, radius::MENU, tone::MENU)
         .key(if menu == Menu::Zoom {
@@ -371,7 +380,7 @@ pub(super) fn bar(s: &Studio, left: f32, w: f32, h: f32) -> El {
     bar
 }
 
-fn minimap(s: &Studio, w: f32, h: f32) -> Option<El> {
+pub(in crate::studio) fn minimap(s: &Studio, w: f32, h: f32) -> Option<El> {
     let [l, t, r, b] = bounds(s.board.nodes.values())?;
     let scale = (178. / (r - l).max(1.)).min(100. / (b - t).max(1.));
     let origin = [99. - (l + r) * scale * 0.5, 60. - (t + b) * scale * 0.5];

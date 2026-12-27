@@ -7,6 +7,16 @@ use paida_service::{
 
 impl Studio {
     pub fn editor_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.editor.transfer.is_some() {
+            return send::key(self, e, tx);
+        }
+        if self.editor.resize.is_some() {
+            if e.key == Key::Escape {
+                self.editor.resize = None;
+                tx.instant();
+            }
+            return true;
+        }
         if let Some(picker) = self.editor.tag_picker {
             return picker.key(self, e, tx);
         }

@@ -594,7 +594,7 @@ impl Session {
                 }
                 clip.prompt = Some(data.prompt);
                 clip.generation = Some(data.origin);
-                if n.roll.is_empty() {
+                if n.roll.is_empty() && !self.keep_drama_card_size() {
                     let a = clip.width as f32 / clip.height as f32;
                     let w = 426_f32.min(430. * a);
                     n.size = [w, w / a];
@@ -623,7 +623,9 @@ impl Session {
                     sibling
                 };
                 let mut n = self.node(dest)?.clone();
-                n.size = size;
+                if dest != id || !self.keep_drama_card_size() {
+                    n.size = size;
+                }
                 n.image = Some(file);
                 n.recipe = None;
                 n.generation = Some(data.origin);

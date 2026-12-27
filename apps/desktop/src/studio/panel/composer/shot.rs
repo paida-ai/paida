@@ -172,7 +172,7 @@ impl Studio {
     }
 }
 
-pub(super) fn slot_available(s: &Studio, target: Id, kind: Kind) -> usize {
+pub(in crate::studio::panel) fn slot_available(s: &Studio, target: Id, kind: Kind) -> usize {
     let Some(node) = s.board.get(target) else {
         return 0;
     };

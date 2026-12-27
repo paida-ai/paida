@@ -1,6 +1,7 @@
 //! Paida visual vocabulary. No Rune, platform, model or project dependencies.
 //! Each semantic color carries both appearances. Only the renderer resolves it.
 pub mod artwork;
+pub mod drama;
 mod variants;
 pub use variants::*;
 #[path = "metrics.rs"]

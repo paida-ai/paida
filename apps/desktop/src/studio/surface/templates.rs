@@ -62,8 +62,14 @@ fn mini_diagram(kind: TemplateKind, w: f32, h: f32) -> El {
         let [_bw, bh] = nb.kind.default_size();
         links = links.stroke(
             vec![
-                [ox + (na.offset[0] + aw) * scale, oy + (na.offset[1] + ah * 0.5) * scale],
-                [ox + nb.offset[0] * scale, oy + (nb.offset[1] + bh * 0.5) * scale],
+                [
+                    ox + (na.offset[0] + aw) * scale,
+                    oy + (na.offset[1] + ah * 0.5) * scale,
+                ],
+                [
+                    ox + nb.offset[0] * scale,
+                    oy + (nb.offset[1] + bh * 0.5) * scale,
+                ],
             ],
             1.2,
             c(tone::CONNECTOR),
@@ -77,7 +83,7 @@ fn mini_diagram(kind: TemplateKind, w: f32, h: f32) -> El {
             Kind::Image => tone::GRID,
             Kind::Video => tone::BLUE,
             Kind::Audio => tone::TAGS[0],
-            Kind::Stage3D => tone::BLUE,
+            Kind::Stage3D | Kind::Timeline => tone::BLUE,
         };
         canvas_el = canvas_el.child(
             el().size((nw * scale).max(10.), (nh * scale).max(8.))
@@ -93,7 +99,11 @@ fn mini_diagram(kind: TemplateKind, w: f32, h: f32) -> El {
 pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> El {
     let dw = (w - 64.).clamp(480., 760.);
     let cols = if dw >= 660. { 2 } else { 1 };
-    let card_w = if cols == 2 { (dw - 56.) * 0.5 } else { dw - 40. };
+    let card_w = if cols == 2 {
+        (dw - 56.) * 0.5
+    } else {
+        dw - 40.
+    };
     let card_h = 152.;
     let rows = TemplateKind::ALL.len().div_ceil(cols);
     let dh = 86. + rows as f32 * card_h + (rows - 1) as f32 * 14. + 24.;
@@ -120,8 +130,12 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32) -> El {
                 .child(label("从模板开始", font::TITLE, tone::INK)),
         )
         .child(
-            label("仅生成节点、连线与编组，不含示例媒体，可一次撤销清空", font::CAPTION, tone::MUTED)
-                .absolute(20., 48.),
+            label(
+                "仅生成节点、连线与编组，不含示例媒体，可一次撤销清空",
+                font::CAPTION,
+                tone::MUTED,
+            )
+            .absolute(20., 48.),
         )
         .child(
             kit::tool(

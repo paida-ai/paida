@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 mod actions;
 pub(in crate::studio) mod composer;
+mod drama;
 mod duration;
 mod media;
 mod media_tools;
@@ -27,6 +28,8 @@ pub(super) use writing::paper;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NodePopover {
     Model,
+    Drama(drama::Menu),
+    Character,
     Params,
     VideoMode,
     FrameSlot(bool),
@@ -63,6 +66,9 @@ pub(in crate::studio) struct NodePrefs {
     pub audio_cap: Option<AudioCapabilityKind>,
     pub audio_voice: Option<String>,
     pub audio_seconds: Option<u32>,
+    /// Tab-local 3D writing guidance. Never persisted as generation settings.
+    stage_cast: Option<&'static str>,
+    stage_ratio: Option<&'static str>,
 }
 
 pub(super) struct Draft {
@@ -77,6 +83,10 @@ pub(super) struct Draft {
     group: Option<u64>,
     pub(super) popover: Option<NodePopover>,
     pub(super) model_search: TextEdit,
+    duration_edit: Option<TextEdit>,
+    video_references_only: bool,
+    drama_origin: Option<drama::Menu>,
+    character: drama::CharacterEditor,
     pub(super) strength_open: bool,
     saved_prefs: HashMap<Id, NodePrefs>,
     changed_prefs: std::collections::BTreeSet<Id>,
@@ -131,6 +141,10 @@ impl Draft {
             group: None,
             popover: None,
             model_search: TextEdit::new(""),
+            duration_edit: None,
+            video_references_only: false,
+            drama_origin: None,
+            character: Default::default(),
             strength_open: false,
             saved_prefs: persist::load(board),
             changed_prefs: Default::default(),
@@ -177,16 +191,23 @@ impl Draft {
     }
     pub fn close_popover(&mut self) {
         self.strength_open = false;
+        self.drama_origin = None;
+        self.character = Default::default();
         self.popover = None;
         self.model_search = TextEdit::new("");
+        self.duration_edit = None;
+        self.video_references_only = false;
     }
     pub fn toggle_popover(&mut self, which: NodePopover) {
         if self.popover == Some(which) {
             self.close_popover();
         } else {
             self.strength_open = false;
+            self.drama_origin = None;
             self.popover = Some(which);
             self.model_search = TextEdit::new("");
+            self.duration_edit = None;
+            self.video_references_only = false;
         }
     }
 }
@@ -201,6 +222,7 @@ pub(super) fn panel_backing(w: f32, h: f32) -> El {
 impl Studio {
     pub(super) fn sync_text(&mut self) -> bool {
         let mut dirty = self.sync_shot_settings();
+        dirty |= self.sync_story_prompt();
         // A completed job or a command can change the card between polls.
         // A stale editor must never overwrite a new, undoable document.
         if let Some(id) = self.draft.owner
@@ -325,7 +347,7 @@ impl Studio {
             }
         }
     }
-    fn download(&mut self, id: Id, tx: &mut Tx) {
+    pub(super) fn download(&mut self, id: Id, tx: &mut Tx) {
         let Some(node) = self.session.board.get(id) else {
             return;
         };
@@ -340,7 +362,17 @@ impl Studio {
         else {
             return;
         };
-        let source = self.session.root.join(source);
+        self.save_media_copy(self.session.root.join(source), tx);
+    }
+
+    pub(in crate::studio) fn download_main_take(&mut self, id: Id, tx: &mut Tx) {
+        let Some(take) = self.board.get(id).and_then(|n| n.roll.main()) else {
+            return;
+        };
+        self.save_media_copy(self.session.root.join(&take.file), tx);
+    }
+
+    fn save_media_copy(&self, source: std::path::PathBuf, tx: &mut Tx) {
         let options = FileDialogOptions {
             title: "导出当前素材".into(),
             ..Default::default()
@@ -365,6 +397,12 @@ impl Studio {
     }
 }
 
+/// Minimum lower edge to keep available for the selected shot on a short
+/// canvas. Card actions use this same budget to avoid the attached editor.
+pub(in crate::studio) fn drama_composer_reserve(kind: Kind) -> f32 {
+    drama::FRAME_BOTTOM + if kind == Kind::Audio { 120. } else { 116. }
+}
+
 pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f32; 4]]) -> El {
     // An incoming project edit can select a new node while a wire still owns
     // the gesture. A prompt above it must not cover the reconnect handles.
@@ -384,9 +422,37 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
     let Some(n) = s.session.board.get(id) else {
         return stage;
     };
-    if n.kind == Kind::Stage3D {
+    let storyboard = s.drama_canvas() && n.role() == crate::canvas::AssetRole::Storyboard;
+    let empty_script = s.drama_canvas()
+        && n.role() == crate::canvas::AssetRole::Script
+        && n.prompt.trim().is_empty()
+        && s.draft.media_prompt != Some(true);
+    if (n.kind == Kind::Timeline || storyboard || empty_script)
+        && s.draft.popover == Some(NodePopover::InputPort)
+    {
+        let [x, y] = s.location(id);
+        return popovers::overlay(
+            s,
+            n,
+            x,
+            y,
+            [x, y],
+            n.size[1] * s.board.view.zoom,
+            w,
+            h,
+            stage,
+        );
+    }
+    if storyboard {
+        return s.storyboard_inspector(n, w, h, stage);
+    }
+    if empty_script {
         return stage;
     }
+    if n.kind == Kind::Timeline || (n.kind == Kind::Stage3D && !s.drama_canvas()) {
+        return stage;
+    }
+    let drama_panel = drama::panel_enabled(s, n);
     let [x, y] = s.location(id);
     let zoom = s.session.board.view.zoom;
     let nw = n.size[0] * zoom;
@@ -428,8 +494,42 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
     };
     let left = s.shell.left(w);
     let lane = placement::Lane::for_node(s, w, h, cx);
+    // Keep a short-window toolbar out of the floating asset library button.
+    let toolbar_lane = if s.drama_canvas() && y < 228. && lane.width() > 410. {
+        placement::Lane {
+            left: lane.left + 84.,
+            ..lane
+        }
+    } else {
+        lane
+    };
+    let video_outline = if drama_panel && n.kind == Kind::Video {
+        drama::VIDEO_OUTLINE
+    } else {
+        0.
+    };
+    let toolbar_clearance = tone::metrics::COMMAND + drama::BAR_GAP + video_outline;
+    let top_limited = s.drama_canvas() && y < toolbar_clearance + 104.;
+    let drama_tools =
+        (s.drama_canvas() && n.camera().is_none() && n.kind != Kind::Text).then(|| {
+            drama::Toolbar::new(
+                n,
+                open,
+                pending_count > 0 || recoverable_count > 0,
+                if top_limited {
+                    (nw - 132.).clamp(260., 348.).min(toolbar_lane.width())
+                } else {
+                    toolbar_lane.width()
+                },
+            )
+        });
     let compact_tools = lane.width() < natural_width;
-    let tools_width = if let Some(bar) = &media_bar {
+    let drama_text = drama_panel && n.kind == Kind::Text;
+    let tools_width = if drama_text {
+        drama::writing_width(toolbar_lane.width())
+    } else if let Some(bar) = &drama_tools {
+        bar.width()
+    } else if let Some(bar) = &media_bar {
         bar.width(compact_tools)
     } else if compact_tools {
         natural_width.min(304.).min(lane.width())
@@ -437,11 +537,22 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
         natural_width
     };
     let bar_max = lane.right - tools_width;
-    let bar_min = lane.left.min(bar_max);
+    let bar_min = toolbar_lane.left.min(bar_max);
     let bar_left = (cx - tools_width * 0.5).clamp(bar_min, bar_max);
-    let mut lower_edge = y + nh;
+    let mut lower_edge = y + nh + video_outline;
     let mut playback_height = 64.;
-    let (bar_x, bar_y) = if media {
+    let mut toolbar_height = tone::metrics::COMMAND;
+    let (bar_x, bar_y) = if top_limited && drama_panel && y >= 140. {
+        // A short canvas cannot reserve 80pt for tools. Keep the controls
+        // above the title and the corner actions, with a smaller vertical
+        // inset when necessary. Width still considers the assets shortcut.
+        let title = (tone::space::LG + tone::space::XS) * zoom.clamp(0.65, 1.18);
+        let bottom = y - title - tone::space::HAIR;
+        toolbar_height = (bottom - 96.).clamp(tone::space::LG, tone::metrics::COMMAND);
+        (bar_left, (bottom - toolbar_height).max(94.))
+    } else if (drama_panel || drama_tools.is_some()) && y >= toolbar_clearance + 104. {
+        (bar_left, y - toolbar_clearance)
+    } else if media {
         let mut overlays = if n.kind == Kind::Video && !n.roll.is_empty() {
             super::movie::card_overlays(nw, nh, n.roll.len())
         } else {
@@ -469,12 +580,26 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
     } else {
         (bar_left.max(321.).min(w - tools_width - 12.), 14.)
     };
-    let [bar_x, bar_y] = lane.clear_titles([bar_x, bar_y], tools_width, [x, y, nw, nh], headers);
+    let [bar_x, bar_y] = if drama_panel {
+        toolbar_lane.clear_drama_titles(s, id, [bar_x, bar_y], tools_width, [x, y, nw, nh], headers)
+    } else {
+        toolbar_lane.clear_titles([bar_x, bar_y], tools_width, [x, y, nw, nh], headers)
+    };
+    if popovers::keep_tools_live(s, n) {
+        stage = stage.child(popovers::dismiss(w, h));
+    }
     if !s.draft.expanded
         && s.session.jobs.text_task(n.id).is_none()
-        && (!s.draft.popover_open() || s.draft.popover == Some(NodePopover::Paper))
+        && (drama_panel
+            || drama_tools.is_some()
+            || !s.draft.popover_open()
+            || s.draft.popover == Some(NodePopover::Paper))
     {
-        let bar = if n.kind == Kind::Text {
+        let bar = if drama_text {
+            drama::writing_toolbar(s, n, bar_x, bar_y, tools_width, toolbar_height)
+        } else if let Some(tools) = &drama_tools {
+            tools.render(s, id, bar_x, bar_y, toolbar_height)
+        } else if n.kind == Kind::Text {
             writing::toolbar(s, n, bar_x, bar_y)
         } else if let Some(bar) = &media_bar {
             bar.build(compact_tools, bar_x, bar_y)
@@ -492,7 +617,10 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
         stage = stage.child(bar);
     }
     if n.camera().is_some() || !open {
-        if s.draft.popover == Some(NodePopover::InputPort) {
+        if matches!(
+            s.draft.popover,
+            Some(NodePopover::InputPort | NodePopover::Drama(_))
+        ) {
             return popovers::overlay(s, n, x, y, [bar_x, bar_y], nh, w, h, stage);
         }
         return stage;
@@ -500,7 +628,15 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
     let production = s.shell.work.stage == shell::Stage::Assets;
     let [vx, vy, vw, _] = super::controls::view_controls_rect(left, h);
     let [dock_w, dock_h] = tone::metrics::DOCK;
-    let [ideal_w, ideal_h] = if s.shell.enabled {
+    let [ideal_w, ideal_h] = if drama_panel && n.role() == crate::canvas::AssetRole::Character {
+        [752., drama::PROMPT_HEIGHT + 52.]
+    } else if drama_panel {
+        match n.kind {
+            Kind::Text | Kind::Audio => [800., 142.],
+            Kind::Stage3D => [800., 230.],
+            _ => [drama::PROMPT_WIDTH, drama::PROMPT_HEIGHT],
+        }
+    } else if s.shell.enabled {
         tone::metrics::NODE_PROMPT
     } else {
         [nw.clamp(436., 620.), 164.]
@@ -512,7 +648,9 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
     let pw = ideal_w.min(width);
     let px = (cx - 0.5 * pw).clamp(base_left, (safe_right - pw).max(base_left));
     let mut floor = h - tone::space::XS;
-    if production {
+    if drama_panel {
+        floor = h - drama::FRAME_BOTTOM;
+    } else if production {
         floor = h - 68.;
     } else {
         if px < vx + vw + tone::space::XS {
@@ -528,29 +666,34 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
     let upper_edge = bar_y.min(floor);
     let above = upper_edge - top;
     let (minimum, desired) = match n.kind {
-        Kind::Audio => (120., 136.),
+        Kind::Audio => (120., if drama_panel { ideal_h } else { 136. }),
+        _ if drama_panel => (124., ideal_h),
         _ if production => (138., 164.),
         _ => (108., ideal_h),
     };
     // Even when a video is viewed without the desktop shell, the composer
     // must not cover the playback target on a partly offscreen portrait.
     let protect_video = n.kind == Kind::Video && !n.roll.is_empty();
+    let normal_gap = if drama_panel { drama::CARD_GAP } else { 18. };
     let place_above = (s.shell.enabled || protect_video)
-        && below < desired + 18.
+        && below < desired + normal_gap
         && above >= minimum + 10.
         && above > below;
     let room = if place_above { above } else { below };
-    let compact = room < desired + 18.;
+    let compact = room < desired + normal_gap;
+    let min_drama_height = drama_composer_reserve(n.kind) - drama::FRAME_BOTTOM;
     let ph = match n.kind {
+        Kind::Audio if drama_panel => (room - normal_gap).floor().clamp(min_drama_height, ideal_h),
         Kind::Audio if compact => 120.,
         Kind::Audio => 136.,
+        _ if drama_panel => (room - normal_gap).floor().clamp(min_drama_height, ideal_h),
         _ if production && compact => 138.,
         _ if production => 164.,
         _ if compact => (room - 10.).floor().clamp(108., 164.),
         _ if media => media::prompt_height(&s.draft.input.text, pw, room - 18.),
         _ => ideal_h,
     };
-    let gap = if compact { 10. } else { 18. };
+    let gap = if compact { 10. } else { normal_gap };
     let mut py = if place_above {
         upper_edge - ph - gap
     } else {
@@ -570,7 +713,11 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
         }
     }
     let (px, py, pw, ph, compact) = if s.draft.expanded {
-        let pw = width.min(824.);
+        let pw = width.min(if drama_panel {
+            drama::PROMPT_WIDTH
+        } else {
+            824.
+        });
         let ph = (vy - top - tone::space::XL).clamp(186., 540.);
         let bx = base_left + (width - pw) * 0.5;
         let by = top + (vy - top - ph) * 0.5;

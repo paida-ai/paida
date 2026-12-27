@@ -65,6 +65,7 @@ pub(super) fn kind_meta(n: &Node) -> (&'static str, &'static str) {
         Kind::Video => ("视频", "video"),
         Kind::Audio => ("音频", "wave"),
         Kind::Stage3D => ("3D 导演台", "cube"),
+        Kind::Timeline => ("多轨剪辑器", "filmstrip"),
     }
 }
 
@@ -523,6 +524,7 @@ pub(super) fn canvas(s: &Studio, mut panel: El, g: Layout, query: &str, w: f32, 
                     Kind::Video => Some(("视频", false)),
                     Kind::Audio => Some(("音频", false)),
                     Kind::Stage3D => Some(("3D", true)),
+                    Kind::Timeline => Some(("剪辑", true)),
                     _ => None,
                 };
                 let card = Card {

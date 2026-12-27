@@ -14,8 +14,13 @@ mod board;
 mod canvases;
 mod catalog;
 mod drawer;
+mod local;
 mod menus;
+mod viewport;
+pub(super) use local::Local;
 mod picker;
+mod placement;
+pub(in crate::studio) mod storyboard;
 mod welcome;
 use menus::Menu;
 pub(super) use menus::popover;
@@ -24,6 +29,9 @@ pub(super) use welcome::start;
 #[derive(Default)]
 pub(super) struct State {
     pub active: bool,
+    stories: storyboard::Stories,
+    snap_to_grid: bool,
+    mouse_mode: bool,
     drafts: std::collections::BTreeMap<Id, canvases::CanvasDraft>,
     pub list: bool,
     pub open: bool,
@@ -50,9 +58,23 @@ pub(super) struct State {
     tools: usize,
 }
 
+impl Studio {
+    pub(in crate::studio) fn drama_grid_enabled(&self) -> bool {
+        self.drama_canvas() && self.shell.work.production.snap_to_grid
+    }
+
+    pub(in crate::studio) fn drama_mouse_mode(&self) -> bool {
+        self.drama_canvas() && self.shell.work.production.mouse_mode
+    }
+
+    pub(in crate::studio) fn drama_canvas(&self) -> bool {
+        self.board.project_kind() == ProjectKind::Drama && self.shell.work.stage.on_canvas()
+    }
+}
+
 impl State {
     pub(super) fn busy(&self) -> bool {
-        self.menu.is_some()
+        self.menu.is_some() || self.stories.blocking()
     }
     pub(super) fn suspend(&mut self) {
         self.close_menu();
@@ -60,6 +82,7 @@ impl State {
         self.over_edge = false;
         self.query.focused = false;
         self.local.suspend();
+        self.stories.suspend();
     }
     pub(super) fn tick(&mut self, clock: f64, reduce: bool) -> bool {
         let mut dirty = self.slide.step(clock, self.open, duration::PANEL, reduce);
@@ -134,6 +157,7 @@ enum Category {
     Text,
     Panorama,
     Stage3D,
+    Timeline,
 }
 const CATEGORIES: &[Category] = &[
     Category::All,
@@ -149,6 +173,7 @@ const CATEGORIES: &[Category] = &[
     Category::Role(AssetRole::Dialogue),
     Category::Panorama,
     Category::Stage3D,
+    Category::Timeline,
 ];
 
 impl Category {
@@ -161,6 +186,7 @@ impl Category {
             Self::Text => ("文本", "text"),
             Self::Panorama => ("全景", "pano"),
             Self::Stage3D => ("3D 导演台", "stage3d"),
+            Self::Timeline => ("多轨剪辑器", "filmstrip"),
             Self::Role(AssetRole::Character) => ("角色", "person"),
             Self::Role(AssetRole::Scene) => ("场景", "panels"),
             Self::Role(AssetRole::Prop) => ("道具", "cube"),
@@ -176,6 +202,7 @@ impl Category {
             (Kind::Video, _) => Self::Video,
             (Kind::Audio, _) => Self::Audio,
             (Kind::Stage3D, _) => Self::Stage3D,
+            (Kind::Timeline, _) => Self::Timeline,
             (Kind::Image, AssetRole::Plain) if n.camera().is_some() => Self::Panorama,
             (Kind::Image, AssetRole::Plain) => Self::Image,
             (Kind::Text, AssetRole::Plain | AssetRole::Note) => Self::Text,
@@ -265,13 +292,21 @@ impl Studio {
             .board
             .view
             .world([(w + left) * 0.5, (h * 0.48).min(h - 310.)]);
-        let (mut pos, title) =
-            self.session
-                .centered_placement(kind, center, Category::Role(role).spec().0);
-        if let Some(target) = at {
-            let [nw, nh] = kind.default_size();
-            pos = [target[0] - nw * 0.5, target[1] - nh * 0.5];
+        if role == AssetRole::Storyboard && self.board.project_kind() == ProjectKind::Drama {
+            self.add_story(center, at, prompt);
+            return;
         }
+        let size = self.session.creative_size(kind, Some(role));
+        let (base, numbered) = match role {
+            AssetRole::Character => ("未命名角色", true),
+            AssetRole::Scene => ("未命名场景", true),
+            _ => (Category::Role(role).spec().0, false),
+        };
+        let title = self.drama_title(base, numbered);
+        let pos = match at {
+            Some(anchor) => self.drama_position(size, anchor),
+            None => self.drama_position(size, center),
+        };
         if self.edit(Operation::Create(Create {
             square_text: false,
             kind: if kind == Kind::Image {
@@ -291,6 +326,11 @@ impl Studio {
                 if let Some(id) = id {
                     self.locate_node(id, w, h);
                 }
+            }
+            if let Some(id) = id
+                && at.is_none()
+            {
+                self.reveal_drama_card(id, None);
             }
             self.shell.work.production.reset_filter();
         }
@@ -328,6 +368,9 @@ impl Studio {
     pub(super) fn production_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> Option<bool> {
         if self.shell.work.production.menu.is_some() {
             return Some(self.production_menu_key(key, tx));
+        }
+        if let Some(handled) = self.story_keys(key, tx) {
+            return Some(handled);
         }
         if tx.focused() == Some("production-search") {
             if matches!(key.key, Key::Escape | Key::Enter) {

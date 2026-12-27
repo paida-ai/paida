@@ -11,17 +11,17 @@ pub(super) fn draw(s: &Studio, w: f32, h: f32, mut body: El) -> El {
         let button = controls::action(
             "production-library",
             "打开资产库",
-            74.,
+            72.,
             28.,
             |s: &mut Studio, _| {
                 s.shell.open_assets();
             },
         )
-        .fill(c(CARD))
+        .fill(c(drama::POPOVER))
         .radius(radius::SMALL)
         .hover(c(ROW.hover))
         .press(c(ROW.pressed))
-        .child(txt("资产库", font::CAPTION, INK, 10., 5.))
+        .child(txt("资产库", font::BODY, INK, 10., 5.))
         .child(icon("side", 14., LESS).absolute(51., 7.));
         body = body.child(button.absolute(x + space::XS, y + 4.));
     }

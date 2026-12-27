@@ -309,6 +309,30 @@ impl Studio {
                 .is_some_and(|id| self.session.jobs.waiting(id))
     }
 
+    /// The canvas shortcut shares the director's local export review. Opening
+    /// this dialog must never start a render, reuse another stage or submit AI.
+    pub(in crate::studio) fn show_stage_export(&mut self, id: Id, tx: &mut Tx) {
+        if self.session.selected.as_slice() != [id]
+            || self.project_transition_pending()
+            || self.prompt_composing()
+            || self.board.get(id).is_none_or(|n| n.kind != Kind::Stage3D)
+            || self.stage3d.is_open()
+        {
+            return;
+        }
+        self.sync_text();
+        if self.session.jobs.waiting(id) {
+            self.session.jobs.note("请等待片场当前任务结束后再导出");
+            return;
+        }
+        if let Err(error) = self.try_open_stage(id) {
+            self.session.jobs.note(error);
+            return;
+        }
+        self.stage3d.ui.set_mode(StageMode::Dynamic);
+        self.open_stage_export(tx);
+    }
+
     fn open_stage_export(&mut self, tx: &mut Tx) {
         let Some(owner) = self.stage3d.ui.open_node_id else {
             return;

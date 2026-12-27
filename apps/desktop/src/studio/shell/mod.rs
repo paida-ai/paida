@@ -9,6 +9,7 @@ mod gallery;
 mod home;
 pub(super) mod hub;
 mod production;
+pub(in crate::studio) use production::storyboard::storyboard_card;
 mod room;
 pub(in crate::studio) use room::{Stage, Workspace};
 mod preferences;
@@ -42,6 +43,7 @@ pub(super) struct Shell {
     pub library: PathBuf,
     pub work: Workspace,
     production_views: std::collections::BTreeMap<PathBuf, bool>,
+    drama_choices: std::collections::BTreeMap<PathBuf, production::Local>,
     hub: hub::Hub,
     illustrations: paida_ui::illustrations::Atlas,
     pub appearance: Appearance,
@@ -146,6 +148,7 @@ impl Shell {
                 self.production_views.entry(root.clone()).or_insert(false);
             } else {
                 self.production_views.remove(root);
+                self.drama_choices.remove(root);
             }
         }
         self.bind(path);
@@ -419,11 +422,13 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
         let top = metrics::TITLE_BAR;
         el().size(w, h)
             .fill(c(BG))
-            .child(
-                super::stage3d::view::draw(s, w, (h - top).max(200.0))
-                    .absolute(0.0, top),
-            )
+            .child(super::stage3d::view::draw(s, w, (h - top).max(200.0)).absolute(0.0, top))
             .child(strip::view(s, w, insets))
+    } else if super::timeline::expanded(s) {
+        s.shell.work.window_width.set(w);
+        let area = director::workspace_width(s, w);
+        let body = super::timeline::screen(s, w, h, area, insets);
+        director::draw(s, body, w, h)
     } else {
         let mut body = if s.gen_ui.page().is_some() {
             s.creation_page(w, h)
@@ -437,6 +442,7 @@ pub(super) fn window(s: &Studio, cx: &mut Cx<Studio>) -> El {
             if s.shell.work.stage == Stage::Canvas {
                 body = assets::popover(s, w, h, body);
             } else if s.shell.work.stage.in_assets() {
+                body = s.story_screen(w, h, body);
                 body = production::popover(s, w, h, body);
             }
             body = super::bridge::overlay(s, w, h, metrics::TITLE_BAR + space::MD - 2., body);

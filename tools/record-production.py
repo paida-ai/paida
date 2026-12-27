@@ -208,30 +208,38 @@ def film(binary, folder, project, dest, threads):
 def gestures(binary, folder, project, theme, production):
     # The renderer receives real pointer-button, wheel and modifier events.
     # Measure both cards to detect confusing a node move with a camera pan.
-    # The fixed-size writing panel scrolls its own text. Use a canvas point
-    # above it, and check the pivot stays clear in both workspaces.
-    pivot_x, pivot_y = 746, 173
+    # The drama formatting strip now covers the old wheel anchor (746,173).
+    # Exercise both the non-propagating toolbar and a free point on the canvas.
+    pivot_x, pivot_y = 1260, 162
     events = desktop["studio_from_canvas"]() + [act(.79, "stage-1")] if production else []
+    if production:
+        events.append(dict(t=1.08, type="wheel", key="shot-tools", dy=-58))
     events += [
-        dict(t=1.12, x=pivot_x, y=pivot_y, type="wheel", dy=-58),
-        dict(t=1.61, x=pivot_x, y=pivot_y, type="wheel", dy=65, ctrl=True),
-        dict(drag(2.18, "node-body-2", -54, 42), button="secondary"),
-        dict(t=3.2, x=890, y=763, button="secondary"),
-        hover(3.69, "submenu-create"),
+        dict(t=1.5, x=pivot_x, y=pivot_y, type="wheel", dy=-58),
+        dict(t=1.99, x=pivot_x, y=pivot_y, type="wheel", dy=65, ctrl=True),
+        dict(drag(2.56, "node-body-2", -54, 42), button="secondary"),
+        dict(t=3.58, x=890, y=763, button="secondary"),
+        hover(4.07, "submenu-create"),
     ]
-    times = [0.98, 1.48, 2.03, 2.98, 4.08]
+    times = [0.98, 1.36, 1.86, 2.41, 3.36, 4.46]
     run(binary, folder, project, theme, 1, events, [
-        "--frames", "105", "--tree", str(folder / "wheel.json"), "--tree-at", ",".join(map(str, times)),
+        "--frames", "114", "--tree", str(folder / "wheel.json"), "--tree-at", ",".join(map(str, times)),
     ], 90)
     states = []
     for index, _ in enumerate(times):
         rows = json.loads((folder / f"wheel.{index}.json").read_text(encoding="utf8"))["elements"]
         states.append({x["key"]: x["rect"] for x in rows if x.get("key")})
     assert all(("production-rail" in frame) == production for frame in states)
+    before = states.pop(0)
+    if production:
+        assert "shot-tools" in before
+        for card in ("node-body-1", "node-body-2"):
+            assert states[0][card] == before[card], ("toolbar leaked a wheel event", card)
     for frame in states[:2]:
-        if "edit-panel" in frame:
-            x, y, w, h = frame["edit-panel"]
-            assert not (x <= pivot_x < x + w and y <= pivot_y < y + h)
+        for overlay in ("edit-panel", "shot-tools"):
+            if overlay in frame:
+                x, y, w, h = frame[overlay]
+                assert not (x <= pivot_x < x + w and y <= pivot_y < y + h), overlay
     assert all("canvas-popover" not in frame for frame in states[:4])
     assert all(k in states[-1] for k in ("menu-panel-0", "menu-panel-1", "create-video"))
     assert ("drama-create-scene" in states[-1]) == production
