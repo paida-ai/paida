@@ -42,8 +42,21 @@ pub(super) fn button(
     disabled: bool,
     action: impl Fn(&mut Studio, &mut Tx) + 'static,
 ) -> El {
+    with_status(key, text, "", width, selected, disabled, action)
+}
+
+pub(super) fn with_status(
+    key: impl Into<String>,
+    name: impl Into<String>,
+    suffix: &str,
+    width: f32,
+    selected: Option<bool>,
+    disabled: bool,
+    action: impl Fn(&mut Studio, &mut Tx) + 'static,
+) -> El {
     let key = key.into();
-    let text = text.into();
+    let name = name.into();
+    let text = format!("{name}{suffix}");
     let active = selected == Some(true);
     let mut b = if disabled {
         el().key(key.clone())
@@ -68,6 +81,25 @@ pub(super) fn button(
         (false, true) => INK,
         _ => LESS,
     };
+    let weight = if active { font::MEDIUM } else { font::NORMAL };
+    let label_width = (width
+        - if suffix.is_empty() {
+            space::XS
+        } else {
+            space::MD
+        })
+    .max(1.);
+    let primary = caption(name, font::CAPTION, weight, tone).truncate();
+    let contents = if suffix.is_empty() {
+        primary
+    } else {
+        // Keep version and lifecycle visible even when a custom name is long.
+        row()
+            .max_w(label_width)
+            .items_center()
+            .child(primary)
+            .child(caption(suffix, font::CAPTION, weight, tone).shrink_by(0.))
+    };
     let b = b
         .shrink_by(0.)
         .radius(radius::ELEMENT)
@@ -79,20 +111,12 @@ pub(super) fn button(
             CARD
         }))
         .center()
-        .child(
-            caption(
-                &text,
-                font::CAPTION,
-                if active { font::MEDIUM } else { font::NORMAL },
-                tone,
-            )
-            .truncate(),
-        );
+        .child(contents);
     let estimated = text
         .chars()
         .map(|ch| if ch.is_ascii() { 7. } else { font::CAPTION })
         .sum::<f32>();
-    if estimated > width - space::XS {
+    if estimated > label_width {
         paida_ui::hint::<Studio>(b, &key, &text)
     } else {
         b

@@ -834,7 +834,9 @@ fn edge_tools(
 pub(super) fn notice(s: &Studio, w: f32, h: f32, root: El) -> El {
     let msg = if let Some(ref error) = s.session.storage.error {
         error.as_str()
-    } else if s.busy() || s.session.jobs.changed.elapsed() < Duration::from_secs(6) {
+    } else if s.session.jobs.has_work_outside_canvas_generation()
+        || s.session.jobs.changed.elapsed() < Duration::from_secs(6)
+    {
         &s.session.jobs.message
     } else {
         ""

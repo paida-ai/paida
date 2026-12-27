@@ -141,6 +141,10 @@ fn video_mode_switch_keyframes_swap_and_review_preflight_in_dark_and_light() {
 
         click(&mut rt, "node-video-mode-trigger", &mut t);
         assert!(rt.presented("node-video-mode-popover").is_some());
+        assert!(
+            rt.find_by_role("button", "全能参考 · 引用素材与 @ 标记")
+                .is_ok()
+        );
         click(&mut rt, "video-mode-first_last_frame", &mut t);
         assert_eq!(
             rt.state.draft.prefs_for(vid).unwrap().video_mode,
@@ -194,6 +198,9 @@ fn video_mode_switch_keyframes_swap_and_review_preflight_in_dark_and_light() {
         );
 
         click(&mut rt, "review-mode-reference", &mut t);
+        assert!(rt.elements().iter().any(|e| {
+            !e.exiting && e.text.as_deref() == Some("确认全能参考  /  添加候选")
+        }));
         {
             let services = &rt.state.session.services;
             let rev = rt.state.gen_ui.review.as_ref().unwrap();

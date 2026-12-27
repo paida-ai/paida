@@ -1,6 +1,9 @@
 //! 05-baseline aligned Task Center popover for canvas & standalone generation tasks.
 //! Read-only reconciliation only (`Operation::TaskReconcile` / `recover_receipt` GET).
 //! Never sends POST requests automatically and never displays URLs, API keys, or host paths.
+mod progress;
+pub(super) use progress::LiveProgress;
+
 use super::controls::shell;
 use super::*;
 use crate::canvas::Kind;
@@ -258,6 +261,9 @@ fn short_ext(ext: &str) -> String {
 }
 
 fn service_label(s: &Studio, service_id: Option<&str>, model_id: Option<&str>) -> String {
+    if service_id.is_none() && model_id.is_none() {
+        return "本机任务".into();
+    }
     let svc = service_id
         .and_then(|sid| {
             s.session
@@ -269,8 +275,8 @@ fn service_label(s: &Studio, service_id: Option<&str>, model_id: Option<&str>) -
         })
         .unwrap_or("外部服务");
     match model_id.filter(|m| !m.trim().is_empty()) {
-        Some(m) => format!("{svc} · {m}"),
-        None => svc.to_owned(),
+        Some(m) => sanitize_text(&format!("{svc} · {m}")),
+        None => sanitize_text(svc),
     }
 }
 
@@ -437,7 +443,7 @@ fn running_card(
     task_id: u64,
     title_text: String,
     meta: String,
-    status_line: String,
+    progress: LiveProgress,
     node_id: Option<u64>,
     standalone: bool,
     cw: f32,
@@ -480,6 +486,12 @@ fn running_card(
                 }
             },
         ));
+    // Maintain the same hit targets while a measured sampling pass gives
+    // way to a stage with no numeric progress (e.g. download).
+    let rail_width = cw - 20.;
+    let meter = progress
+        .meter(format!("task-progress-{task_id}"), rail_width)
+        .unwrap_or_else(|| el().size(rail_width, tone::space::HAIR * 2.));
     col()
         .w(cw)
         .shrink_by(0.)
@@ -503,14 +515,16 @@ fn running_card(
         )
         .child(
             label(
-                format!("{meta} · {status_line}"),
+                format!("{} · {meta}", progress.text()),
                 tone::font::MICRO,
                 tone::BLUE,
             )
+            .key(format!("task-stage-{task_id}"))
             .single_line()
-            .max_w(cw - 20.)
+            .max_w(rail_width)
             .truncate_fade(),
         )
+        .child(meter)
         .child(actions)
 }
 
@@ -765,30 +779,22 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, right: f32, roo
         if run_total > 0 {
             list = list.child(section_head("进行中", run_total, tone::BLUE, inner_w));
             for r in canvas_run {
-                let status_line = if r.status == "stopping" {
-                    "正在停止接收…".into()
-                } else if let Some(p) = r.percent {
-                    format!("进行中 {p}%")
-                } else {
-                    "正在生成…".into()
-                };
                 list = list.child(running_card(
                     r.task_id,
                     task_title(s, r),
                     service_label(s, r.service_id.as_deref(), r.model_id.as_deref()),
-                    status_line,
+                    LiveProgress::from_receipt(r),
                     r.node_id,
                     false,
                     inner_w,
                 ));
             }
             if let Some(job) = standalone_run {
-                let prog = job.percent.map(|p| format!(" {p}%")).unwrap_or_default();
                 list = list.child(running_card(
                     job.journal_id,
                     format!("独立生成 · {}", trim(&job.prompt, 18)),
                     service_label(s, Some(&job.service_id), Some(&job.model_id)),
-                    format!("{}{prog}", job.stage),
+                    LiveProgress::new(&job.stage, job.percent),
                     None,
                     true,
                     inner_w,

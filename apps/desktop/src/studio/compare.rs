@@ -223,7 +223,8 @@ fn top_bar(
         sub.push_str(&format!(" · 主视频 V{}", i + 1));
     }
     if pending > 0 {
-        sub.push_str(&format!(" · {pending} 路生成中"));
+        let progress = tasks::LiveProgress::for_node(&s.session.jobs, id);
+        sub = format!("{} · {sub}", progress.fitted(title_max_w));
     }
     if recoverable > 0 {
         sub.push_str(&format!(" · {recoverable} 项待核对"));
@@ -361,6 +362,7 @@ fn top_bar(
                             tone::LESS
                         },
                     )
+                    .key("compare-stage")
                     .single_line()
                     .max_w(title_max_w)
                     .truncate_fade(),
@@ -381,7 +383,7 @@ fn placeholder_card(
     ch: f32,
     pending: usize,
     recoverable: usize,
-    progress_pct: Option<u8>,
+    progress: Option<tasks::LiveProgress>,
 ) -> El {
     let (badge, fg, bg, hint) = if recoverable > 0 {
         (
@@ -391,9 +393,10 @@ fn placeholder_card(
             "任务中断或状态待确认，请前往任务中心执行只读核对（不会重发）",
         )
     } else if pending > 0 {
-        let p = progress_pct.map(|v| format!(" · {v}%")).unwrap_or_default();
         (
-            format!("生成中 {pending} 路{p}"),
+            progress
+                .map(|live| live.fitted(cw - 36.))
+                .unwrap_or_else(|| format!("生成中 {pending} 路")),
             tone::BLUE,
             tone::ACCENT_SOFT,
             "新候选返回后会自动出现在这里，当前主视频保持不变",
@@ -409,14 +412,9 @@ fn placeholder_card(
     let mut inner = col()
         .items_center()
         .gap(10.)
-        .child(
-            el().h(24.)
-                .px(10.)
-                .radius(12.)
-                .fill(c(bg))
-                .center()
-                .child(caption(badge, tone::font::CAPTION, tone::font::MEDIUM, fg)),
-        )
+        .child(el().h(24.).px(10.).radius(12.).fill(c(bg)).center().child(
+            caption(badge, tone::font::CAPTION, tone::font::MEDIUM, fg).key("compare-waiting"),
+        ))
         .child(
             label(hint, tone::font::BODY, tone::LESS)
                 .max_w((cw - 48.).max(120.))

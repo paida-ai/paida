@@ -240,6 +240,9 @@ impl Parameter {
 
 pub(super) struct Draft {
     pub preset: WorkflowPreset,
+    // Project a potentially large graph once, never once per paint. Editing
+    // the active draft invalidates this, switching the visible tab does not.
+    pub preview: std::cell::OnceCell<Result<super::capabilities::Preview>>,
     pub persisted: bool,
     pub published: bool,
     pub fields: Fields,
@@ -258,7 +261,7 @@ pub(super) struct Draft {
 impl Draft {
     pub fn from(preset: WorkflowPreset, persisted: bool) -> Self {
         let mut fields = Fields::default();
-        fields.put("label", preset.label.clone());
+        fields.put("label", preset.display_label());
         fields.put("width", opt_text(preset.dimensions.map(|s| s.width)));
         fields.put("height", opt_text(preset.dimensions.map(|s| s.height)));
         fields.put("fps", opt_text(preset.fps));
@@ -302,6 +305,7 @@ impl Draft {
         let formats = preset.formats.iter().map(Fields::format).collect();
         Self {
             literals: super::constants::discover(&preset),
+            preview: std::cell::OnceCell::new(),
             literal_page: 0,
             shot_fields: false,
             published: persisted && preset.ready(),
@@ -342,7 +346,9 @@ impl Draft {
         let f = &self.fields;
         let mut p = self.preset.clone();
         p.model_id = id.trim().to_owned();
-        p.label = f.get("label").to_owned();
+        if f.get("label") != self.preset.display_label() {
+            p.label = f.get("label").to_owned();
+        }
         if p.workflow.is_none() {
             p.enabled = false;
             p.default = false;

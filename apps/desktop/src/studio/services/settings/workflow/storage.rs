@@ -90,7 +90,8 @@ impl Editor {
         let mut defaults = BTreeSet::new();
         for d in &self.drafts {
             let mut p = d.build(id)?;
-            p.validate().map_err(|err| format!("{} · {err}", p.label))?;
+            p.validate()
+                .map_err(|err| format!("{} · {err}", p.display_label()))?;
             if p.default && (!p.ready() || !defaults.insert(p.capability as u8)) {
                 return Err("每个用途只能有一个已启用的默认方案".into());
             }

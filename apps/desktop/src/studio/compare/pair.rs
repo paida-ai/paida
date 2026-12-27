@@ -265,17 +265,12 @@ pub(super) fn ab_view(
     let y = top_reserve + (avail_h - ch) * 0.5;
     let title_y = y - tone::metrics::COMMAND;
     let placeholder = |root: El, title: &str, x| {
-        let pct = s
-            .session
-            .jobs
-            .generating_all(id)
-            .into_iter()
-            .find_map(|tid| s.session.jobs.receipt(tid).and_then(|r| r.percent));
+        let progress = (pending > 0).then(|| tasks::LiveProgress::for_node(&s.session.jobs, id));
         root.child(
             caption(title, tone::font::CONTROL, tone::font::MEDIUM, tone::LESS)
                 .absolute(x, y - 30.),
         )
-        .child(placeholder_card(id, cw, ch, pending, recoverable, pct).absolute(x, y))
+        .child(placeholder_card(id, cw, ch, pending, recoverable, progress).absolute(x, y))
     };
 
     let (Some(main), Some(source)) = (node.roll.main(), left_clip) else {

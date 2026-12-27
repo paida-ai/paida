@@ -1,5 +1,6 @@
 //! The workflow modal has a private buffer. Exercise real Rune controls,
 //! isolated autosave, and the native file reply boundary without a live server.
+mod capabilities;
 mod fixtures;
 mod model_inputs;
 mod packages;

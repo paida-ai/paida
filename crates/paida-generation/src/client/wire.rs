@@ -257,9 +257,9 @@ impl<'a> Wire<'a> {
         self.receipt_file.as_deref()
     }
 
-    pub fn note(&self, stage: &'static str, percent: Option<u8>) {
+    pub fn note(&self, stage: impl Into<String>, percent: Option<u8>) {
         (self.observer)(Progress {
-            stage,
+            stage: stage.into(),
             percent: percent.map(|n| n.min(100)),
             external_id: self.id.borrow().clone(),
         });
@@ -283,7 +283,10 @@ impl<'a> Wire<'a> {
         }
         self.id.replace(Some(id.clone()));
         self.save_receipt(&id, ReceiptStatus::Submitted, 0, false);
-        self.note("服务已接收", Some(0));
+        self.note(
+            "服务已接收",
+            (self.p.driver != Driver::Comfyui).then_some(0),
+        );
         Ok(id)
     }
 
@@ -502,7 +505,7 @@ impl<'a> Wire<'a> {
     }
 
     pub async fn fetch(&self, mut request: RequestBuilder) -> Result<Vec<u8>> {
-        self.note("取回素材", Some(95));
+        self.note("取回素材", (self.p.driver != Driver::Comfyui).then_some(95));
         for _ in 0..5 {
             let r = request.send().await.map_err(|_| "下载中断，未重复提交")?;
             if r.status().is_redirection() {
@@ -652,7 +655,19 @@ impl<'a> Wire<'a> {
     /// GET polling with bounded backoff (cap 60s) on transient 408/429/5xx.
     /// After 3 consecutive transient failures, marks receipt `needs_reconciliation`.
     pub async fn poll_get(&self, path: &str) -> std::result::Result<Reply, GenError> {
-        self.poll_with_builder(|| self.get(path)).await
+        self.poll_with_builder(|| {
+            let request = self.get(path)?;
+            // An unresponsive history GET must not hold a completed
+            // WebSocket job until the (often 20-minute) generation deadline.
+            // Keep the usual GET-only retry and Retry-After handling.
+            Ok(if self.p.driver == Driver::Comfyui {
+                let seconds = (self.p.timeout_seconds / 4).clamp(1, 10);
+                request.timeout(Duration::from_secs(seconds))
+            } else {
+                request
+            })
+        })
+        .await
     }
 
     pub(crate) async fn poll_plugin_get(

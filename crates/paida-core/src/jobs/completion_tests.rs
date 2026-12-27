@@ -121,7 +121,7 @@ fn check_late_receipt() {
                 .send((
                     task,
                     Progress {
-                        stage: "服务已接收",
+                        stage: "服务已接收".into(),
                         percent: Some(0),
                         external_id: Some("accepted-1".into()),
                     },
@@ -145,6 +145,7 @@ fn check_late_receipt() {
     session.collect_media();
     let current = session.jobs.receipt(task).unwrap();
     assert_eq!(current.status, "needs_reconciliation");
+    assert_eq!(current.percent, None);
     assert_eq!(current.external_id.as_deref(), Some("accepted-1"));
     assert!(current.recoverable);
     drop(session);
@@ -158,4 +159,92 @@ fn check_late_receipt() {
         journal.get(task).unwrap().account_hash.as_deref(),
         Some("fixture-account")
     );
+}
+
+#[test]
+fn live_progress_follows_one_prompt_resets_by_stage_and_preserves_late_ids() {
+    let mut session = Session::default();
+    session.jobs.note("保留其他任务的通知");
+    let tx = session.jobs.milestones_sender();
+    for id in [10, 11] {
+        session.jobs.waiting.insert(
+            id,
+            (Destination::Generate(8), Arc::new(AtomicBool::new(false))),
+        );
+        session.jobs.receipts.push_back(Receipt {
+            task_id: id,
+            status: "running",
+            node_id: Some(8),
+            take_id: None,
+            message: String::new(),
+            service_id: None,
+            external_id: None,
+            percent: None,
+            kind: Some("video"),
+            model_id: None,
+            recoverable: false,
+            created_epoch_s: 1,
+            updated_epoch_s: 1,
+        });
+    }
+    let event = |id: u64, stage: &str, percent: Option<u8>, external: Option<&str>| {
+        tx.send((
+            id,
+            Progress {
+                stage: stage.into(),
+                percent,
+                external_id: external.map(str::to_owned),
+            },
+        ))
+        .unwrap();
+    };
+    event(10, "排队中", None, Some("a"));
+    event(11, "提交到生成服务", None, None);
+    assert!(session.collect_media());
+    assert_eq!(session.jobs.receipt(10).unwrap().percent, None);
+    event(10, "采样 3/8 步", Some(37), Some("a"));
+    assert!(session.collect_media());
+    let first = session.jobs.receipt(10).unwrap();
+    assert_eq!(first.message, "采样 3/8 步");
+    assert_eq!(first.percent, Some(37));
+    assert_eq!(session.jobs.receipt(11).unwrap().percent, None);
+    let announced = session.jobs.changed;
+    event(10, "采样 3/8 步", Some(37), Some("a"));
+    event(10, "采样 7/8 步", Some(87), Some("unrelated"));
+    assert!(!session.collect_media());
+    assert_eq!(session.jobs.changed, announced);
+    assert_eq!(session.jobs.receipt(10).unwrap().percent, Some(37));
+    event(10, "同步进度中", None, Some("a"));
+    assert!(session.collect_media());
+    let first = session.jobs.receipt(10).unwrap();
+    assert_eq!(first.message, "同步进度中");
+    assert_eq!(first.percent, None);
+    event(10, "采样 8/8 步", Some(100), Some("a"));
+    assert!(session.collect_media());
+    assert_eq!(session.jobs.receipt(10).unwrap().status, "running");
+    event(10, "正在获取结果", None, None);
+    assert!(session.jobs.cancel(11));
+    event(11, "采样 1/8 步", Some(12), Some("b"));
+    assert!(session.collect_media());
+    let first = session.jobs.receipt(10).unwrap();
+    assert_eq!(first.external_id.as_deref(), Some("a"));
+    assert_eq!(first.percent, None);
+    assert_eq!(first.message, "正在获取结果");
+    let second = session.jobs.receipt(11).unwrap();
+    assert_eq!(second.external_id.as_deref(), Some("b"));
+    assert_eq!(second.percent, None);
+    assert_eq!(second.status, "stopping");
+    assert_eq!(second.message, "正在停止接收");
+    event(11, "正在获取结果", None, Some("b"));
+    assert!(!session.collect_media());
+    assert_eq!(session.jobs.message, "保留其他任务的通知");
+    assert!(!session.jobs.has_work_outside_canvas_generation());
+    for work in [Destination::New, Destination::Copy, Destination::Picture(3)] {
+        session
+            .jobs
+            .waiting
+            .insert(99, (work, Arc::new(AtomicBool::new(false))));
+        assert!(session.jobs.has_work_outside_canvas_generation());
+        session.jobs.waiting.remove(&99);
+    }
 }

@@ -371,21 +371,41 @@ fn examples(s: &Studio, video: bool, w: f32, h: f32) -> El {
 
 fn active_job_stage(job: &super::ActiveJob, w: f32, h: f32) -> El {
     let mut body = box_at(0., 0., w, h).clip_rounded(0.);
+    let progress = crate::studio::tasks::LiveProgress::new(&job.stage, job.percent);
+    let stop = widgets::secondary(
+        "create-stop-job",
+        "停止接收",
+        98.,
+        metrics::HIT,
+        |s, _| s.stop_creation_job(),
+    )
+    .disabled(job.stop.load(std::sync::atomic::Ordering::Acquire));
     if h < 240. {
         return body.child(
-            center("正在生成，收起输入区可查看进度", font::BODY, LESS, w, 34.)
-                .absolute(0., h * 0.45),
+            row()
+                .key("create-active-job")
+                .size(w, metrics::ROW)
+                .absolute(0., h * 0.5)
+                .center()
+                .gap(space::SM)
+                .child(
+                    label(progress.fitted(w - 128.), font::BODY, SECONDARY)
+                        .key("create-stage")
+                        .label(progress.text())
+                        .max_w(w - 128.)
+                        .single_line()
+                        .truncate_fade(),
+                )
+                .child(stop),
         );
     }
     let stage_h = ((h - 210.) * 0.96).clamp(112., 410.).min(w * 0.5625);
     let stage_w = (stage_h * 16. / 9.).min(w);
     let top = ((h - stage_h - 110.) * 0.5).max(58.);
     let sx = (w - stage_w) * 0.5;
-    let prog = job
-        .percent
-        .filter(|v| *v > 0)
-        .map(|p| format!(" {p}%"))
-        .unwrap_or_default();
+    let track = progress
+        .meter("create-stage-progress".into(), (stage_w - 48.).min(212.))
+        .unwrap_or_else(|| widgets::status_dot(10., BLUE));
     let meta = format!(
         "{}  ·  {}  ·  {}",
         job.model_id,
@@ -423,26 +443,23 @@ fn active_job_stage(job: &super::ActiveJob, w: f32, h: f32) -> El {
         .child(
             rune::col()
                 .items_center()
-                .gap(space::SM)
-                .child(widgets::status_dot(10., BLUE))
-                .child(caption(
-                    format!("{}{}", job.stage, prog),
-                    font::CONTROL,
-                    font::MEDIUM,
-                    INK,
-                ))
-                .child(label(
-                    "正在等待外部服务响应，不会自动重发",
-                    font::CAPTION,
-                    MUTED,
-                ))
-                .child(widgets::secondary(
-                    "create-stop-job",
-                    "停止接收",
-                    98.,
-                    metrics::HIT,
-                    |s, _| s.stop_creation_job(),
-                )),
+                .gap(if stage_h < 150. { space::XS } else { space::SM })
+                .child(el().size(stage_w - 24., 10.).center().child(track))
+                .child(
+                    caption(
+                        progress.fitted(stage_w - 32.),
+                        font::CONTROL,
+                        font::MEDIUM,
+                        INK,
+                    )
+                    .key("create-stage")
+                    .label(progress.text())
+                    .max_w(stage_w - 18.)
+                    .single_line()
+                    .truncate_fade(),
+                )
+                .child(label("按当前阶段显示，不会自动重发", font::CAPTION, MUTED))
+                .child(stop),
         );
     body.child(card)
 }
@@ -655,7 +672,7 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
             (
                 CreatePopover::CanvasRef,
                 "create-use-reference",
-                "全能参考",
+                Capability::ReferenceToVideo.label(),
                 Capability::ReferenceToVideo,
             ),
         ]

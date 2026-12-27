@@ -191,7 +191,7 @@ fn read_preset(raw: Value, models: &[ModelEntry]) -> Result<WorkflowPreset> {
     preset.default = default;
     preset
         .validate()
-        .map_err(|err| format!("{} · {err}", preset.label))?;
+        .map_err(|err| format!("{} · {err}", preset.display_label()))?;
     Ok(preset)
 }
 
@@ -308,7 +308,8 @@ impl Package {
                 }
                 return Err(format!(
                     "{} v{} 与已有版本内容不同，未覆盖任何方案",
-                    preset.label, preset.version
+                    preset.display_label(),
+                    preset.version
                 ));
             }
             if prev.capability != preset.capability {

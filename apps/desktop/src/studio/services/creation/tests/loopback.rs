@@ -7,35 +7,52 @@ use std::{
     net::{TcpListener, TcpStream},
 };
 
-fn request(stream: &mut TcpStream) -> (String, Vec<u8>) {
+pub(super) fn request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     // Some platforms inherit O_NONBLOCK from the listening socket.
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(25)))
         .unwrap();
     let mut reader = BufReader::new(stream);
+    let mut first = String::new();
+    reader.read_line(&mut first).unwrap();
+    let mut pieces = first.split_whitespace();
+    let method = pieces.next().unwrap();
+    let path = pieces.next().unwrap();
     let mut length = None;
-    let mut path = None;
+    let mut upgrade = false;
     for item in reader.by_ref().lines() {
         let line = item.unwrap();
         if line.is_empty() {
             break;
         }
-        if let Some(p) = line.strip_prefix("POST ") {
-            path = Some(p.split_whitespace().next().unwrap().to_string());
+        if line.eq_ignore_ascii_case("upgrade: websocket") {
+            upgrade = true;
         }
         if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
             length = Some(value.trim().parse::<usize>().unwrap());
         }
     }
+    if method == "GET" {
+        assert_eq!(length.unwrap_or(0), 0);
+        if let Some(nonce) = path.strip_prefix("/ws?clientId=paida-") {
+            assert!(upgrade);
+            assert_eq!(nonce.len(), 32);
+            assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()));
+            return ("/ws".into(), Vec::new());
+        }
+        assert!(!upgrade);
+        return (path.into(), Vec::new());
+    }
+    assert_eq!(method, "POST");
     let size = length.unwrap();
     assert!((1..4 * 1024 * 1024).contains(&size));
     let mut data = vec![0; size];
     reader.read_exact(&mut data).unwrap();
-    (path.unwrap(), data)
+    (path.to_owned(), data)
 }
 
-fn respond(mut stream: TcpStream, status: &str, payload: serde_json::Value) {
+pub(super) fn respond(mut stream: TcpStream, status: &str, payload: serde_json::Value) {
     let body = serde_json::to_vec(&payload).unwrap();
     write!(stream,"HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",body.len()).unwrap();
     stream.write_all(&body).unwrap();
@@ -118,6 +135,13 @@ fn consent_sends_exactly_the_reviewed_video_and_sound_through_native_enqueue() {
                 Ok((mut stream, _)) => {
                     let (path, data) = request(&mut stream);
                     match path.as_str() {
+                        "/ws" => {
+                            assert_eq!(uploaded, ["png", "mp4", "wav"]);
+                            assert_eq!(prompts, 0);
+                            // A proxy without WebSocket support must not affect
+                            // the approved HTTP request or cause a retry.
+                            respond(stream, "404 Not Found", json!({}));
+                        }
                         "/upload/image" => {
                             let part = String::from_utf8_lossy(&data[..data.len().min(512)]);
                             let ext = if part.contains("video/mp4") {

@@ -200,6 +200,34 @@ fn tela_sends_refs_array_for_multi_image_reference_to_video() {
 }
 
 #[test]
+fn renaming_reference_mode_preserves_its_wire_value_and_existing_receipts() {
+    let cap = Capability::ReferenceToVideo;
+    assert_eq!(cap.label(), "全能参考");
+    assert_eq!(serde_json::to_value(cap).unwrap(), "reference_to_video");
+    assert_eq!(Capability::ImageToVideo.label(), "图生视频");
+
+    // A v1 job submitted by a previous desktop must not be sent again when
+    // the user reopens it after the display name changes.
+    let existing = idempotency_key_with_extras(
+        "svc",
+        "h3",
+        cap,
+        "回眸",
+        None,
+        Some(5),
+        Some(42),
+        &[b"photo".to_vec()],
+        Some("16:9"),
+        Some("448P"),
+        Some(true),
+    );
+    assert_eq!(
+        existing,
+        "8a2ba74ced1eaa2d5b9a41919ab3bd0c4e7107475aeb8d5eadf9d0d793d81313"
+    );
+}
+
+#[test]
 fn validation_and_idempotency_enforce_first_last_frame_order() {
     let p = video_profile(Driver::Tela, "http://127.0.0.1:8765".into());
     let with_last = RequestExtras {

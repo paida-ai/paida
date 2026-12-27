@@ -1,9 +1,10 @@
 //! Provider and model entry points plus the workflow revision selector.
 use super::{
-    Draft, Editor, Form, Tab, controls::*, draft::Row, modal_mut, operations, purpose_name,
+    Draft, Editor, Form, Tab, capabilities, controls::*, draft::Row, modal_mut, operations,
+    purpose_name,
 };
 use crate::studio::services::widgets;
-use paida_generation::{Capability, SlotKind};
+use paida_generation::Capability;
 use paida_ui::tokens::space;
 use rune::{El, col};
 
@@ -48,34 +49,45 @@ pub(in crate::studio::services::settings) fn basic_summary(
 ) -> El {
     let mut body = column(w).child(divider(w));
     if editor.has_variants() {
-        body = body.child(title("工作流与模型参数", w));
-        for d in &editor.drafts {
-            body = body.child(note(summary(d), w));
-        }
         let text = if managed {
             "查看工作流"
         } else {
             "管理工作流"
         };
-        return body.child(
-            line(w)
-                .child(button(
-                    "cfg-flow-start",
-                    text,
-                    cell(w, 2).min(144.),
-                    None,
-                    false,
-                    |s, _| go(s, Tab::Workflow),
-                ))
-                .child(button(
-                    "cfg-flow-parameters",
-                    "模型参数",
-                    cell(w, 2).min(144.),
-                    None,
-                    false,
-                    |s, _| go(s, Tab::Parameters),
-                )),
-        );
+        let show_check = w >= 395. && editor.active().is_some();
+        let taken = if show_check {
+            230. + space::XS * 2.
+        } else {
+            128. + space::XS
+        };
+        let mut heading = line(w).child(title("工作流能力", w - taken));
+        if show_check {
+            heading = heading.child(button(
+                "cfg-flow-open-dependencies",
+                "依赖检查",
+                102.,
+                None,
+                false,
+                |s, _| go(s, Tab::Dependencies),
+            ));
+        }
+        body = body
+            .child(
+                heading.child(button("cfg-flow-start", text, 128., None, false, |s, _| {
+                    go(s, Tab::Workflow)
+                })),
+            )
+            .child(variants(editor, w, true));
+        let Some(draft) = editor.active() else {
+            return body.child(note("选择一个方案查看参数，或从「工作流」继续导入。", w));
+        };
+        if draft.preset.workflow.is_none() {
+            return body.child(warning(
+                "这份画布尚未配对执行图，请从「工作流」完成配对。",
+                w,
+            ));
+        }
+        return body.child(capabilities::render(f, draft, w, true));
     }
     if f.profile.workflow.is_some() && editor.legacy_route && !f.profile.models.is_empty() {
         body = body.child(note(
@@ -106,35 +118,7 @@ pub(in crate::studio::services::settings) fn basic_summary(
     ))
 }
 
-fn material_count(d: &Draft) -> String {
-    let mut summary = vec![];
-    for (kind, label) in [
-        (SlotKind::Image, "张图片"),
-        (SlotKind::Video, "段视频"),
-        (SlotKind::Audio, "段音频"),
-    ] {
-        let total = d.slots.iter().filter(|slot| slot.kind == kind).count();
-        let required = d
-            .slots
-            .iter()
-            .filter(|slot| slot.kind == kind && slot.required)
-            .count();
-        if total > 0 {
-            summary.push(if total == required {
-                format!("{total} {label}")
-            } else {
-                format!("{required}–{total} {label}")
-            });
-        }
-    }
-    if summary.is_empty() {
-        String::new()
-    } else {
-        format!(" · {}", summary.join(" / "))
-    }
-}
-
-fn summary(d: &Draft) -> String {
+fn status(d: &Draft) -> String {
     let p = &d.preset;
     let status = if p.default && p.ready() {
         "默认"
@@ -147,13 +131,82 @@ fn summary(d: &Draft) -> String {
     } else {
         "草稿"
     };
-    format!(
-        "{}{} · {status}",
-        super::variant_title(d),
-        material_count(d)
-    )
+    format!(" · v{} · {status}", p.version)
 }
 
+fn variants(editor: &Editor, w: f32, basic: bool) -> El {
+    let cols = if w >= 548. && editor.drafts.len() > 1 {
+        2
+    } else {
+        1
+    };
+    let prefix = if basic {
+        "cfg-flow-summary-variant"
+    } else {
+        "cfg-flow-variant"
+    };
+    let mut list = col().w(w).shrink_by(0.).gap(space::XXS);
+    for (group, chunk) in editor.drafts.chunks(cols).enumerate() {
+        let mut entries = line(w);
+        for (offset, entry) in chunk.iter().enumerate() {
+            let index = group * cols + offset;
+            entries = entries.child(with_status(
+                format!("{prefix}-{index}"),
+                super::name_for(entry.preset.capability, entry.fields.get("label")),
+                &status(entry),
+                cell(w, cols),
+                Some(index == editor.index),
+                false,
+                move |s, _| {
+                    if let Some(m) = s
+                        .gen_ui
+                        .editor
+                        .as_mut()
+                        .and_then(|f| f.model_modal.as_mut())
+                        && let Some(flow) = &mut m.flow
+                    {
+                        flow.select(index);
+                        m.error = None;
+                    }
+                },
+            ));
+        }
+        list = list.child(entries);
+    }
+    list
+}
+
+fn links(w: f32) -> El {
+    let narrow = w < 350.;
+    let width = cell(w, 4);
+    line(w)
+        .child(button(
+            "cfg-flow-open-bindings",
+            if narrow { "绑定" } else { "节点绑定" },
+            width,
+            None,
+            false,
+            |s, _| go(s, Tab::Bindings),
+        ))
+        .child(capabilities::params(
+            "cfg-flow-shot-parameters",
+            width,
+            true,
+        ))
+        .child(capabilities::params(
+            "cfg-flow-open-parameters",
+            width,
+            false,
+        ))
+        .child(button(
+            "cfg-flow-open-dependencies",
+            if narrow { "检查" } else { "依赖检查" },
+            width,
+            None,
+            false,
+            |s, _| go(s, Tab::Dependencies),
+        ))
+}
 fn purposes(editor: &Editor, w: f32, managed: bool) -> El {
     let cols = if w < 400. { 2 } else { 4 };
     let mut body = col()
@@ -198,7 +251,12 @@ fn purposes(editor: &Editor, w: f32, managed: bool) -> El {
                         if d.published || d.preset.capability == cap {
                             return;
                         }
-                        if d.fields.get("label") == d.preset.capability.label() {
+                        if [
+                            d.preset.capability.label(),
+                            purpose_name(d.preset.capability),
+                        ]
+                        .contains(&d.fields.get("label"))
+                        {
                             d.fields.put("label", purpose_name(cap));
                         }
                         d.preset.capability = cap;
@@ -252,8 +310,23 @@ pub(super) fn empty(f: &Form, editor: &Editor, w: f32, managed: bool) -> El {
             ),
             w,
         ))
-        .child(purposes(editor, w, managed))
-        .child(import_actions(f, w, managed));
+        .child(purposes(editor, w, managed));
+    let tip = match editor.purpose {
+        Capability::FirstLastFrame => {
+            Some("选择能分别指定开始和结束画面的工作流。导入后核对首帧、尾帧和尾帧位置。")
+        }
+        Capability::ReferenceToVideo => {
+            Some("参考素材不固定起止画面。导入后可查看可用的图片、视频和音频数量。")
+        }
+        Capability::ImageToVideo => {
+            Some("使用一张首帧图指定开始画面。若还要指定结束画面，请选择「首尾帧」。")
+        }
+        _ => None,
+    };
+    if let Some(tip) = tip {
+        body = body.child(note(tip, w).key("cfg-flow-purpose-hint"));
+    }
+    body = body.child(import_actions(f, w, managed));
     if editor.has_variants() {
         body = body.child(button(
             "cfg-flow-cancel-add",
@@ -360,29 +433,7 @@ pub(super) fn render(f: &Form, editor: &Editor, w: f32, managed: bool) -> El {
         editor.index,
         d.preset.workflow.is_some()
     ));
-    let mut list = col().w(w).shrink_by(0.).gap(space::XXS);
-    for (index, entry) in editor.drafts.iter().enumerate() {
-        list = list.child(button(
-            format!("cfg-flow-variant-{index}"),
-            summary(entry),
-            w,
-            Some(index == editor.index),
-            false,
-            move |s, _| {
-                if let Some(m) = s
-                    .gen_ui
-                    .editor
-                    .as_mut()
-                    .and_then(|f| f.model_modal.as_mut())
-                    && let Some(flow) = &mut m.flow
-                {
-                    flow.select(index);
-                    m.error = None;
-                }
-            },
-        ));
-    }
-    body = body.child(list);
+    body = body.child(variants(editor, w, false));
     if !managed {
         body = body.child(button(
             "cfg-flow-add-variant",
@@ -433,23 +484,9 @@ pub(super) fn render(f: &Form, editor: &Editor, w: f32, managed: bool) -> El {
         body = body
             .child(note(details, w).key("cfg-flow-recognized"))
             .child(release(d, w, managed));
-        let mut links = line(w);
-        for (key, text, tab) in [
-            ("parameters", "模型参数", Tab::Parameters),
-            ("bindings", "节点绑定", Tab::Bindings),
-            ("dependencies", "依赖检查", Tab::Dependencies),
-        ] {
-            links = links.child(button(
-                format!("cfg-flow-open-{key}"),
-                text,
-                cell(w, 3),
-                None,
-                false,
-                move |s, _| go(s, tab),
-            ));
-        }
-        body = body.child(links).child(note(
-            "在「模型参数」设置随模型发送的固定输入。此处校验本地绑定，服务环境请在「依赖检查」核对。",w));
+        body = body
+            .child(links(w))
+            .child(capabilities::render(f, d, w, false));
     } else {
         body = body.child(unpaired(d, w, managed));
     }

@@ -137,8 +137,19 @@ fn display(value: &Value) -> String {
 }
 
 impl Literal {
-    fn changed(&self) -> bool {
+    pub(super) fn changed(&self) -> bool {
         self.fields.get("value") != display(&self.original)
+    }
+
+    pub(super) fn summary(&self) -> Option<String> {
+        // Only recognise well-known safe input names in the overview.
+        // The complete set remains available inside the parameter editor.
+        let (_, name) = self.target.split_once('.')?;
+        let (rank, label) = friendly(name);
+        if rank >= 14 {
+            return None;
+        }
+        Some(format!("{label} {}", display(&self.original)))
     }
 
     fn current(&self) -> Result<Value> {

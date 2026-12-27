@@ -156,6 +156,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
     }
 
     if let Some(job) = &cs.active_job {
+        let progress = crate::studio::tasks::LiveProgress::new(&job.stage, job.percent);
         let jid = job.id;
         let on = cs.selected_history == Some(jid);
         let jmode = job.mode;
@@ -189,7 +190,15 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
                         .truncate_fade()
                         .absolute(46., 7.),
                 )
-                .child(txt(&job.stage, font::MICRO, BLUE, 46., 30.).layer_opacity(fade));
+                .child(
+                    txt(progress.fitted(w - 82.), font::MICRO, BLUE, 46., 30.)
+                        .key("creation-history-stage")
+                        .label(progress.text())
+                        .single_line()
+                        .max_w((w - 82.).max(28.))
+                        .truncate_fade()
+                        .layer_opacity(fade),
+                );
         }
         list = list.child(
             el().size(w, 56.)
@@ -202,9 +211,10 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
         let eid = entry.id;
         let on = cs.selected_history == Some(eid);
         let emode = entry.mode;
+        let status_txt = entry_caption(entry);
         let mut cell = controls::action(
             format!("creation-entry-{eid}"),
-            &entry.prompt,
+            &format!("{} · {status_txt}", entry.prompt),
             (w - 24.).max(36.),
             56.,
             move |s: &mut Studio, _| {
@@ -220,7 +230,6 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
         .hover_fill(c(ROW.hover))
         .child(thumb(s, entry).absolute(5., 11.));
         if !small {
-            let status_txt = entry_caption(entry);
             cell = cell
                 .child(
                     label(&entry.prompt, font::BODY, INK)
@@ -229,7 +238,13 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
                         .truncate_fade()
                         .absolute(46., 7.),
                 )
-                .child(txt(status_txt, font::MICRO, MUTED, 46., 30.).layer_opacity(fade));
+                .child(
+                    txt(status_txt, font::MICRO, MUTED, 46., 30.)
+                        .single_line()
+                        .max_w((w - 84.).max(20.))
+                        .truncate_fade()
+                        .layer_opacity(fade),
+                );
         }
         list = list.child(
             el().size(w, 56.)
@@ -244,7 +259,11 @@ fn entry_caption(entry: &HistoryEntry) -> String {
     match entry.status {
         HistoryStatus::Succeeded if entry.handed_off_node.is_some() => "已添加到画布".into(),
         HistoryStatus::Succeeded if entry.mode == CreateMode::Video => {
-            format!("{} 条", entry.params.count.max(1))
+            format!(
+                "{} · {} 条",
+                entry.params.capability.label(),
+                entry.params.count.max(1)
+            )
         }
         HistoryStatus::Succeeded => format!("{} 张", entry.params.count.max(1)),
         HistoryStatus::Failed if entry.error_kind == Some(ErrorKind::Rejected) => {

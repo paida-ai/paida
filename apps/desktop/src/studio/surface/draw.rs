@@ -449,39 +449,19 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             0.
         };
         if nw > 154. && is_waiting && s.session.jobs.text_task(id).is_none() {
-            let pending_n = s.session.jobs.pending_count(id);
             let active_task = s.session.jobs.active_generating(id);
-            let gen_task = active_task.or_else(|| s.session.jobs.generating(id));
-            let generating = gen_task.and_then(|task| s.session.jobs.receipt(task));
-            let all_stopping = gen_task.is_some() && active_task.is_none();
-            let badge_text = if s
-                .session
-                .jobs
-                .picture_task()
-                .is_some_and(|(_, source)| id == source)
-            {
-                "正在制作".to_owned()
-            } else if all_stopping {
-                "正在停止…".to_owned()
-            } else if pending_n > 1 {
-                if let Some(p) = generating.and_then(|r| r.percent) {
-                    format!("生成中 {pending_n} 项 · {p}%")
-                } else {
-                    format!("生成中 {pending_n} 项")
-                }
-            } else if let Some(r) = generating {
-                r.percent
-                    .map(|n| format!("生成中 {n}%"))
-                    .unwrap_or_else(|| "正在生成".to_owned())
+            let progress = crate::studio::tasks::LiveProgress::for_node(&s.session.jobs, id);
+            let chrome = if active_task.is_some() { 56. } else { 30. };
+            let badge_text = progress.fitted(nw - 20. - chrome);
+            let bw = (paida_ui::tabs::measure(&badge_text) + chrome).clamp(100., nw - 20.);
+            let indicator = if progress.measured() {
+                format!("working-percent-{id}")
             } else {
-                "正在导入".to_owned()
+                format!("working-phase-{id}")
             };
-            let stop_extra = if active_task.is_some() { 24. } else { 0. };
-            let bw = (badge_text.chars().count() as f32 * 9.5 + 34. + stop_extra)
-                .clamp(100., (nw - 20.).max(100.));
-            let text_max = (bw - 26. - stop_extra).max(40.);
             let mut badge = rune::row()
                 .key(format!("working-{id}"))
+                .label(progress.text())
                 .size(bw, 27.)
                 .radius(13.5)
                 .absolute(x + 10., status_y + 10.)
@@ -489,14 +469,16 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 .center()
                 .gap(6.)
                 .child(
-                    el().size(6., 6.)
+                    el().key(indicator)
+                        .size(6., 6.)
                         .radius(3.)
                         .fill(c(tone::MEDIA_ACTIVE))
                         .shrink_by(0.),
                 )
                 .child(
-                    label(badge_text, 12., tone::ON_MEDIA)
-                        .max_w(text_max)
+                    label(badge_text, tone::font::CAPTION, tone::ON_MEDIA)
+                        .key(format!("working-stage-{id}"))
+                        .max_w(bw - chrome + tone::space::XXS)
                         .single_line()
                         .truncate_fade(),
                 );

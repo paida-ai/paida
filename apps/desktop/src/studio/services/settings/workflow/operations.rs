@@ -35,8 +35,11 @@ impl Editor {
                 preset.version = current.preset.version;
                 preset.variant_id = current.preset.variant_id.clone();
             }
-            if !bundle || current.persisted || current.fields.get("label") != current.preset.label {
+            let changed_name = current.fields.get("label") != current.preset.display_label();
+            if changed_name {
                 preset.label = current.fields.get("label").to_owned();
+            } else if !bundle || current.persisted {
+                preset.label.clone_from(&current.preset.label);
             }
             if current.preset.workflow.is_none() {
                 // Preserve only the redacted analysis; the imported graph owns

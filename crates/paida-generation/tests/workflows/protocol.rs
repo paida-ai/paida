@@ -138,7 +138,16 @@ fn real_multipart_types_optional_pruning_and_scalar_binding_share_a_single_dispa
         assert!(!graph.to_string().contains(unused));
     }
     let log = f.log.lock().unwrap();
-    assert_eq!(log.len(), 6);
+    assert_eq!(log.len(), 7);
+    let socket = &log[3];
+    assert_eq!(socket.method, "GET");
+    assert!(socket.target.starts_with("/api/ws?clientId=paida-"));
+    assert!(header_value(&socket.headers, "Idempotency-Key").is_none());
+    let post: Value = serde_json::from_slice(&log[4].body).unwrap();
+    assert_eq!(
+        socket.target,
+        format!("/api/ws?clientId={}", post["client_id"].as_str().unwrap())
+    );
     for (r, (mime, raw)) in log.iter().zip([
         ("image/png", png()),
         ("video/mp4", mp4(24, 3, false)),
@@ -148,13 +157,14 @@ fn real_multipart_types_optional_pruning_and_scalar_binding_share_a_single_dispa
         assert!(body.contains("name=\"image\"") && body.contains(mime));
         assert!(r.body.windows(raw.len()).any(|w| w == raw.as_slice()));
     }
-    let keys = log[..4]
+    let keys = log
         .iter()
+        .filter(|r| r.method == "POST")
         .map(|r| header_value(&r.headers, "Idempotency-Key").unwrap())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(keys.len(), 4);
     assert_eq!(
-        header_value(&log[3].headers, "Idempotency-Key").unwrap(),
+        header_value(&log[4].headers, "Idempotency-Key").unwrap(),
         f.receipt().idempotency_key
     );
 }
@@ -177,7 +187,7 @@ fn independent_audio_reference_removes_images_and_video_without_dummy_files() {
     assert!(args.get("ref_videos.ref_video_0").is_none());
     assert!(args.get("ref_audios.ref_audio_0").is_some());
     assert_eq!(graph["11"]["inputs"]["audio"], "inputs/asset-0.wav");
-    assert_eq!(f.log.lock().unwrap().len(), 4);
+    assert_eq!(f.log.lock().unwrap().len(), 5);
 }
 
 #[test]
@@ -199,7 +209,7 @@ fn distinct_tail_file_and_exact_final_frame_for_both_input_conventions() {
         assert_eq!(graph["2"]["inputs"]["image"], "inputs/asset-1.png");
         assert_eq!(graph["3"]["inputs"]["frame_idx"], 0);
         assert_eq!(graph["5"]["inputs"]["frame_idx"], 123);
-        assert_eq!(f.log.lock().unwrap().len(), 5);
+        assert_eq!(f.log.lock().unwrap().len(), 6);
     }
 }
 

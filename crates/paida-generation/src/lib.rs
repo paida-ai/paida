@@ -121,7 +121,7 @@ impl std::fmt::Debug for RequestExtras {
 
 #[derive(Default, Clone)]
 pub struct Progress {
-    pub stage: &'static str,
+    pub stage: String,
     pub percent: Option<u8>,
     pub external_id: Option<String>,
 }

@@ -238,8 +238,9 @@ impl Shot {
         let mode = s
             .draft
             .prefs_for(n.id)
-            .map(|p| p.video_mode.label())
-            .unwrap_or("全能参考");
+            .map(|p| p.video_mode)
+            .unwrap_or_default()
+            .label();
         let mut slots = vec![
             ("at", "at", "", "引用素材", 32., Action::Reference),
             (

@@ -312,6 +312,63 @@ fn collect_badges(m: &ModelEntry, idx: usize, is_default: bool, budget: f32) -> 
     (out, used)
 }
 
+/// Raw model metadata may also include pinned revisions and unpublished
+/// drafts. List the modes the creator can actually pick on this connection.
+pub(super) fn media_summary(f: &Form, m: &ModelEntry) -> String {
+    let profile = &f.profile;
+    let routed = profile.has_model_routes(&m.id);
+    let active = m.enabled && profile.enabled;
+    let mut labels = vec![];
+    if !active {
+        labels.push(if m.enabled {
+            "连接已停用"
+        } else {
+            "模型已停用"
+        });
+    }
+    if profile.driver == Driver::Comfyui && !routed {
+        labels.push(if profile.workflow.is_some() {
+            "沿用共享工作流"
+        } else {
+            "待添加工作流"
+        });
+    }
+    if active && (profile.driver != Driver::Comfyui || routed || profile.workflow.is_some()) {
+        for &cap in &m.capabilities {
+            if !profile.capabilities.contains(&cap)
+                || routed && !profile.supports_model_route(&m.id, cap)
+            {
+                continue;
+            }
+            let label = super::workflow::purpose_name(cap);
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+    }
+    if routed
+        && profile.workflows.iter().any(|wf| {
+            wf.model_id == m.id
+                && !wf.ready()
+                && !profile.workflows.iter().any(|newer| {
+                    newer.model_id == m.id
+                        && newer.variant_id == wf.variant_id
+                        && newer.version > wf.version
+                })
+        })
+    {
+        labels.push(if labels.is_empty() {
+            "仅草稿，未启用"
+        } else {
+            "有草稿"
+        });
+    }
+    if labels.is_empty() {
+        return "暂无可用的生成方式".into();
+    }
+    labels.join("  ·  ")
+}
+
 fn render_row(
     f: &Form,
     m: &ModelEntry,
@@ -410,6 +467,27 @@ fn render_row(
             badge_row = badge_row.child(badge);
         }
         left = left.child(badge_row);
+    }
+    if m.modality != ModelModality::Text && left_budget > 0. {
+        let key = format!("model-capabilities-{idx}");
+        let detail = media_summary(f, m);
+        let text = label(&detail, font::CAPTION, LESS)
+            .key(key.clone())
+            .label(detail.clone())
+            .size(left_budget, space::MD)
+            .shrink_by(0.)
+            .truncate();
+        let subtitle = if approx_text_w(&detail, font::CAPTION, false) > left_budget {
+            paida_ui::hint::<Studio>(text, &key, &detail)
+        } else {
+            text
+        };
+        left = col()
+            .w(left_budget)
+            .shrink_by(0.)
+            .gap(space::XXS)
+            .child(left)
+            .child(subtitle);
     }
     if !m.enabled {
         left = left.layer_opacity(0.55);

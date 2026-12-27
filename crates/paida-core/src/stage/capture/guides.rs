@@ -3,6 +3,7 @@
 use super::{Session, opening::video_frame_options};
 use crate::{
     canvas::Id,
+    render::VideoMode,
     session::Result,
     stage::{portable::read_snapshot, resolve_scene_assets},
 };
@@ -102,8 +103,9 @@ impl Session {
         let cues = guide_actions(&scene, first, last)
             .map(|text| format!("{text}。"))
             .unwrap_or_default();
+        let mode = VideoMode::Reference.label();
         let instruction = format!(
-            "请准备一份多图参考视频提案，保留原片和已选版本。按点选顺序绑定画面，从 0 开始计帧。{order}。\n\
+            "请用「{mode}」准备一份视频提案，保留原片和已选版本。按点选顺序绑定机位照片，从 0 开始计帧。{order}。\n\
              起幅沿用第一张照片的景别、构图和站位。尺寸 {width} × {height}，每秒 {fps} 帧，共 {duration:.2} 秒。\n\
              原片场第 {first} 帧对应输出第 0 帧。{cues}仅使用支持这些时点的工作流，不能绑定时请先说明。"
         );

@@ -66,11 +66,7 @@ fn is_remote_failed(service_id: &str, ext_id: &str) -> bool {
 }
 
 pub(super) enum JobEvent {
-    Progress {
-        stage: &'static str,
-        percent: Option<u8>,
-        external_id: Option<String>,
-    },
+    Progress(paida_generation::Progress),
     Done {
         temp_path: std::path::PathBuf,
         poster_path: Option<std::path::PathBuf>,
@@ -238,11 +234,7 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
     let temp_dir = cs.temp_dir.clone();
     std::thread::spawn(move || {
         let obs = |p: paida_generation::Progress| {
-            let _ = send.send(JobEvent::Progress {
-                stage: p.stage,
-                percent: p.percent,
-                external_id: p.external_id,
-            });
+            let _ = send.send(JobEvent::Progress(p));
             if let Some(w) = &wake {
                 w();
             }
@@ -527,21 +519,26 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
     if let Some(job) = s.gen_ui.creation.active_job.as_mut() {
         loop {
             match job.rx.try_recv() {
-                Ok(JobEvent::Progress {
-                    stage,
-                    percent,
-                    external_id,
-                }) => {
-                    job.stage = stage.to_owned();
-                    job.percent = percent.filter(|p| *p > 0);
-                    if let Some(ext) = external_id {
-                        let newly = job.external_id.as_deref() != Some(ext.as_str());
-                        job.external_id = Some(ext.clone());
-                        if newly {
-                            ext_to_persist = Some((job.journal_id, job.service_id.clone(), ext));
+                Ok(JobEvent::Progress(p)) => {
+                    if let Some(ext) = p.external_id {
+                        match &job.external_id {
+                            Some(bound) if bound != &ext => continue,
+                            None => {
+                                job.external_id = Some(ext.clone());
+                                ext_to_persist =
+                                    Some((job.journal_id, job.service_id.clone(), ext));
+                                changed = true;
+                            }
+                            _ => {}
                         }
                     }
-                    changed = true;
+                    if !job.stop.load(Ordering::Acquire)
+                        && (job.stage != p.stage || job.percent != p.percent)
+                    {
+                        job.stage = p.stage;
+                        job.percent = p.percent;
+                        changed = true;
+                    }
                 }
                 Ok(JobEvent::Done {
                     temp_path,

@@ -9,7 +9,7 @@ struct RowLayout {
     gap: f32,
     logo: bool,
     mention: bool,
-    video_mode: Option<f32>,
+    mode_compact: bool,
     model: f32,
     parameters: f32,
 }
@@ -20,13 +20,16 @@ fn layout(width: f32, video: bool, allow_mention: bool, duration: bool, sound: b
     let gap = if compact { space::XXS } else { space::XS };
     let pill_chrome = space::MD + space::XXS + font::MICRO;
     let mut room = width - 2. * inset - metrics::HIT - gap;
-    let video_mode = if video {
-        let text_w = if width < 440. { 38. } else { 54. };
-        room -= (text_w + pill_chrome) + gap;
-        Some(text_w)
-    } else {
-        None
-    };
+    // Reserve the full mode name. In the tightest layout omit its caret,
+    // keeping the separate audio, duration and Send controls available.
+    let mode_compact = width < 360. && duration && sound;
+    if video {
+        room -= if mode_compact {
+            font::MICRO * 4. + space::MD + gap
+        } else {
+            font::CAPTION * 4. + space::XXS + pill_chrome + gap
+        };
+    }
     if duration {
         // The value takes at most 36pt plus caret, gap and horizontal padding.
         room -= 67. + gap;
@@ -52,7 +55,7 @@ fn layout(width: f32, video: bool, allow_mention: bool, duration: bool, sound: b
         gap,
         logo,
         mention,
-        video_mode,
+        mode_compact,
         parameters,
         model: (available - parameters).max(16.).min(184.),
     }
@@ -192,27 +195,25 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
             tx.instant();
         },
     ));
-    if let Some(mw) = sizes.video_mode {
-        let mode_text = if mw < 48. {
-            vmode.short_label()
+    if video {
+        let mode_text = vmode.label();
+        let mode = if sizes.mode_compact {
+            caption(mode_text, font::MICRO, font::NORMAL, tone::SECONDARY).single_line()
         } else {
-            vmode.label()
-        };
-        controls = controls.child(bar_pill(
-            "node-video-mode-trigger",
-            &format!("切换视频生成模式 · {}（首尾帧 / 全能参考）", vmode.label()),
-            active(NodePopover::VideoMode),
-            pending,
             row()
                 .items_center()
                 .gap(space::XXS)
                 .child(
-                    caption(mode_text, font::CAPTION, font::NORMAL, tone::SECONDARY)
-                        .max_w(mw)
-                        .single_line()
-                        .truncate_fade(),
+                    caption(mode_text, font::CAPTION, font::NORMAL, tone::SECONDARY).single_line(),
                 )
-                .child(chevron(active(NodePopover::VideoMode))),
+                .child(chevron(active(NodePopover::VideoMode)))
+        };
+        controls = controls.child(bar_pill(
+            "node-video-mode-trigger",
+            &format!("切换视频生成模式 · {mode_text}（首尾帧 / 全能参考）"),
+            active(NodePopover::VideoMode),
+            pending,
+            mode,
             |s, tx| {
                 s.draft.toggle_popover(NodePopover::VideoMode);
                 tx.instant();

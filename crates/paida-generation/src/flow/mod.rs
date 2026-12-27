@@ -333,12 +333,21 @@ impl WorkflowPreset {
         self.parameters.iter().find(|p| p.key == key)
     }
 
+    pub fn display_label(&self) -> &str {
+        self.capability.display_workflow_label(&self.label)
+    }
+
     pub fn summary(&self) -> String {
+        let title = self.display_label();
+        let purpose = self.capability.label();
+        let detail = if title == purpose {
+            String::new()
+        } else {
+            format!(" · {purpose}")
+        };
         format!(
-            "{} · v{} · {} · {}",
-            self.label,
+            "{title} · v{}{detail} · {}",
             self.version,
-            self.capability.label(),
             if self.ready() {
                 "已启用"
             } else if self.workflow.is_none() {

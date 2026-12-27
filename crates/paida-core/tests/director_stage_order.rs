@@ -309,6 +309,8 @@ fn verify(s: &mut Session) {
     .unwrap();
     let ids = [early, late];
     let prompt = s.stage_guide_plan(owner, &ids).unwrap().instruction;
+    assert!(prompt.contains("「全能参考」"));
+    assert!(prompt.contains("按点选顺序绑定机位照片"));
     let meta = send(s, ChatProtocol::ChatCompletions, &ids, &prompt, false);
     assert!(!meta.to_string().contains("data:image/"));
     let mut versions = BTreeMap::new();

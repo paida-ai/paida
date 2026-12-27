@@ -1,5 +1,10 @@
 //! ComfyUI API graphs are trusted device settings. Calls can supply values
 //! for named inputs only; model names, node classes and links stay fixed.
+mod live;
+mod progress;
+#[cfg(test)]
+mod progress_tests;
+
 use crate::{
     Capability, Input, Profile, Result,
     client::{GenError, MediaKind, Reply, Wire},
@@ -283,11 +288,12 @@ pub async fn execute(
         (legacy_prompt(w, input).await?, None)
     };
     let cid = nonce().map_err(|m| GenError::rejected("nonce_error", m))?;
+    let feed = live::Feed::open(w, format!("paida-{cid}"), &prompt).await;
     let post = w
         .post("/prompt")
         .map_err(|m| GenError::rejected("invalid_path", m))?;
     let val = w
-        .metadata_checked(post.json(&json!({"prompt":prompt,"client_id":format!("paida-{cid}")})))
+        .metadata_checked(post.json(&json!({"prompt":prompt,"client_id":feed.client_id()})))
         .await?;
     let id = w
         .accepted(
@@ -299,9 +305,43 @@ pub async fn execute(
                 .into(),
         )
         .map_err(|m| GenError::unknown("invalid_job_id", m))?;
+    // Drive events and history in the same cancellable future. A WS
+    // terminal message wakes the next GET but never replaces it. Keep an
+    // in-flight GET (including its transient-error backoff) across events.
+    let path = format!("/history/{id}");
+    let updates = feed.listen(w, &id);
+    tokio::pin!(updates);
+    let mut streaming = true;
+    let mut settling = 0;
+    // A very long configured interval should not leave older HTTP-only
+    // installations without a single history check before their deadline.
+    let poll_interval = w.p.poll_ms.min(w.p.timeout_seconds * 500);
     loop {
-        w.pause().await;
-        let value = match w.poll_get(&format!("/history/{id}")).await? {
+        if settling > 0 {
+            // execution_success can be sent just before ComfyUI commits
+            // history. Recheck promptly even with a long regular poll interval.
+            tokio::time::sleep(std::time::Duration::from_millis(w.p.poll_ms.min(450))).await;
+            settling -= 1;
+        } else {
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_millis(poll_interval)) => (),
+                _ = &mut updates, if streaming => {
+                    streaming = false;
+                    settling = 2;
+                }
+            }
+        }
+        let poll = w.poll_get(&path);
+        tokio::pin!(poll);
+        let reply = tokio::select! {
+            result = &mut poll => result,
+            _ = &mut updates, if streaming => {
+                streaming = false;
+                settling = 2;
+                poll.await
+            }
+        }?;
+        let value = match reply {
             Reply::Json(v) => v,
             Reply::Bytes(_) => {
                 return Err(GenError::unknown(

@@ -2,9 +2,9 @@ use paida_core::Session;
 use paida_ui::controls::ButtonExt;
 use paida_ui::{paint::c, tokens as tone};
 #[cfg(feature = "verify")]
-mod meter;
-#[cfg(feature = "verify")]
 mod inspect;
+#[cfg(feature = "verify")]
+mod meter;
 mod movie;
 use movie::movie;
 mod audio;
@@ -113,15 +113,27 @@ pub fn launch() {
             ("stage3d-card", |s| s.stage_scene_preset("stage3d-card")),
             ("stage3d-editor", |s| s.stage_scene_preset("stage3d-editor")),
             ("stage3d-pose", |s| s.stage_scene_preset("stage3d-pose")),
-            ("stage3d-camview", |s| s.stage_scene_preset("stage3d-camview")),
-            ("stage3d-dynamic", |s| s.stage_scene_preset("stage3d-dynamic")),
+            ("stage3d-camview", |s| {
+                s.stage_scene_preset("stage3d-camview")
+            }),
+            ("stage3d-dynamic", |s| {
+                s.stage_scene_preset("stage3d-dynamic")
+            }),
             ("stage3d-plan2d", |s| s.stage_scene_preset("stage3d-plan2d")),
-            ("stage3d-history", |s| s.stage_scene_preset("stage3d-history")),
+            ("stage3d-history", |s| {
+                s.stage_scene_preset("stage3d-history")
+            }),
             ("stage3d-env", |s| s.stage_scene_preset("stage3d-env")),
             ("stage3d-modal", |s| s.stage_scene_preset("stage3d-modal")),
-            ("stage3d-yunjing", |s| s.stage_scene_preset("stage3d-yunjing")),
-            ("stage3d-furniture", |s| s.stage_scene_preset("stage3d-furniture")),
-            ("stage3d-shortcuts", |s| s.stage_scene_preset("stage3d-shortcuts")),
+            ("stage3d-yunjing", |s| {
+                s.stage_scene_preset("stage3d-yunjing")
+            }),
+            ("stage3d-furniture", |s| {
+                s.stage_scene_preset("stage3d-furniture")
+            }),
+            ("stage3d-shortcuts", |s| {
+                s.stage_scene_preset("stage3d-shortcuts")
+            }),
         ],
         poll: Some(poll),
         on_key: Some(on_key),
@@ -366,7 +378,7 @@ pub(in crate::studio) fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
     if s.session.director_busy() {
         tx.wake_after(Duration::from_millis(40));
     }
-    if !s.session.jobs.message.is_empty() && !s.busy() {
+    if !s.session.jobs.message.is_empty() && !s.session.jobs.has_work_outside_canvas_generation() {
         if let Some(remaining) =
             Duration::from_secs(6).checked_sub(s.session.jobs.changed.elapsed())
         {

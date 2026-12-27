@@ -1,6 +1,7 @@
 //! A workflow belongs to a single model. Only this local settings dialog can
 //! import a graph, publish a revision or read the remote node catalogue.
 mod bindings;
+mod capabilities;
 mod constants;
 mod controls;
 mod diagnostics;
@@ -52,27 +53,36 @@ fn next_key() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn purpose_name(cap: Capability) -> &'static str {
+pub(super) fn purpose_name(cap: Capability) -> &'static str {
     match cap {
         Capability::FirstLastFrame => "首尾帧",
-        Capability::ReferenceToVideo => "全能参考",
         Capability::ImageToVideo => "首帧引导",
         _ => cap.label(),
     }
 }
 
-fn variant_title(draft: &Draft) -> String {
-    let p = &draft.preset;
-    let role = purpose_name(p.capability);
-    let name = draft.fields.get("label").trim();
-    let text = if name.is_empty() || name == role {
+fn name_for(cap: Capability, name: &str) -> String {
+    let role = purpose_name(cap);
+    let name = cap.display_workflow_label(name.trim());
+    if name.is_empty() || name == role {
         role.to_owned()
     } else if name.starts_with(&format!("{role} · ")) {
         name.to_owned()
     } else {
         format!("{role} · {name}")
-    };
-    format!("{text} · v{}", p.version)
+    }
+}
+
+fn title_for(cap: Capability, name: &str, version: u32) -> String {
+    format!("{} · v{version}", name_for(cap, name))
+}
+
+fn variant_title(draft: &Draft) -> String {
+    title_for(
+        draft.preset.capability,
+        draft.fields.get("label"),
+        draft.preset.version,
+    )
 }
 
 impl Editor {
@@ -164,7 +174,9 @@ impl Editor {
     }
 
     fn active_mut(&mut self) -> Option<&mut Draft> {
-        self.drafts.get_mut(self.index)
+        let draft = self.drafts.get_mut(self.index)?;
+        draft.preview.take();
+        Some(draft)
     }
 
     fn select(&mut self, i: usize) {

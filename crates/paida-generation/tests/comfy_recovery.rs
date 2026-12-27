@@ -108,6 +108,15 @@ impl Fixture {
         .map_err(|e| format!("{}: {}", e.code, e.message))
     }
 
+    /// One optional upgrade during generation. Recovery must stay GET-only,
+    /// with no second upgrade, even after the service refused the first.
+    fn calls_after_handshake(&self) -> Vec<String> {
+        let calls = self.requests.lock().unwrap();
+        assert!(calls[0].starts_with("GET /ws?clientId=paida-"));
+        assert_eq!(calls.iter().filter(|s| s.starts_with("GET /ws")).count(), 1);
+        calls[1..].to_vec()
+    }
+
     fn receipt(&self) -> Receipt {
         ReceiptStore::load(&self.guard.path)
             .get(&self.profile.id, "take-2")
@@ -141,9 +150,9 @@ fn binary_history_is_not_a_recovered_video() {
         fixture.reconcile(Capability::Video).unwrap_err(),
         "invalid_json"
     );
-    let calls = fixture.requests.lock().unwrap();
+    let calls = fixture.calls_after_handshake();
     assert_eq!(
-        *calls,
+        calls,
         ["POST /prompt", "GET /history/take-2", "GET /history/take-2"]
     );
 }
@@ -155,7 +164,7 @@ fn video_recovery_ignores_the_poster_on_another_output_node() {
     assert_eq!(live, b"clip.mp4");
     let recovered = recover_receipt(&fixture.profile, &fixture.receipt(), &STOP).unwrap();
     assert_eq!(recovered, Some(live));
-    let calls = fixture.requests.lock().unwrap();
+    let calls = fixture.calls_after_handshake();
     assert_eq!(calls.len(), 5);
     assert_eq!(calls[0], "POST /prompt");
     assert_eq!(calls[1], "GET /history/take-2");
@@ -177,7 +186,7 @@ fn explicit_kind_resolves_mixed_workflows_even_on_the_same_node() {
     assert_eq!(fixture.reconcile(Capability::Video), Ok(Some(live)));
     let err = recover_receipt(&fixture.profile, &fixture.receipt(), &STOP).unwrap_err();
     assert_eq!(err.code, "multiple_outputs");
-    let calls = fixture.requests.lock().unwrap();
+    let calls = fixture.calls_after_handshake();
     assert_eq!(calls.len(), 6);
     assert_eq!(calls[1..3], calls[3..5]);
     assert_eq!(calls[5], "GET /history/take-2");
@@ -201,7 +210,7 @@ fn mixed_service_respects_the_declared_image_model() {
     assert_eq!(recovered, Some(live));
     let err = fixture.reconcile(Capability::Video).unwrap_err();
     assert_eq!(err, "unsupported_capability");
-    let calls = fixture.requests.lock().unwrap();
+    let calls = fixture.calls_after_handshake();
     assert_eq!(calls.len(), 7);
     assert_eq!(calls[1..3], calls[3..5]);
     assert_eq!(calls[1..3], calls[5..]);
@@ -242,13 +251,13 @@ fn multiple_video_nodes_are_never_guessed_and_explicit_pins_are_honored() {
         fixture.reconcile(Capability::Video).unwrap_err(),
         "multiple_outputs"
     );
-    assert_eq!(fixture.requests.lock().unwrap().len(), 3);
+    assert_eq!(fixture.calls_after_handshake().len(), 3);
     fixture.profile.workflow.as_mut().unwrap().output_node = Some("3".into());
     assert_eq!(
         fixture.reconcile(Capability::Video),
         Ok(Some(b"b.mp4".to_vec()))
     );
-    let calls = fixture.requests.lock().unwrap();
+    let calls = fixture.calls_after_handshake();
     assert_eq!(calls.len(), 5);
     assert!(calls[4].starts_with("GET /view?filename=b.mp4&"));
     assert_eq!(calls.iter().filter(|r| r.starts_with("POST ")).count(), 1);
@@ -272,9 +281,9 @@ fn a_video_request_never_downloads_a_poster_as_the_movie() {
         fixture.reconcile(Capability::Video).unwrap_err(),
         "no_matching_output"
     );
-    let calls = fixture.requests.lock().unwrap();
+    let calls = fixture.calls_after_handshake();
     assert_eq!(
-        *calls,
+        calls,
         ["POST /prompt", "GET /history/take-2", "GET /history/take-2"]
     );
 }

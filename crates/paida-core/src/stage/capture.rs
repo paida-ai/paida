@@ -458,7 +458,7 @@ impl Session {
                         let _ = progress.send((
                             task,
                             Progress {
-                                stage: "正在渲染 3D 预演视频",
+                                stage: "正在渲染 3D 预演视频".into(),
                                 percent: Some(pct),
                                 external_id: None,
                             },

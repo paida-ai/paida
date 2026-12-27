@@ -57,8 +57,7 @@ pub(in crate::studio) fn panel(
     let title = match cap {
         Capability::ImageToVideo => "首帧 · 引导第 0 帧",
         Capability::FirstLastFrame => "首尾帧 · 引导首帧和末帧",
-        Capability::ReferenceToVideo => "全能参考",
-        Capability::Video => "文生视频",
+        Capability::ReferenceToVideo | Capability::Video => cap.label(),
         Capability::Edit => "图生图",
         _ => "镜头参数",
     };

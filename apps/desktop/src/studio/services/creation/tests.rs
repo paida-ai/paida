@@ -1,9 +1,10 @@
 //! Headless Rune interaction and immutable dry-run checks. The synthetic
-//! providers are either disconnected or a local, explicit-rejection listener.
+//! providers are disconnected or isolated local listeners with synthetic replies.
 mod canvas;
 mod contract;
 mod fixtures;
 mod loopback;
+mod progress;
 use super::*;
 use fixtures::{boot, profile};
 use rune::{Ime, Runtime};
@@ -101,6 +102,9 @@ fn reference_to_anchors_preserves_inputs_and_real_effective_values() {
             .as_ref()
             .unwrap_or_else(|| panic!("no preflight: {:?}", cs.error));
         assert_eq!(fr.capability, Capability::ReferenceToVideo);
+        assert!(rt.elements().iter().any(|e| {
+            e.path.contains("create-confirm-summary") && e.text.as_deref() == Some("全能参考")
+        }));
         assert!(fr.prompt.contains("<Picture 1>"));
         let plan = fr.workflow.as_ref().unwrap();
         assert_eq!(plan.frames, Some(124));

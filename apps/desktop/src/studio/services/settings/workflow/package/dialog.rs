@@ -1,4 +1,4 @@
-use super::super::{controls::*, purpose_name};
+use super::super::{controls::*, title_for};
 use super::{Form, Package, confirm};
 use crate::studio::services::widgets;
 use paida_ui::{paint::label, tokens::*};
@@ -96,10 +96,8 @@ impl Package {
                     "启用"
                 };
                 let info = format!(
-                    "{}  ·  {} v{}  ·  {}  ·  {} 个素材槽  ·  {} 个参数",
-                    purpose_name(wf.capability),
-                    wf.label,
-                    wf.version,
+                    "{}  ·  {}  ·  {} 个素材槽  ·  {} 个参数",
+                    title_for(wf.capability, &wf.label, wf.version),
                     status,
                     wf.slots.len(),
                     wf.parameters.len()

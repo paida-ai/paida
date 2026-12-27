@@ -288,6 +288,13 @@ impl Jobs {
     pub fn waiting(&self, id: Id) -> bool {
         self.waiting.values().any(|(d, _)| d.node() == Some(id))
     }
+    /// Canvas image/video jobs publish their own scoped status. Other work
+    /// such as importing media or copying a project still uses a shared notice.
+    pub fn has_work_outside_canvas_generation(&self) -> bool {
+        self.waiting
+            .values()
+            .any(|(target, _)| !matches!(target, Destination::Generate(_)))
+    }
     pub fn note(&mut self, msg: impl Into<String>) {
         self.message = msg.into();
         self.changed = Instant::now();
@@ -316,6 +323,8 @@ impl Jobs {
             flag.store(true, Ordering::Release);
             if let Some(r) = self.receipts.iter_mut().find(|r| r.task_id == id) {
                 r.status = "stopping";
+                r.message = "正在停止接收".into();
+                r.percent = None;
             }
             true
         } else {
@@ -457,20 +466,39 @@ impl Session {
                 .iter_mut()
                 .find(|r| r.task_id == id && matches!(r.status, "running" | "stopping"))
             {
-                entry.message = stage.stage.into();
-                entry.updated_epoch_s = now;
+                // Cancellation can race the provider's acknowledgement. Keep
+                // the ID for read-only recovery but never restart the badge.
                 if let Some(ext) = stage.external_id {
-                    let newly_set = entry.external_id.as_deref() != Some(ext.as_str());
-                    entry.external_id = Some(ext.clone());
-                    if newly_set && let Some(svc) = entry.service_id.clone() {
-                        ext_update = Some((svc, ext));
+                    match &entry.external_id {
+                        Some(bound) if bound != &ext => continue,
+                        None => {
+                            ext_update = entry.service_id.clone().map(|svc| (svc, ext.clone()));
+                            entry.external_id = Some(ext);
+                            entry.updated_epoch_s = now;
+                            changed = true;
+                        }
+                        _ => {}
                     }
                 }
-                if let Some(p) = stage.percent {
-                    entry.percent = Some(p);
+                // The percentage belongs to this stage, not the whole job.
+                // Decoding, reconnecting or downloading can be indeterminate.
+                if entry.status == "running"
+                    && (entry.message != stage.stage || entry.percent != stage.percent)
+                {
+                    entry.message.clone_from(&stage.stage);
+                    entry.percent = stage.percent;
+                    entry.updated_epoch_s = now;
+                    // Canvas generation has a task-scoped badge. Publishing
+                    // each step as a project-wide notice obscures the prompt
+                    // controls and can replace an unrelated failure message.
+                    if !matches!(
+                        self.jobs.waiting.get(&id),
+                        Some((Destination::Generate(_), _))
+                    ) {
+                        self.jobs.note(stage.stage.as_str());
+                    }
+                    changed = true;
                 }
-                self.jobs.note(stage.stage);
-                changed = true;
             }
             if let Some((svc, ext)) = ext_update
                 && self.should_persist_journal()
@@ -486,7 +514,7 @@ impl Session {
                         if acct.is_some() {
                             e.account_hash = acct;
                         }
-                        e.message = sanitize_message(stage.stage);
+                        e.message = sanitize_message(&stage.stage);
                         e.updated_epoch_s = now;
                         true
                     } else {
@@ -664,8 +692,8 @@ impl Session {
             .unwrap();
         entry.status = status;
         entry.recoverable = recoverable;
+        entry.percent = (status == "completed").then_some(100);
         if status == "completed" {
-            entry.percent = Some(100);
             entry.node_id = out_node;
             entry.take_id = out_take;
         }

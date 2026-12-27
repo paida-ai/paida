@@ -541,7 +541,7 @@ pub(in crate::studio::panel) fn mode_popover(
                 "compare",
                 "指定起始与结束画面",
             ),
-            VideoMode::Reference => ("video-mode-reference", "layers", "多图参考与 @ 标记"),
+            VideoMode::Reference => ("video-mode-reference", "layers", "引用素材与 @ 标记"),
         };
         let sub = if enabled {
             sub

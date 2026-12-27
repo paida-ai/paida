@@ -298,7 +298,7 @@ pub fn generate_with_local_receipt(
             } else {
                 "核对生成结果"
             },
-            Some(98),
+            (profile.driver != Driver::Comfyui).then_some(98),
         );
         Ok(result)
     })

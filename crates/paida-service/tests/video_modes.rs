@@ -44,6 +44,18 @@ fn open_with_tela_video_modes(env: &IsolatedEnv, base_url: &str) -> Session {
 }
 
 #[test]
+fn planning_and_submission_describe_the_same_reference_mode_in_the_tool_schema() {
+    let tools = paida_service::catalogue(gen_access());
+    for name in ["generation_plan", "video_generate"] {
+        let spec = tools.iter().find(|tool| tool.name == name).unwrap();
+        let mode = &spec.input_schema["properties"]["video_mode"];
+        let description = mode["description"].as_str().unwrap();
+        assert!(description.contains("全能参考用 `reference`"));
+        assert!(description.contains("首尾帧用 `first_last_frame`"));
+    }
+}
+
+#[test]
 fn first_last_frame_and_reference_to_video_plan_submit_and_persist_origin() {
     let env = IsolatedEnv::new("video-modes-happy");
     let mp4 = Arc::new(synth_mp4(&env.base, "clip.mp4"));
@@ -223,7 +235,11 @@ fn video_modes_enforce_validation_permissions_confirmation_and_revision() {
     let posts_s = posts.clone();
     let server = spawn_mock(move |_, target, _| {
         posts_s.lock().unwrap().push(target.to_owned());
-        (500, "application/json", br#"{"error":"must not run"}"#.to_vec())
+        (
+            500,
+            "application/json",
+            br#"{"error":"must not run"}"#.to_vec(),
+        )
     });
 
     let mut s = open_with_tela_video_modes(&env, &server.url);
@@ -304,6 +320,9 @@ fn video_modes_enforce_validation_permissions_confirmation_and_revision() {
     )
     .unwrap();
     let err_rev = host::commit(&mut s, req).unwrap_err();
-    assert!(err_rev.contains("变化") || err_rev.contains("版本"), "{err_rev}");
+    assert!(
+        err_rev.contains("变化") || err_rev.contains("版本"),
+        "{err_rev}"
+    );
     assert!(posts.lock().unwrap().is_empty());
 }

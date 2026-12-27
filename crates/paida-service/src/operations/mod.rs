@@ -233,7 +233,7 @@ args!(Plan{
     /// Ordered, directly connected sound nodes. Empty means no sound upload.
     #[serde(default)]
     pub audio_reference_ids:Vec<Id>,
-    /// Video generation mode (`reference` or `first_last_frame`). Only valid on video nodes.
+    /// 仅视频节点可选。全能参考用 `reference`，首尾帧用 `first_last_frame`。
     #[serde(default)]
     pub video_mode:Option<paida_core::render::VideoMode>,
     pub size:Option<paida_core::generation::Dimensions>,
@@ -270,7 +270,7 @@ args!(Generate{
     /// Ordered, directly connected sound nodes. Empty means no sound upload.
     #[serde(default)]
     pub audio_reference_ids:Vec<Id>,
-    /// Video generation mode (`reference` or `first_last_frame`). Only valid on video nodes.
+    /// 仅视频节点可选。全能参考用 `reference`，首尾帧用 `first_last_frame`。
     #[serde(default)]
     pub video_mode:Option<paida_core::render::VideoMode>,
     pub size:Option<paida_core::generation::Dimensions>,

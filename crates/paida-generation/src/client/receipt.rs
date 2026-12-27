@@ -116,7 +116,7 @@ pub fn idempotency_key_with_extras(
     generate_audio: Option<bool>,
 ) -> String {
     let mut payload = Vec::new();
-    for part in [service_id, model, capability.label(), prompt] {
+    for part in [service_id, model, capability.receipt_tag_v1(), prompt] {
         payload.extend_from_slice(&(part.len() as u64).to_be_bytes());
         payload.extend_from_slice(part.as_bytes());
     }

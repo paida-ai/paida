@@ -315,11 +315,14 @@ pub(in crate::studio::panel) fn footer(
             )));
         }
     }
+    let mode_width = if tiny { 60. } else { 84. };
     let fixed = if tiny {
-        if micro {
+        if micro && video {
+            mode_width + 34.
+        } else if micro {
             74.
         } else if video {
-            126.
+            metrics::HIT + mode_width + 34.
         } else {
             66.
         }
@@ -366,23 +369,11 @@ pub(in crate::studio::panel) fn footer(
             tiny,
         ));
     if video {
-        let mode_label = if micro {
-            mode.short_label()
-        } else {
-            mode.label()
-        };
-        let width = if micro {
-            40.
-        } else if tiny {
-            60.
-        } else {
-            84.
-        };
         line = line.child(trigger(
             s,
             "node-video-mode-trigger",
-            mode_label,
-            width,
+            mode.label(),
+            mode_width,
             NodePopover::VideoMode,
             tiny,
         ));

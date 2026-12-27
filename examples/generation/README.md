@@ -35,7 +35,7 @@
 | `video` 文生视频 | 支持 | 支持 | 支持 | 支持 | 支持 |
 | `image_to_video` 图生视频 | 支持 | 支持（需绑定首帧） | 支持（需绑定首帧） | 支持 | 支持 |
 | `first_last_frame` 首尾帧视频 | 支持 | 支持（见下方占位符限制） | 支持（见下方工作流限制） | 支持 | 支持 |
-| `reference_to_video` 全能参考视频 | 支持 | 支持（需绑定 `{{images}}` 或逐图占位符） | 按工作流选择图片、视频或音频 | 支持 | 支持 |
+| `reference_to_video` 全能参考 | 支持 | 支持（需绑定 `{{images}}` 或逐图占位符） | 按工作流选择图片、视频或音频 | 支持 | 支持 |
 
 配置时有四项关键边界需要提前核对。
 
@@ -294,7 +294,7 @@ MCP 默认处于只读模式。命令行开启生成权限需传入 `--write --a
 | 场景 | 预检工具（不发请求） | 提交工具（需 `confirm: true`） | 服务参数字段名 |
 | --- | --- | --- | --- |
 | 图像与编辑 | `generation_plan` | `image_generate`、`image_retouch`、`panorama_create` | `service_id` |
-| 视频与多图视频 | `generation_plan` | `video_generate` | `service_id` |
+| 视频（文生视频、图生视频、首尾帧、全能参考） | `generation_plan` | `video_generate` | `service_id` |
 | 独立音频 | `audio_plan` | `audio_generate` | `service` |
 | 导演对话 | `generation_services` 查看模型能力 | `director_send` | `service`、`model` 和可选的 `reasoning_level` |
 

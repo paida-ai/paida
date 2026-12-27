@@ -39,6 +39,20 @@ impl CreationSpec {
             .and_then(|n| u32::try_from(n).ok())
             .or_else(|| plan::nominal_seconds(&self.durations, self.frames, self.fps))
     }
+    /// Frame count for the default shot, including the H3 scheduler's alignment.
+    /// A settings draft may contain incomplete or out-of-range timing data.
+    pub fn frames_default(&self) -> Option<u32> {
+        if self.timing == Timing::Fixed {
+            return self.frames;
+        }
+        let seconds = self.seconds_default().filter(|s| (1..=600).contains(s))?;
+        let fps = self.fps.filter(|s| (1..=240).contains(s))?;
+        Some(if self.timing == Timing::H3 {
+            plan::h3_frames(seconds, fps)
+        } else {
+            seconds * fps
+        })
+    }
     pub fn slot_limit(&self, kind: SlotKind) -> usize {
         self.slots.iter().filter(|s| s.kind == kind).count()
     }
@@ -186,7 +200,10 @@ impl Profile {
             && (!wf.capability.reference() || (0..3).any(|i| max[i].min(limits[i]) > 0))
     }
 
-    fn public_route(&self, wf: &WorkflowPreset) -> CreationSpec {
+    /// Preview a single workflow's declared controls, including locked values
+    /// and this connection's material limits. This also works for local drafts.
+    /// Use creation_spec_for_inputs to select a runnable route for a shot.
+    pub fn preview_workflow(&self, wf: &WorkflowPreset) -> CreationSpec {
         let mut spec = wf.creation_spec();
         let [mut images, mut video, mut audio] = self.asset_limits(&wf.model_id);
         spec.slots.retain(|slot| {
@@ -293,7 +310,7 @@ impl Profile {
             }
         }
         plan::route(self, model, capability, None, filter)
-            .map(|wf| wf.map(|f| self.public_route(f)))
+            .map(|wf| wf.map(|f| self.preview_workflow(f)))
     }
     pub(crate) fn creation_summaries(&self, id: &str, capabilities: &[Capability]) -> Vec<Value> {
         let mut result = Vec::new();
@@ -319,7 +336,7 @@ impl Profile {
                         continue;
                     }
                 }
-                let summary = self.public_route(route).summary();
+                let summary = self.preview_workflow(route).summary();
                 if !result.contains(&summary) {
                     result.push(summary);
                 }

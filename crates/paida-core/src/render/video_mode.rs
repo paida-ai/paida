@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoMode {
-    /// Reference mode (全能参考): 0 images -> Video, 1 image -> ImageToVideo, 2+ -> ReferenceToVideo.
+    /// 全能参考. Typed models distinguish references from anchors even for
+    /// a single picture. Legacy image-only services keep their original routing.
     #[default]
     Reference,
     /// Start/End keyframe mode (首尾帧): 1 image -> ImageToVideo (start frame), 2 images -> FirstLastFrame.
@@ -23,16 +24,13 @@ impl VideoMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Reference => "全能参考",
+            Self::Reference => Capability::ReferenceToVideo.label(),
             Self::FirstLastFrame => "首尾帧",
         }
     }
 
     pub fn short_label(self) -> &'static str {
-        match self {
-            Self::Reference => "参考",
-            Self::FirstLastFrame => "首尾帧",
-        }
+        self.label()
     }
 }
 
@@ -151,6 +149,16 @@ pub fn capability_for_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_mode_name_is_consistent_but_the_protocol_stays_unchanged() {
+        let reference = VideoMode::Reference;
+        assert_eq!(reference.label(), "全能参考");
+        assert_eq!(reference.short_label(), reference.label());
+        assert_eq!(reference.label(), Capability::ReferenceToVideo.label());
+        assert_eq!(serde_json::to_value(reference).unwrap(), "reference");
+        assert_eq!(VideoMode::FirstLastFrame.label(), "首尾帧");
+    }
 
     #[test]
     fn capability_resolution_covers_reference_and_first_last_frame() {

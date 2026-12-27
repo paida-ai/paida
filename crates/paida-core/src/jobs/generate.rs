@@ -132,7 +132,6 @@ impl GenerationJob {
         let project = session.should_persist_journal().then(|| project_key(&root));
         let driver = plan.profile.driver;
         let wake = session.wake.clone();
-        session.jobs.note(format!("已送往 {}", plan.profile.name));
         session.jobs.start(
             task,
             stop.clone(),
@@ -162,6 +161,7 @@ impl GenerationJob {
             r.service_id = Some(service_id);
             r.model_id = model_id;
             r.kind = Some(kind);
+            r.message = "准备提交".into();
         }
         task
     }

@@ -265,9 +265,9 @@ impl Request {
         stop: &AtomicBool,
         observer: &Observer<'_>,
     ) -> Result<Output> {
-        let progress = |stage| {
+        let progress = |stage: &str| {
             observer(Progress {
-                stage,
+                stage: stage.into(),
                 ..Progress::default()
             })
         };

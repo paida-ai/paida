@@ -172,6 +172,24 @@ impl Capability {
     ];
     pub fn label(self) -> &'static str {
         match self {
+            Self::ReferenceToVideo => "全能参考",
+            _ => self.receipt_tag_v1(),
+        }
+    }
+
+    /// Older imports used the capability's name as the workflow's default
+    /// title. Preserve the stored title for fingerprinting and pending jobs.
+    pub fn display_workflow_label(self, label: &str) -> &str {
+        if self == Self::ReferenceToVideo && label == self.receipt_tag_v1() {
+            self.label()
+        } else {
+            label
+        }
+    }
+
+    /// Frozen v1 idempotency input. Never change these bytes when updating UI copy.
+    pub(crate) fn receipt_tag_v1(self) -> &'static str {
+        match self {
             Self::Chat => "文本对话",
             Self::Speech => "语音合成",
             Self::Music => "音乐生成",

@@ -182,9 +182,7 @@ fn task_text(receipt: Option<&Receipt>, task_id: Id) -> String {
     let status: String = match receipt {
         Some(r) if r.recoverable => "待核对，可在任务中心查询".into(),
         Some(r) => match r.status {
-            "running" => r
-                .percent
-                .map_or_else(|| "生成中".into(), |p| format!("生成中 {p}%")),
+            "running" | "stopping" => crate::studio::tasks::LiveProgress::from_receipt(r).text(),
             "completed" if r.take_id.is_some() => "已收到视频候选，选用版本由你决定".into(),
             "completed" => "结果已回到画布".into(),
             "cancelled" | "canceled" => "已停止接收，服务商仍可能计费".into(),

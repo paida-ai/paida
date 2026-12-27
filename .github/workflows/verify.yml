@@ -404,6 +404,10 @@ jobs:
         run: |
           set -eo pipefail
           python -X utf8 tools/check-studio127-nodes.py --app target/release/paida.exe --output evidence/drama-nodes
+      - name: Check workflow capabilities, consent and live progress with automatic rendering
+        if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
+        timeout-minutes: 15
+        run: python -X utf8 tools/record-workflows128.py --app target/release/paida.exe --output evidence/drama-nodes/workflows128
       - name: Capture production and Studio 12 on shipped software-preview fallback
         if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
         shell: bash
@@ -773,6 +777,16 @@ jobs:
           suffix=.exe
           if [[ "$RUNNER_OS" == Linux ]]; then py=python3; suffix=; fi
           "$py" -X utf8 tools/check-studio127-nodes.py --app "target/release/paida$suffix" --output evidence/drama-nodes
+      - name: Check workflow capabilities, reference consent and live progress in both themes
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -eo pipefail
+          py=python
+          suffix=.exe
+          if [[ "$RUNNER_OS" == Linux ]]; then py=python3; suffix=; fi
+          "$py" -X utf8 tools/record-workflows128.py --app "target/release/paida$suffix" --output evidence/drama-nodes/workflows128
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always() && steps.drama_nodes.outcome != 'skipped'
         with:

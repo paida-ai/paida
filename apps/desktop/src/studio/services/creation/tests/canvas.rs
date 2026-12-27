@@ -120,6 +120,9 @@ fn canvas_mode_switch_reopens_pinned_drafts_and_never_promotes_a_lone_tail() {
             [first, last]
         );
         click(&mut rt, "review-mode-reference");
+        assert!(rt.elements().iter().any(|e| {
+            !e.exiting && e.text.as_deref() == Some("确认全能参考  /  添加候选")
+        }));
         let r = rt.state.gen_ui.review.as_ref().unwrap();
         assert_eq!(r.uploads, [first]);
         assert_eq!(r.prompt.text, "看到窗外后回头");
@@ -273,6 +276,9 @@ fn canvas_links_require_explicit_av_selection_and_only_latest_probe_can_be_appro
     assert_eq!(r.binding.videos, [movie]);
     assert_eq!(r.binding.audios, [sound]);
     assert!(!r.waiting());
+    assert!(rt.elements().iter().any(|e| {
+        !e.exiting && e.text.as_deref() == Some("确认全能参考  /  添加候选")
+    }));
     let cache = r.plan_cache.as_ref().unwrap();
     assert_eq!(cache.plan_error, None);
     assert_eq!(cache.workflow.as_ref().unwrap().generate_audio, Some(true));
@@ -425,13 +431,15 @@ fn history_preserves_prompts_and_temporary_playback_stops_on_tab_change() {
     rt.state.open_creation(CreateMode::Video);
     let cs = &mut rt.state.gen_ui.creation;
     cs.prompt = TextEdit::new("全能参考草稿");
+    let mut recorded = cs.params.clone();
+    recorded.capability = Capability::ReferenceToVideo;
     let entry = HistoryEntry {
         id: 401,
         mode: CreateMode::Video,
         prompt: "试拍".into(),
         service_id: "flow-local".into(),
         model_id: "h3".into(),
-        params: cs.params.clone(),
+        params: recorded,
         shot: Some(cs.snapshot()),
         temp_path: Some(file.clone()),
         poster_path: poster,
@@ -461,6 +469,7 @@ fn history_preserves_prompts_and_temporary_playback_stops_on_tab_change() {
     rt.invalidate();
     rt.frame(0.02);
     assert!(rt.state.gen_ui.creation.preview.is_none());
+    assert!(rt.find_by_role("button", "试拍 · 全能参考 · 1 条").is_ok());
     click(&mut rt, "creation-video-mute");
     assert!(rt.state.gen_ui.creation.preview_muted);
     click(&mut rt, "creation-video-play");

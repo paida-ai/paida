@@ -180,6 +180,21 @@ fn selected_video_preserves_the_reference_geometry_while_menus_are_open() {
 }
 
 #[test]
+fn compact_video_editor_names_the_reference_mode_without_covering_send() {
+    for dark in [true, false] {
+        let (_tmp, mut ui, _) = fixture(Kind::Video, None, (440., 560.), dark, 86., 146.);
+        assert!(rect(&ui, "edit-panel")[2] < 425.);
+        assert!(ui.find_by_role("button", "全能参考").is_ok());
+        let r = rect(&ui, "node-video-mode-trigger");
+        assert!(r[2] >= 4. * font::CAPTION);
+        apart(&ui, "node-params-trigger", "node-video-mode-trigger");
+        apart(&ui, "node-video-mode-trigger", "generate");
+        click(&mut ui, "node-video-mode-trigger");
+        inside(&ui, "video-mode-reference", (440., 560.));
+    }
+}
+
+#[test]
 fn narrow_video_keeps_the_card_controls_clear_and_opens_the_selected_node() {
     for size in [
         (840., 560.),

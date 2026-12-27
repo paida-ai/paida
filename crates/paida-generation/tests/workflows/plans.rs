@@ -7,6 +7,32 @@ fn pre(p: &Profile, n: usize, e: &RequestExtras) -> Result<Option<WorkflowPlan>>
 }
 
 #[test]
+fn old_reference_workflow_titles_are_only_normalized_for_display() {
+    let mut old = multi();
+    old.label = "多图参考视频".into();
+    let saved = serde_json::to_vec(&old).unwrap();
+    let fingerprint = old.fingerprint();
+    let preset: WorkflowPreset = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(preset.display_label(), "全能参考");
+    assert_eq!(preset.summary(), "全能参考 · v1 · 已启用");
+    assert_eq!(serde_json::to_vec(&preset).unwrap(), saved);
+    let p = profile(preset);
+    let plan = pre(&p, 1, &RequestExtras::default()).unwrap().unwrap();
+    assert_eq!(plan.fingerprint, fingerprint);
+    assert_eq!(
+        plan.label, old.label,
+        "serialized approval must remain stable"
+    );
+    assert_eq!(WorkflowPreset::new("h3", old.capability).label, "全能参考");
+
+    old.label.push_str(" · 试验组");
+    assert_eq!(old.display_label(), old.label);
+    let mut custom = anchors();
+    custom.label = "多图参考视频".into();
+    assert_eq!(custom.display_label(), custom.label);
+}
+
+#[test]
 fn one_connection_routes_models_modes_and_explicit_revisions() {
     let mut p = profile(multi());
     p.models[0].capabilities.push(Capability::FirstLastFrame);

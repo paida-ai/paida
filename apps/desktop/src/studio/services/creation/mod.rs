@@ -823,7 +823,8 @@ impl Studio {
     pub(in crate::studio) fn stop_creation_job(&mut self) {
         if let Some(job) = &mut self.gen_ui.creation.active_job {
             job.stop.store(true, std::sync::atomic::Ordering::Release);
-            job.stage = "正在停止等待，外部任务请自行核对".into();
+            job.stage = "正在停止接收".into();
+            job.percent = None;
         }
     }
 
