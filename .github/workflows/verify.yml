@@ -397,6 +397,13 @@ jobs:
       - name: Capture the project library for the same comparison
         if: "!cancelled() && (inputs.platform == 'windows-studio' || inputs.platform == 'windows-auto') && steps.harness.outcome == 'success'"
         run: python -X utf8 tools/record-projects.py target/release/paida.exe evidence/projects
+      - name: Check ten drama nodes and both reference modes on the Windows automatic renderer
+        if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -eo pipefail
+          python -X utf8 tools/check-studio127-nodes.py --app target/release/paida.exe --output evidence/drama-nodes
       - name: Capture production and Studio 12 on shipped software-preview fallback
         if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
         shell: bash
