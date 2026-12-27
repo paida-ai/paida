@@ -8,6 +8,10 @@ use paida_generation::{
 };
 use std::collections::BTreeSet;
 
+fn same<T: PartialEq>(a: &[T], b: &[T]) -> bool {
+    a.len() == b.len() && a.iter().all(|v| b.contains(v))
+}
+
 fn add<T: PartialEq>(items: &mut Vec<T>, value: T) {
     if !items.contains(&value) {
         items.push(value);
@@ -42,6 +46,10 @@ impl Editor {
     // to request its original duration/format after a new default is saved.
     pub(super) fn advertised(entry: &mut ModelEntry, workflows: &[WorkflowPreset]) -> Result<()> {
         let mut audio = None;
+        // An import may append routes but cannot relax existing constraints.
+        let infer_ratios = entry.aspect_ratios.is_empty() && entry.video_profiles.is_empty();
+        let infer_resolutions = entry.resolutions.is_empty() && entry.video_profiles.is_empty();
+        let infer_durations = entry.durations.is_empty() && entry.video_profiles.is_empty();
         let mut images = entry.max_input_images.unwrap_or_default();
         let mut videos = entry.max_input_videos.unwrap_or_default();
         for p in workflows
@@ -62,15 +70,30 @@ impl Editor {
             images = images.max(count);
             videos = videos.max(p.slot_limit(SlotKind::Video));
             for format in &p.formats {
-                add(&mut entry.resolutions, format.resolution.clone());
-                add(&mut entry.aspect_ratios, format.ratio.clone());
+                if infer_resolutions {
+                    add(&mut entry.resolutions, format.resolution.clone());
+                }
+                if infer_ratios {
+                    add(&mut entry.aspect_ratios, format.ratio.clone());
+                }
             }
-            for &seconds in &p.durations {
-                add(&mut entry.durations, seconds);
+            if infer_durations {
+                if p.durations.is_empty()
+                    && let Some(seconds) = p.nominal_seconds()
+                {
+                    add(&mut entry.durations, seconds);
+                }
+                for &seconds in &p.durations {
+                    add(&mut entry.durations, seconds);
+                }
             }
         }
-        entry.max_input_images = (images > 0).then_some(images);
-        entry.max_input_videos = (videos > 0).then_some(videos);
+        if entry.max_input_images.is_none() {
+            entry.max_input_images = (images > 0).then_some(images);
+        }
+        if entry.max_input_videos.is_none() {
+            entry.max_input_videos = (videos > 0).then_some(videos);
+        }
         entry.audio_control = audio.unwrap_or_default();
         entry.validate()
     }
@@ -142,6 +165,38 @@ impl Editor {
 }
 
 impl Form {
+    // The editor historically inferred flat lists from every published
+    // version, including the ones pinned by past jobs. Recompute these only
+    // for an explicit workflow edit. Imported, narrower limits are retained.
+    pub(super) fn retain_model_limits(&self, entry: &mut ModelEntry) -> Result<()> {
+        let Some(previous) = self.profile.models.iter().find(|m| m.id == entry.id) else {
+            return Ok(());
+        };
+        let mut derived = ModelEntry::new(previous.id.clone(), previous.modality);
+        derived.capabilities.clone_from(&previous.capabilities);
+        Editor::advertised(&mut derived, &self.profile.workflows)?;
+        entry.video_profiles.clone_from(&previous.video_profiles);
+        if !previous.video_profiles.is_empty()
+            || !same(&previous.aspect_ratios, &derived.aspect_ratios)
+        {
+            entry.aspect_ratios.clone_from(&previous.aspect_ratios);
+        }
+        if !previous.video_profiles.is_empty() || !same(&previous.resolutions, &derived.resolutions)
+        {
+            entry.resolutions.clone_from(&previous.resolutions);
+        }
+        if !previous.video_profiles.is_empty() || !same(&previous.durations, &derived.durations) {
+            entry.durations.clone_from(&previous.durations);
+        }
+        if previous.max_input_images != derived.max_input_images {
+            entry.max_input_images = previous.max_input_images;
+        }
+        if previous.max_input_videos != derived.max_input_videos {
+            entry.max_input_videos = previous.max_input_videos;
+        }
+        Ok(())
+    }
+
     pub(in crate::studio::services::settings) fn stage_workflows(
         &self,
         entry: &mut ModelEntry,
@@ -170,19 +225,21 @@ impl Form {
         if let Some(issue) = candidate.model_route_issues(&entry.id).into_iter().next() {
             return Err(issue);
         }
-        let next = candidate.workflows;
-        if next.len() > 256 {
+        if candidate.workflows.len() > 256 {
             return Err("每个连接最多保存 256 个工作流版本".into());
         }
-        if next == self.profile.workflows
+        if candidate.workflows == self.profile.workflows
             && let Some(previous) = self.profile.models.iter().find(|m| m.id == entry.id)
         {
             let label = std::mem::take(&mut entry.label);
             *entry = previous.clone();
             entry.label = label;
         } else if flow.has_variants() {
-            Editor::advertised(entry, &next)?;
+            self.retain_model_limits(entry)?;
+            Editor::advertised(entry, &candidate.workflows)?;
+            candidate.models.push(entry.clone());
+            candidate.check_workflow_options(&entry.id)?;
         }
-        Ok(Some(next))
+        Ok(Some(candidate.workflows))
     }
 }

@@ -2,7 +2,7 @@
 //! old revisions. Only the approved, standard control set reaches the canvas.
 use super::{Draft, Editor, Form, Tab, controls::*};
 use paida_generation::{
-    AudioControl, Capability, Driver, Profile, Result,
+    AudioControl, Capability, Driver, ModelEntry, ModelModality, Profile, Result,
     flow::{CreationSpec, Placement, SlotKind, WorkflowPreset},
 };
 use paida_ui::{
@@ -276,14 +276,17 @@ fn fixed(d: &Draft, preset: &WorkflowPreset, spec: &CreationSpec) -> Fact {
 impl Preview {
     fn read(f: &Form, d: &Draft) -> Result<Self> {
         let p = d.build(&d.preset.model_id)?;
-        let spec = if d.persisted && p.ready() && d.preset == p {
-            f.profile.preview_workflow(&p)
+        let spec = if d.persisted && d.preset == p {
+            f.profile.preview_workflow(&p)?
         } else {
             // Publishing a change recomputes the model's input limits. An
             // older version's lower limits must not mask new draft slots.
             let mut proposed = Profile::new(Driver::Comfyui, f.profile.id.clone());
             proposed.max_references = f.profile.max_references;
-            proposed.preview_workflow(&p)
+            let mut model = ModelEntry::new(p.model_id.clone(), ModelModality::Image);
+            f.retain_model_limits(&mut model)?;
+            proposed.models.push(model);
+            proposed.preview_workflow(&p)?
         };
         let mut problem = p.issues().into_iter().next();
         if p.capability == Capability::FirstLastFrame

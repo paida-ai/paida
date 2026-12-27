@@ -16,6 +16,7 @@ mod graph;
 mod h3;
 mod import;
 mod media;
+mod options;
 mod params;
 mod plan;
 mod run;

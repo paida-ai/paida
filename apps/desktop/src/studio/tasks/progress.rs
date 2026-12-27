@@ -40,20 +40,28 @@ impl LiveProgress {
         Self::new(stage, r.percent)
     }
 
+    /// Receipts are newest first. Use the canvas order for both surfaces
+    /// so a task's stop button has the same lane even when siblings tie.
+    pub(super) fn for_task(jobs: &Jobs, r: &Receipt) -> Self {
+        let mut live = Self::from_receipt(r);
+        if let Some(node) = r.node_id {
+            let ids = jobs.generating_all(node);
+            if ids.len() > 1
+                && let Some(index) = ids.iter().position(|&id| id == r.task_id)
+            {
+                live.lane = Some((index + 1, ids.len()));
+            }
+        }
+        live
+    }
+
     /// Follow the same live task as the stop button. Never borrow a percentage
     /// from a sibling take if this one is queued or still loading a model.
     pub(in crate::studio) fn for_node(jobs: &Jobs, node: u64) -> Self {
         if let Some(task) = jobs.active_generating(node)
             && let Some(r) = jobs.receipt(task)
         {
-            let mut live = Self::from_receipt(r);
-            let ids = jobs.generating_all(node);
-            if ids.len() > 1
-                && let Some(index) = ids.iter().position(|&id| id == task)
-            {
-                live.lane = Some((index + 1, ids.len()));
-            }
-            return live;
+            return Self::for_task(jobs, r);
         }
         if let Some(r) = jobs
             .receipts()
@@ -67,7 +75,7 @@ impl LiveProgress {
             {
                 return Self::new("正在制作", None);
             }
-            return Self::from_receipt(r);
+            return Self::for_task(jobs, r);
         }
         Self::new("正在处理", None)
     }
@@ -100,6 +108,13 @@ impl LiveProgress {
                 return compact;
             }
             return format!("{p}%");
+        }
+        if let Some((i, n)) = self.lane {
+            let compact = format!("{i}/{n} 路 {stage}");
+            if measure(&compact) <= available {
+                return compact;
+            }
+            return format!("{i}/{n} 路");
         }
         if measure(&self.stage) <= available {
             return self.stage.clone();

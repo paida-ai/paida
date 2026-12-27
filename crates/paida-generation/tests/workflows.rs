@@ -5,6 +5,8 @@ mod analysis;
 mod fixtures;
 #[path = "workflows/h3.rs"]
 mod h3;
+#[path = "workflows/limits.rs"]
+mod limits;
 #[path = "workflows/media.rs"]
 mod media;
 #[path = "workflows/models.rs"]

@@ -303,6 +303,106 @@ fn canvas_and_task_center_follow_measured_steps_and_clear_them_during_save() {
 }
 
 #[test]
+fn parallel_video_tasks_keep_canvas_order_and_locate_the_origin_across_pages() {
+    use crate::{canvas::Kind, studio::shell::Stage};
+    use paida_core::render::{Options, VideoMode};
+    use paida_service::{Operation, operations::CanvasCreate};
+
+    isolated(|| {
+        let size = (840., 560.);
+        let (_tmp, mut rt, first, _, node) = canvas::scene(size, true);
+        rt.state.session.bind_legacy_kind(true);
+        rt.state.enter_stage(Stage::Assets);
+        let page = rt.state.board.active_canvas_id();
+        let title = "黄雨衣的旅客在站台等车".repeat(8);
+        rt.state
+            .session
+            .update_node(node, Some(title), None, None, None, None)
+            .unwrap();
+        // Keep both local uploads pending at the same stage. No worker can
+        // reach a prompt submission or a real provider.
+        let hold = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut provider = profile();
+        provider.base_url = format!("http://{}", hold.local_addr().unwrap());
+        rt.state.session.services = fixtures::catalogue(provider);
+        for prompt in ["第一个私有指令", "第二个私有指令"] {
+            let options = Options {
+                model: Some("h3".into()),
+                service_id: Some("flow-local".into()),
+                references: Some(vec![first]),
+                video_mode: Some(VideoMode::Reference),
+                seconds: Some(5),
+                ..Options::default()
+            };
+            let plan = rt
+                .state
+                .session
+                .generation_plan(node, Kind::Video, prompt, options.clone())
+                .unwrap();
+            rt.state
+                .session
+                .generate_reviewed(
+                    node,
+                    Kind::Video,
+                    prompt,
+                    options,
+                    Some(&plan.input_fingerprint),
+                )
+                .unwrap();
+        }
+        let ids = rt.state.jobs.generating_all(node);
+        assert_eq!(ids.len(), 2);
+        wait_for(&mut rt, |s| {
+            ids.iter()
+                .all(|&id| s.jobs.receipt(id).unwrap().message == "上传参考图")
+        });
+        let canvas_progress = LiveProgress::for_node(&rt.state.jobs, node);
+        assert_eq!(canvas_progress.text(), "第 1/2 路 · 上传参考图");
+        assert!(canvas_progress.fitted(78.).contains("1/2"));
+        assert!(rt.state.edit(Operation::CanvasCreate(CanvasCreate {
+            name: "另一画布".into(),
+        })));
+        let other = rt.state.board.active_canvas_id();
+        assert_ne!(page, other);
+        rt.invalidate();
+        rt.frame(1.4);
+        click(&mut rt, "tasks-menu");
+        for (lane, id) in ids.iter().enumerate() {
+            let title = stage_text(&rt, &format!("task-title-{id}"));
+            assert!(title.starts_with("主画布 · 黄雨衣"), "{title}");
+            let status = stage_text(&rt, &format!("task-stage-{id}"));
+            assert!(
+                status.starts_with(&format!("第 {}/2 路 · 上传参考图", lane + 1)),
+                "{status}"
+            );
+            assert!(status.ends_with("ComfyUI · h3"));
+            assert!(!status.contains("私有指令") && !title.contains("私有指令"));
+            let [x, _, w, _] = inside(&rt, &format!("task-locate-{id}"), size);
+            let [stop, _, _, _] = inside(&rt, &format!("task-cancel-{id}"), size);
+            assert!(x + w <= stop);
+        }
+        assert_eq!(rt.state.board.active_canvas_id(), other);
+        click(&mut rt, &format!("task-locate-{}", ids[0]));
+        assert_eq!(rt.state.board.active_canvas_id(), page);
+        assert_eq!(rt.state.session.selected, [node]);
+        click(&mut rt, "tasks-menu");
+        click(&mut rt, &format!("task-cancel-{}", ids[0]));
+        wait_for(&mut rt, |s| s.jobs.generating_all(node) == [ids[1]]);
+        assert_eq!(
+            stage_text(&rt, &format!("task-stage-{}", ids[1])),
+            "上传参考图 · ComfyUI · h3"
+        );
+        assert_eq!(
+            LiveProgress::for_node(&rt.state.jobs, node).text(),
+            "上传参考图"
+        );
+        click(&mut rt, &format!("task-cancel-{}", ids[1]));
+        wait_for(&mut rt, |s| !s.busy());
+        drop(hold);
+    });
+}
+
+#[test]
 fn standalone_falls_back_to_scoped_status_and_receives_the_same_prompt_once() {
     isolated(|| {
         let size = (840., 560.);

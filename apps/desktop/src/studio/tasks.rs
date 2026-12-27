@@ -7,6 +7,7 @@ pub(super) use progress::LiveProgress;
 use super::controls::shell;
 use super::*;
 use crate::canvas::Kind;
+use crate::studio::shell::Stage;
 use paida_core::jobs::Receipt;
 use paida_service::{
     Operation,
@@ -199,11 +200,44 @@ impl Studio {
         self.edit(Operation::TaskDismiss(Task { task_id }));
     }
 
+    // Receipts belong to the project, even while the originating canvas
+    // is parked. Only a deliberate navigation action may switch canvases.
+    fn reveal_task_origin(&mut self, id: u64, missing: &'static str) -> bool {
+        if self.project_transition_pending() {
+            return false;
+        }
+        if self.session.board.project_node(id).is_none() {
+            self.session.jobs.note(missing);
+            return false;
+        }
+        if !self.shell.work.stage.on_canvas() {
+            self.enter_stage(Stage::Canvas);
+            if !self.shell.work.stage.on_canvas() {
+                return false;
+            }
+        }
+        if !self.activate_origin(id) {
+            return false;
+        }
+        if self.gen_ui.page().is_some() {
+            self.gen_ui.close_page();
+        }
+        if self.shell.home_visible {
+            self.shell.reveal(self.session.root.clone());
+        }
+        true
+    }
+
     pub(super) fn focus_task_node(&mut self, id: u64) {
+        if self.reveal_task_origin(id, "原节点已不存在，可作为新节点导入恢复结果")
+        {
+            self.center_task_node(id);
+        }
+    }
+
+    fn center_task_node(&mut self, id: u64) {
+        self.update_viewport();
         let Some(node) = self.session.board.get(id) else {
-            self.session
-                .jobs
-                .note("原节点已不存在，可作为新节点导入恢复结果");
             return;
         };
         let center = [
@@ -228,11 +262,13 @@ impl Studio {
         self.tasks_menu = false;
         self.tasks_filter_node = None;
         let Some(id) = node_id else { return };
-        let Some(node) = self.session.board.get(id) else {
-            self.session.jobs.note("原节点已移除");
+        if !self.reveal_task_origin(id, "原节点已移除") {
             return;
-        };
-        if node.kind == Kind::Video && !node.roll.is_empty() {
+        }
+        if let Some(node) = self.session.board.get(id)
+            && node.kind == Kind::Video
+            && !node.roll.is_empty()
+        {
             let main_id = node.roll.main().map(|c| c.id).unwrap_or(0);
             let idx = take_id
                 .and_then(|tid| {
@@ -244,7 +280,7 @@ impl Studio {
                 .unwrap_or(0);
             self.start_comparison(id, idx);
         } else {
-            self.focus_task_node(id);
+            self.center_task_node(id);
         }
     }
 }
@@ -282,8 +318,13 @@ fn service_label(s: &Studio, service_id: Option<&str>, model_id: Option<&str>) -
 
 fn task_title(s: &Studio, r: &Receipt) -> String {
     if let Some(nid) = r.node_id
-        && let Some(node) = s.session.board.get(nid)
+        && let Some(node) = s.session.board.project_node(nid)
     {
+        if s.session.board.get(nid).is_none()
+            && let Some(name) = s.session.board.source_name(nid)
+        {
+            return sanitize_text(&format!("{name} · {}", node.title));
+        }
         return node.title.clone();
     }
     match r.kind {
@@ -508,6 +549,7 @@ fn running_card(
                 .child(el().size(6., 6.).radius(3.).fill(c(tone::BLUE)))
                 .child(
                     caption(title_text, tone::font::BODY, tone::font::MEDIUM, tone::INK)
+                        .key(format!("task-title-{task_id}"))
                         .single_line()
                         .max_w(cw - 36.)
                         .truncate_fade(),
@@ -783,7 +825,7 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, right: f32, roo
                     r.task_id,
                     task_title(s, r),
                     service_label(s, r.service_id.as_deref(), r.model_id.as_deref()),
-                    LiveProgress::from_receipt(r),
+                    LiveProgress::for_task(&s.session.jobs, r),
                     r.node_id,
                     false,
                     inner_w,

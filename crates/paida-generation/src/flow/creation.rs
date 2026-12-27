@@ -176,7 +176,9 @@ impl Profile {
         self.has_model_routes(model)
             && self.enabled
             && self.capabilities.contains(&cap)
-            && self.has_route(model, cap)
+            && self
+                .current_routes(model, cap)
+                .any(|wf| self.viable_inputs(wf) && self.advertisable(wf))
             && (self.models.is_empty() && self.model.trim() == model
                 || self.models.iter().any(|entry| {
                     entry.enabled && entry.id == model && entry.capabilities.contains(&cap)
@@ -203,8 +205,11 @@ impl Profile {
     /// Preview a single workflow's declared controls, including locked values
     /// and this connection's material limits. This also works for local drafts.
     /// Use creation_spec_for_inputs to select a runnable route for a shot.
-    pub fn preview_workflow(&self, wf: &WorkflowPreset) -> CreationSpec {
+    pub fn preview_workflow(&self, wf: &WorkflowPreset) -> Result<CreationSpec> {
         let mut spec = wf.creation_spec();
+        if let Some(model) = self.models.iter().find(|m| m.id == wf.model_id) {
+            spec.apply_model_limits(model)?;
+        }
         let [mut images, mut video, mut audio] = self.asset_limits(&wf.model_id);
         spec.slots.retain(|slot| {
             let left = match slot.kind {
@@ -219,7 +224,7 @@ impl Profile {
             *left -= 1;
             true
         });
-        spec
+        Ok(spec)
     }
 
     /// Maximum for adding another source, including routes of a different
@@ -236,7 +241,7 @@ impl Profile {
             SlotKind::Mask => 1,
         };
         self.current_routes(model, cap)
-            .filter(|route| self.viable_inputs(route))
+            .filter(|route| self.viable_inputs(route) && self.advertisable(route))
             .map(|p| p.slot_limit(kind))
             .max()
             .unwrap_or_default()
@@ -282,6 +287,9 @@ impl Profile {
             return Ok(None);
         }
         if !self.supports_model_route(model, capability) {
+            for wf in self.current_routes(model, capability) {
+                self.preview_workflow(wf)?;
+            }
             return Err("模型未启用此生成方式，请检查模型设置".into());
         }
         let counts = [image_count, video_count, audio_count];
@@ -310,7 +318,7 @@ impl Profile {
             }
         }
         plan::route(self, model, capability, None, filter)
-            .map(|wf| wf.map(|f| self.preview_workflow(f)))
+            .and_then(|wf| wf.map(|f| self.preview_workflow(f)).transpose())
     }
     pub(crate) fn creation_summaries(&self, id: &str, capabilities: &[Capability]) -> Vec<Value> {
         let mut result = Vec::new();
@@ -336,7 +344,10 @@ impl Profile {
                         continue;
                     }
                 }
-                let summary = self.preview_workflow(route).summary();
+                let Ok(spec) = self.preview_workflow(route) else {
+                    continue;
+                };
+                let summary = spec.summary();
                 if !result.contains(&summary) {
                     result.push(summary);
                 }

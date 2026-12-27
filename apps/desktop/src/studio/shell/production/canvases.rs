@@ -16,7 +16,7 @@ pub(super) struct CanvasDraft {
 impl Studio {
     /// An asset, manuscript or shot is selected by its project-wide node
     /// ID. Switch through the regular host path before editing or playback.
-    pub(in crate::studio::shell) fn activate_origin(&mut self, id: Id) -> bool {
+    pub(in crate::studio) fn activate_origin(&mut self, id: Id) -> bool {
         if self.board.get(id).is_some() {
             return true;
         }

@@ -108,6 +108,28 @@ fn sample_pack() -> serde_json::Value {
 }
 
 #[test]
+fn imported_model_caps_are_respected_and_conflicting_defaults_stop_before_save() {
+    let device = TestDevice::new("bundle-restrictions");
+    let path = device.dir.join("h3.json");
+    let mut raw = sample_pack();
+    raw["models"][1]["durations"] = json!([5]);
+    std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let p = install_via_rune(&path, 2, 2);
+    let spec = p
+        .creation_spec("h3", Capability::ReferenceToVideo, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(spec.durations, [5]);
+    raw["models"][1]["durations"] = json!([8]);
+    std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let mut rt = start_without_connections(&device);
+    choose_pack(&mut rt, &path);
+    let form = rt.state.gen_ui.editor.as_ref().unwrap();
+    assert!(form.status.contains("默认值"), "{}", form.status);
+    assert!(form.profile.models.is_empty() && form.catalog_modal.is_none());
+}
+
+#[test]
 fn bundle_import_stages_then_commits_on_an_empty_comfyui_connection() {
     let device = TestDevice::new("pack-files");
     let path = device.dir.join("models.json");

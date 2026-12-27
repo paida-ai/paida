@@ -267,6 +267,7 @@ impl Package {
         }
         candidate.sync_capabilities_from_models();
         for m in &next.models {
+            candidate.check_workflow_options(&m.id)?;
             if let Some(issue) = candidate.model_route_issues(&m.id).into_iter().next() {
                 return Err(format!("{} · {issue}", m.display_name()));
             }

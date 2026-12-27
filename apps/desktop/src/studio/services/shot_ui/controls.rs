@@ -83,14 +83,15 @@ pub(in crate::studio) fn panel(
     }
     list = list.child(header);
     let Some(spec) = counts.spec(profile, model, cap) else {
+        let warning = profile
+            .check_workflow_options(model)
+            .err()
+            .unwrap_or_else(|| "当前模型不支持这组输入，请调整参考素材或更换模型。".into());
         return list.child(
-            label(
-                "当前模型不支持这组输入，请调整参考素材或更换模型。",
-                font::DETAIL,
-                WARNING,
-            )
-            .w(w)
-            .shrink_by(0.),
+            label(warning, font::DETAIL, WARNING)
+                .w(w)
+                .wrap()
+                .shrink_by(0.),
         );
     };
     list = list.child(section(limits(&spec), w));

@@ -667,6 +667,23 @@ impl Profile {
     /// Safe allowlisted summary for MCP/snapshots; never includes credentials,
     /// endpoints, mappings, raw graphs, or `plugin` source/digest.
     pub fn summary(&self) -> Value {
+        // A model with inconsistent current output defaults must not
+        // advertise that mode to CLI clients. Selection for old pinned jobs
+        // continues to use the saved entry and its original constraints.
+        let mut visible = if self.models.is_empty() && self.workflows.is_empty() {
+            Vec::new()
+        } else {
+            self.effective_models()
+        };
+        if !self.workflows.is_empty() {
+            for m in &mut visible {
+                if self.has_model_routes(&m.id) {
+                    m.capabilities
+                        .retain(|&c| self.supports_model_route(&m.id, c));
+                }
+            }
+            visible.retain(|m| !m.capabilities.is_empty());
+        }
         let default_model = self.model.trim();
         let default_model_disabled = !default_model.is_empty()
             && (self
@@ -682,7 +699,13 @@ impl Profile {
             .capabilities
             .iter()
             .copied()
-            .filter(|c| self.supports(*c))
+            .filter(|c| {
+                self.supports(*c)
+                    && (self.workflows.is_empty()
+                        || visible
+                            .iter()
+                            .any(|m| m.enabled && m.capabilities.contains(c)))
+            })
             .collect();
         let mut obj = json!({
             "service_id": self.id,
@@ -695,8 +718,7 @@ impl Profile {
             "default_seconds": self.seconds
         });
         if !self.models.is_empty() || !self.workflows.is_empty() {
-            let safe_models: Vec<Value> = self
-                .effective_models()
+            let safe_models: Vec<Value> = visible
                 .iter()
                 .filter(|m| m.enabled)
                 .map(|m| {

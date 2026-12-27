@@ -448,6 +448,58 @@ fn insert_clip(ui: &mut Ui, label: &str) -> u64 {
 }
 
 #[test]
+fn task_result_returns_to_its_video_and_keeps_the_selected_take() {
+    run((1370., 932.), true, |ui| {
+        blank(ui);
+        let id = insert_clip(ui, "开场");
+        for take in [2, 3] {
+            let file = PathBuf::from(format!("episodes/ep01/assets/take-{take}.mp4"));
+            let clip = crate::video::Clip::new(take, file, [640, 360], 2.);
+            assert!(ui.state.board.receive(id, clip));
+        }
+        let directory = ui.state.root.clone();
+        add_page(ui, "第二幕");
+        click(ui, "production-list");
+        assert_eq!(ui.state.shell.work.stage, Stage::AssetList);
+        ui.state.open_task_target(Some(id), Some(3));
+        assert_eq!(ui.state.root, directory);
+        assert_eq!(ui.state.shell.work.stage, Stage::Assets);
+        assert_eq!(ui.state.board.active_canvas_id(), 0);
+        assert_eq!(ui.state.compare, Some((id, 1)));
+        assert_eq!(ui.state.board.nodes[&id].roll.main().unwrap().id, 1);
+    });
+}
+
+#[test]
+fn task_navigation_does_not_reveal_deleted_nodes_or_interrupt_project_switches() {
+    run((840., 560.), false, |ui| {
+        blank(ui);
+        let removed = insert_clip(ui, "废弃镜头");
+        ui.state.session.delete(&[removed]).unwrap();
+        let original = insert_clip(ui, "开场");
+        add_page(ui, "第二幕");
+        let local = insert_clip(ui, "第二幕镜头");
+        ui.state.focus_task_node(removed);
+        assert!(ui.state.jobs.message.contains("原节点已不存在"));
+        ui.state.open_task_target(Some(removed), Some(1));
+        assert_eq!(ui.state.jobs.message, "原节点已移除");
+        assert_eq!(ui.state.board.active_canvas_id(), 1);
+        assert!(ui.state.compare.is_none());
+
+        ui.state.new_canvas().unwrap();
+        assert!(ui.state.project_transition_pending());
+        let view = ui.state.board.view;
+        let selected = ui.state.session.selected.clone();
+        ui.state.focus_task_node(original);
+        ui.state.open_task_target(Some(local), Some(1));
+        assert_eq!(ui.state.board.active_canvas_id(), 1);
+        assert_eq!(ui.state.board.view, view);
+        assert_eq!(ui.state.session.selected, selected);
+        assert!(ui.state.compare.is_none());
+    });
+}
+
+#[test]
 fn project_asset_scope_and_classification_resolve_the_exact_origin() {
     run((1370., 932.), true, |ui| {
         blank(ui);

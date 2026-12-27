@@ -113,24 +113,7 @@ pub fn resolve_plan(
     if let Some(data) = extras.last_frame.as_deref().filter(|d| !d.is_empty()) {
         media::validate_reference_image(data)?;
     }
-    let plan = wf.plan(size, seconds, extras, &layout)?;
-    if capability.video() {
-        model.validate_video_combo(
-            plan.seconds,
-            plan.resolution.as_deref(),
-            plan.aspect_ratio.as_deref(),
-        )?;
-    } else if (plan
-        .resolution
-        .as_ref()
-        .is_some_and(|v| !model.resolutions.is_empty() && !model.resolutions.contains(v)))
-        || (plan
-            .aspect_ratio
-            .as_ref()
-            .is_some_and(|v| !model.aspect_ratios.is_empty() && !model.aspect_ratios.contains(v)))
-    {
-        return Err("当前画幅规格不在模型允许范围内".into());
-    }
+    let plan = wf.plan(&model, size, seconds, extras, &layout)?;
     if capability == Capability::Panorama
         && let Some(d) = plan.dimensions
         && (!(256..=8192).contains(&d.width) || d.width != 2 * d.height)
@@ -233,11 +216,16 @@ impl WorkflowPreset {
             .ok_or_else(|| "所选比例、尺寸或分辨率不匹配，或该规格已固定".into())
     }
 
+    /// Also covers fixed legacy clips declaring just a frame count and rate.
+    pub fn nominal_seconds(&self) -> Option<u32> {
+        nominal_seconds(&self.durations, self.frames, self.fps)
+    }
+
     fn timing_plan(&self, requested: Option<u32>) -> Result<(Option<u32>, Option<u32>)> {
         let default = default_value(self, "seconds")
             .and_then(Value::as_u64)
             .map(|n| n as u32);
-        let nominal = nominal_seconds(&self.durations, self.frames, self.fps);
+        let nominal = self.nominal_seconds();
         let seconds = requested.or(default).or(nominal);
         if let Some(s) = seconds {
             if !self.capability.video()
@@ -290,17 +278,39 @@ impl WorkflowPreset {
 
     fn plan(
         &self,
+        model: &ModelEntry,
         size: Option<Dimensions>,
         seconds: Option<u32>,
         extras: &RequestExtras,
         layout: &Layout,
     ) -> Result<WorkflowPlan> {
-        let format = self.choose_format(
-            size,
-            extras.aspect_ratio.as_deref(),
-            extras.resolution.as_deref(),
-        )?;
         let (seconds, frames) = self.timing_plan(seconds)?;
+        let ratio = extras.aspect_ratio.as_deref();
+        let resolution = extras.resolution.as_deref();
+        let mut format = self.choose_format(size, ratio, resolution)?;
+        if let Err(error) = model.check_workflow_output(self.capability, seconds, format) {
+            // A creator who explicitly picks just one axis sees the first
+            // *jointly* legal row for that choice. Never repair an unedited
+            // default, explicit dimensions, or a fully specified pair.
+            if size.is_some() || ratio.is_some() == resolution.is_some() {
+                return Err(error);
+            }
+            format = Some(
+                choose_row_where(
+                    &self.formats,
+                    &self.parameters,
+                    size,
+                    ratio,
+                    resolution,
+                    |f| {
+                        model
+                            .check_workflow_output(self.capability, seconds, Some(f))
+                            .is_ok()
+                    },
+                )
+                .ok_or(error)?,
+            );
+        }
         let generate_audio = self.audio_plan(extras.generate_audio)?;
         let selection = self.selection();
         // Kept for decoding historical receipts. Private values are taken
@@ -373,6 +383,17 @@ pub(super) fn choose_row<'a>(
     ratio: Option<&str>,
     resolution: Option<&str>,
 ) -> Option<&'a WorkflowFormat> {
+    choose_row_where(formats, parameters, size, ratio, resolution, |_| true)
+}
+
+fn choose_row_where<'a>(
+    formats: &'a [WorkflowFormat],
+    parameters: &[WorkflowParameter],
+    size: Option<Dimensions>,
+    ratio: Option<&str>,
+    resolution: Option<&str>,
+    allowed: impl Fn(&WorkflowFormat) -> bool,
+) -> Option<&'a WorkflowFormat> {
     let parameter = |k: &str| parameters.iter().find(|p| p.key == k);
     let default_ratio = parameter("aspect_ratio").and_then(|p| p.default.as_str());
     let default_res = parameter("resolution").and_then(|p| p.default.as_str());
@@ -386,6 +407,7 @@ pub(super) fn choose_row<'a>(
                 .is_some_and(|p| p.check_value(&json!(row.resolution), true).is_err())
             || parameter("aspect_ratio")
                 .is_some_and(|p| p.check_value(&json!(row.ratio), true).is_err())
+            || !allowed(row)
         {
             continue;
         }

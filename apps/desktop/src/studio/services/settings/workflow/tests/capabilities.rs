@@ -150,13 +150,98 @@ fn preview_respects_numeric_locks_optional_slots_and_alignment() {
     });
     let mut provider = profile(p.clone());
     provider.models[0].max_input_videos = Some(0);
-    let spec = provider.preview_workflow(&p);
+    let spec = provider.preview_workflow(&p).unwrap();
     assert_eq!(spec.slot_limit(SlotKind::Video), 0);
     assert_eq!(spec.slot_min(SlotKind::Image), 0);
     assert_eq!(spec.durations, vec![8]);
     assert_eq!(spec.frames_default(), Some(192));
     p.fps = Some(u32::MAX);
-    assert_eq!(provider.preview_workflow(&p).frames_default(), None);
+    assert_eq!(
+        provider.preview_workflow(&p).unwrap().frames_default(),
+        None
+    );
+}
+
+#[test]
+fn model_limits_survive_preview_edits_and_do_not_change_the_signed_workflow() {
+    let device = TestDevice::new("limited-controls");
+    let mut p = profile(reference());
+    p.models[0].durations = vec![5];
+    let mut rt = boot(&device, p.clone(), (1370., 932.), false, true);
+    click(&mut rt, "cfg-flow-tab-basic");
+    let options = text(&rt, "cfg-flow-overview-timing");
+    assert!(options.contains("固定 5 秒") && !options.contains("8 / 10"));
+    click(&mut rt, "cfg-model-cancel");
+    let mut form = Form::from(p, true, false);
+    form.open_model_modal_edit(0);
+    let d = form
+        .model_modal
+        .as_mut()
+        .unwrap()
+        .flow
+        .as_mut()
+        .unwrap()
+        .active_mut()
+        .unwrap();
+    d.fields.put("label", "新名称");
+    form.commit_model_modal().unwrap();
+    assert_eq!(form.profile.models[0].durations, [5]);
+    assert_eq!(
+        form.profile.workflows[0].fingerprint(),
+        reference().fingerprint()
+    );
+    let spec = form
+        .profile
+        .creation_spec("h3", Capability::ReferenceToVideo, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(spec.durations, [5]);
+    form.open_model_modal_edit(0);
+    let d = form
+        .model_modal
+        .as_mut()
+        .unwrap()
+        .flow
+        .as_mut()
+        .unwrap()
+        .active_mut()
+        .unwrap();
+    d.parameters[0].fields.put("value", "8");
+    assert!(form.commit_model_modal().unwrap_err().contains("默认值"));
+    assert_eq!(form.profile.models[0].durations, [5]);
+}
+
+#[test]
+fn explicit_edits_can_extend_inferred_options_and_add_the_second_mode() {
+    let mut p = profile(reference());
+    Editor::advertised(&mut p.models[0], &p.workflows).unwrap();
+    assert_eq!(p.models[0].max_input_images, Some(1));
+    let mut form = Form::from(p, true, false);
+    form.open_model_modal_edit(0);
+    let e = form.model_modal.as_mut().unwrap().flow.as_mut().unwrap();
+    let d = e.active_mut().unwrap();
+    d.fields.put("durations", "5,8,10,14");
+    d.parameters[0].fields.put("value", "14");
+    e.drafts.push(Draft::from(anchors(), false));
+    form.commit_model_modal().unwrap();
+    let p = form.build().unwrap();
+    let spec = p
+        .creation_spec("h3", Capability::ReferenceToVideo, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(spec.durations, [5, 8, 10, 14]);
+    assert_eq!(spec.seconds_default(), Some(14));
+    assert_eq!(p.models[0].max_input_images, Some(2));
+    assert!(p.supports_model_route("h3", Capability::FirstLastFrame));
+    let old = select_workflow(
+        &p,
+        "h3",
+        Capability::ReferenceToVideo,
+        Some(&reference().selection()),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(old.durations, [5, 8, 10]);
 }
 
 #[test]
