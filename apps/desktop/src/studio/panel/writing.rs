@@ -307,3 +307,6 @@ pub(super) fn bottom(s: &Studio, n: &Node, pw: f32, ph: f32, stop_in_panel: bool
         .child(paida_ui::hint::<Studio>(picker, "pick-provider", &title).absolute(x, y))
         .child(submit.absolute(pw - 48., y))
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,4 +1,4 @@
-"""Exercise all short-drama nodes with a real desktop in two isolated homes.
+"""Exercise the short-drama desktop in both themes with disposable homes.
 
 MCP creates the empty source document and verifies a saved copy read-only.
 The UI creates every card. The media catalog points only to a closed loopback
@@ -11,6 +11,7 @@ import argparse
 import json
 from pathlib import Path
 import platform
+import struct
 import subprocess
 import tempfile
 
@@ -19,7 +20,20 @@ from studio12_capture import rect_inside
 from studio12_fixture import isolated_env, stored, write_default_config
 
 
-CHOICES = [0, 1, 2, 3, 9, 5, 6, 7, 8, 11]
+# Menu ID, gallery slug, freshly selected card, representative actions.
+CARDS = [
+    (0, "script", 1, ["script-upload-1"]),
+    (1, "story", 2, ["storyboard-toolbar", "story-edit-2-1", "story-clip-2-1"]),
+    (2, "character", 1, ["character-card-1", "node-prompt"]),
+    (3, "scene", 1, ["scene-weather-1", "scene-board-1"]),
+    (9, "stage", 1, ["stage3d-open-1"]),
+    (5, "text", 1, ["card-write-1", "text-resize-1-se"]),
+    (6, "image", 1, ["card-upload-1", "node-prompt"]),
+    (7, "video", 1, ["node-video-mode-trigger", "node-params-trigger"]),
+    (8, "audio", 1, ["audio-gen-open-1"]),
+    (11, "timeline", 1, ["timeline-add-1", "timeline-expand-1", "timeline-ruler-1"]),
+]
+CHOICES = [item[0] for item in CARDS]
 # The storyboard creates an upstream video. Its link is part of the same edit.
 EXPECTED = [
     ("text", "script"), ("video", "plain"), ("text", "storyboard"),
@@ -65,7 +79,7 @@ def seed(app, folder):
     return project, isolated_env(folder, project, host=host)
 
 
-def capture(app, root, dest, name, theme, env, actions, size, required):
+def capture(app, root, dest, name, theme, env, actions, size, required, scale=1):
     script = root / "events.json"
     layout = root / "tree.json"
     layout.unlink(missing_ok=True)
@@ -78,7 +92,7 @@ def capture(app, root, dest, name, theme, env, actions, size, required):
     events.append(dict(t=round(end + .3, 2), type="move", x=size[0] - 10, y=15))
     script.write_text(json.dumps({"events": events}), encoding="utf8")
     cmd = [
-        str(app), "--size", f"{size[0]}x{size[1]}", "--scale", "1", "--theme", theme,
+        str(app), "--size", f"{size[0]}x{size[1]}", "--scale", str(scale), "--theme", theme,
         "--settle", "--script", str(script), "--at", str(round(end + 1., 2)),
         "--snap", str(image), "--tree", str(layout),
     ]
@@ -87,10 +101,15 @@ def capture(app, root, dest, name, theme, env, actions, size, required):
         tail = (proc.stdout + proc.stderr).decode("utf8", errors="replace")[-1200:]
         raise RuntimeError(f"{name} failed ({proc.returncode}) {tail}")
     tree = json.loads(layout.read_bytes())
-    require(tree["viewport"] == list(size) and tree["dark_system"] == (theme == "dark"),
+    require(tree["viewport"] == list(size) and tree["scale"] == scale
+            and tree["dark_system"] == (theme == "dark"),
             f"wrong appearance or size in {name}")
-    require(image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") and image.stat().st_size > 5000,
+    with image.open("rb") as stream:
+        header = stream.read(24)
+    require(header.startswith(b"\x89PNG\r\n\x1a\n") and image.stat().st_size > 5000,
             f"missing desktop capture in {name}")
+    require(struct.unpack(">II", header[16:24]) == tuple(n * scale for n in size),
+            f"unexpected raster size in {name}")
     rows = {r["key"]: r for r in tree["elements"] if r.get("key")}
     checked = {}
     for key in required:
@@ -102,7 +121,8 @@ def capture(app, root, dest, name, theme, env, actions, size, required):
     require(not {"director-confirm-send", "review-confirm"}.intersection(rows),
             f"{name}: unexpected approval dialog")
     print(f"verified {theme} {name} ({len(checked)} controls)", flush=True)
-    return {"screen": image.name, "actions": len(actions), "bounds": checked}
+    return {"screen": image.name, "actions": len(actions), "bounds": checked,
+            "scale": scale, "viewport": list(size)}
 
 
 def verify_project(app, project, env):
@@ -127,13 +147,75 @@ def verify_project(app, project, env):
                  "size": n["size"]} for n in nodes]
 
 
-def exercise(app, dest, theme):
+def selected_cards(app, dest, theme, scale):
+    """Show every menu choice at readable size before other nodes change the zoom."""
+    reports = []
+    for index, (choice, slug, card_id, actions) in enumerate(CARDS):
+        with tempfile.TemporaryDirectory(prefix="paida-card-") as temp:
+            root = Path(temp).resolve()
+            project, env = seed(app, root)
+            card = "stage3d-card-1" if slug == "stage" else f"node-body-{card_id}"
+            record = capture(app, root, dest, "card-" + slug, theme, env, pair(choice),
+                             (1370, 932), ["production-dock", card, *actions], scale)
+            with START([str(app), "--mcp"], project, [], env) as api:
+                require("node_create" not in api.initialize(), "inspection must be read-only")
+                state = api.call("canvas_state")
+                require(state["total"] == card_id and not state["tasks"], f"{slug}: unexpected edit")
+                node = api.call("node_get", node_id=card_id)
+                expected = EXPECTED[0 if index == 0 else index + 1]
+                require((node["kind"], node["asset_role"]) == expected,
+                        f"{slug}: wrong node kind or role")
+                require(node["inputs"] == ([1] if slug == "story" else []), f"{slug}: wrong inputs")
+                require(not node["pending_tasks"] and not node["takes"], f"{slug}: created media")
+            reports.append(record)
+    return reports
+
+
+def compact_picker(app, dest, theme, scale):
+    """Reproduce the dock hit at 1110 x 680, including the very first click."""
+    choice = "video-mode-first_last_frame"
+    sequence = [*pair(7), "node-video-mode-trigger"]
+    checks = [
+        ("mode-menu", sequence, ["node-video-mode-popover", "video-mode-reference",
+                                 choice, "production-dock"]),
+        ("mode-picked", [*sequence, choice], ["node-prompt", "slot-first-frame",
+                                             "slot-last-frame", "production-dock"]),
+    ]
+    result = []
+    for name, actions, required in checks:
+        # Reopening a previously placed node can change the anchor. Each
+        # check starts with a new project and adds the same one card.
+        with tempfile.TemporaryDirectory(prefix="paida-dock-") as temp:
+            root = Path(temp).resolve()
+            project, env = seed(app, root)
+            record = capture(app, root, dest, name, theme, env, actions,
+                             (1110, 680), required, scale)
+            bounds = record["bounds"]
+            if name == "mode-menu":
+                popup = bounds["node-video-mode-popover"]
+                require(popup[1] + popup[3] <= bounds["production-dock"][1],
+                        f"{theme}: reference menu hits bottom tools")
+                require(rect_inside(bounds[choice], popup), f"{theme}: clipped last option")
+            with START([str(app), "--mcp"], project, [], env) as api:
+                require("video_generate" not in api.initialize(), "unexpected generation access")
+                state = api.call("canvas_state")
+                require(state["total"] == 1 and not state["tasks"], "unexpected side effect")
+                node = api.call("node_get", node_id=1)
+                require(node["kind"] == "video", "wrong node created")
+                if name == "mode-picked":
+                    require(node["shot"]["video_mode"] == "first_last_frame",
+                            "first/last selection was not persisted")
+            result.append(record)
+    return result
+
+
+def exercise(app, dest, theme, scale=1):
     with tempfile.TemporaryDirectory(prefix="paida-shots-") as temp:
         root = Path(temp).resolve()
         project, env = seed(app, root)
 
         def run(name, sequence, required, size=(1370, 932)):
-            return capture(app, root, dest, name, theme, env, sequence, size, required)
+            return capture(app, root, dest, name, theme, env, sequence, size, required, scale)
 
         menu = run("menu", ["production-add"], ["production-menu"] + [
             f"production-choice-{i}" for i in CHOICES
@@ -155,19 +237,23 @@ def exercise(app, dest, theme):
             "node-params-popover", "node-dur-10", "node-ratio-2",
         ])
         require(verify_project(app, project, env) == nodes, "layout or links changed on reopen")
-        return {"nodes": nodes, "screens": [menu, overview, board, first, reference]}
+    return {"nodes": nodes, "screens": [menu, overview, board, first, reference],
+            "compact": compact_picker(app, dest, theme, scale),
+            "cards": selected_cards(app, dest, theme, scale)}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("--scale", type=int, choices=(1, 2), default=1)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     dest = args.output.resolve()
     dest.mkdir(parents=True, exist_ok=False)
     app = args.app.resolve(strict=True)
     report = {"platform": platform.system(), "choices": len(CHOICES),
-              "appearances": {theme: exercise(app, dest, theme) for theme in ("dark", "light")}}
+              "appearances": {theme: exercise(app, dest, theme, args.scale)
+                              for theme in ("dark", "light")}}
     (dest / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
     print("Verified ten menu actions, eleven connected cards, two themes and both video modes")
 

@@ -539,6 +539,48 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
     let bar_max = lane.right - tools_width;
     let bar_min = toolbar_lane.left.min(bar_max);
     let bar_left = (cx - tools_width * 0.5).clamp(bar_min, bar_max);
+    let production = s.shell.work.stage == shell::Stage::Assets;
+    let [vx, vy, vw, _] = super::controls::view_controls_rect(left, h);
+    let [dock_w, dock_h] = tone::metrics::DOCK;
+    let [ideal_w, ideal_h] = if drama_panel && n.role() == crate::canvas::AssetRole::Character {
+        [752., drama::PROMPT_HEIGHT + 52.]
+    } else if drama_panel {
+        match n.kind {
+            Kind::Text | Kind::Audio => [800., 142.],
+            Kind::Stage3D => [800., 230.],
+            _ => [drama::PROMPT_WIDTH, drama::PROMPT_HEIGHT],
+        }
+    } else if s.shell.enabled {
+        tone::metrics::NODE_PROMPT
+    } else {
+        [nw.clamp(436., 620.), 164.]
+    };
+    let top = if s.shell.enabled { 100. } else { 12. };
+    let base_left = lane.left;
+    let safe_right = lane.right;
+    let width = lane.width();
+    let pw = ideal_w.min(width);
+    let px = (cx - 0.5 * pw).clamp(base_left, (safe_right - pw).max(base_left));
+    let mut floor = h - tone::space::XS;
+    if drama_panel {
+        floor = h - drama::FRAME_BOTTOM;
+    } else if production {
+        floor = h - 68.;
+    } else {
+        if px < vx + vw + tone::space::XS {
+            floor = floor.min(vy - tone::space::XS);
+        }
+        if s.shell.enabled && !s.shell.work.assistant && px + pw > w - dock_w - tone::space::XL {
+            floor = floor.min(h - dock_h - tone::space::XL);
+        }
+    }
+    let (minimum, desired) = match n.kind {
+        Kind::Audio => (120., if drama_panel { ideal_h } else { 136. }),
+        _ if drama_panel => (124., ideal_h),
+        _ if production => (138., 164.),
+        _ => (108., ideal_h),
+    };
+    let plain_writing = s.shell.enabled && !drama_panel && n.kind == Kind::Text;
     let mut lower_edge = y + nh + video_outline;
     let mut playback_height = 64.;
     let mut toolbar_height = tone::metrics::COMMAND;
@@ -573,6 +615,21 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
         let pos = lane.media_tools([x, y, nw, nh], bar_left, tools_width, overlays);
         lower_edge = lower_edge.max(pos[1] + tone::metrics::COMMAND);
         (pos[0], pos[1])
+    } else if plain_writing {
+        // A text card is editable edge to edge. Never float controls on top
+        // of its first line. If the director takes up both sides, reserve
+        // space for the bar just before the lower instruction editor.
+        let [bx, by] = lane
+            .above_or_beside([x, y, nw, nh], bar_left, tools_width)
+            .unwrap_or_else(|| {
+                let latest = floor - minimum - tone::space::SM - tone::metrics::COMMAND;
+                [
+                    bar_left,
+                    (lower_edge + tone::space::SM).min(latest).max(top),
+                ]
+            });
+        lower_edge = lower_edge.max(by + tone::metrics::COMMAND);
+        (bx, by)
     } else if s.shell.enabled && y < 164. {
         edge_tools(n, [x, y, nw, nh], tools_width, bar_left, bar_min, bar_max)
     } else if y >= 140. || (bar_left >= 321. && y > 84.) {
@@ -625,57 +682,17 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
         }
         return stage;
     }
-    let production = s.shell.work.stage == shell::Stage::Assets;
-    let [vx, vy, vw, _] = super::controls::view_controls_rect(left, h);
-    let [dock_w, dock_h] = tone::metrics::DOCK;
-    let [ideal_w, ideal_h] = if drama_panel && n.role() == crate::canvas::AssetRole::Character {
-        [752., drama::PROMPT_HEIGHT + 52.]
-    } else if drama_panel {
-        match n.kind {
-            Kind::Text | Kind::Audio => [800., 142.],
-            Kind::Stage3D => [800., 230.],
-            _ => [drama::PROMPT_WIDTH, drama::PROMPT_HEIGHT],
-        }
-    } else if s.shell.enabled {
-        tone::metrics::NODE_PROMPT
-    } else {
-        [nw.clamp(436., 620.), 164.]
-    };
-    let top = if s.shell.enabled { 100. } else { 12. };
-    let base_left = lane.left;
-    let safe_right = lane.right;
-    let width = lane.width();
-    let pw = ideal_w.min(width);
-    let px = (cx - 0.5 * pw).clamp(base_left, (safe_right - pw).max(base_left));
-    let mut floor = h - tone::space::XS;
-    if drama_panel {
-        floor = h - drama::FRAME_BOTTOM;
-    } else if production {
-        floor = h - 68.;
-    } else {
-        if px < vx + vw + tone::space::XS {
-            floor = floor.min(vy - tone::space::XS);
-        }
-        if s.shell.enabled && !s.shell.work.assistant && px + pw > w - dock_w - tone::space::XL {
-            floor = floor.min(h - dock_h - tone::space::XL);
-        }
-    }
     // Follow the Studio 05 placement rule. Use the space above the tools
     // when a bottom-clamped editor would cover the selected card's controls.
     let below = floor - lower_edge;
     let upper_edge = bar_y.min(floor);
     let above = upper_edge - top;
-    let (minimum, desired) = match n.kind {
-        Kind::Audio => (120., if drama_panel { ideal_h } else { 136. }),
-        _ if drama_panel => (124., ideal_h),
-        _ if production => (138., 164.),
-        _ => (108., ideal_h),
-    };
     // Even when a video is viewed without the desktop shell, the composer
     // must not cover the playback target on a partly offscreen portrait.
     let protect_video = n.kind == Kind::Video && !n.roll.is_empty();
     let normal_gap = if drama_panel { drama::CARD_GAP } else { 18. };
     let place_above = (s.shell.enabled || protect_video)
+        && (!plain_writing || bar_y < y)
         && below < desired + normal_gap
         && above >= minimum + 10.
         && above > below;
@@ -738,6 +755,20 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
     } else {
         (px, py, pw, ph, compact)
     };
+    // If the writing instruction cannot fit above or below a regular text
+    // card, keep the active document readable down to its last line. The
+    // separate prompt (and its draft) returns on blur without moving the view.
+    if plain_writing
+        && s.draft.card.inline
+        && !s.draft.expanded
+        && !s.draft.popover_open()
+        && px < x + nw
+        && px + pw > x
+        && py < y + nh
+        && py + ph > y
+    {
+        return stage;
+    }
     let composer = [px, py, pw, ph];
     let mut stop_in_panel = false;
     if s.separate_instruction(n)

@@ -60,6 +60,15 @@ pub(super) fn overlay(
         } else {
             44.
         };
+    // The dock is drawn after the inspector. Constrain both sizing and Rune's
+    // final anchor flip to the same space; a menu that fits the window could
+    // otherwise put its last item under a clickable dock button.
+    let viewport_h = h;
+    let (boundary, h) = if drama {
+        (super::drama::MENU_FRAME, h - super::drama::FRAME_BOTTOM)
+    } else {
+        ("surface", h)
+    };
     let bounds = [left_safe, top_safe, right_safe, h];
     let pop = match which {
         NodePopover::Drama(which) => super::drama::menu(s, n, which, bounds),
@@ -98,7 +107,7 @@ pub(super) fn overlay(
                     rune::Align::Start,
                     tone::space::SM,
                 )
-                .anchored_in("surface")
+                .anchored_in(boundary)
                 .anchored_round()
             } else {
                 menu
@@ -123,7 +132,7 @@ pub(super) fn overlay(
                     rune::Align::Start,
                     tone::space::XS,
                 )
-                .anchored_in("surface")
+                .anchored_in(boundary)
                 .anchored_round()
             } else {
                 menu
@@ -145,7 +154,7 @@ pub(super) fn overlay(
                     rune::Align::Start,
                     tone::space::XS,
                 )
-                .anchored_in("surface")
+                .anchored_in(boundary)
                 .anchored_round()
             } else {
                 menu
@@ -175,7 +184,7 @@ pub(super) fn overlay(
                     rune::Align::Start,
                     tone::space::XS,
                 )
-                .anchored_in("surface")
+                .anchored_in(boundary)
                 .anchored_round()
             } else {
                 menu
@@ -195,16 +204,26 @@ pub(super) fn overlay(
                     rune::Align::Center,
                     tone::space::XS,
                 )
-                .anchored_in("surface")
+                .anchored_in(boundary)
                 .anchored_round()
         }
     };
     let stage = if keep_tools_live(s, n) {
         stage
     } else {
-        stage.child(dismiss(w, h))
+        stage.child(dismiss(w, viewport_h))
     };
-    stage.child(el().size(w, h).absolute(0., 0.).child(pop))
+    let mut overlay = el().size(w, viewport_h).absolute(0., 0.);
+    if drama {
+        // Rune already insets keyed anchor boundaries by eight points.
+        let margin = tone::space::XS;
+        overlay = overlay.child(
+            el().key(boundary)
+                .absolute(lane.left - margin, top_safe - margin)
+                .size(lane.width() + 2. * margin, h - top_safe + 2. * margin),
+        );
+    }
+    stage.child(overlay.child(pop))
 }
 
 /// Place the outside-click target beneath the two live command bars so that

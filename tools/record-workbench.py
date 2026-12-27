@@ -112,17 +112,21 @@ def render(executable, folder, project, destination, events, seconds, frames):
     subprocess.run(
         cmd, env=environment(folder, project), cwd=ROOT, check=True, timeout=180
     )
+    checkpoints = {}
     for i, (time, expected) in enumerate(frames.items()):
         screen = json.loads((folder / f"frame.{i}.json").read_text(encoding="utf8"))[
             "elements"
         ]
+        checkpoints[time] = screen
         for name in expected:
             if not lookup(screen, name):
                 raise AssertionError(f"{destination.name} at {time}s lacks {name}")
     print(f"OK  {seconds * FPS} frames, {len(frames)} checkpoints · {destination.name}")
+    return checkpoints
 
 
 def creation(executable, work, destination):
+    sentence = "末班车上，她终于认出了他。"
     events = [
         point(0.51, 810, 335, type="move"),
         act(1.33, "new-canvas"),
@@ -137,11 +141,16 @@ def creation(executable, work, destination):
         point(7.08, 694, 308, type="move"),
         key(7.8, "Escape"),
         key(8.04, "Escape"),
-        point(8.62, 641, 289),
-        point(8.72, 641, 289),
+        # Leave room for the toolbar above the new card and the composer below.
+        point(8.62, 641, 375),
+        point(8.72, 641, 375),
         act(9.58, "create-text"),
-        act(10.18, "node-prompt"),
-        {"t": 10.58, "type": "paste", "text": "末班车上，她终于认出了他。"},
+        # Double-click the card to edit its saved body. The lower node-prompt
+        # is a separate, temporary writing instruction for the text model.
+        act(10.04, "node-body-1"),
+        act(10.15, "node-body-1"),
+        act(10.36, "text-body-input"),
+        {"t": 10.58, "type": "paste", "text": sentence},
         point(11.36, 1122, 618),
         act(11.98, "open-assets"),
         point(12.66, 319, 476, type="move"),
@@ -159,7 +168,7 @@ def creation(executable, work, destination):
         act(17.26, "settings-back"),
         point(18.1, 815, 310, type="move"),
     ]
-    render(
+    checkpoints = render(
         executable,
         work,
         None,
@@ -173,15 +182,23 @@ def creation(executable, work, destination):
             5.12: ["palette-hints"],
             7.43: ["menu-panel-0", "menu-panel-1"],
             9.26: ["create-image"],
-            11.3: ["node-prompt"],
+            11.3: ["shot-tools", "node-prompt", "text-body-input"],
+            11.72: ["node-content-1"],
             13.18: ["split-grip-0"],
             14.2: ["locate-node-1"],
             16.88: ["settings-view"],
-            18.68: ["node-body-1"],
+            18.68: ["node-body-1", "node-content-1"],
         },
     )
+    editing = checkpoints[11.3]
+    toolbar = lookup(editing, "shot-tools")["rect"]
+    body = lookup(editing, "text-body-input")["rect"]
+    assert toolbar[1] + toolbar[3] <= body[1], (toolbar, body)
     board = work / "projects/未命名项目/episodes/ep01/canvases/main.canvas.json"
-    assert "末班车上" in board.read_text(encoding="utf8")
+    saved = board.read_text(encoding="utf8")
+    assert "末班车上" in saved
+    node = json.loads(saved)["nodes"]["1"]
+    assert node["kind"] == "Text" and node["prompt"] == sentence, node
 
 
 def candidates(executable, work, project, destination):

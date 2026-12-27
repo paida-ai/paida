@@ -69,6 +69,6 @@ pub(in crate::studio::panel) fn menu(s: &Studio, n: &Node, anchor_y: f32, h: f32
         rune::Align::Start,
         space::XS,
     )
-    .anchored_in("surface")
+    .anchored_in(super::MENU_FRAME)
     .anchored_round()
 }

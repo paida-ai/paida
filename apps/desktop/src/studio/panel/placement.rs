@@ -195,23 +195,20 @@ impl Lane {
         ]
     }
 
-    /// Usually above the title. Near the window top, keep small cards
-    /// readable by moving the controls alongside or below the thumbnail.
-    /// A tall card can share the top strip with the candidate selector.
-    pub fn media_tools(
+    /// The title and card are both hit targets. Keep a command bar clear
+    /// of them and the side ports while the card approaches the window top.
+    pub fn above_or_beside(
         self,
         [x, y, width, height]: [f32; 4],
         left: f32,
         bar_w: f32,
-        (badge, transport_h): (Option<[f32; 4]>, f32),
-    ) -> [f32; 2] {
+    ) -> Option<[f32; 2]> {
         let top = metrics::TITLE_BAR + metrics::ROW + space::MD;
         let command = metrics::COMMAND;
         let above = y - command - space::XXL;
         if above >= top {
-            return [left, above];
+            return Some([left, above]);
         }
-        let bottom = y + height;
         let gutter = space::XXL;
         let beside = (y + ((height - command) / 2.).clamp(0., space::XXL)).max(top);
         let room_right = self.right - (x + width + gutter);
@@ -222,8 +219,27 @@ impl Lane {
             } else {
                 x - bar_w - gutter
             };
-            return [x.clamp(self.left, self.right - bar_w), beside];
+            return Some([x.clamp(self.left, self.right - bar_w), beside]);
         }
+        None
+    }
+
+    /// Usually above the title. Near the window top, keep small cards
+    /// readable by moving the controls alongside or below the thumbnail.
+    /// A tall card can share the top strip with the candidate selector.
+    pub fn media_tools(
+        self,
+        [x, y, width, height]: [f32; 4],
+        left: f32,
+        bar_w: f32,
+        (badge, transport_h): (Option<[f32; 4]>, f32),
+    ) -> [f32; 2] {
+        if let Some(pos) = self.above_or_beside([x, y, width, height], left, bar_w) {
+            return pos;
+        }
+        let top = metrics::TITLE_BAR + metrics::ROW + space::MD;
+        let command = metrics::COMMAND;
+        let bottom = y + height;
         let mut anchor = [left, (y + space::XS).max(top)];
         if let Some([dx, dy, bw, bh]) = badge {
             let right = x + dx + bw;

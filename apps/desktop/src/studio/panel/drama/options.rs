@@ -282,6 +282,6 @@ pub(in crate::studio::panel) fn panel(
             rune::Align::Start,
             space::SM,
         )
-        .anchored_in("surface")
+        .anchored_in(super::MENU_FRAME)
         .anchored_round()
 }

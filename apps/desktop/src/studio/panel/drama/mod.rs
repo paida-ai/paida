@@ -93,7 +93,9 @@ pub(super) const PROMPT_HEIGHT: f32 = 228.;
 pub(super) const VIDEO_OUTLINE: f32 = 3.5;
 pub(super) const BAR_GAP: f32 = 36.;
 pub(super) const CARD_GAP: f32 = 10.;
-pub(super) const FRAME_BOTTOM: f32 = 64.;
+/// Keep editors and their menus above the persistent creation dock.
+pub(super) const FRAME_BOTTOM: f32 = metrics::PRODUCTION_DOCK[1] + space::SM + space::XS;
+pub(super) const MENU_FRAME: &str = "drama-menu-frame";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::studio) enum Menu {

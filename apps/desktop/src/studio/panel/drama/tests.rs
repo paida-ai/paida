@@ -822,3 +822,4 @@ fn single_and_multi_send_share_the_native_destination_dialog_and_cancel_is_local
 }
 
 mod imports;
+mod popup_bounds;
