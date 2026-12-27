@@ -29,7 +29,50 @@ expect = api.expect
 SAMPLE_WINDOW = (api.ROOT / "samples/window.mp4").read_bytes()
 SAMPLE_TURN = (api.ROOT / "samples/turn.mp4").read_bytes()
 API_KEY = "sk-qa-recovery-" + secrets.token_hex(12)
+# Independent expected catalogue, never inferred from the server under test.
+# A count alone misses a leaked grant replacing a legitimately granted tool.
 READ_ONLY = {"canvas_state", "node_get", "task_get", "task_list", "stage_get", "stage_catalog"}
+WRITE = {
+    "project_rename", "project_save", "project_set_cut",
+    "canvas_create", "canvas_rename", "canvas_switch", "canvas_pin", "canvas_move",
+    "canvas_delete", "canvas_restore", "canvas_undo", "canvas_redo", "canvas_select",
+    "canvas_view", "canvas_batch", "canvas_apply_template",
+    "node_create", "node_duplicate", "node_update", "node_resize",
+    "nodes_arrange", "nodes_clone", "nodes_connect", "nodes_copy_to_canvas", "nodes_delete",
+    "nodes_disconnect", "nodes_group", "nodes_move", "nodes_reconnect", "nodes_ungroup",
+    "group_update", "image_retouch", "media_import", "media_upload",
+    "panorama_capture", "panorama_create", "panorama_view",
+    "stage_create", "stage_apply", "stage_import_model", "stage_snapshot_restore",
+    "stage_capture", "stage_render_video", "task_cancel", "task_dismiss",
+    "timeline_export", "video_choose", "video_recut",
+}
+GENERATION = {
+    "generation_plan", "generation_services", "task_reconcile", "image_generate",
+    "video_generate", "audio_generate", "audio_plan",
+}
+DIRECTOR = {
+    "director_current", "director_decide", "director_history", "director_send",
+    "director_stop", "director_thread", "director_generation_plan",
+    "director_generation_submit", "text_generate", "text_generation_status",
+}
+WINDOW = {"video_player", "audio_player", "stage_viewport"}
+
+
+def expected_catalogue(flags: list[str], live: bool) -> set[str]:
+    expected = set(READ_ONLY)
+    if "--write" in flags:
+        expected.update(WRITE)
+        if live:
+            expected.update(WINDOW)
+    if "--read-media" in flags:
+        expected.add("media_read")
+    if "--copy-to" in flags:
+        expected.add("project_duplicate")
+    if "--allow-generation" in flags:
+        expected.update(GENERATION)
+    if "--allow-director" in flags:
+        expected.update(DIRECTOR)
+    return expected
 
 
 class MockState:
@@ -258,60 +301,33 @@ def check_permission_matrix(cmd: list[str], root: Path, env: dict[str, str], liv
     with api.start(cmd, proj, ["--write"], env) as c:
         c.initialize()
         c.call("project_save")
-    d = 3 if live else 0
-    cases = [
-        ("Read", [], 6),
-        ("Read+Media", ["--read-media"], 7),
-        ("Write", ["--write"], 51 + d),
-        ("Write+Media", ["--write", "--read-media"], 52 + d),
-        ("Write+Media+Copy", ["--write", "--read-media", "--copy-to", str(copies.absolute())], 53 + d),
-        ("Write+Generation", ["--write", "--allow-generation"], 58 + d),
-        ("Write+Media+Generation", ["--write", "--read-media", "--allow-generation"], 59 + d),
-        (
-            "Write+Media+Copy+Generation",
-            ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation"],
-            60 + d,
-        ),
-        ("Write+Generation+Director", ["--write", "--allow-generation", "--allow-director"], 68 + d),
-        (
-            "Write+Media+Generation+Director",
-            ["--write", "--read-media", "--allow-generation", "--allow-director"],
-            69 + d,
-        ),
-        (
-            "Write+Media+Copy+Generation+Director",
-            ["--write", "--read-media", "--copy-to", str(copies.absolute()), "--allow-generation", "--allow-director"],
-            70 + d,
-        ),
-    ]
+    write = ["--write"]
+    media = [*write, "--read-media"]
+    copy = [*media, "--copy-to", str(copies.absolute())]
+    generate = ["--allow-generation"]
+    direct = [*generate, "--allow-director"]
+    cases = {
+        "Read": [],
+        "Read+Media": ["--read-media"],
+        "Write": write,
+        "Write+Media": media,
+        "Write+Media+Copy": copy,
+        "Write+Generation": write + generate,
+        "Write+Media+Generation": media + generate,
+        "Write+Media+Copy+Generation": copy + generate,
+        "Write+Generation+Director": write + direct,
+        "Write+Media+Generation+Director": media + direct,
+        "Write+Media+Copy+Generation+Director": copy + direct,
+    }
     observed: dict[str, int] = {}
-    for label, flags, want in cases:
+    for label, flags in cases.items():
+        expected = expected_catalogue(flags, live)
         with api.start(cmd, proj, flags, env) as c:
             names = c.initialize()
-            expect(len(names) == want, f"{label}: expected {want} tools, got {len(names)}: {sorted(names)}")
-            expect(("video_recut" in names) == ("--write" in flags), f"{label}: local recut permission")
-            expected_stage = {"stage_catalog", "stage_get"}
-            if "--write" in flags:
-                expected_stage.update({
-                    "stage_create", "stage_apply", "stage_import_model",
-                    "stage_snapshot_restore", "stage_capture", "stage_render_video",
-                })
-                if live:
-                    expected_stage.add("stage_viewport")
-            expect({n for n in names if n.startswith("stage_")} == expected_stage, label)
-            if label == "Read":
-                expect(names == READ_ONLY, f"Read set mismatch: {sorted(names)}")
-            if "Generation" in label:
-                expect("task_reconcile" in names and "video_generate" in names, f"{label}: missing gen tools")
-            else:
-                expect("task_reconcile" not in names and "video_generate" not in names, f"{label}: gen leaked")
-            proposal_tools = {"director_generation_plan", "director_generation_submit"}
-            if "Director" in label:
-                expect(proposal_tools.issubset(names), f"{label}: missing review or submit tool")
-                expect("text_generate" in names and "text_generation_status" in names, f"{label}: missing text gen tools")
-            else:
-                expect(proposal_tools.isdisjoint(names), f"{label}: director generation leaked")
-                expect("text_generate" not in names and "text_generation_status" not in names, f"{label}: text gen leaked")
+            expect(
+                names == expected,
+                f"{label}: missing {sorted(expected - names)}, extra {sorted(names - expected)}",
+            )
             observed[label] = len(names)
     return observed
 
@@ -541,6 +557,7 @@ def main():
                 "binary": args.binary.name,
                 "live": args.live,
                 "permission_matrix": matrix,
+                "exact_catalogues": True,
                 "concurrent_takes": conc,
                 "restart_recovery": rec,
                 "deleted_node_guard": deleted,
