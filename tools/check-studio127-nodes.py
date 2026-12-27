@@ -93,7 +93,7 @@ def capture(app, root, dest, name, theme, env, actions, size, required, scale=1)
     script.write_text(json.dumps({"events": events}), encoding="utf8")
     cmd = [
         str(app), "--size", f"{size[0]}x{size[1]}", "--scale", str(scale), "--theme", theme,
-        "--settle", "--script", str(script), "--at", str(round(end + 1., 2)),
+        "--fps", "24", "--settle", "--script", str(script), "--at", str(round(end + 1., 2)),
         "--snap", str(image), "--tree", str(layout),
     ]
     proc = subprocess.run(cmd, env=env, cwd=root, capture_output=True, timeout=180)
