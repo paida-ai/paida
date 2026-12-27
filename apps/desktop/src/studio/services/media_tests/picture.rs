@@ -1,5 +1,4 @@
-//! Exercise the editor, model choices and the final command builder without
-//! submitting any command or reaching an external service.
+//! Exercise model choices, local planning and one-click submission against isolated targets.
 use super::*;
 use crate::studio::lab::Entry;
 use paida_generation::{
@@ -142,9 +141,37 @@ fn enter(
     } else {
         click(&mut rt, "scene-method-2");
     }
-    click(&mut rt, "confirm-picture");
-    assert_inside(&rt, "review-generation", size);
+    click(&mut rt, "lab-generation-options");
+    assert_inside(&rt, "generation-options", size);
     (scratch, rt)
+}
+
+#[test]
+fn configured_mask_or_panorama_starts_from_the_editor_without_a_second_dialog() {
+    for op in [Capability::Inpaint, Capability::Panorama] {
+        let mut profile = mask_profile(&[("one", op, Seed::Fixed(173))], "one");
+        let sink = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        sink.set_nonblocking(true).unwrap();
+        profile.base_url = format!("http://{}", sink.local_addr().unwrap());
+        let (_scratch, mut rt) = enter(profile, op, None, (1370., 932.), true);
+        click(&mut rt, "back-canvas");
+        assert!(rt.state.gen_ui.review.is_none());
+        assert!(sink.accept().is_err());
+        assert!(!rt.state.lab.has_status());
+
+        click(&mut rt, "confirm-picture");
+        assert!(rt.state.gen_ui.review.is_none());
+        assert!(rt.state.lab.has_status(), "{}", rt.state.jobs.message);
+        assert!(rt.find("generation-options").is_none());
+        // The service is entirely local. It never needs to run a workflow to check the dispatch.
+        drop(sink);
+        let start = Instant::now();
+        while rt.state.busy() && start.elapsed() < Duration::from_secs(10) {
+            rt.state.collect_media();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!rt.state.busy());
+    }
 }
 
 /// Stop at the exact Operation which would be passed to Studio::enqueue.
@@ -168,8 +195,8 @@ fn masked_same_name_models_send_only_the_chosen_graph_and_its_effective_seed() {
             "",
         );
         let (_tmp, mut rt) = enter(profile, Capability::Inpaint, None, size, dark);
-        assert_inside(&rt, "confirm-disabled", size);
-        assert!(rt.find("confirm-generation").is_none());
+        assert_inside(&rt, "generation-options-disabled", size);
+        assert!(rt.find("generation-options-submit").is_none());
         assert!(checked_command(&rt.state).is_err());
         let random = rt.state.gen_ui.review.as_ref().unwrap().frozen_seed;
         let mut keys = Vec::new();
@@ -184,7 +211,7 @@ fn masked_same_name_models_send_only_the_chosen_graph_and_its_effective_seed() {
                 "review-model-label",
                 "review-model-next",
                 "review-summary",
-                "confirm-generation",
+                "generation-options-submit",
             ] {
                 assert_inside(&rt, key, size);
             }
@@ -253,7 +280,7 @@ fn masked_selection_preserves_a_pinned_model_and_discards_a_stale_configuration(
         .on_services_changed(&services);
     rt.invalidate();
     rt.frame(0.02);
-    assert!(rt.find("confirm-generation").is_none());
+    assert!(rt.find("generation-options-submit").is_none());
     click(&mut rt, "review-refresh-plan");
     let Operation::Retouch(updated) = checked_command(&rt.state).unwrap() else {
         panic!("expected retouch")
@@ -310,7 +337,7 @@ fn masked_panorama_overrides_an_incompatible_default_and_checks_projection_chang
     let (_tmp, mut rt) = enter(profile, Capability::Panorama, None, (840., 560.), false);
     assert!(rt.find("review-model-next").is_none());
     assert_inside(&rt, "review-summary", (840., 560.));
-    assert!(rt.find("confirm-generation").is_some());
+    assert!(rt.find("generation-options-submit").is_some());
     let Operation::Scene(cmd) = checked_command(&rt.state).unwrap() else {
         panic!("expected panorama")
     };

@@ -620,3 +620,83 @@ fn copy_only_complete_assistant_replies_in_the_active_thread() {
     assert_eq!(ui.state.completed_reply(19, 3), None);
     assert_eq!(ui.state.completed_reply(19, 1), None);
 }
+
+#[test]
+fn generation_parameters_and_immediate_submit_are_distinct_timeline_actions() {
+    for (dark, validity) in [(true, true), (false, true), (true, false)] {
+        let mut vm = TimelineVm::empty("画布", vec![]);
+        vm.thread_id = Some(2);
+        vm.messages.push(TimelineMessageVm {
+            id: 17,
+            role: TimelineRole::Assistant,
+            text: "建议用全景".into(),
+            delivery: TimelineDelivery::Complete,
+            refs: Vec::new(),
+            proposals: vec![ProposalCardVm {
+                generation: Some(GenerationCardVm {
+                    destination: "新建视频节点".into(),
+                    sources: vec!["首帧 · 机位图".into()],
+                    prompt: "缓慢跟拍".into(),
+                    task: None,
+                    can_track: false,
+                    completed: false,
+                }),
+                call_id: "take".into(),
+                title: "视频生成提案".into(),
+                status: ProposalStatus::Pending,
+                valid: validity,
+                issue: None,
+                notice: None,
+                stale_refs: Vec::new(),
+                stale_labels: Vec::new(),
+                targets: Vec::new(),
+                drafts: Vec::new(),
+                expanded: false,
+                can_decide: true,
+                is_pending_decision: true,
+                show_diff: false,
+                locate: None,
+            }],
+        });
+        let app = TestApp {
+            vm,
+            actions: Vec::new(),
+            hints: paida_ui::Hints::default(),
+        };
+        let mut ui = Runtime::new(app, draw, (320., 480.), Env::new(!dark, 1.));
+        ui.frame(0.);
+        assert!(ui.find("proposal-approve-take").is_none());
+        assert!(ui.state.actions.is_empty());
+        let mut previous = 0.;
+        for key in ["reject", "parameters", "generate"] {
+            let [left, _, width, _] = ui.presented(&format!("proposal-{key}-take")).unwrap().0;
+            assert!(left >= previous - 0.5 && left + width <= 320.5);
+            previous = left + width;
+        }
+        for key in ["parameters", "generate"] {
+            let (x, y) = ui.find(&format!("proposal-{key}-take")).unwrap();
+            ui.pointer_down(x, y);
+            ui.pointer_up(x, y);
+            ui.frame(0.);
+        }
+        if validity {
+            assert_eq!(
+                ui.state.actions,
+                vec![
+                    TimelineAction::GenerationSettings {
+                        thread_id: 2,
+                        message_id: 17,
+                        call_id: "take".into()
+                    },
+                    TimelineAction::Generate {
+                        thread_id: 2,
+                        message_id: 17,
+                        call_id: "take".into()
+                    },
+                ]
+            );
+        } else {
+            assert!(ui.state.actions.is_empty());
+        }
+    }
+}

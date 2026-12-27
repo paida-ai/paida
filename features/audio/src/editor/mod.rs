@@ -1,7 +1,7 @@
 //! Compact audio generation editor state machine.
 //! Reuses only compatible audio catalog metadata, displays unknown cost
 //! explicitly when absent, supports non-network `"audio_plan"` preview, and
-//! requires explicit `"confirm": true` submission for `"audio_generate"`.
+//! sends the current settings on Generate without a second prompt.
 use crate::{
     AudioCapabilityKind, AudioCatalogModel, AudioCatalogProvider, AudioHost, AudioRequest,
 };
@@ -215,6 +215,9 @@ impl AudioGenDraft {
     }
 
     pub fn validate(&self, catalog: &[AudioCatalogProvider]) -> Result<(), String> {
+        if self.prompt.is_composing() || self.custom_voice.is_composing() {
+            return Err("请先完成输入".into());
+        }
         let prompt = self.prompt.text.trim();
         if prompt.is_empty() {
             return Err("请输入音频描述或台词".into());
@@ -256,6 +259,16 @@ impl AudioGenDraft {
             return Err(format!("当前模型不支持 {sec} 秒时长"));
         }
         Ok(())
+    }
+
+    /// Same local validation for the canvas button and the optional editor.
+    pub fn generation_request(
+        &self,
+        catalog: &[AudioCatalogProvider],
+    ) -> Result<AudioRequest, String> {
+        self.validate(catalog)?;
+        self.build_request(true)
+            .ok_or_else(|| "请输入有效的音频描述或台词".into())
     }
 
     pub fn build_request(&self, confirm: bool) -> Option<AudioRequest> {
@@ -343,6 +356,36 @@ mod tests {
                 },
             ],
         }]
+    }
+
+    #[test]
+    fn direct_generation_uses_the_current_audio_settings_without_a_quote() {
+        let catalog = sample_catalog();
+        let mut draft = AudioGenDraft::new(
+            7,
+            2,
+            "  车到了  ",
+            AudioCapabilityKind::Speech,
+            String::new(),
+            &catalog,
+        );
+        draft.set_voice(Some("echo".into()));
+        let req = draft.generation_request(&catalog).unwrap();
+        assert!(req.confirm && req.request_id.is_none());
+        assert_eq!(req.voice.as_deref(), Some("echo"));
+        assert_eq!(req.prompt, "车到了");
+        assert!(req.seconds.is_none() && draft.preview.is_none());
+
+        draft.set_capability(AudioCapabilityKind::SoundEffect, &catalog);
+        draft.set_seconds(Some(30));
+        let req = draft.generation_request(&catalog).unwrap();
+        assert_eq!(req.model.as_deref(), Some("bgm-1"));
+        assert_eq!(req.seconds, Some(30));
+        assert!(req.voice.is_none());
+        draft.set_seconds(Some(9));
+        assert!(draft.generation_request(&catalog).is_err());
+        draft.prompt = TextEdit::new("");
+        assert!(draft.generation_request(&catalog).is_err());
     }
 
     #[test]

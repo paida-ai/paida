@@ -115,7 +115,7 @@ impl Item {
             Self::Image(cancelling) => {
                 // Never turn an action painted as "stop" into a generation request.
                 if cancelling == s.session.jobs.generating(id).is_some() {
-                    s.open_generation(id);
+                    s.canvas_generation_action(id, cancelling);
                 }
             }
             Self::Takes(_) => {

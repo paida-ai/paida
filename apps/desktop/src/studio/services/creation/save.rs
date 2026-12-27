@@ -71,7 +71,7 @@ fn source<'a>(cs: &'a CreationState, entry: &'a HistoryEntry) -> Option<&'a Path
 
 fn selected(s: &Studio, id: u64) -> Option<&HistoryEntry> {
     let cs = &s.gen_ui.creation;
-    if cs.confirm_open || cs.selected_history != Some(id) || cs.saving_original.is_some() {
+    if cs.wire_open || cs.selected_history != Some(id) || cs.saving_original.is_some() {
         return None;
     }
     cs.history
@@ -635,9 +635,11 @@ mod tests {
         assert_eq!(cs.refs.len(), 1);
         assert!(cs.last_frame.is_none());
         cs.prompt = rune::TextEdit::new("保持机位");
-        rt.state.begin_creation_review();
+        rt.invalidate();
+        rt.frame(0.08);
+        click(&mut rt, "create-send-btn");
         let cs = &rt.state.gen_ui.creation;
-        assert!(!cs.confirm_open && cs.active_job.is_none());
+        assert!(cs.active_job.is_none());
         assert!(
             cs.error.as_ref().is_some_and(|e| e.contains("尾帧")),
             "{:?}",

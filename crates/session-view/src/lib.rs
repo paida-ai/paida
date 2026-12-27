@@ -39,6 +39,16 @@ pub enum TimelineAction {
         message_id: u64,
         call_id: String,
     },
+    GenerationSettings {
+        thread_id: u64,
+        message_id: u64,
+        call_id: String,
+    },
+    Generate {
+        thread_id: u64,
+        message_id: u64,
+        call_id: String,
+    },
     TrackGeneration {
         thread_id: u64,
         message_id: u64,

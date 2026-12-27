@@ -130,8 +130,7 @@ fn first_last_frame_and_reference_to_video_plan_submit_and_persist_origin() {
             "reference_ids": [img_a, img_b],
             "video_mode": "first_last_frame",
             "seconds": 2,
-            "seed": 101,
-            "confirm": true
+            "seed": 101
         }),
     )
     .unwrap()["task_id"]
@@ -282,7 +281,7 @@ fn video_modes_enforce_validation_permissions_confirmation_and_revision() {
     .unwrap_err();
     assert!(err_img.contains("视频节点"), "{err_img}");
 
-    // Unconfirmed video_generate rejected.
+    // An explicit refusal must not submit a task.
     let err_confirm = call(
         &mut s,
         gen_access(),
@@ -290,7 +289,7 @@ fn video_modes_enforce_validation_permissions_confirmation_and_revision() {
         json!({"node_id": vid, "prompt": "x", "reference_ids": [img_a, img_b], "video_mode": "first_last_frame", "confirm": false}),
     )
     .unwrap_err();
-    assert!(err_confirm.contains("确认"), "{err_confirm}");
+    assert!(err_confirm.contains("confirm=false"), "{err_confirm}");
 
     // Read-only access rejected.
     let ro = Access::default();

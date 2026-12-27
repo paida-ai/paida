@@ -129,7 +129,7 @@ def default_services() -> dict:
         ],
         "defaults": {"video": "mock-vid", "image_to_video": "mock-vid"},
         "ready": True,
-        "confirmation_required": True,
+        "confirmation_required": False,
     }
 
 

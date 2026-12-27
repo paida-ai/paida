@@ -11,7 +11,7 @@ impl Target {
                 .work
                 .slots
                 .get(&DIRECTOR_COMPOSER)
-                .is_some_and(|c| c.picker_open() && !c.confirm_open())
+                .is_some_and(|c| c.picker_open())
             && active_mode(s) == ComposerMode::Chat
         {
             return Some(Self::Director);

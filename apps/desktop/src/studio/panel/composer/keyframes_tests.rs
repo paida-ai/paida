@@ -1,4 +1,4 @@
-//! UI interaction, layout, and confirmation-dialog tests for VideoMode (`首尾帧` / `全能参考`)
+//! UI interaction, layout, and optional parameter editor tests for VideoMode (`首尾帧` / `全能参考`)
 //! and in-card failed/retry lifecycle controls.
 use super::keyframes;
 use crate::{
@@ -30,8 +30,8 @@ const RED_PNG: &[u8] = &[
 const BLUE_PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
-    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0x60, 0x60, 0xf8, 0x0f,
-    0x00, 0x01, 0x04, 0x01, 0x00, 0x5e, 0x9b, 0x2d, 0x1a, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x18, 0xd3, 0x63, 0x60, 0x60, 0xf8, 0x0f,
+    0x00, 0x01, 0x03, 0x01, 0x00, 0x65, 0x6b, 0x43, 0xcd, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
     0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
@@ -128,7 +128,7 @@ fn click(rt: &mut Runtime<Studio>, key: &str, t: &mut f64) {
 fn video_mode_switch_keyframes_swap_and_review_preflight_in_dark_and_light() {
     for (size, dark) in [((1370., 932.), true), ((840., 560.), false)] {
         let (dir, mut rt, _txt, img_a, img_b, vid) =
-            setup_video_scene(size, dark, "http://127.0.0.1:8765");
+            setup_video_scene(size, dark, "http://127.0.0.1:1");
         let mut t = 0.;
 
         assert!(rt.presented("node-video-mode-trigger").is_some());
@@ -169,12 +169,13 @@ fn video_mode_switch_keyframes_swap_and_review_preflight_in_dark_and_light() {
         );
         assert_eq!(rt.state.session.linked_images(vid), vec![img_a, img_b]);
 
-        click(&mut rt, "generate", &mut t);
-        assert!(rt.presented("review-generation").is_some());
+        click(&mut rt, "node-params-trigger", &mut t);
+        click(&mut rt, "node-generation-options", &mut t);
+        assert!(rt.presented("generation-options").is_some());
         assert!(rt.presented("review-mode-first_last_frame").is_some());
         assert!(rt.presented("review-mode-reference").is_some());
         assert!(rt.presented("review-swap-frames").is_some());
-        assert!(rt.presented("confirm-generation").is_some());
+        assert!(rt.presented("generation-options-submit").is_some());
         {
             let services = &rt.state.session.services;
             let rev = rt.state.gen_ui.review.as_ref().unwrap();
@@ -199,7 +200,7 @@ fn video_mode_switch_keyframes_swap_and_review_preflight_in_dark_and_light() {
 
         click(&mut rt, "review-mode-reference", &mut t);
         assert!(rt.elements().iter().any(|e| {
-            !e.exiting && e.text.as_deref() == Some("确认全能参考  /  添加候选")
+            !e.exiting && e.text.as_deref() == Some("全能参考  /  视频生成参数")
         }));
         {
             let services = &rt.state.session.services;
@@ -210,7 +211,7 @@ fn video_mode_switch_keyframes_swap_and_review_preflight_in_dark_and_light() {
 
         // Cancelling review must not mutate the canvas node's saved video_mode.
         click(&mut rt, "back-canvas", &mut t);
-        assert!(rt.presented("review-generation").is_none());
+        assert!(rt.presented("generation-options").is_none());
         assert_eq!(
             rt.state.draft.prefs_for(vid).unwrap().video_mode,
             VideoMode::FirstLastFrame
@@ -233,11 +234,14 @@ fn video_mode_switch_keyframes_swap_and_review_preflight_in_dark_and_light() {
 }
 
 #[test]
-fn failed_generation_shows_retry_and_dismiss_badges_without_auto_submitting() {
+fn failed_generation_only_retries_on_an_explicit_click() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let (sends, calls) = std::sync::mpsc::channel();
     thread::spawn(move || {
-        if let Ok((mut s, _)) = listener.accept() {
+        for _ in 0..2 {
+            let (mut s, _) = listener.accept().unwrap();
+            sends.send(()).unwrap();
             let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
             let mut buf = [0u8; 4096];
             let _ = s.read(&mut buf);
@@ -255,9 +259,8 @@ fn failed_generation_shows_retry_and_dismiss_badges_without_auto_submitting() {
         setup_video_scene((1370., 932.), true, &format!("http://{addr}"));
     let mut t = 0.;
 
-    // Open review and confirm to trigger the failing loopback call.
     click(&mut rt, "generate", &mut t);
-    click(&mut rt, "confirm-generation", &mut t);
+    assert!(rt.state.gen_ui.review.is_none());
 
     let deadline = Instant::now() + Duration::from_secs(6);
     while Instant::now() < deadline {
@@ -288,16 +291,22 @@ fn failed_generation_shows_retry_and_dismiss_badges_without_auto_submitting() {
     assert!(rt.presented(&failed_key).is_some());
     assert!(rt.presented(&retry_key).is_some());
 
-    // Clicking retry opens confirmation dialog (never auto-submits) and clears the badge.
+    calls
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap_or_else(|e| panic!("first POST missing ({e}): {}", rt.state.jobs.message));
+    assert!(calls.try_recv().is_err());
     click(&mut rt, &retry_key, &mut t);
-    assert!(rt.presented("review-generation").is_some());
-    assert!(
-        rt.state
-            .session
-            .jobs
-            .latest_failed_generation(vid)
-            .is_none()
-    );
+    assert!(rt.state.gen_ui.review.is_none());
+    calls.recv_timeout(Duration::from_secs(5)).unwrap();
+    let until = Instant::now() + Duration::from_secs(6);
+    while rt.state.busy() && Instant::now() < until {
+        t += 0.05;
+        rt.frame(t);
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!rt.state.busy());
+    assert!(rt.state.jobs.latest_failed_generation(vid).is_some());
+    assert_eq!(rt.state.jobs.receipts().count(), 2);
 
     drop(rt);
     let _ = std::fs::remove_dir_all(&dir);

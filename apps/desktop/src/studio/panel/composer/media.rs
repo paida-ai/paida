@@ -297,8 +297,7 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
 
     let has_local_prompt = !prompt_text(s, n).trim().is_empty();
     let has_linked_text = !s.session.linked_texts(id).is_empty();
-    // Even with just an image, let the user review it and supply a
-    // description if required by the external service.
+    // Image-only input can still be described by an upstream text node.
     let can_start = has_local_prompt
         || has_linked_text
         || n.image.is_some()
@@ -316,14 +315,16 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
         .fill(c(tone::SLOT))
         .radius(tone::radius::TILE)
     };
-    let submit = if video && pending {
+    let submit = if s.checking_media(id) {
+        disabled_submit("正在检查参考素材")
+    } else if video && pending {
         disabled_submit("已有 4 个视频任务进行中，请等待完成后再生成")
     } else if !video && pending {
         submit_circle(
             true,
             "停止生成".to_owned(),
             move |s: &mut Studio, tx| {
-                s.open_generation(id);
+                s.canvas_generation_action(id, true);
                 tx.instant();
             },
         )
@@ -343,23 +344,23 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
         {
             "首尾帧模式请先选择首帧图片".to_owned()
         } else if !has_local_prompt && !has_linked_text {
-            "核对参考图并补充生成提示词".to_owned()
+            "请补充生成提示词".to_owned()
         } else if !video {
             if has_linked_text && !has_local_prompt {
-                "使用已连接文字确认并生成图片".to_owned()
+                "使用已连接文字生成图片".to_owned()
             } else if has_linked_text {
-                "确认并生成图片（含已连接文字）".to_owned()
+                "生成图片（含已连接文字）".to_owned()
             } else {
-                "确认并生成图片".to_owned()
+                "生成图片".to_owned()
             }
         } else if pending_n > 0 {
             format!("再生成一版（进行中 {pending_n}/4）")
         } else if has_linked_text && !has_local_prompt {
-            "使用已连接文字确认并生成视频".to_owned()
+            "使用已连接文字生成视频".to_owned()
         } else if has_linked_text {
-            "确认并生成视频（含已连接文字）".to_owned()
+            "生成视频（含已连接文字）".to_owned()
         } else {
-            "确认并生成视频".to_owned()
+            "生成视频".to_owned()
         };
         submit_circle(false, tip, move |s: &mut Studio, tx| {
             s.open_generation(id);

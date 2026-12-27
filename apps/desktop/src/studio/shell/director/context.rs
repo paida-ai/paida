@@ -1,11 +1,13 @@
 //! Convert project, thread and connection state to the model picker and
-//! send-consent summary. Only operator-facing labels flow into the components.
+//! optional send-scope details. Only operator-facing labels flow into the components.
 use super::{Studio, chat::DIRECTOR_COMPOSER};
+use crate::canvas::Kind;
 use paida_core::{
     conversations::Role,
     generation::{Capability, ModelModality},
 };
 use paida_feature_composer_input::{ModelChoice, ThreadContext};
+use paida_feature_mentions::RefScope;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -217,5 +219,163 @@ pub(super) fn thread_send_summary(s: &Studio, active: &ModelChoice) -> ThreadSen
         prev_service_label,
         prev_model_label,
         switched_model,
+    }
+}
+
+fn scope_line(scope: RefScope, include_images: bool) -> String {
+    if scope.total == 0 {
+        "本次：当前输入（未引用画布节点）".to_string()
+    } else if !include_images
+        && scope.visual_asset_count > 0
+        && scope.deleted_count == 0
+        && scope.audio_count == 0
+    {
+        format!("本次：输入文字和 {} 项引用文字，不含图片像素", scope.total)
+    } else {
+        format!("本次：当前输入 + {}", scope.describe(include_images))
+    }
+}
+
+fn reference_name(id: u64, title: &str) -> String {
+    // 3D captures share the scene prefix. Keep the distinguishing camera or
+    // shot suffix, and the same node number that the operator saw in the draft.
+    let title = title.trim();
+    let mut parts = title.rsplit('·').map(str::trim).filter(|s| !s.is_empty());
+    let leaf = parts.next().unwrap_or_default();
+    let name = if leaf == "深度图" {
+        parts
+            .next()
+            .map_or_else(|| leaf.to_owned(), |cam| format!("{cam} · {leaf}"))
+    } else if title.chars().count() > 10 {
+        leaf.to_owned()
+    } else {
+        title.to_owned()
+    };
+    let count = name.chars().count();
+    if count > 12 {
+        let suffix = name.chars().skip(count - 11).collect::<String>();
+        format!("#{id} …{suffix}")
+    } else {
+        format!("#{id} {name}")
+    }
+}
+
+/// Let the operator inspect exactly what will be shared before sending,
+/// without interposing a separate approval step in the composer.
+pub(super) fn scope_hint(s: &Studio, scope: RefScope) -> String {
+    let Some(state) = s.shell.work.slots.get(&DIRECTOR_COMPOSER) else {
+        return scope.describe(false);
+    };
+    let include_images = state.include_images();
+    let tools_enabled = state.tools_enabled();
+    let Some(model) = state.active_model() else {
+        return scope.describe(false);
+    };
+    let history = thread_send_summary(s, model);
+    let mut summary = vec![format!(
+        "{} · {}",
+        model.display_service(),
+        model.display_model()
+    )];
+    if history.switched_model && history.prior_messages > 0 {
+        summary.push(format!(
+            "将沿用 {} · {} 的对话历史",
+            history.prev_service_label, history.prev_model_label
+        ));
+    }
+    let current_line = scope_line(scope, include_images);
+    let refs_line = if s.shell.work.refs.is_empty() {
+        None
+    } else {
+        let names: Vec<String> = s
+            .shell
+            .work
+            .refs
+            .iter()
+            .take(4)
+            .map(|id| match s.board.get(*id) {
+                None => format!("#{id} 已删除节点"),
+                Some(n) => {
+                    let title = reference_name(*id, &n.title);
+                    match n.kind {
+                        Kind::Audio => format!("{title}（音频文字）"),
+                        Kind::Video if include_images && n.roll.main().is_some() => {
+                            format!("{title}（仅主候选封面）")
+                        }
+                        Kind::Stage3D if include_images => format!("{title}（仅片场封面）"),
+                        _ => title,
+                    }
+                }
+            })
+            .collect();
+        let suffix = if s.shell.work.refs.len() > names.len() {
+            format!(" 等 {} 项", s.shell.work.refs.len())
+        } else {
+            String::new()
+        };
+        Some(format!("涉及：{}{suffix}", names.join("、")))
+    };
+    let history_line = if history.prior_messages == 0 {
+        "历史：新对话，无历史消息".to_owned()
+    } else {
+        let mut parts = vec!["用户与助手文字"];
+        if history.has_prior_ref_summaries {
+            parts.push("引用摘要");
+        }
+        if tools_enabled && history.has_prior_tool_results && history.has_prior_proposals {
+            parts.push("提案与工具结果");
+        } else if tools_enabled && history.has_prior_tool_results {
+            parts.push("工具结果");
+        } else if history.has_prior_proposals {
+            parts.push("提案摘要");
+        }
+        format!(
+            "历史：本对话已有 {} 条消息（{}）将一并发送",
+            history.prior_messages,
+            parts.join("、")
+        )
+    };
+    summary.push(current_line);
+    if let Some(names) = refs_line {
+        summary.push(names);
+    }
+    summary.push(history_line);
+    summary.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RefScope, reference_name, scope_line};
+
+    #[test]
+    fn send_scope_counts_only_attached_images_and_posters() {
+        let scope = RefScope {
+            total: 3,
+            image_count: 1,
+            video_count: 1,
+            text_count: 1,
+            visual_asset_count: 2,
+            ..Default::default()
+        };
+        let images = scope_line(scope, true);
+        assert!(images.contains("3 个引用（文字信息）"));
+        assert!(images.contains("附带 2 张图片/封面"));
+        assert!(!images.contains("不含图片像素"));
+        let text = scope_line(scope, false);
+        assert!(text.contains("3 项引用文字，不含图片像素"));
+        assert!(!text.contains("附带"));
+    }
+
+    #[test]
+    fn send_scope_names_do_not_hide_the_camera_or_node_number() {
+        assert_eq!(
+            reference_name(4, "办公室 · 对话 · 预演 · 侧面近景"),
+            "#4 侧面近景"
+        );
+        assert_eq!(reference_name(2, "办公室 · 对话 · 双人中景"), "#2 双人中景");
+        assert_eq!(
+            reference_name(3, "办公室 · 对话 · 双人中景 · 深度图"),
+            "#3 双人中景 · 深度图"
+        );
     }
 }

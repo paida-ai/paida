@@ -514,9 +514,9 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             };
             let detail = failed.message.trim();
             let retry_tip = if detail.is_empty() {
-                format!("{text}（点击打开确认窗口）")
+                format!("{text}（直接重新生成）")
             } else {
-                format!("{detail} · 点击重新确认")
+                format!("{detail} · 点击重新生成")
             };
             let bw = (text.chars().count() as f32 * 10.5 + 54.).clamp(124., (nw - 20.).max(124.));
             let retry_max = (bw - 52.).max(44.);
@@ -525,7 +525,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             let retry_btn = rune::row()
                 .key(retry_key.clone())
                 .button_role()
-                .label(format!("{text}（打开确认窗口）"))
+                .label(format!("{text}（直接重新生成）"))
                 .h(26.)
                 .px(8.)
                 .gap(5.)

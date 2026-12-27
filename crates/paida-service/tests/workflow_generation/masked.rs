@@ -280,7 +280,7 @@ impl Fixture {
             edited[name] = value;
             self.blocked(gen_access(), tool, edited);
         }
-        for field in ["confirm", "model", "if_input_fingerprint"] {
+        for field in ["model", "if_input_fingerprint"] {
             let mut missing = args.clone();
             missing.as_object_mut().unwrap().remove(field);
             self.blocked(gen_access(), tool, missing);
@@ -400,7 +400,6 @@ fn submission(plan_args: &Value, fingerprint: Value) -> Value {
     } else {
         request["method"] = json!("extend");
     }
-    request["confirm"] = json!(true);
     request["if_input_fingerprint"] = fingerprint;
     request
 }
@@ -550,5 +549,6 @@ fn legacy_single_graph_inpaint_still_accepts_a_confirmed_request_without_the_new
     plan["seed"] = json!(621);
     let mut args = submission(&plan, Value::Null);
     args.as_object_mut().unwrap().remove("if_input_fingerprint");
+    args["confirm"] = json!(true);
     test.run("image_retouch", args, CUSTOM_SEED, Some(621), ORIGINAL);
 }

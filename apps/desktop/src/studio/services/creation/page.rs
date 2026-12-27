@@ -1,7 +1,6 @@
 //! Main layout for the standalone Image/Video generation page.
 //! 1:1 restoration of the 05 prototype with real `paida-generation` preflight and handoff.
 use super::super::{CreateMode, widgets};
-use super::review::confirm_modal;
 use super::{CreatePopover, HistoryEntry, HistoryStatus, history, input, references, shot_ui};
 use crate::studio::Studio;
 use paida_generation::{Capability, ErrorKind};
@@ -210,8 +209,20 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
 
     page = page.child(input::dock(s, x, dock_y, cw, dock_h, w, h));
 
-    if cs.confirm_open {
-        page = page.child(confirm_modal(s, w, h));
+    if cs.wire_open {
+        let prompt = s.creation_wire_prompt().unwrap_or_default();
+        page = page.child(shot_ui::wire_sheet(
+            "create-wire",
+            &prompt,
+            None,
+            w,
+            h,
+            |s, tx| {
+                s.gen_ui.creation.wire_open = false;
+                tx.focus("create-prompt-preview", true);
+                tx.instant();
+            },
+        ));
     }
     page
 }

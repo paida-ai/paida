@@ -397,11 +397,12 @@ fn canvas_review_caches_js_evals_reaches_controls_both_themes_and_blocks_invalid
             }
             let start_view = rt.state.board.view;
             let start_rev = rt.state.session.revision;
-            click(&mut rt, "generate");
-            assert!(rt.find("review-generation").is_some());
+            click(&mut rt, "node-params-trigger");
+            click(&mut rt, "node-generation-options");
+            assert!(rt.find("generation-options").is_some());
             // Node 3 has 2 linked images; creative supports 4, so confirm is enabled.
             for key in [
-                "review-generation",
+                "generation-options",
                 "review-close",
                 "review-prompt",
                 "next-provider",
@@ -415,7 +416,7 @@ fn canvas_review_caches_js_evals_reaches_controls_both_themes_and_blocks_invalid
                 "review-ratio-0",
                 "review-ratio-1",
                 "back-canvas",
-                "confirm-generation",
+                "generation-options-submit",
             ] {
                 assert_inside(&rt, key, size);
             }
@@ -489,7 +490,7 @@ fn canvas_review_caches_js_evals_reaches_controls_both_themes_and_blocks_invalid
                 QuoteState::Unknown
             );
             click(&mut rt, "review-model-next"); // narrow-vid (max_input_images=1, 2 linked!)
-            assert_inside(&rt, "confirm-disabled", size);
+            assert_inside(&rt, "generation-options-disabled", size);
             assert!(rt.find("review-audio-toggle").is_none());
             assert_eq!(rt.state.session.jobs.receipts().count(), 0);
         }
@@ -517,15 +518,19 @@ fn masked_review_needs_an_explicit_choice_when_ambiguous_and_audio_keeps_early_r
     // Ambiguity is resolved in this review, without editing the connection.
     let mut picker = Runtime::new(studio, view, (840., 560.), Env::new(true, 1.));
     picker.frame(0.02);
-    assert!(picker.find("confirm-generation").is_none());
-    for key in ["review-model-prev", "review-model-next", "confirm-disabled"] {
+    assert!(picker.find("generation-options-submit").is_none());
+    for key in [
+        "review-model-prev",
+        "review-model-next",
+        "generation-options-disabled",
+    ] {
         assert_inside(&picker, key, (840., 560.));
     }
     click(&mut picker, "review-model-next");
     let chosen = picker.state.gen_ui.review.as_ref().unwrap();
     assert_eq!(chosen.model.as_deref(), Some("generic-image-v1"));
     assert!(chosen.model_error.is_none());
-    assert_inside(&picker, "confirm-generation", (840., 560.));
+    assert_inside(&picker, "generation-options-submit", (840., 560.));
     assert!(picker.state.session.services.profiles()[0].model.is_empty());
     assert_eq!(picker.state.session.jobs.receipts().count(), 0);
 
@@ -550,7 +555,7 @@ fn masked_review_needs_an_explicit_choice_when_ambiguous_and_audio_keeps_early_r
     );
     assert!(rt_mask.find("review-model-prev").is_none());
     assert!(rt_mask.find("review-model-next").is_none());
-    assert_inside(&rt_mask, "confirm-generation", (840., 560.));
+    assert_inside(&rt_mask, "generation-options-submit", (840., 560.));
 
     // Tampered plugin SHA-256 is rejected before executing parameters hook.
     let mut tampered = plugin_profile(CREATIVE_PROVIDER_JS, "tampered", "generic-video-v1");
@@ -605,10 +610,11 @@ fn legacy_profiles_stay_valid_without_bogus_controls_or_model_override() {
         Env::new(false, 1.),
     );
     rt.frame(0.);
-    click(&mut rt, "generate");
-    assert_inside(&rt, "confirm-disabled", (840., 560.));
+    click(&mut rt, "node-params-trigger");
+    click(&mut rt, "node-generation-options");
+    assert_inside(&rt, "generation-options-disabled", (840., 560.));
     click(&mut rt, "ref-2");
-    assert_inside(&rt, "confirm-generation", (840., 560.));
+    assert_inside(&rt, "generation-options-submit", (840., 560.));
     assert!(rt.find("review-audio-toggle").is_none());
     assert!(rt.find("review-res-0").is_none());
     assert!(rt.find("review-ratio-0").is_none());
@@ -668,25 +674,15 @@ fn standalone_creation_smart_ratio_frozen_seed_zero_hot_draw_eval_and_layout() {
             assert!(rt.state.gen_ui.creation.params.aspect_ratio.is_none());
             click(&mut rt, "create-ratio-btn"); // close popover before clicking prompt
 
-            // Pick prompt, verify confirm modal freezes tuple & seed and fits viewport.
+            // Running the same preparation as the send button does not contact a provider.
             click(&mut rt, "create-prompt");
             rt.ime(Ime::Commit("雨夜海港".into()));
             rt.frame(0.02);
-            click(&mut rt, "create-send-btn");
-            assert!(
-                rt.state.gen_ui.creation.confirm_open,
-                "confirm did not open: err={:?}",
-                rt.state.gen_ui.creation.error
-            );
-            assert_inside(&rt, "create-confirm-dialog", size);
-            assert_inside(&rt, "create-confirm-cancel", size);
-            assert_inside(&rt, "create-confirm-send", size);
-            let fr = rt.state.gen_ui.creation.frozen_review.as_ref().unwrap();
+            let fr = rt.state.prepare_creation().unwrap();
             assert_eq!(fr.model_id, "generic-video-v1");
             assert_eq!(fr.params.aspect_ratio, None);
-            assert!(fr.seed.is_some());
-            click(&mut rt, "create-confirm-cancel");
-            assert!(rt.state.gen_ui.creation.frozen_review.is_none());
+            assert!(fr.prepared.request.seed.is_some());
+            assert!(rt.state.gen_ui.creation.active_job.is_none());
 
             // Adding a ref reconciles capability cleanly to ImageToVideo.
             rt.state.gen_ui.creation.refs.push(RefItem {
@@ -737,7 +733,7 @@ fn wire_tuple_and_idempotency_bind_through_review_plan_and_plugin_submit() {
     created.board.nodes.get_mut(&node_id).unwrap().prompt = "海面微风".into();
     studio.session = created;
 
-    studio.open_generation(node_id);
+    studio.open_generation_options(node_id);
     let services_clone = studio.session.services.clone();
     {
         let r = studio.gen_ui.review.as_mut().unwrap();

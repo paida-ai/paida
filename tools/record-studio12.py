@@ -147,14 +147,12 @@ def build_scenes(
         act(0.95, "director-scope-tools", wait_s=8),
         act(1.15, "agent-prefs", wait_s=8),
     ]
-    send_turn = open_chat + mention_ref_at(1.00) + [
+    draft_turn = open_chat + mention_ref_at(1.00) + [
         paste(1.90, "把车站等车这场戏拆成两个镜头。"),
-        act(2.15, "director-send", wait_s=8),
     ]
     propose_turn = open_chat + enable_tools + mention_ref_at(1.40) + [
         paste(2.30, "请提议新建远景和近景两个分镜草稿。"),
         act(2.55, "director-send", wait_s=8),
-        act(2.85, "director-confirm-send", wait_s=8),
         hover(3.15, f"proposal-approve-{call_id}", wait_s=15),
     ]
     thread_keys = [f"director-thread-{tid}" for tid in (history_thread_ids or [])]
@@ -303,7 +301,7 @@ def build_scenes(
             ],
             forbidden=["audio-gen-error"],
             bounds_checks=[("audio-gen-preview", "audio-gen-dialog")],
-            description="独立音频生成弹窗，执行离线 audio_plan 预检预览（不发网络请求）。",
+            description="独立音频生成弹窗，可选音频参数预览，不发送生成请求。",
         ),
         "chat": SceneSpec(
             name="chat",
@@ -364,22 +362,17 @@ def build_scenes(
         "send": SceneSpec(
             name="send",
             mode="readonly",
-            events=send_turn + [hover(2.50, "director-confirm-card", wait_s=8)],
-            required=[
-                "assistant",
-                "director-confirm-card",
-                "director-confirm-send",
-                "director-cancel-send",
-                f"drop-ref-{sid}",
-            ],
-            description="带引用提问的发送确认卡片，未确认前零外发请求。",
+            events=draft_turn + [hover(2.50, "director-send", wait_s=8)],
+            required=["assistant", "director-input", "director-send", f"drop-ref-{sid}"],
+            forbidden=["director-confirm-card", "director-confirm-send", "director-cancel-send"],
+            description="引用剧本准备提问。编辑草稿不会调用模型。",
         ),
         "answer": SceneSpec(
             name="answer",
             mode="live_answer",
-            events=send_turn
+            events=draft_turn
             + [
-                act(2.45, "director-confirm-send", wait_s=8),
+                act(2.15, "director-send", wait_s=8),
                 # The composer switches from Stop back to Send on completion.
                 hover(2.75, "director-send", wait_s=15),
             ],
@@ -390,7 +383,7 @@ def build_scenes(
             ],
             min_messages=2,
             expect_requests="text",
-            description="确认发送后接收本机回环 SSE 多段中文回复。",
+            description="点一次发送，接收本机回环 SSE 多段中文回复。",
         ),
         "propose": SceneSpec(
             name="propose",
@@ -717,7 +710,6 @@ def film_events_and_checks(
         act(15.40, "director-input", wait_s=8),
         paste(15.65, "请提议新建两个分镜草稿。"),
         act(16.30, "director-send", wait_s=8),
-        act(17.10, "director-confirm-send", wait_s=8),
         hover(17.85, f"proposal-approve-{call_id}", wait_s=15),
         act(18.80, f"proposal-approve-{call_id}", wait_s=12),
         act(19.30, f"proposal-locate-{call_id}", wait_s=8),
@@ -733,7 +725,7 @@ def film_events_and_checks(
         9.6: "provider-template-picker",
         12.3: "director-models",
         13.4: "director-prefs",
-        16.7: "director-confirm-card",
+        16.0: "director-send",
         19.2: f"proposal-{call_id}",
         21.1: "director-history",
     }

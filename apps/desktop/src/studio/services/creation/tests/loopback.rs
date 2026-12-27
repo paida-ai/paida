@@ -59,7 +59,7 @@ pub(super) fn respond(mut stream: TcpStream, status: &str, payload: serde_json::
 }
 
 #[test]
-fn consent_sends_exactly_the_reviewed_video_and_sound_through_native_enqueue() {
+fn optional_preview_never_sends_and_one_canvas_click_dispatches_media_once() {
     use serde_json::json;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -103,7 +103,8 @@ fn consent_sends_exactly_the_reviewed_video_and_sound_through_native_enqueue() {
             .text
             .contains(&format!("@音频[{sound}]"))
     );
-    click(&mut rt, "generate");
+    click(&mut rt, "node-params-trigger");
+    click(&mut rt, "node-generation-options");
     let start = Instant::now();
     while rt.state.gen_ui.review.as_ref().unwrap().waiting()
         && start.elapsed() < Duration::from_secs(35)
@@ -198,12 +199,17 @@ fn consent_sends_exactly_the_reviewed_video_and_sound_through_native_enqueue() {
         }
         (uploaded, prompts)
     });
-    click(&mut rt, "confirm-generation");
-    if let Some(r) = rt.state.gen_ui.review.as_ref() {
-        panic!("native confirmation was refused: {}", r.error);
+    click(&mut rt, "back-canvas");
+    assert!(rt.state.gen_ui.review.is_none());
+    click(&mut rt, "generate");
+    assert!(rt.state.gen_ui.review.is_none());
+    if rt.state.checking_media(target) {
+        rt.state.open_generation(target);
+        assert!(rt.state.checking_media(target));
     }
     let start = Instant::now();
-    while !rt.state.session.jobs.generating_all(target).is_empty()
+    while (rt.state.checking_media(target)
+        || !rt.state.session.jobs.generating_all(target).is_empty())
         && start.elapsed() < Duration::from_secs(35)
     {
         rt.frame(1. + start.elapsed().as_secs_f64());

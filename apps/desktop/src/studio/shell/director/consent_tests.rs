@@ -1,6 +1,4 @@
-//! Integration tests for default external-send confirmation, opt-in plain-text
-//! suppression boundaries, accurate history/model-switch scope copy, and real
-//! image reference thumbnails at 1370x932 and 840x560 in both themes.
+//! Single-action sending, optional reference scope, model changes and thumbnail layout.
 use super::super::{context::thread_send_summary, tests::TrialEnv};
 use super::*;
 use crate::canvas::Kind;
@@ -150,29 +148,8 @@ fn seed_thread(
     thread.id
 }
 
-fn confirm_card_has_checkbox(ui: &Runtime<Studio>) -> bool {
-    ui.find("director-confirm-suppress").is_some()
-}
-
-fn assert_confirm_card_fits(ui: &Runtime<Studio>, size: (f32, f32)) {
-    let panel = rect(ui, "assistant");
-    let card = rect(ui, "director-confirm-card");
-    let cancel = rect(ui, "director-cancel-send");
-    let confirm = rect(ui, "director-confirm-send");
-    let win = [0., 44., size.0, size.1 - 44.];
-    inside(card, panel, "director-confirm-card");
-    inside(card, win, "director-confirm-card(window)");
-    inside(cancel, card, "director-cancel-send");
-    inside(confirm, card, "director-confirm-send");
-    let bottom_slack = (card[1] + card[3]) - (confirm[1] + confirm[3]);
-    assert!(
-        bottom_slack <= 24.5,
-        "confirm card bottom slack too large: {bottom_slack}"
-    );
-}
-
 #[test]
-fn default_confirms_every_send_and_opt_in_respects_all_reset_boundaries() {
+fn each_click_sends_one_turn_and_optional_media_does_not_follow_a_switched_provider() {
     let env = TrialEnv::new("boundaries");
     let proj_a = env.project("proj-a");
     let proj_b = env.project("proj-b");
@@ -198,31 +175,33 @@ fn default_confirms_every_send_and_opt_in_respects_all_reset_boundaries() {
 
     click(&mut ui, "agent-on");
 
-    // Turn 1: confirm card opens, checkbox defaults unchecked.
-    type_draft(&mut ui, "第一句纯文字");
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_some());
-    assert!(confirm_card_has_checkbox(&ui));
-    assert!(
-        !ui.state
-            .shell
-            .work
-            .slots
-            .get(&DIRECTOR_COMPOSER)
-            .unwrap()
-            .suppress_draft()
-    );
-    assert_confirm_card_fits(&ui, (840., 560.));
-    click(&mut ui, "director-confirm-send");
-    wait_idle(&mut ui);
-
-    let tid = ui.state.session.director_current().unwrap().id;
-
-    // Turn 2: without opting in, confirmation MUST open again.
-    type_draft(&mut ui, "第二句纯文字");
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_some());
-    assert!(confirm_card_has_checkbox(&ui));
+    // Each explicit send produces exactly one user turn, even if the local
+    // disconnected test endpoint fails immediately. No extra step is involved.
+    for (i, refs) in [vec![], vec![1], vec![1, 2]].into_iter().enumerate() {
+        for id in &refs {
+            ui.state.add_reference(*id);
+        }
+        let prompt = format!("第{}轮", i + 1);
+        type_draft(&mut ui, &prompt);
+        assert!(send_availability(&ui.state).enabled);
+        click(&mut ui, "director-send");
+        wait_idle(&mut ui);
+        assert!(ui.find("director-confirm-card").is_none());
+        assert!(ui.state.shell.work.refs.is_empty());
+        assert!(ui.state.director_draft_text().is_empty());
+        let thread = ui.state.session.director_current().unwrap();
+        let user: Vec<_> = thread
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .collect();
+        assert_eq!(user.len(), i + 1);
+        assert_eq!(user[i].text, prompt);
+        assert_eq!(
+            user[i].refs.iter().map(|r| r.node_id).collect::<Vec<_>>(),
+            refs
+        );
+    }
     let active = ui
         .state
         .shell
@@ -234,109 +213,23 @@ fn default_confirms_every_send_and_opt_in_respects_all_reset_boundaries() {
         .unwrap()
         .clone();
     let hist = thread_send_summary(&ui.state, &active);
-    assert_eq!(hist.prior_messages, 1);
+    assert_eq!(hist.prior_messages, 3);
     assert!(!hist.switched_model);
+    assert!(hist.has_prior_ref_summaries);
 
-    // Explicitly opt in for same-thread plain text.
-    click(&mut ui, "director-confirm-suppress");
-    assert!(
-        ui.state
-            .shell
-            .work
-            .slots
-            .get(&DIRECTOR_COMPOSER)
-            .unwrap()
-            .suppress_draft()
-    );
-    click(&mut ui, "director-confirm-send");
-    wait_idle(&mut ui);
+    click(&mut ui, "agent-prefs");
+    click(&mut ui, "director-scope-images");
+    click(&mut ui, "director-scope-tools");
+    click(&mut ui, "agent-prefs");
+    let c = ui.state.shell.work.slots.get(&DIRECTOR_COMPOSER).unwrap();
+    assert!(c.include_images() && c.tools_enabled());
 
-    // Turn 3: plain text dispatches directly without reopening confirm (explicit click).
-    let msgs_before_turn3 = ui.state.session.director_current().unwrap().messages.len();
-    type_draft(&mut ui, "第三句纯文字");
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_none());
-    wait_idle(&mut ui);
-    let msgs_after_turn3 = ui.state.session.director_current().unwrap().messages.len();
-    assert_eq!(msgs_after_turn3, msgs_before_turn3 + 2);
-
-    // Endpoint/config reload (different base_url, identical visible model name) clears opt-in.
     ui.state.session.services = chat_catalogue("http://127.0.0.1:10/v1");
-    type_draft(&mut ui, "重载配置后的纯文字");
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_some());
-    assert!(
-        confirm_card_has_checkbox(&ui),
-        "missing checkbox after config reload"
-    );
-    click(&mut ui, "director-confirm-suppress");
-    click(&mut ui, "director-confirm-send");
-    wait_idle(&mut ui);
+    sync_director_state(&mut ui.state);
+    let c = ui.state.shell.work.slots.get(&DIRECTOR_COMPOSER).unwrap();
+    assert!(!c.include_images() && !c.tools_enabled());
 
-    // Attaching a reference forces re-confirmation and hides the opt-in checkbox.
-    ui.state.add_reference(1);
-    type_draft(&mut ui, "带文本引用");
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_some());
-    assert!(!confirm_card_has_checkbox(&ui));
-    click(&mut ui, "director-cancel-send");
-    click(&mut ui, "drop-ref-1");
-
-    // Re-confirm with opt-in, then audio reference also forces confirm without checkbox.
-    type_draft(&mut ui, "再次纯文字");
-    click(&mut ui, "director-send");
-    assert!(
-        confirm_card_has_checkbox(&ui),
-        "missing checkbox after dropping text ref, refs={:?}, confirm_open={}",
-        ui.state.shell.work.refs,
-        ui.state
-            .shell
-            .work
-            .slots
-            .get(&DIRECTOR_COMPOSER)
-            .unwrap()
-            .confirm_open()
-    );
-    click(&mut ui, "director-confirm-suppress");
-    click(&mut ui, "director-confirm-send");
-    wait_idle(&mut ui);
-
-    ui.state.add_reference(2);
-    type_draft(&mut ui, "带音频引用");
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_some());
-    assert!(!confirm_card_has_checkbox(&ui));
-    click(&mut ui, "director-cancel-send");
-    click(&mut ui, "drop-ref-2");
-
-    // Toggling tools on and back off clears opt-in.
-    type_draft(&mut ui, "重新确认");
-    click(&mut ui, "director-send");
-    assert!(
-        confirm_card_has_checkbox(&ui),
-        "missing checkbox after dropping audio ref, refs={:?}, confirm_open={}",
-        ui.state.shell.work.refs,
-        ui.state
-            .shell
-            .work
-            .slots
-            .get(&DIRECTOR_COMPOSER)
-            .unwrap()
-            .confirm_open()
-    );
-    click(&mut ui, "director-confirm-suppress");
-    click(&mut ui, "director-confirm-send");
-    wait_idle(&mut ui);
-    click(&mut ui, "agent-prefs");
-    click(&mut ui, "director-scope-tools");
-    click(&mut ui, "director-scope-tools");
-    click(&mut ui, "agent-prefs");
-    type_draft(&mut ui, "工具切换后");
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_some());
-    click(&mut ui, "director-cancel-send");
-
-    // Thread belonging to another provider after switching model never suppresses.
+    // The optional scope description preserves the previous thread owner.
     let mut m1 = Message::new(Role::User, "旧服务消息".into());
     m1.state = Delivery::Complete;
     let other_tid = seed_thread(&proj_a, "旧服务对话", "prov-basic", "basic-chat", vec![m1]);
@@ -355,29 +248,13 @@ fn default_confirms_every_send_and_opt_in_respects_all_reset_boundaries() {
         .unwrap()
         .clone();
     assert!(thread_send_summary(&ui.state, &switched_model).switched_model);
-    assert!(
-        ui.state
-            .shell
-            .work
-            .slots
-            .get(&DIRECTOR_COMPOSER)
-            .unwrap()
-            .thread_belongs_to_other_model()
+    let info = super::super::context::scope_hint(&ui.state, ref_scope(&ui.state));
+    assert!(info.contains("基础文本服务") && info.contains("basic-chat"));
+    assert!(info.contains("导演服务") && info.contains("director-pro"));
+    assert_eq!(
+        ui.state.session.director_current().unwrap().messages.len(),
+        1
     );
-    type_draft(&mut ui, "跨模型继续");
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_some());
-    assert!(!confirm_card_has_checkbox(&ui));
-    assert_confirm_card_fits(&ui, (840., 560.));
-    click(&mut ui, "director-cancel-send");
-
-    // Returning to the original thread never resurrects prior suppression.
-    ui.state.session.director_open(tid).unwrap();
-    sync_director_state(&mut ui.state);
-    type_draft(&mut ui, "切回原线程");
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_some());
-    click(&mut ui, "director-cancel-send");
 
     // Seeded thread with user refs, proposals, and tool results summarizes all accurately.
     let mut u_ref = Message::new(Role::User, "上一轮带引用".into());
@@ -415,24 +292,11 @@ fn default_confirms_every_send_and_opt_in_respects_all_reset_boundaries() {
     assert!(rich.has_prior_proposals);
     assert!(rich.has_prior_tool_results);
 
-    // Switching projects clears opt-in suppression permanently.
-    type_draft(&mut ui, "准备切项目");
-    click(&mut ui, "director-send");
-    assert!(
-        confirm_card_has_checkbox(&ui),
-        "missing checkbox on rich_tid before project switch, refs={:?}, confirm_open={}",
-        ui.state.shell.work.refs,
-        ui.state
-            .shell
-            .work
-            .slots
-            .get(&DIRECTOR_COMPOSER)
-            .unwrap()
-            .confirm_open()
-    );
-    click(&mut ui, "director-confirm-suppress");
-    click(&mut ui, "director-confirm-send");
-    wait_idle(&mut ui);
+    // New projects must not inherit media or tools from other conversations.
+    {
+        let c = ui.state.shell.work.slots.get_or_default(&DIRECTOR_COMPOSER);
+        assert!(c.toggle_images() && c.toggle_tools());
+    }
     ui.state.begin_open(proj_b).unwrap();
     let start = Instant::now();
     while ui.state.project_transition_pending() {
@@ -444,45 +308,17 @@ fn default_confirms_every_send_and_opt_in_respects_all_reset_boundaries() {
     ui.state.session.services = chat_catalogue("http://127.0.0.1:9/v1");
     sync_director_state(&mut ui.state);
     click(&mut ui, "agent-on");
-    type_draft(&mut ui, "新项目纯文字");
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_some());
-    assert!(confirm_card_has_checkbox(&ui));
-    click(&mut ui, "director-cancel-send");
+    let c = ui.state.shell.work.slots.get(&DIRECTOR_COMPOSER).unwrap();
+    assert!(!c.include_images() && !c.tools_enabled());
+    assert!(ui.state.session.director_current().is_none());
 
-    // Failed dispatch clears opt-in suppression so the next turn confirms again.
-    {
-        let composer = ui.state.shell.work.slots.get_or_default(&DIRECTOR_COMPOSER);
-        let plain = DraftSnapshot {
-            text: "失败前授权".into(),
-            ..DraftSnapshot::default()
-        };
-        composer.mark_confirmed(&plain, true);
-        assert!(!composer.needs_confirm(&plain));
-    }
-    // Invalid service issue forces `director_send` to fail cleanly.
+    type_draft(&mut ui, "本地保留的草稿");
+    // A catalog change just before submit must not send to a different endpoint.
     ui.state.session.services.issue = Some("测试配置错误".into());
-    type_draft(&mut ui, "触发发送失败");
     click(&mut ui, "director-send");
-    assert!(
-        ui.state
-            .shell
-            .work
-            .slots
-            .get(&DIRECTOR_COMPOSER)
-            .unwrap()
-            .needs_confirm(&DraftSnapshot {
-                text: "重试".into(),
-                ..DraftSnapshot::default()
-            })
-    );
-    ui.state.session.services.issue = None;
-    sync_director_state(&mut ui.state);
-    assert!(ui.state.session.director_error().is_none());
-    type_draft(&mut ui, "恢复后必须再确认");
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_some());
-    click(&mut ui, "director-cancel-send");
+    assert!(ui.state.session.director_current().is_none());
+    assert_eq!(ui.state.director_draft_text(), "本地保留的草稿");
+    assert!(ui.find("director-confirm-card").is_none());
 }
 
 #[test]
@@ -574,14 +410,11 @@ fn real_image_reference_chips_and_many_refs_stay_visible_at_840x560_and_1370x932
             step(&mut ui);
             assert_eq!(ui.state.board.view, view_before);
 
-            // Confirm card stays tight and buttons remain visible with 17 selected refs.
+            // Inspection is optional and never dispatches a turn.
             type_draft(&mut ui, "请检查所有引用");
-            click(&mut ui, "director-send");
-            assert!(ui.find("director-confirm-card").is_some());
-            assert!(!confirm_card_has_checkbox(&ui));
-            assert_confirm_card_fits(&ui, size);
-
-            let card = rect(&ui, "director-confirm-card");
+            click(&mut ui, "agent-prefs");
+            let card = rect(&ui, "director-prefs");
+            inside(card, panel, "director-prefs");
             ui.wheel_event(
                 WheelEvent::new(0., -120.).at(card[0] + card[2] * 0.5, card[1] + card[3] * 0.5),
             );
@@ -590,7 +423,13 @@ fn real_image_reference_chips_and_many_refs_stay_visible_at_840x560_and_1370x932
             );
             step(&mut ui);
             assert_eq!(ui.state.board.view, view_before);
-            click(&mut ui, "director-cancel-send");
+            ui.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            });
+            step(&mut ui);
+            assert!(ui.state.session.director_current().is_none());
+            assert_eq!(ui.state.shell.work.refs.len(), 17);
 
             // Removing the real image ref chip via UI works cleanly (scroll back to top first).
             let mut found_first = false;
@@ -612,7 +451,7 @@ fn real_image_reference_chips_and_many_refs_stay_visible_at_840x560_and_1370x932
             click(&mut ui, "drop-ref-1");
             assert!(!ui.state.shell.work.refs.contains(&1));
 
-            // Attaching a deleted board node disables confirm send and warns clearly.
+            // Attaching a deleted board node disables sending and warns clearly.
             ui.state.shell.work.refs.push(9999);
             step(&mut ui);
             assert!(!send_availability(&ui.state).enabled);
@@ -638,13 +477,7 @@ fn real_image_reference_chips_and_many_refs_stay_visible_at_840x560_and_1370x932
             click(&mut ui, "drop-ref-9999");
             assert!(send_availability(&ui.state).enabled);
 
-            // Esc closes cleanly if confirm is open (sanity).
-            click(&mut ui, "director-send");
-            ui.key(KeyEvent {
-                key: Key::Escape,
-                mods: Mods::default(),
-            });
-            step(&mut ui);
+            assert!(ui.state.session.director_current().is_none());
             assert!(ui.find("director-confirm-card").is_none());
         }
     }

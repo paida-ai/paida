@@ -116,7 +116,7 @@ impl Studio {
     }
     pub(crate) fn story_video_review(&mut self, id: Id, tx: &mut Tx) {
         if self.locate_story_video(id, tx) {
-            self.open_generation(id);
+            self.open_generation_options(id);
         }
     }
     pub(crate) fn story_video_mode(&mut self, id: Id, tx: &mut Tx) {

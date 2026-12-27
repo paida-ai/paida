@@ -101,6 +101,8 @@ fn director_media_needs_separate_access_and_operator_approval_before_sending() {
         let plan = review["plan_id"].as_str().unwrap();
         let mut ticket = submit_args(&ids, plan);
         limited.blocked(SUBMIT, &ticket, "--read-media");
+        ticket["confirm"] = json!(true);
+        ticket["accept_unknown_cost"] = json!(false);
         full.blocked(SUBMIT, &ticket, "未提供报价");
         assert!(calls.lock().unwrap().is_empty());
         ticket["accept_unknown_cost"] = json!(true);

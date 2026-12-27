@@ -1,5 +1,5 @@
 //! Side-effect-free validation shared by the model boundary and the project host.
-//! The host separately resolves this turn's references, pricing and consent.
+//! The host resolves this turn's references, pricing and submission privileges.
 use super::{
     MAX_NODE_ID, MAX_TITLE_BYTES, validate_node_id, validate_object_keys, validate_prompt,
 };
@@ -50,7 +50,7 @@ pub(super) fn tool() -> Value {
     };
     json!({
         "name":NAME,
-        "description":"Propose one image or video generation for individual cost review and human confirmation. Only use node IDs explicitly referenced this turn. Never submit, choose services or approve a task.",
+        "description":"Propose one image or video task for an authorized caller to submit separately. Only use node IDs explicitly referenced this turn. Never submit, choose services or approve a task.",
         "parameters":{
             "type":"object",
             "additionalProperties":false,

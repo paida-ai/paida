@@ -95,18 +95,13 @@ fn reference_to_anchors_preserves_inputs_and_real_effective_values() {
         update(&mut rt);
         click(&mut rt, "create-insert-45");
         input(&mut rt, "缓慢推进");
-        click(&mut rt, "create-send-btn");
-        let cs = &rt.state.gen_ui.creation;
-        let fr = cs
-            .frozen_review
-            .as_ref()
-            .unwrap_or_else(|| panic!("no preflight: {:?}", cs.error));
-        assert_eq!(fr.capability, Capability::ReferenceToVideo);
+        let fr = rt.state.prepare_creation().unwrap();
+        assert_eq!(fr.prepared.request.capability, Capability::ReferenceToVideo);
         assert!(rt.elements().iter().any(|e| {
-            e.path.contains("create-confirm-summary") && e.text.as_deref() == Some("全能参考")
+            e.path.contains("create-video-mode-btn") && e.text.as_deref() == Some("全能参考")
         }));
-        assert!(fr.prompt.contains("<Picture 1>"));
-        let plan = fr.workflow.as_ref().unwrap();
+        assert!(fr.prepared.request.prompt.contains("<Picture 1>"));
+        let plan = fr.prepared.workflow.as_ref().unwrap();
         assert_eq!(plan.frames, Some(124));
         assert_eq!(
             plan.dimensions,
@@ -117,10 +112,8 @@ fn reference_to_anchors_preserves_inputs_and_real_effective_values() {
         );
         assert!(!plan.values.contains_key("steps") && !plan.defaults.contains_key("steps"));
         assert_eq!(plan.generate_audio, Some(true));
-        assert!(fr.seed.is_some());
-        assert!(cs.active_job.is_none());
-        inside(&rt, "create-confirm-send", size);
-        click(&mut rt, "create-confirm-cancel");
+        assert!(fr.prepared.request.seed.is_some());
+        assert!(rt.state.gen_ui.creation.active_job.is_none());
         click(&mut rt, "create-video-mode-btn");
         click(&mut rt, "create-mode-frames");
         let cs = &rt.state.gen_ui.creation;
@@ -137,22 +130,16 @@ fn reference_to_anchors_preserves_inputs_and_real_effective_values() {
         input(&mut rt, "转头");
         click(&mut rt, "create-send-btn");
         let cs = &rt.state.gen_ui.creation;
-        assert!(!cs.confirm_open);
+        assert!(cs.active_job.is_none());
         assert!(cs.error.as_deref().unwrap().contains("首帧"));
         rt.state.gen_ui.creation.refs.push(image(25));
         update(&mut rt);
         click(&mut rt, "create-swap-frames");
-        click(&mut rt, "create-send-btn");
-        let cs = &rt.state.gen_ui.creation;
-        let fr = cs
-            .frozen_review
-            .as_ref()
-            .unwrap_or_else(|| panic!("missing confirmation: {:?}", cs.error));
-        assert_eq!(fr.capability, Capability::FirstLastFrame);
+        let fr = rt.state.prepare_creation().unwrap();
+        assert_eq!(fr.prepared.request.capability, Capability::FirstLastFrame);
         assert_eq!(fr.shot.refs[0].id, 26);
         assert_eq!(fr.shot.last_frame.as_ref().unwrap().id, 25);
-        assert!(fr.request(&profile()).unwrap().extras.last_frame.is_some());
-        click(&mut rt, "create-confirm-cancel");
+        assert!(fr.prepared.extras.last_frame.is_some());
         click(&mut rt, "create-video-mode-btn");
         click(&mut rt, "create-mode-reference");
         let cs = &rt.state.gen_ui.creation;
@@ -204,19 +191,17 @@ fn image_result_to_first_frame_pins_video_draft_without_copying_the_still_prompt
     click(&mut rt, "create-ratio-btn");
     click(&mut rt, "shot-ratio-9:16");
     click(&mut rt, "create-ratio-btn");
-    click(&mut rt, "create-send-btn");
+    let frozen = rt.state.prepare_creation().unwrap();
     let cs = &rt.state.gen_ui.creation;
     assert_eq!(cs.params.aspect_ratio.as_deref(), Some("9:16"));
     assert!(cs.params.resolution.is_none() && cs.params.dimensions.is_none());
-    let frozen = cs.frozen_review.as_ref().unwrap();
     assert_eq!(
-        frozen.request(&profile()).unwrap().request.size,
+        frozen.prepared.request.size,
         Some(Dimensions {
             width: 480,
             height: 864
         })
     );
-    click(&mut rt, "create-confirm-cancel");
     let cs = &mut rt.state.gen_ui.creation;
     let path = tmp.0.join("result.png");
     fs::write(&path, super::super::media_tests::TINY_PNG).unwrap();
@@ -253,7 +238,7 @@ fn image_result_to_first_frame_pins_video_draft_without_copying_the_still_prompt
     assert_eq!(cs.mode, CreateMode::Video);
     assert!(cs.keyframes());
     assert!(cs.prompt.text.is_empty());
-    assert!(cs.last_frame.is_none() && cs.active_job.is_none() && !cs.confirm_open);
+    assert!(cs.last_frame.is_none() && cs.active_job.is_none());
     assert_eq!(cs.refs.len(), 1, "{:?}", cs.error);
     assert_eq!(&*cs.refs[0].bytes, super::super::media_tests::TINY_PNG);
     assert_eq!(cs.selected_model_id.as_deref(), Some("h3"));
@@ -262,7 +247,7 @@ fn image_result_to_first_frame_pins_video_draft_without_copying_the_still_prompt
 }
 
 #[test]
-fn a_model_change_expires_consent_and_requires_reconciling_conflicting_shot_fields() {
+fn a_model_change_invalidates_the_plan_and_requires_reconciling_conflicting_shot_fields() {
     let (_tmp, mut rt) = boot((1370., 932.), true, Some(CreateMode::Video));
     rt.state.gen_ui.creation.refs.push(image(40));
     update(&mut rt);
@@ -283,17 +268,17 @@ fn a_model_change_expires_consent_and_requires_reconciling_conflicting_shot_fiel
     assert_eq!(cs.params.seconds, Some(8));
     assert!(cs.seed.is_none() && cs.params.generate_audio.is_none());
     click(&mut rt, "create-ratio-btn");
-    click(&mut rt, "create-send-btn");
+    let frozen = rt.state.prepare_creation().unwrap();
     let cs = &mut rt.state.gen_ui.creation;
-    let frozen = cs.frozen_review.as_ref().unwrap().clone();
     assert!(frozen.unchanged(cs));
-    assert!(frozen.seed.is_some());
-    let plan = frozen.workflow.as_ref().unwrap();
+    assert!(frozen.prepared.request.seed.is_some());
+    let plan = frozen.prepared.workflow.as_ref().unwrap();
     assert_eq!(plan.seconds, Some(8));
     assert_eq!(plan.frames, Some(192));
     assert_eq!(plan.selection.version, 1);
-    let prepared = frozen.request(&profile()).unwrap();
-    assert_eq!(prepared.request.seed, frozen.seed);
+    frozen.validate_profile(&profile()).unwrap();
+    let prepared = &frozen.prepared;
+    assert_eq!(prepared.request.seed, plan.seed);
     assert!(plan.selection.overrides.is_empty());
     assert!(!plan.values.contains_key("steps") && !plan.defaults.contains_key("steps"));
     let request = serde_json::to_value(&prepared.request).unwrap();
@@ -314,7 +299,7 @@ fn a_model_change_expires_consent_and_requires_reconciling_conflicting_shot_fiel
     }
     let mut changed = profile();
     changed.base_url = "http://127.0.0.1:2".into();
-    assert!(frozen.request(&changed).is_err());
+    assert!(frozen.validate_profile(&changed).is_err());
     cs.refs[0] = image(41);
     assert!(!frozen.unchanged(cs));
     cs.refs[0] = image(40);
@@ -324,7 +309,6 @@ fn a_model_change_expires_consent_and_requires_reconciling_conflicting_shot_fiel
     cs.params.seconds = Some(10);
     assert!(!frozen.unchanged(cs));
     cs.params.seconds = Some(8);
-    click(&mut rt, "create-confirm-cancel");
     let mut updated = profile();
     let old = updated
         .workflows
@@ -344,11 +328,14 @@ fn a_model_change_expires_consent_and_requires_reconciling_conflicting_shot_fiel
         .unwrap()
         .placement = paida_generation::Placement::Fixed;
     updated.workflows.push(new);
-    assert!(frozen.request(&updated).is_err());
+    assert!(frozen.validate_profile(&updated).is_err());
     rt.state.session.services = fixtures::catalogue(updated);
     rt.state.reconcile_creation_selection();
-    rt.state.begin_creation_review();
-    assert!(!rt.state.gen_ui.creation.confirm_open);
+    rt.invalidate();
+    rt.frame(0.02);
+    click(&mut rt, "create-send-btn");
+    assert!(rt.state.gen_ui.creation.active_job.is_none());
+    assert!(rt.state.gen_ui.creation.error.is_some());
     assert_eq!(rt.state.gen_ui.creation.params.seconds, Some(8));
     rt.invalidate();
     rt.frame(0.02);
@@ -359,13 +346,8 @@ fn a_model_change_expires_consent_and_requires_reconciling_conflicting_shot_fiel
     click(&mut rt, "shot-defaults");
     assert_eq!(rt.state.gen_ui.creation.params.seconds, None);
     click(&mut rt, "create-ratio-btn");
-    click(&mut rt, "create-send-btn");
-    let cs = &rt.state.gen_ui.creation;
-    let approved = cs
-        .frozen_review
-        .as_ref()
-        .unwrap_or_else(|| panic!("{:?}", cs.error));
-    let plan = approved.workflow.as_ref().unwrap();
+    let resolved = rt.state.prepare_creation().unwrap();
+    let plan = resolved.prepared.workflow.as_ref().unwrap();
     assert_eq!(plan.selection.version, 2);
     assert_eq!(plan.seconds, Some(5));
     assert!(plan.selection.overrides.is_empty());
@@ -377,7 +359,7 @@ pub(in crate::studio::services) fn workflow_catalogue() -> paida_generation::Cat
 }
 
 #[test]
-fn material_purpose_is_inserted_as_visible_prompt_text_and_removal_blocks_confirmation() {
+fn material_purpose_is_inserted_as_visible_prompt_text_and_removal_blocks_generation() {
     let (_tmp, mut rt) = boot((1370., 932.), false, Some(CreateMode::Video));
     rt.state.gen_ui.creation.refs.push(image(34));
     update(&mut rt);
@@ -392,23 +374,30 @@ fn material_purpose_is_inserted_as_visible_prompt_text_and_removal_blocks_confir
             .text
             .contains("角色参考 @图片[34]")
     );
-    click(&mut rt, "create-send-btn");
-    let frozen = rt.state.gen_ui.creation.frozen_review.as_ref().unwrap();
-    assert_eq!(frozen.prompt, "角色参考 <Picture 1>");
-    click(&mut rt, "create-confirm-cancel");
+    click(&mut rt, "create-expand-toggle");
+    click(&mut rt, "create-prompt-preview");
+    assert!(rt.state.gen_ui.creation.wire_open);
+    assert_eq!(
+        rt.state.creation_wire_prompt().unwrap(),
+        "角色参考 <Picture 1>"
+    );
+    click(&mut rt, "create-wire-back");
+    click(&mut rt, "create-expand-toggle");
+    assert!(rt.state.gen_ui.creation.active_job.is_none());
     click(&mut rt, "create-ref-remove-0");
+    assert!(rt.state.gen_ui.creation.refs.is_empty());
     rt.state.gen_ui.creation.refs.push(image(35));
     update(&mut rt);
+    let error = rt
+        .state
+        .prepare_creation()
+        .err()
+        .expect("missing reference must fail locally");
+    assert!(error.contains("@图片[34]"), "{error}");
     click(&mut rt, "create-send-btn");
-    assert!(!rt.state.gen_ui.creation.confirm_open);
-    assert!(
-        rt.state
-            .gen_ui
-            .creation
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("34"))
-    );
+    let cs = &rt.state.gen_ui.creation;
+    assert!(cs.active_job.is_none() && cs.history.is_empty());
+    assert_eq!(cs.error.as_deref(), Some(error.as_str()));
 }
 
 #[test]
@@ -451,11 +440,11 @@ fn long_prompt_has_an_explicit_last_line_and_a_scrollable_exact_wire_copy() {
             "天光昏暗。".repeat(180)
         );
         input(&mut rt, &prompt);
-        click(&mut rt, "create-send-btn");
-        let cs = &rt.state.gen_ui.creation;
-        assert_eq!(cs.frozen_review.as_ref().unwrap().prompt, prompt);
-        inside(&rt, "create-confirm-preview", size);
-        click(&mut rt, "create-confirm-preview");
+        click(&mut rt, "create-expand-toggle");
+        inside(&rt, "create-prompt-preview", size);
+        click(&mut rt, "create-prompt-preview");
+        assert!(rt.state.gen_ui.creation.wire_open);
+        assert_eq!(rt.state.creation_wire_prompt().unwrap(), prompt);
         inside(&rt, "create-wire-card", size);
         assert!(rt.find("create-confirm-send").is_none());
         let [_, top, _, height] = inside(&rt, "create-wire-scroll", size);
@@ -493,9 +482,12 @@ fn long_prompt_has_an_explicit_last_line_and_a_scrollable_exact_wire_copy() {
         }
         assert!((rt.presented("create-wire-top").unwrap().0[1] - top).abs() < 1.);
         click(&mut rt, "create-wire-back");
-        inside(&rt, "create-confirm-send", size);
-        let cs = &rt.state.gen_ui.creation;
-        assert_eq!(cs.frozen_review.as_ref().unwrap().prompt, prompt);
-        assert!(cs.active_job.is_none());
+        inside(&rt, "create-send-btn", size);
+        assert!(!rt.state.gen_ui.creation.wire_open);
+        assert_eq!(
+            rt.state.prepare_creation().unwrap().prepared.request.prompt,
+            prompt
+        );
+        assert!(rt.state.gen_ui.creation.active_job.is_none());
     }
 }

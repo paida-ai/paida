@@ -97,9 +97,11 @@ def scenario(name):
         inline = name == "compact"
         return (enter(node=True, compact=inline) + pick(2., 1, True, inline)
                 + open_menu(3.45, True, inline))
-    if name in ("handoff", "confirm"):
+    if name in ("handoff", "scope"):
         result = enter(node=True) + pick(2., 1, True) + [hit(3.48, "node-to-director")]
-        return result + (open_menu(4.15) if name == "handoff" else submit(4.15))
+        return result + (open_menu(4.15) if name == "handoff" else [
+            hit(4.15, "director-input"), paste(4.40, QUESTION), hit(4.92, "agent-prefs"),
+        ])
     if name == "unsupported":
         return enter() + [hit(1., "director-model-picker"), hit(1.45, "director-model-opt-1"),
                           hit(1.9, "director-model-picker")]
@@ -121,10 +123,12 @@ def inspect(tree, name, size):
         rects[k] = r
         return r
 
-    if name == "confirm":
-        inside("director-confirm-reasoning", "director-confirm-card")
-        assert items["director-confirm-reasoning"]["text"].split() == ["思考强度", "高"]
-        inside("director-confirm-send", "director-confirm-card")
+    if name == "scope":
+        inside("director-prefs", "assistant")
+        inside("director-reasoning-2", "director-prefs")
+        inside("director-send", "assistant")
+        assert items["director-reasoning-2"]["label"].endswith("高")
+        assert "director-confirm-card" not in items
         return rects
     node = name in ("node", "compact")
     base = "node" if node else "director"
@@ -222,7 +226,7 @@ def verify_post(binary, name, choice, expected, shown):
     if node:
         events.append(hit(3.4, "node-to-director"))
     events += submit(4.5)
-    events += [hit(5.67, "director-confirm-send"), hover(6.37, "director-timeline")]
+    events += [hover(6.37, "director-send")]
     events += open_menu(7.2)
     with tempfile.TemporaryDirectory(prefix="paida-think-send-") as tmp, Inspector() as server:
         folder = Path(tmp).resolve()
@@ -241,6 +245,7 @@ def verify_post(binary, name, choice, expected, shown):
             fields["reasoning_effort"] = expected
         assert server.values == [fields], (name, server.values, fields)
         rows = {e["key"]: e for e in tree if e.get("key")}
+        assert not {"director-confirm-card", "director-confirm-send"}.intersection(rows)
         assert rows["director-strength"]["label"].endswith(shown)
         assert sum(k.startswith("timeline-msg-") for k in rows) == 2
     print("OK", name, fields, flush=True)
@@ -261,7 +266,7 @@ def film(binary, out):
         hit(12.48, "director-strength-opt-2"), hit(13.17, "director-model-picker"),
         hover(13.94, "director-strength"), key(15.16, "Escape"), key(15.54, "Escape"),
         hit(16.22, "agent-dock"), hit(17.09, "director-input"), paste(17.42, QUESTION),
-        hit(18.46, "director-send"), move(18.95, 877, 513), key(20.95, "Escape"),
+        hit(18.46, "agent-prefs"), move(18.95, 877, 513), key(20.95, "Escape"),
         move(21.47, 753, 514),
     ]
     checkpoints = {
@@ -270,7 +275,7 @@ def film(binary, out):
         9.49: "director-model-picker", 10.28: "director-strength",
         11.53: "director-strength-opt-1", 12.89: "director-model-picker",
         14.57: "director-strength-opt-2", 16.86: "agent-dock",
-        17.88: "director-send", 19.81: "director-confirm-reasoning", 21.67: "director-input",
+        17.88: "director-send", 19.81: "director-reasoning-3", 21.67: "director-input",
     }
     with tempfile.TemporaryDirectory(prefix="paida-think-film-") as tmp, Inspector() as server:
         folder = Path(tmp).resolve()
@@ -282,7 +287,7 @@ def film(binary, out):
         assert "node-strength-menu" not in trees[7.93]
         assert "director-confirm-send" not in trees[21.67]
         for t, k, text in [(6.97, "node-strength", "高"), (11.53, "director-strength", "高"),
-                           (14.57, "director-strength", "最大"), (19.81, "director-confirm-reasoning", "最大")]:
+                           (14.57, "director-strength", "最大"), (19.81, "director-reasoning-3", "最大")]:
             index = list(checkpoints).index(t)
             tree = json.loads((folder / f"thinking-frame.{index}.json").read_bytes())
             entry = next(item for item in tree["elements"] if item.get("key") == k)
@@ -317,7 +322,7 @@ def main():
         (out / "requests.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     if args.only in (None, "frames"):
         views = [
-            ("director", SIZE), ("node", SIZE), ("handoff", SIZE), ("confirm", SIZE),
+            ("director", SIZE), ("node", SIZE), ("handoff", SIZE), ("scope", SIZE),
             ("default", SIZE), ("unsupported", SIZE), ("docked", (932, 620)),
             ("compact", SMALL), ("director", SMALL), ("node", (900, 600)),
             ("director", (1110, 680)), ("node", (1440, 900)), ("director", (1920, 1080)),

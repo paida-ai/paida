@@ -160,9 +160,9 @@ def actions(mode):
         if mode == "inline":
             return choose
         if mode == "inline-stale":
-            return choose + [hit(1.9, "generate"), hit(2.73, "ref-3")]
+            return choose + [hit(1.64, "node-params-trigger"), hit(1.96, "node-generation-options"), hit(2.73, "ref-3")]
         if mode == "inline-preview":
-            return choose + [hit(1.9, "generate"), hit(2.73, "review-preview")]
+            return choose + [hit(1.64, "node-params-trigger"), hit(1.96, "node-generation-options"), hit(2.73, "review-preview")]
     picker = choose + [hit(1.08, "add-ref")]
     if mode == "picker":
         return picker
@@ -176,7 +176,9 @@ def actions(mode):
         return events if mode == "remove" else events + [key(2.73, "z", cmd=True)]
     if mode in ("local", "mix-preview", "video-extra"):
         choose += [hit(1.04, "node-prompt"), paste(1.5, EXTRA)]
-    review = choose + [hit(2.18, "generate")]
+    if mode in SEND and mode not in ("order", "opt-out"):
+        return choose + [hit(2.18, "generate"), move(4.73, 113, 104), move(5.65, 155, 114)]
+    review = choose + [hit(1.86, "node-params-trigger"), hit(2.24, "node-generation-options")]
     if mode in ("review", "video-review", "image-only", "many"):
         return review
     if mode in ("composition", "mix-preview"):
@@ -189,7 +191,7 @@ def actions(mode):
         review.extend([hit(2.96, "review-text-1"), hit(3.37, "review-text-1")])
     if mode == "uncheck":
         return review + [hit(2.96, "review-text-1")]
-    return review + [hit(3.93, "confirm-generation"), move(4.73, 113, 104), move(5.65, 155, 114)]
+    return review + [hit(3.93, "generation-options-submit"), move(4.73, 113, 104), move(5.65, 155, 114)]
 
 
 # All prompts, references and media in this file are local fixtures. The actual
@@ -257,26 +259,26 @@ def verify(mode, tree, calls, size):
         "edit-panel",
         "node-ref-popover",
         "text-reference-preview",
-        "review-generation",
+        "generation-options",
         "review-preview-card",
     ):
         if name in items:
             assert rect_inside(boxes[name], [0, 0, *size]), (name, boxes[name])
     if mode == "inline-stale":
-        assert "confirm-disabled" in items and "confirm-generation" not in items
+        assert "generation-options-disabled" in items and "generation-options-submit" not in items
         assert any("请勾选该图或移除标记" in e.get("text", "") for e in tree)
     elif mode in ("review", "video-review", "many", "uncheck", "image-only"):
-        send_key = "confirm-disabled" if mode in ("uncheck", "image-only") else "confirm-generation"
+        send_key = "generation-options-disabled" if mode in ("uncheck", "image-only") else "generation-options-submit"
         for name in ("review-close", "review-prompt", send_key):
-            assert rect_inside(boxes[name], boxes["review-generation"]), name
+            assert rect_inside(boxes[name], boxes["generation-options"]), name
         assert not items["review-prompt"].get("text")
         if mode == "image-only":
-            assert "ref-3" in items and "confirm-generation" not in items
+            assert "ref-3" in items and "generation-options-submit" not in items
         else:
             assert "review-preview" in items
             for i in [1, 2] if mode == "many" else [2] if mode == "video-review" else [1]:
                 opt = items[f"review-text-{i}"]
-                assert rect_inside(opt["rect"], boxes["review-generation"])
+                assert rect_inside(opt["rect"], boxes["generation-options"])
                 assert ("取消本次引用" in opt["label"]) == (mode != "uncheck")
             if mode == "video-review":
                 assert boxes["ref-3"][1:] == boxes["review-text-2"][1:]
@@ -287,7 +289,7 @@ def verify(mode, tree, calls, size):
         assert items["review-preview-body"]["text"] == want
         assert rect_inside(boxes["review-preview-back"], boxes["review-preview-card"])
     else:
-        assert "review-generation" not in items and "review-preview-card" not in items
+        assert "generation-options" not in items and "review-preview-card" not in items
         for k in ("add-ref", "generate", "node-prompt"):
             assert rect_inside(boxes[k], boxes["edit-panel"]), (mode, k, boxes[k])
         if mode in ("blank", "remove", "picker", "disabled"):
@@ -328,7 +330,7 @@ def verify(mode, tree, calls, size):
     return {
         k: v
         for k, v in boxes.items()
-        if k.startswith(("ref-", "node-ref", "text-reference", "review-", "confirm-"))
+        if k.startswith(("ref-", "node-ref", "text-reference", "review-", "generation-options"))
         or k in ("add-ref", "node-prompt", "edit-panel", "generate")
     }
 
@@ -380,10 +382,11 @@ def film(app, out):
         key(6.8, "z", cmd=True),
         hit(7.75, "node-prompt"),
         paste(8.42, EXTRA),
-        hit(9.72, "generate"),
+        hit(9.35, "node-params-trigger"),
+        hit(9.72, "node-generation-options"),
         hit(11.12, "review-preview"),
         hit(13.31, "review-preview-back"),
-        hit(14.56, "confirm-generation"),
+        hit(14.56, "generation-options-submit"),
         move(15.32, 1305, 465),
         move(17.84, 1334, 491),
     ]
@@ -397,7 +400,7 @@ def film(app, out):
         9.0: "node-prompt",
         10.56: "review-text-1",
         12.36: "review-preview-body",
-        14.1: "confirm-generation",
+        14.1: "generation-options-submit",
         17.64: "ref-1",
     }
     with tempfile.TemporaryDirectory(prefix="paida-links-film-") as tmp, Fixture() as server:

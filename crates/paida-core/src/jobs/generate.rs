@@ -1,4 +1,4 @@
-//! One generation pathway for canvas submissions and confirmed director plans.
+//! One generation pathway for canvas jobs and bound director proposals.
 //! Preparation has no side effects. A paid proposal must also reserve its
 //! journal record before the worker can send the first external request.
 use super::{
@@ -41,13 +41,13 @@ impl Session {
         let plan = self.plan(id, kind, prompt, options)?;
         if plan.workflow.is_some() && expected.is_none() {
             return Err(
-                "请先调用 generation_plan 预检，并在确认时传入 if_input_fingerprint".into(),
+                "请先调用 generation_plan 预检，并在提交时传入 if_input_fingerprint".into(),
             );
         }
         if let Some(expected) = expected
             && (expected.is_empty() || plan.input_fingerprint()? != expected)
         {
-            return Err("工作流、参数或参考素材已改变，请重新预检并确认".into());
+            return Err("工作流、参数或参考素材已改变，请重新预检".into());
         }
         let job = self.prepare_generation_job(plan)?;
         if self.should_persist_journal() {

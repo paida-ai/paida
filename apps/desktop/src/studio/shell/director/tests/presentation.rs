@@ -256,7 +256,7 @@ fn timeline_user_bubble_natural_width_right_aligned_and_assistant_borderless() {
 }
 
 #[test]
-fn text_handoff_keeps_the_draft_and_never_dispatches_before_confirmation() {
+fn text_handoff_keeps_the_draft_and_never_dispatches_on_its_own() {
     let env = TrialEnv::new("writing");
     let mut ui = open_studio(
         env.project("scene"),
@@ -311,8 +311,8 @@ fn text_handoff_keeps_the_draft_and_never_dispatches_before_confirmation() {
     assert_eq!(ui.state.director_refs(), &[id]);
     assert_eq!(ui.state.node(id).unwrap().prompt, text);
     assert_eq!(ui.state.session.revision, revision);
-    click(&mut ui, "director-send");
-    assert!(ui.find("director-confirm-card").is_some());
+    assert!(ui.find("director-send").is_some());
+    assert!(ui.find("director-confirm-card").is_none());
     assert!(!ui.state.session.director_busy());
     assert!(ui.state.session.director_history().unwrap().is_empty());
 }

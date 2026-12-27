@@ -242,7 +242,7 @@ fn unconfigured_guides_to_text_model_settings() {
 }
 
 #[test]
-fn configured_chat_mode_models_mentions_confirm_gate_and_layout() {
+fn configured_chat_mode_models_mentions_direct_keyboard_send_and_layout() {
     let env = TrialEnv::new("configured-ui");
     for dark in [true, false] {
         for size in [(1370., 932.), (840., 560.)] {
@@ -353,9 +353,23 @@ fn configured_chat_mode_models_mentions_confirm_gate_and_layout() {
             press_key(&mut ui, Key::Escape);
             assert!(ui.find("director-skills").is_none());
 
-            // Ctrl/Cmd+Enter in Chat mode opens confirm dialog instead of saving a note.
+            // Optional reference editing must not submit.
+            click(&mut ui, "drop-ref-2");
+            assert_eq!(ui.state.shell.work.refs, vec![1]);
+            assert!(ui.state.session.director_current().is_none());
+            // Ctrl/Cmd+Enter sends to the active model, without saving a note.
             let nodes_before = ui.state.board.nodes.len();
             click(&mut ui, "director-input");
+            ui.repeat_key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            });
+            step(&mut ui);
+            assert!(ui.state.session.director_current().is_none());
+            assert_eq!(ui.state.shell.work.refs, vec![1]);
             ui.key(KeyEvent {
                 key: Key::Enter,
                 mods: Mods {
@@ -365,62 +379,18 @@ fn configured_chat_mode_models_mentions_confirm_gate_and_layout() {
             });
             step(&mut ui);
             assert_eq!(ui.state.board.nodes.len(), nodes_before);
-            assert!(ui.find("director-confirm-card").is_some());
-
-            // Confirm card fits tightly inside assistant panel with no blank bottom gap.
-            within(
-                &ui,
-                &[
-                    "director-confirm-card",
-                    "director-cancel-send",
-                    "director-confirm-send",
-                ],
-                size,
-            );
-            let [px, py, pw, ph] = rect(&ui, "assistant");
-            let [cx, cy, cw, ch] = rect(&ui, "director-confirm-card");
-            let [bx, by, bw, bh] = rect(&ui, "director-confirm-send");
-            assert!(
-                cx >= px - 0.5
-                    && cy >= py - 0.5
-                    && cx + cw <= px + pw + 0.5
-                    && cy + ch <= py + ph + 0.5,
-                "confirm card escaped panel: card=[{cx},{cy},{cw},{ch}] panel=[{px},{py},{pw},{ph}]"
-            );
-            assert!(
-                bx >= cx - 0.5
-                    && by >= cy - 0.5
-                    && bx + bw <= cx + cw + 0.5
-                    && by + bh <= cy + ch + 0.5,
-                "confirm button clipped: btn=[{bx},{by},{bw},{bh}] card=[{cx},{cy},{cw},{ch}]"
-            );
-            let bottom_slack = (cy + ch) - (by + bh);
-            assert!(
-                bottom_slack <= 24.5,
-                "confirm card has excessive blank bottom space: {bottom_slack}"
-            );
-
-            // Confirm dialog gates external sends; Escape cancels and preserves draft and refs.
-            assert!(ui.state.session.director_current().is_none());
-            press_key(&mut ui, Key::Escape);
             assert!(ui.find("director-confirm-card").is_none());
-            assert_eq!(ui.state.shell.work.refs, vec![1, 2]);
-
-            // Removing audio ref via chip works cleanly.
-            click(&mut ui, "drop-ref-2");
-            assert_eq!(ui.state.shell.work.refs, vec![1]);
-
-            // Re-open confirm via send button and cancel via button.
-            click(&mut ui, "director-send");
-            assert!(ui.find("director-confirm-card").is_some());
-            let before_confirm_view = ui.state.board.view;
-            ui.wheel_event(WheelEvent::new(0., -120.).at(cx + cw * 0.5, cy + ch * 0.5));
-            ui.magnify_event(MagnifyEvent::new(0.25).at(cx + cw * 0.5, cy + ch * 0.5));
-            step(&mut ui);
-            assert_eq!(ui.state.board.view, before_confirm_view);
-            click(&mut ui, "director-cancel-send");
-            assert!(ui.find("director-confirm-card").is_none());
-            assert_eq!(ui.state.shell.work.refs, vec![1]);
+            wait_idle(&mut ui);
+            assert!(ui.state.shell.work.refs.is_empty());
+            let thread = ui.state.session.director_current().unwrap();
+            let users: Vec<_> = thread
+                .messages
+                .iter()
+                .filter(|m| m.role == Role::User)
+                .collect();
+            assert_eq!(users.len(), 1);
+            assert_eq!(users[0].refs.len(), 1);
+            assert_eq!(users[0].refs[0].node_id, 1);
 
             // Wheel/magnify/secondary drag inside float never leak to canvas.
             let [x, y, w, h] = rect(&ui, "assistant");
@@ -617,10 +587,10 @@ fn hidden_panel_and_parked_tab_poll_director_without_auto_retry() {
     );
     click(&mut ui, "agent-on");
     click(&mut ui, "director-input");
-    ui.ime(Ime::Commit("触发确认后关闭面板".into()));
+    ui.ime(Ime::Commit("发送后关闭面板".into()));
     step(&mut ui);
     click(&mut ui, "director-send");
-    click(&mut ui, "director-confirm-send");
+    assert!(ui.find("director-confirm-card").is_none());
     click(&mut ui, "agent-close");
     assert!(ui.find("assistant").is_none());
     wait_idle(&mut ui);
@@ -685,7 +655,7 @@ mod presentation;
 mod thinking;
 mod writing;
 #[test]
-fn reasoning_pref_survives_selection_until_switch_and_confirmation_does_not_send() {
+fn reasoning_pref_survives_selection_until_switch_and_prefs_do_not_send() {
     use paida_core::generation::TextAdvanced;
     let env = TrialEnv::new("levels");
     for (width, height, dark) in [(840., 560., true), (1370., 932., false)] {
@@ -740,14 +710,15 @@ fn reasoning_pref_survives_selection_until_switch_and_confirmation_does_not_send
         click(&mut ui, "director-input");
         ui.ime(Ime::Commit("一只纸船慢慢漂过。".into()));
         step(&mut ui);
-        click(&mut ui, "director-send");
-        within(
-            &ui,
-            &["director-confirm-reasoning", "director-confirm-send"],
-            size,
-        );
+        let composer = ui
+            .state
+            .shell
+            .work
+            .slots
+            .get(&super::chat::DIRECTOR_COMPOSER)
+            .unwrap();
+        assert_eq!(composer.reasoning_level(), Some("low"));
         assert!(!ui.state.session.director_busy() && ui.state.session.director_current().is_none());
-        press_key(&mut ui, Key::Escape);
         click(&mut ui, "director-model-picker");
         click(&mut ui, "director-model-opt-0");
         click(&mut ui, "agent-prefs");

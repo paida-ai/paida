@@ -214,7 +214,7 @@ const fn row_tooltip(
         Grant::ReadMedia => "允许分块读取项目媒体；导演附带参考图也需此项",
         Grant::Generation => {
             if flags.write {
-                "允许调用生成服务与查询任务（提交仍需 confirm=true）"
+                "允许直接调用生成服务与查询任务，可能产生费用"
             } else {
                 "需先开启“允许修改画布”"
             }

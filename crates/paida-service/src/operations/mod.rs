@@ -282,8 +282,8 @@ args!(Generate{
     /// Optional audio toggle allowed only for video models declaring audio_control=toggle.
     pub generate_audio:Option<bool>,
     pub seed:Option<u32>,
-    /// Set true only after the user approves sending the inputs and possible charges.
-    #[serde(default)]
+    /// Optional for authorized callers. False cancels this submission.
+    #[serde(default = "paida_core::render::submit_by_default")]
     pub confirm:bool,
 });
 impl Generate {
@@ -341,8 +341,8 @@ args!(AudioGenerate{
     pub voice:Option<String>,
     pub seconds:Option<u32>,
     pub request_id:Option<String>,
-    /// Set true only after the user approves sending the text prompt and possible charges.
-    #[serde(default)]
+    /// Optional for authorized callers. False cancels this submission.
+    #[serde(default = "paida_core::render::submit_by_default")]
     pub confirm:bool,
 });
 impl AudioGenerate {
@@ -423,8 +423,8 @@ args!(Retouch{
     pub model:Option<String>,
     /// Required for a model workflow. Use the matching generation_plan result.
     pub if_input_fingerprint:Option<String>,
-    /// Required for operations that send an image to a generation service.
-    #[serde(default)]
+    /// Optional. False blocks the external operation without affecting local edits.
+    #[serde(default = "paida_core::render::submit_by_default")]
     pub confirm:bool,
     pub node_id:Id,
     /// tint and blur are offline. mask exports a black and white PNG.
@@ -445,8 +445,8 @@ args!(Scene{
     pub model:Option<String>,
     /// Required for a model workflow. Use the matching generation_plan result.
     pub if_input_fingerprint:Option<String>,
-    /// Required for operations that send an image to a generation service.
-    #[serde(default)]
+    /// Optional. False blocks the external operation without affecting local edits.
+    #[serde(default = "paida_core::render::submit_by_default")]
     pub confirm:bool,
     pub node_id:Id,
     /// existing accepts a complete 2:1 map, frame shows unobserved space as a grid,
@@ -556,7 +556,7 @@ operations! {
     SetCamera(SetCamera) "panorama_view" Write "指定全景朝向、俯仰及水平视野角度。";
     Capture(Capture) "panorama_capture" Write "将指定相机视角拍成新的图片节点，可选横屏、竖屏或方形。";
     Services(Empty) "generation_services" Generation "列出已授权的生成服务、模型、能力、标准创作参数和参考素材限制。";
-    Plan(Plan) "generation_plan" Generation "预览模型、参考素材、实际画幅、时长和费用，不上传素材或提交任务。返回 input_fingerprint 时，确认提交须回传为 if_input_fingerprint。";
+    Plan(Plan) "generation_plan" Generation "预览模型、参考素材、实际画幅、时长和费用，不上传素材或提交任务。返回 input_fingerprint 时，提交须回传为 if_input_fingerprint。";
     AudioPlan(AudioPlan) "audio_plan" Generation "预览独立音频生成选用的服务、模型、限制、音色与本地报价，不发送请求或参考文件。";
     AudioGenerate(AudioGenerate) "audio_generate" Generation "提交独立语音、音乐或音效生成，仅发送所选文本提示词与参数，返回任务号。已有音频会保留。";
     ImageGenerate(Generate) "image_generate" Generation "提交文生图或带参考的图片编辑。文字参考 text_reference_ids 仅从显式选择的直连文本读取。返回任务号，保留原图。";
@@ -569,15 +569,15 @@ operations! {
     TaskReconcile(TaskReconcile) "task_reconcile" Generation "对已中断或待核对的外部任务执行只读 GET 恢复查询，不会重发生成请求。";
     TaskDismiss(Task) "task_dismiss" Write "移除已结束或已中断的任务记录，拒绝移除仍在执行中的任务。";
     Cancel(Task) "task_cancel" Write "请求停止仍在处理的任务。";
-    DirectorSend(DirectorSend) "director_send" Director "向已授权的导演对话模型发送一轮请求。需显式 confirm=true；附带参考图还需 read_media 与 include_images=true；音频节点仅传安全文本元数据。";
+    DirectorSend(DirectorSend) "director_send" Director "向已授权的导演对话模型发送一轮请求。附带参考图还需 read_media 与 include_images=true；音频节点仅传安全文本元数据。";
     DirectorStop(DirectorId) "director_stop" Director "请求停止当前项目指定导演对话的流式回复。";
     DirectorHistory(Empty) "director_history" Director "仅列出当前项目的导演对话摘要，不触发网络请求、不切换当前对话。";
     DirectorThread(DirectorId) "director_thread" Director "按编号读取当前项目的一条导演对话快照，禁止跨项目访问，不触发网络请求或重放提案。";
-    DirectorDecide(DirectorDecide) "director_decide" Director "批准画布修改或拒绝单条待确认提案。生成提案只能在此拒绝，提交需另行预检和人工确认。";
+    DirectorDecide(DirectorDecide) "director_decide" Director "批准画布修改或拒绝单条待确认提案。生成提案在此只能拒绝。要生成，请用 director_generation_plan 和 director_generation_submit。";
     DirectorGenerationPlan(DirectorGenerationPlan) "director_generation_plan" Director "本地预检单条导演生成提案的服务、模型、提示词、参考素材和费用。含图片或封面需 read_media。返回 plan_id，不外发、不入队。";
-    DirectorGenerationSubmit(DirectorGenerationSubmit) "director_generation_submit" Director "仅在人确认本次预检内容、素材外发和可能费用后，以 plan_id 和 confirm=true 提交一次。费用未知还需 accept_unknown_cost=true，图片或封面需 read_media。返回 task_id，使用 task_get 跟踪。";
+    DirectorGenerationSubmit(DirectorGenerationSubmit) "director_generation_submit" Director "按本次预检的 plan_id 提交一次生成，可能产生费用。accept_unknown_cost=false 时不接收无报价任务。使用图片、封面、视频或声音需 read_media。返回 task_id，使用 task_get 跟踪。";
     DirectorCurrent(Empty) "director_current" Director "读取当前项目绑定的导演对话状态与流式回复快照，不触发网络请求。";
-    TextGenerate(TextGenerate) "text_generate" Director "向已授权的文本模型发起节点文本生成任务，写回同一文本节点且可撤销，返回任务号。需显式 confirm=true；references 仅限已连接上游；附带图片或视频封面还需 read_media 与 include_images=true；可用 task_get、text_generation_status 查询，task_cancel 取消。";
+    TextGenerate(TextGenerate) "text_generate" Director "向已授权的文本模型发起节点文本生成任务，写回同一文本节点且可撤销，返回任务号。references 仅限已连接上游；附带图片或视频封面还需 read_media 与 include_images=true；可用 task_get、text_generation_status 查询，task_cancel 取消。";
     TextGenerationStatus(Task) "text_generation_status" Director "按任务号读取当前项目文本生成任务的安全状态与用量元数据，不返回正文或外发内容，不触发网络请求。";
     Player(Player) "video_player" Display "控制已连接桌面的播放、定位、逐帧、静音、放大和候选比较。";
     AudioPlayer(AudioPlayer) "audio_player" Display "控制已连接桌面的独立音频播放、暂停、定位、停止和状态查询。";

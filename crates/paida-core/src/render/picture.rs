@@ -247,14 +247,14 @@ impl Session {
         } = self.plan_picture(node, cap, prompt, options)?;
         if estimate.workflow.is_some() && options.if_input_fingerprint.is_none() {
             return Err(
-                "请先调用 generation_plan 预检，并在确认时传入 if_input_fingerprint".into(),
+                "请先调用 generation_plan 预检，并在提交时传入 if_input_fingerprint".into(),
             );
         }
         if options
             .if_input_fingerprint
             .is_some_and(|expected| expected != estimate.input_fingerprint)
         {
-            return Err("工作流、参数或原图已改变，请重新预检并确认".into());
+            return Err("工作流、参数或原图已改变，请重新预检".into());
         }
         let fixed = estimate.workflow.as_ref().is_some_and(|wf| wf.seed_fixed);
         if request.seed.is_none() && !fixed && profile.driver != Driver::Openai {

@@ -11,8 +11,8 @@ use crate::{
 use serde_json::json;
 
 impl Session {
-    /// Accept one specific review. No caller may override its parameters at
-    /// submit time. Approval of the chat turn or a canvas draft is unrelated.
+    /// Submit one prepared plan. Sending a chat turn or approving a canvas
+    /// edit cannot trigger generation or override this plan's parameters.
     pub fn director_generation_submit(
         &mut self,
         thread_id: Id,
@@ -23,14 +23,14 @@ impl Session {
         accept_unknown_cost: bool,
     ) -> Result<GenerationSubmission> {
         if !confirm {
-            return Err("请明确确认本次生成和可能产生的费用".into());
+            return Err("未提交生成任务，调用方设置了 confirm=false".into());
         }
         let ticket = self
             .director
             .generation_reviews
             .get(thread_id, message_id, call_id, plan_id)?;
         if ticket.binding.review.estimate.estimate.is_none() && !accept_unknown_cost {
-            return Err("服务未提供报价，请先确认仍愿意按实际用量付费".into());
+            return Err("服务未提供报价，调用方设置了 accept_unknown_cost=false".into());
         }
 
         let checked = self
@@ -43,7 +43,7 @@ impl Session {
             )
             .and_then(|prepared| {
                 if prepared.binding != ticket.binding {
-                    Err("画布、提案、素材、生成模型或费用已变化，请重新查看费用".into())
+                    Err("画布、提案、素材、生成模型或费用已变化，请重新预检".into())
                 } else {
                     Ok(prepared)
                 }
@@ -53,7 +53,7 @@ impl Session {
     }
 
     fn commit_generation(&mut self, prepared: Prepared) -> Result<GenerationSubmission> {
-        let receipt = approval_note(
+        let receipt = submission_note(
             &prepared.binding.review,
             prepared.context.proposal.arguments["prompt"].as_str(),
         );
@@ -145,20 +145,20 @@ impl Session {
             self.sync_current_if_matching(thread);
             err
         } else {
-            "本次未发送生成请求，审批状态未能还原，请重新打开对话核对".into()
+            "本次未发送生成请求，提案状态未能还原，请重新打开对话核对".into()
         };
         self.director.error = Some(issue.clone());
         issue
     }
 }
 
-// The original assistant call remains untouched. Preserve what the user
-// actually accepted, even after the model's catalogue or unit prices change.
-fn approval_note(review: &GenerationReview, proposed_prompt: Option<&str>) -> String {
+// Record the submitted settings without rewriting the assistant proposal or
+// inferring that a person reviewed the quote.
+fn submission_note(review: &GenerationReview, proposed_prompt: Option<&str>) -> String {
     let estimate = &review.estimate;
     let mut parts = vec![match &estimate.estimate {
-        Some(quote) => format!("确认时预估 {} {}", quote.amount, quote.unit),
-        None => "已接受未知费用".into(),
+        Some(quote) => format!("提交时预估 {} {}", quote.amount, quote.unit),
+        None => "服务未提供报价".into(),
     }];
     parts.extend(estimate.aspect_ratio.iter().cloned());
     parts.extend(estimate.resolution.iter().cloned());

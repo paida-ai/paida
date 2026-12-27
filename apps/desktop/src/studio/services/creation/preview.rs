@@ -120,7 +120,7 @@ impl Studio {
         };
         if !visible
             || cs.selected_history != Some(view.id)
-            || cs.confirm_open
+            || cs.wire_open
             || !cs.history.iter().any(|e| e.id == view.id)
         {
             cs.stop_preview();

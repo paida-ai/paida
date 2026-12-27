@@ -81,7 +81,7 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
                 .work
                 .slots
                 .get(&chat::DIRECTOR_COMPOSER)
-                .is_some_and(|c| c.confirm_open() || c.picker_open())
+                .is_some_and(|c| c.picker_open())
         {
             return false;
         }
@@ -321,9 +321,6 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
     } else {
         match ready.action {
             SendAction::Stop => "停止当前回复".into(),
-            SendAction::OpenConfirm => ready
-                .reason
-                .unwrap_or_else(|| format!("检查发送范围并确认 · {shortcut}")),
             _ => ready
                 .reason
                 .unwrap_or_else(|| format!("发送给当前模型 · {shortcut}")),
@@ -335,7 +332,7 @@ pub(super) fn composer(s: &Studio, w: f32, h: f32) -> El {
             tip.clone(),
             metrics::HIT,
             metrics::HIT,
-            |s: &mut Studio, tx| s.submit_director_chat(tx),
+            |s: &mut Studio, tx| s.director_dispatch_composer(ComposerEvent::Stop, tx),
         )
         .fill(c(DANGER_BG))
         .hover_fill(c(ROW.hover))

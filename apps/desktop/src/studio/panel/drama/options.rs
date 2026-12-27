@@ -232,7 +232,26 @@ pub(in crate::studio::panel) fn panel(
         .shrink_by(0.)
         .child(title("选择比例", inner).absolute(PAD, 13.))
         .child(grid.absolute(PAD, 39.))
-        .child(title("选择分辨率", inner).absolute(PAD, res_y - 26.))
+        .child(title("选择分辨率", inner - 104.).absolute(PAD, res_y - 26.))
+        .child(
+            action(
+                "node-generation-options",
+                "查看生成参数与预计费用",
+                100.,
+                22.,
+                false,
+                s.checking_media(id).then_some("正在检查参考素材"),
+                move |s, tx| {
+                    if s.current() == Some(id) {
+                        s.open_generation_options(id);
+                        tx.instant();
+                    }
+                },
+            )
+            .center()
+            .child(item_text("生成参数与费用", font::MICRO, ink::INK))
+            .absolute(width - PAD - 100., res_y - 29.),
+        )
         .child(res.absolute(PAD, res_y));
     if video {
         body = body

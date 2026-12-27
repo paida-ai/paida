@@ -598,7 +598,7 @@ fn render_error<H: Window + TimelineHost + 'static>(
                 .wrap(),
         )
         .child(
-            label("不会自动重试，请确认后手动继续。", font::DETAIL, LESS)
+            label("不会自动重试，可手动继续。", font::DETAIL, LESS)
                 .max_w(inner_w)
                 .wrap(),
         );

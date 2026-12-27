@@ -44,12 +44,12 @@ pub struct GenerateText {
     #[serde(default)]
     pub include_images: bool,
     pub reasoning_level: Option<String>,
-    /// Authorize sending the stated inputs and writing the completed answer.
-    #[serde(default)]
+    /// Optional for authorized callers. False cancels this submission.
+    #[serde(default = "crate::render::submit_by_default")]
     pub confirm: bool,
 }
 
-/// Read-only preview of exactly what the user is asked to authorize.
+/// Read-only snapshot used to detect changes before dispatch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextPlan {
     pub canvas_id: Id,
@@ -228,7 +228,7 @@ impl Session {
 
     pub fn generate_text(&mut self, args: GenerateText) -> Result<Id> {
         if !args.confirm {
-            return Err("发送给文本模型需要明确确认（confirm=true）".into());
+            return Err("未调用文本模型，调用方设置了 confirm=false".into());
         }
         let prepared = self.prepare_writing(&args)?;
         let task = uid();

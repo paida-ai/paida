@@ -1,5 +1,5 @@
 //! Director floating panel — pure Jimeng-style AI conversation assistant
-//! with explicit confirmation, reference scoping, history, and proposal review.
+//! with direct send, reference scoping, history, and proposal review.
 use super::*;
 use crate::canvas::Id;
 use crate::studio::services::SettingsSection;
@@ -9,7 +9,6 @@ use paida_feature_mentions::{MentionsEvent, MentionsState};
 use rune::{Phase, TextEdit};
 mod chat;
 mod composer;
-mod confirmation;
 mod context;
 mod dock;
 mod floating;
@@ -217,19 +216,6 @@ impl Studio {
         }
         if self.shell.work.floating.dock.more {
             return Some(dock::menu_key(self, e, tx));
-        }
-        if self
-            .shell
-            .work
-            .slots
-            .get(&chat::DIRECTOR_COMPOSER)
-            .is_some_and(|c| c.confirm_open())
-        {
-            if e.key == Key::Escape {
-                self.director_dispatch_composer(ComposerEvent::CancelConfirm, tx);
-                return Some(true);
-            }
-            return Some(false);
         }
         if self
             .shell
@@ -582,10 +568,10 @@ fn footer(s: &Studio, w: f32, h: f32, configured: bool) -> El {
             .and_then(|c| c.active_model())
             .map_or("外部服务", |m| m.display_service());
         let count = s.shell.work.refs.len();
-        if count > 1 {
-            format!("已引用 {count} 项 · {} · 发送前可确认范围", trim(svc, 10))
+        if count > 0 {
+            format!("已引用 {count} 项 · {} · 发送可能计费", trim(svc, 10))
         } else {
-            format!("内容由 {} 生成 · 发送前可确认范围", trim(svc, 14))
+            format!("内容由 {} 生成 · 发送可能计费", trim(svc, 14))
         }
     } else {
         "请先在「设置 → 文本模型」配置模型".to_owned()

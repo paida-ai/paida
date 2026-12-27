@@ -216,7 +216,7 @@ fn paint_tools(sheet: &Sheet, p: &Paint, h: f32, mut panel: El) -> El {
             .child(
                 label(
                     if sheet.has_service {
-                        "发送原图和蒙版前需确认"
+                        "生成时发送原图、蒙版和修改要求"
                     } else {
                         "请先连接重绘服务，可先导出蒙版"
                     },
@@ -636,6 +636,26 @@ pub(in crate::studio) fn view(s: &Studio, w: f32, h: f32) -> El {
         .border(1., c(tone::EDGE))
         .radius(16.);
     let mut bottom = row().items_center().gap(5.).absolute(18., h - 56.).h(38.);
+    let external = sheet.work(false).service_capability();
+    let title_room = if external.is_some() {
+        w - 770.
+    } else {
+        w - 670.
+    };
+    if let Some(capability) = external {
+        let node_id = sheet.id;
+        root = root.child(
+            button("lab-generation-options", "生成参数", 98., move |s| {
+                if let Some(sheet) = s.lab.sheet.as_ref()
+                    && sheet.id == node_id
+                    && sheet.work(false).service_capability() == Some(capability)
+                {
+                    s.review_picture(node_id, capability, sheet.prompt.text.clone());
+                }
+            })
+            .absolute(w - 446., 14.),
+        );
+    }
     root = root
         .child(
             row()
@@ -665,7 +685,7 @@ pub(in crate::studio) fn view(s: &Studio, w: f32, h: f32) -> El {
         .child(button("lab-services", "生成服务", 98., Studio::configure).absolute(w - 340., 14.))
         .child(
             label(&sheet.title, 13., SUB)
-                .size((w - 670.).clamp(105., 440.), 24.)
+                .size(title_room.clamp(0., 440.), 24.)
                 .truncate()
                 .absolute(302., 22.),
         )

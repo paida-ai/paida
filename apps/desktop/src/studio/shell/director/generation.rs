@@ -1,4 +1,4 @@
-//! Generation proposals open a separate review. Chat decisions alone never enqueue work.
+//! Only an explicit generation action can turn a proposal into a task.
 use super::{
     Studio,
     chat::{self, DIRECTOR_EXTRAS, DIRECTOR_RT},
@@ -101,15 +101,12 @@ impl Studio {
         };
         work.message = rune::TextEdit::new(body).with_return_inserts_newline(true);
         work.message.set_caret(work.message.text.len());
-        work.slots
-            .get_or_default(&chat::DIRECTOR_COMPOSER)
-            .clear_consent();
         chat::sync_director_state(self);
         tx.focus("director-input", false);
         tx.instant();
     }
 
-    pub(super) fn open_generation_if_proposed(&mut self, key: &ProposalKey) -> bool {
+    pub(super) fn open_generation_if_proposed(&mut self, key: &ProposalKey, submit: bool) -> bool {
         let Some(thread) = self
             .session
             .director_current()
@@ -133,7 +130,7 @@ impl Studio {
             && checked.valid
             && let Some(preview) = checked.generation
         {
-            self.open_director_generation(key.clone(), preview);
+            self.open_director_generation(key.clone(), preview, submit);
         } else {
             let rt = self.shell.work.slots.get_or_default(&DIRECTOR_RT);
             rt.notice = Some(

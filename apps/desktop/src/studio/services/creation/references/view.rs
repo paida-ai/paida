@@ -485,7 +485,7 @@ pub(in crate::studio::services::creation) fn picker(
 
 impl CreationState {
     pub(in crate::studio::services) fn handle_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.confirm_open
+        if self.wire_open
             || !e.mods.shift
             || self.keyframes()
             || !matches!(e.key, Key::Left | Key::Right | Key::Up | Key::Down)

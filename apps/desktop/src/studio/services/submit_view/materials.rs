@@ -362,7 +362,7 @@ pub(super) fn shot_editor(s: &Studio, r: &Review, w: f32, h: f32) -> El {
             .child(
                 kit::button(
                     "review-parameters-back",
-                    "返回预检",
+                    "返回生成参数",
                     108.,
                     metrics::ROW,
                     false,

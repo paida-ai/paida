@@ -328,7 +328,7 @@ fn all_drama_roles_keep_their_editors_and_type_specific_commands() {
 }
 
 #[test]
-fn style_camera_and_standard_choices_are_explicit_and_approval_is_still_required() {
+fn style_camera_and_standard_choices_can_be_previewed_without_sending() {
     let (_tmp, mut ui, id) = fixture(Kind::Video, None, (1370., 932.), true, 424., 292.);
     provider(&mut ui);
     click(&mut ui, "node-style");
@@ -385,7 +385,7 @@ fn style_camera_and_standard_choices_are_explicit_and_approval_is_still_required
             .generate_audio
             .is_some()
     );
-    click(&mut ui, "generate");
+    click(&mut ui, "shot-price");
     assert!(ui.state.gen_ui.review.is_some());
     assert_eq!(ui.state.session.jobs.receipts().count(), 0);
     assert_eq!(ui.state.board.nodes[&id].prompt, original);
@@ -690,9 +690,12 @@ fn stage_export_opens_the_real_review_and_cancel_never_renders() {
 }
 
 #[test]
-fn audio_exposes_real_voice_type_and_review_without_inventing_an_encoding() {
+fn audio_exposes_voice_controls_and_blocks_missing_service_without_opening_a_review() {
     let size = (1370., 932.);
     let (_tmp, mut ui, id) = fixture(Kind::Audio, None, size, true, 545., 233.);
+    ui.state.session.services =
+        paida_generation::Catalogue::new(paida_generation::Settings::default()).unwrap();
+    frame(&mut ui);
     let composer = rect(&ui, "edit-panel");
     assert_eq!([composer[2], composer[3]], [800., 142.]);
     for key in [
@@ -718,7 +721,14 @@ fn audio_exposes_real_voice_type_and_review_without_inventing_an_encoding() {
     click(&mut ui, "generate");
     assert_eq!(ui.state.board.nodes[&id].prompt, "请在下一站下车。");
     assert!(!ui.state.session.jobs.waiting(id));
-    assert!(ui.state.audio.draft.is_some());
+    assert!(ui.state.audio.draft.is_none());
+    assert!(ui.find("audio-gen-dialog").is_none());
+    assert!(
+        ui.state.jobs.message.contains("音频服务"),
+        "{}",
+        ui.state.jobs.message
+    );
+    assert_eq!(ui.state.jobs.receipts().count(), 0);
 }
 
 #[test]

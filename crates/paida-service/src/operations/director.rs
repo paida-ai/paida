@@ -24,8 +24,8 @@ pub struct DirectorSend {
     /// Optional configured reasoning level. Omit to use the provider default.
     #[serde(default)]
     pub reasoning_level: Option<String>,
-    /// Set true only after the user approves sending this turn and possible charges.
-    #[serde(default)]
+    /// Optional for authorized callers. False cancels this turn.
+    #[serde(default = "paida_core::render::submit_by_default")]
     pub confirm: bool,
 }
 
@@ -57,7 +57,7 @@ pub struct DirectorDecide {
     pub thread_id: u64,
     pub message_id: u64,
     pub call_id: String,
-    /// Approve a canvas edit or reject any proposal. Generation requires a separate cost review.
+    /// Approve a canvas edit or reject any proposal. Generation uses its own submit operation.
     pub approve: bool,
 }
 
@@ -87,10 +87,11 @@ pub struct DirectorGenerationSubmit {
     /// Exact ID returned by director_generation_plan for this proposal and selection.
     #[schemars(length(min = 1))]
     pub plan_id: String,
-    /// Set true only after a human approves this specific plan, data transfer and possible charges.
+    /// Optional for authorized callers. False cancels this submission.
+    #[serde(default = "paida_core::render::submit_by_default")]
     pub confirm: bool,
-    /// Also required when the reviewed provider could not estimate the cost.
-    #[serde(default)]
+    /// Set false to reject this submission if the provider has no quote.
+    #[serde(default = "paida_core::render::submit_by_default")]
     pub accept_unknown_cost: bool,
 }
 

@@ -1,5 +1,5 @@
 //! The stage hands a visible instruction and linked references to the
-//! director. Audio goes through its existing cost and generation sheet.
+//! director. Audio submits the parameters displayed on this node.
 use super::*;
 use crate::studio::services::SettingsSection;
 use draw::{action, item_text, symbol, toggle};
@@ -197,7 +197,7 @@ pub(in crate::studio::panel) fn stage_footer(
             } else {
                 "未选模型"
             },
-            "仅带入导演助手，仍需确认发送",
+            "加入导演助手草稿，点发送后才会提交",
         );
     }
     panel.child(line).child(send.absolute(right, y))
@@ -232,7 +232,8 @@ pub(in crate::studio::panel) fn audio_footer(
 ) -> El {
     let id = n.id;
     let y = h - metrics::HIT - gap(h);
-    let pending = s.session.jobs.generating(id).is_some();
+    let audio_task = s.session.jobs.generating_audio(id);
+    let pending = audio_task.is_some();
     let tiny = w < 470.;
     let margin = if tiny { space::XS } else { space::MD };
     let right = w - margin - metrics::HIT;
@@ -277,7 +278,7 @@ pub(in crate::studio::panel) fn audio_footer(
                 false,
                 pending.then_some("正在生成，请先等待完成或停止"),
                 move |s, tx| {
-                    if s.current() == Some(id) && s.session.jobs.generating(id).is_none() {
+                    if s.current() == Some(id) && s.session.jobs.generating_audio(id).is_none() {
                         s.draft.close_popover();
                         s.pick(Some(id), tx);
                     }
@@ -324,13 +325,17 @@ pub(in crate::studio::panel) fn audio_footer(
         if pending {
             "停止生成音频"
         } else {
-            "检查音频参数并确认生成"
+            "生成音频"
         },
         pending,
         why,
         move |s, tx| {
-            if s.current() == Some(id) && s.session.jobs.generating(id).is_some() == pending {
-                s.open_audio_generation(id);
+            if s.current() == Some(id) && s.session.jobs.generating_audio(id) == audio_task {
+                if pending {
+                    s.stop_audio_generation(id);
+                } else {
+                    s.generate_audio_now(id);
+                }
                 tx.instant();
             }
         },
@@ -345,7 +350,7 @@ pub(in crate::studio::panel) fn audio_footer(
             } else {
                 "未选模型"
             },
-            "请在音频生成确认窗口核对实际内容和费用",
+            "发送所填文本和音频参数，费用以服务实际计费为准",
         );
     }
     panel.child(line).child(send.absolute(right, y))

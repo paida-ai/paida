@@ -95,7 +95,7 @@ impl Review {
         }
         self.plan_cache = finished;
         if self.plan_cache.is_none() {
-            self.error = "本机素材检查未完成，请重新预检".into();
+            self.error = "本机素材检查未完成，请重新生成".into();
         }
         tx.instant();
         true

@@ -319,8 +319,11 @@ def main():
             expect(set(parameters["properties"]) == {"aspect_ratio", "resolution", "seconds", "generate_audio", "seed"},
                    "unsupported director generation parameter override")
             submit_schema = schemas["director_generation_submit"]
-            expect(set(submit_schema["required"]) == set(proposal) | {"plan_id", "confirm"},
-                   "missing submission or proposal identity")
+            expect(set(submit_schema["required"]) == set(proposal) | {"plan_id"},
+                   "submission identity changed or requires an extra approval")
+            for flag in ("confirm", "accept_unknown_cost"):
+                expect(submit_schema["properties"][flag].get("default") is True,
+                       "direct submission must honor omission and explicit refusal")
             expect("parameters" not in submit_schema["properties"], "submission can change parameters")
             c.request("/v1/operations/director_generation_plan", proposal, deny=422)
             c.request("/v1/operations/director_generation_submit",

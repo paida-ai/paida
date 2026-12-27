@@ -1,6 +1,7 @@
-//! Explicit consent hand-off for canvas image/video/masked generation.
-//! Freezes revision, parameters, and seed when review opens, caches plugin
-//! parameter/quote metadata off the draw path, and never sends on open/switch.
+//! A single immutable selection serves direct generation and the optional parameter editor.
+//! Planning is local. A send action validates the exact model, inputs and revision before dispatch.
+mod direct;
+pub(in crate::studio::services) use direct::DirectSubmissions;
 mod picture;
 mod probe;
 mod shot;
@@ -514,39 +515,33 @@ impl Studio {
         }
     }
 
-    pub(in crate::studio) fn open_generation(&mut self, id: Id) {
+    fn prepare_canvas(&mut self, id: Id) -> Option<Review> {
         if let Some(note) = crate::studio::panel::composer::keyframes::invalid_frame(self, id) {
             self.session.jobs.note(note);
-            return;
+            return None;
         }
         self.pin_node_model(id);
         self.sync_text();
-        let Some(node) = self.session.board.get(id) else {
-            return;
-        };
-        if node.kind == Kind::Audio {
-            self.open_audio_generation(id);
-            return;
-        }
+        let node = self.session.board.get(id)?;
         if node.kind == Kind::Video {
             if self.session.jobs.generating_all(id).len() >= 4 {
                 self.session
                     .jobs
                     .note("此视频节点已有 4 个并发生成任务，请稍后再试");
-                return;
+                return None;
             }
-        } else if let Some(task_id) = self.session.jobs.generating(id) {
-            self.edit(Operation::Cancel(Task { task_id }));
-            return;
+        } else if self.session.jobs.generating(id).is_some() {
+            self.session.jobs.note("当前节点正在生成");
+            return None;
         }
         if matches!(node.kind, Kind::Text | Kind::Stage3D | Kind::Timeline)
             || node.camera().is_some()
         {
-            return;
+            return None;
         }
         if let Some(note) = self.director_reuse_issue(id) {
             self.session.jobs.note(note);
-            return;
+            return None;
         }
         let mut text_choices = self.session.ordered_text_inputs(id);
         self.draft.order_director_sources(id, &mut text_choices);
@@ -598,9 +593,9 @@ impl Studio {
         review.reconcile_with(&self.session.services, !has_explicit_model);
         review.refresh_plan(&self.session);
         self.draft.close_popover();
-        self.gen_ui.review = Some(review);
         self.deck.stop();
         self.reconcile();
+        Some(review)
     }
 
     pub(in crate::studio) fn review_picture(&mut self, id: Id, op: Capability, prompt: String) {
@@ -648,190 +643,7 @@ impl Studio {
         let Some(mut review) = self.gen_ui.review.take() else {
             return Err("请重新选择节点".into());
         };
-        let cap = review.capability(&self.session.services);
-        let outcome = (|| -> Result<(), String> {
-            if review.revision != self.session.revision {
-                return Err("画布已变化，请返回重新核对参考内容".into());
-            }
-            if review.waiting() {
-                return Err("本机正在检查参考素材，请稍候".into());
-            }
-            if review.preview_open || review.binding.editor {
-                return Err("请先返回生成确认窗口".into());
-            }
-            let provider = self
-                .session
-                .services
-                .resolve(cap, review.selected.as_deref())?
-                .clone();
-            if let Some(op) = review.operation {
-                let approval = review.approve_picture(&self.session, &provider, op)?;
-                return self.submit_picture_via(false, Some(approval));
-            }
-            if let Some(error) = review.prompt_error(self) {
-                return Err(error);
-            }
-            let typed = review.typed(&self.session.services);
-            let is_video = review.kind == Kind::Video;
-            let count = if is_video {
-                review.count.clamp(1, 4)
-            } else {
-                1
-            };
-            let pending = self.session.jobs.generating_all(review.id).len() as u32;
-            if is_video && pending + count > 4 {
-                return Err(format!(
-                    "此视频节点已有 {pending} 个任务在执行，最多还可再提交 {} 份",
-                    4u32.saturating_sub(pending)
-                ));
-            }
-            let model_entry = provider.select_model(cap, review.model.as_deref())?;
-            let dyn_limits = review.limits_cache.ensure(&provider, &model_entry.id, cap);
-            let constraints =
-                MediaConstraints::build(&provider, &model_entry, cap, Some(dyn_limits));
-            if let Some(err) = constraints.dynamic_error.clone() {
-                return Err(err);
-            }
-            let tuple = review.tuple();
-            if !typed && !constraints.is_valid_tuple(&tuple) {
-                return Err("所选参数组合不受当前模型支持，请重新选择".into());
-            }
-            let model_override = explicit_model_id(&provider, &model_entry.id);
-            let seconds = if typed {
-                tuple.seconds
-            } else if cap.video() {
-                tuple.seconds.or(provider.seconds)
-            } else {
-                None
-            };
-            let aspect_ratio = tuple.aspect_ratio;
-            let resolution = tuple.resolution;
-            let generate_audio = if typed || constraints.supports_audio_toggle {
-                tuple.generate_audio
-            } else {
-                None
-            };
-            let node_id = review.id;
-            let prompt = review.prompt.text.clone();
-            let service_id = provider.id.clone();
-            let uploads = review.uploads.clone();
-            let revision = review.revision;
-            let base_seed = review.frozen_seed;
-            // Validate exact tuple through the shared planner before submitting any batch item.
-            let first_seed = if typed {
-                review.request_seed(&self.session.services)
-            } else {
-                (count > 1 || provider.driver != Driver::Openai)
-                    .then_some(base_seed % 2_147_483_647)
-            };
-            let estimated = self.session.generation_plan(
-                node_id,
-                review.kind,
-                &prompt,
-                render::Options {
-                    service_id: Some(service_id.clone()),
-                    model: model_override.clone(),
-                    references: Some(uploads.clone()),
-                    text_reference_ids: review.text_ids.clone(),
-                    video_reference_ids: review.binding.videos.clone(),
-                    audio_reference_ids: review.binding.audios.clone(),
-                    video_mode: is_video.then_some(review.video_mode),
-                    size: None,
-                    seconds,
-                    seed: first_seed,
-                    aspect_ratio: aspect_ratio.clone(),
-                    resolution: resolution.clone(),
-                    generate_audio,
-                },
-            )?;
-            if typed {
-                let digest = shot_ui::profile_digest(&provider)?;
-                let unchanged = review
-                    .cached_quote(&self.session.services)
-                    .is_some_and(|p| {
-                        p.approved.as_ref() == Some(&estimated)
-                            && p.workflow.is_some()
-                            && p.seed == first_seed
-                            && p.provider_digest.as_ref() == Some(&digest)
-                    });
-                if !unchanged || count != 1 {
-                    review.invalidate_plan();
-                    return Err("模型、服务或输入已变更，请重新预检".into());
-                }
-            }
-            let mut sent = 0u32;
-            for i in 0..count {
-                let request = Generate {
-                    node_id,
-                    if_input_fingerprint: typed.then(|| estimated.input_fingerprint.clone()),
-                    prompt: prompt.clone(),
-                    service_id: Some(service_id.clone()),
-                    model: model_override.clone(),
-                    reference_ids: Some(uploads.clone()),
-                    text_reference_ids: review.text_ids.clone(),
-                    video_reference_ids: review.binding.videos.clone(),
-                    audio_reference_ids: review.binding.audios.clone(),
-                    video_mode: is_video.then_some(review.video_mode),
-                    size: None,
-                    seconds,
-                    aspect_ratio: aspect_ratio.clone(),
-                    resolution: resolution.clone(),
-                    generate_audio,
-                    seed: if typed {
-                        first_seed
-                    } else {
-                        (count > 1 || provider.driver != Driver::Openai)
-                            .then(|| base_seed.wrapping_add(i) % 2_147_483_647)
-                    },
-                    confirm: true,
-                };
-                let operation = if !is_video {
-                    Operation::ImageGenerate(request)
-                } else {
-                    Operation::Generate(request)
-                };
-                match self.enqueue(operation, Some(revision)) {
-                    Ok(task) => {
-                        sent += 1;
-                        if !is_video {
-                            self.gen_ui.last_result = Some(task);
-                        }
-                    }
-                    Err(err) => {
-                        if sent > 0 {
-                            self.session
-                                .jobs
-                                .note(format!("已提交 {sent} 份，其余未发送 · {err}"));
-                            return Ok(());
-                        }
-                        return Err(err);
-                    }
-                }
-            }
-            if count > 1 {
-                self.session
-                    .jobs
-                    .note(format!("已提交 {sent} 份独立视频生成请求，结果乱序返回"));
-            }
-            if typed {
-                let prefs = self.draft.prefs_mut(node_id);
-                review.remember_shot(prefs);
-                if review.inherited_ratio.is_some()
-                    && prefs.aspect_ratio.as_deref() == review.inherited_ratio
-                {
-                    prefs.aspect_ratio = None;
-                }
-            }
-            if is_video {
-                let prefs = self.draft.prefs_mut(node_id);
-                prefs.video_mode = review.video_mode;
-                if review.video_mode == render::VideoMode::FirstLastFrame {
-                    prefs.keyframes = Some((uploads.first().copied(), uploads.get(1).copied()));
-                }
-            }
-            Ok(())
-        })();
-        match outcome {
+        match self.send_prepared(&mut review) {
             Ok(()) => Ok(()),
             Err(err) => {
                 if review.operation.is_some() {
@@ -842,5 +654,196 @@ impl Studio {
                 Err(err)
             }
         }
+    }
+
+    fn send_prepared(&mut self, review: &mut Review) -> Result<(), String> {
+        if let Some(message) = &review.model_error {
+            return Err(message.clone());
+        }
+        if let Some(message) = review
+            .cached_quote(&self.session.services)
+            .and_then(|plan| plan.plan_error.clone())
+        {
+            return Err(message);
+        }
+        let cap = review.capability(&self.session.services);
+        if review.revision != self.session.revision {
+            return Err("画布已变化，请重新生成".into());
+        }
+        if review.waiting() {
+            return Err("本机正在检查参考素材，请稍候".into());
+        }
+        if review.preview_open || review.binding.editor {
+            return Err("请先返回生成参数".into());
+        }
+        let provider = self
+            .session
+            .services
+            .resolve(cap, review.selected.as_deref())?
+            .clone();
+        if let Some(op) = review.operation {
+            let approval = review.approve_picture(&self.session, &provider, op)?;
+            return self.submit_picture_via(false, Some(approval));
+        }
+        if let Some(error) = review.prompt_error(self) {
+            return Err(error);
+        }
+        let typed = review.typed(&self.session.services);
+        let is_video = review.kind == Kind::Video;
+        let count = if is_video {
+            review.count.clamp(1, 4)
+        } else {
+            1
+        };
+        let pending = self.session.jobs.generating_all(review.id).len() as u32;
+        if is_video && pending + count > 4 {
+            return Err(format!(
+                "此视频节点已有 {pending} 个任务在执行，最多还可再提交 {} 份",
+                4u32.saturating_sub(pending)
+            ));
+        }
+        let model_entry = provider.select_model(cap, review.model.as_deref())?;
+        let dyn_limits = review.limits_cache.ensure(&provider, &model_entry.id, cap);
+        let constraints = MediaConstraints::build(&provider, &model_entry, cap, Some(dyn_limits));
+        if let Some(err) = constraints.dynamic_error.clone() {
+            return Err(err);
+        }
+        let tuple = review.tuple();
+        if !typed && !constraints.is_valid_tuple(&tuple) {
+            return Err("所选参数组合不受当前模型支持，请重新选择".into());
+        }
+        let model_override = explicit_model_id(&provider, &model_entry.id);
+        let seconds = if typed {
+            tuple.seconds
+        } else if cap.video() {
+            tuple.seconds.or(provider.seconds)
+        } else {
+            None
+        };
+        let aspect_ratio = tuple.aspect_ratio;
+        let resolution = tuple.resolution;
+        let generate_audio = if typed || constraints.supports_audio_toggle {
+            tuple.generate_audio
+        } else {
+            None
+        };
+        let node_id = review.id;
+        let prompt = review.prompt.text.clone();
+        let service_id = provider.id.clone();
+        let uploads = review.uploads.clone();
+        let revision = review.revision;
+        let base_seed = review.frozen_seed;
+        // Validate exact tuple through the shared planner before submitting any batch item.
+        let first_seed = if typed {
+            review.request_seed(&self.session.services)
+        } else {
+            (count > 1 || provider.driver != Driver::Openai).then_some(base_seed % 2_147_483_647)
+        };
+        let estimated = self.session.generation_plan(
+            node_id,
+            review.kind,
+            &prompt,
+            render::Options {
+                service_id: Some(service_id.clone()),
+                model: model_override.clone(),
+                references: Some(uploads.clone()),
+                text_reference_ids: review.text_ids.clone(),
+                video_reference_ids: review.binding.videos.clone(),
+                audio_reference_ids: review.binding.audios.clone(),
+                video_mode: is_video.then_some(review.video_mode),
+                size: None,
+                seconds,
+                seed: first_seed,
+                aspect_ratio: aspect_ratio.clone(),
+                resolution: resolution.clone(),
+                generate_audio,
+            },
+        )?;
+        if typed {
+            let digest = shot_ui::profile_digest(&provider)?;
+            let unchanged = review
+                .cached_quote(&self.session.services)
+                .is_some_and(|p| {
+                    p.approved.as_ref() == Some(&estimated)
+                        && p.workflow.is_some()
+                        && p.seed == first_seed
+                        && p.provider_digest.as_ref() == Some(&digest)
+                });
+            if !unchanged || count != 1 {
+                review.invalidate_plan();
+                return Err("模型、服务或输入已变更，请重新生成".into());
+            }
+        }
+        let mut sent = 0u32;
+        for i in 0..count {
+            let request = Generate {
+                node_id,
+                if_input_fingerprint: typed.then(|| estimated.input_fingerprint.clone()),
+                prompt: prompt.clone(),
+                service_id: Some(service_id.clone()),
+                model: model_override.clone(),
+                reference_ids: Some(uploads.clone()),
+                text_reference_ids: review.text_ids.clone(),
+                video_reference_ids: review.binding.videos.clone(),
+                audio_reference_ids: review.binding.audios.clone(),
+                video_mode: is_video.then_some(review.video_mode),
+                size: None,
+                seconds,
+                aspect_ratio: aspect_ratio.clone(),
+                resolution: resolution.clone(),
+                generate_audio,
+                seed: if typed {
+                    first_seed
+                } else {
+                    (count > 1 || provider.driver != Driver::Openai)
+                        .then(|| base_seed.wrapping_add(i) % 2_147_483_647)
+                },
+                confirm: true,
+            };
+            let operation = if !is_video {
+                Operation::ImageGenerate(request)
+            } else {
+                Operation::Generate(request)
+            };
+            match self.enqueue(operation, Some(revision)) {
+                Ok(task) => {
+                    sent += 1;
+                    if !is_video {
+                        self.gen_ui.last_result = Some(task);
+                    }
+                }
+                Err(err) => {
+                    if sent > 0 {
+                        self.session
+                            .jobs
+                            .note(format!("已提交 {sent} 份，其余未发送 · {err}"));
+                        return Ok(());
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        if count > 1 {
+            self.session
+                .jobs
+                .note(format!("已提交 {sent} 份独立视频生成请求，结果乱序返回"));
+        }
+        if typed {
+            let prefs = self.draft.prefs_mut(node_id);
+            review.remember_shot(prefs);
+            if review.inherited_ratio.is_some()
+                && prefs.aspect_ratio.as_deref() == review.inherited_ratio
+            {
+                prefs.aspect_ratio = None;
+            }
+        }
+        if is_video {
+            let prefs = self.draft.prefs_mut(node_id);
+            prefs.video_mode = review.video_mode;
+            if review.video_mode == render::VideoMode::FirstLastFrame {
+                prefs.keyframes = Some((uploads.first().copied(), uploads.get(1).copied()));
+            }
+        }
+        Ok(())
     }
 }

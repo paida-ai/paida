@@ -642,7 +642,7 @@ fn workspace(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El {
         return services::settings_view(s, w, h);
     }
     if s.gen_ui.review.is_some() {
-        return services::confirmation_view(s, w, h);
+        return services::generation_options_view(s, w, h);
     }
     if s.lab.expanded {
         return lab::view(s, w, h);

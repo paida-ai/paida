@@ -1,4 +1,4 @@
-//! Host-owned confirmation for a single proposal. Draw only the frozen local plan.
+//! Optional per-proposal settings and local cost preview.
 use super::{
     Dialog, GenerationReview, Menu, Parameter, Studio, generation_destination, generation_sources,
     shot_ui,
@@ -126,7 +126,7 @@ fn picker(dialog: &Dialog, menu: Menu, width: f32, height: f32) -> El {
         let reason = if menu == Menu::Models && dialog.service.is_none() {
             "请先返回选择生成服务。"
         } else {
-            "没有兼容的选项。请在「设置 · 媒体模型」中配置服务或模型后重新预检。"
+            "没有兼容的选项。请在「设置 · 媒体模型」中配置服务或模型。"
         };
         list = list.child(label(reason, font::BODY, SECONDARY).max_w(inner).wrap());
     }
@@ -187,7 +187,7 @@ fn picker(dialog: &Dialog, menu: Menu, width: f32, height: f32) -> El {
         .child(
             controls::button(
                 "director-generation-picker-back",
-                "返回预检",
+                "返回生成参数",
                 108.,
                 metrics::ROW,
                 false,
@@ -573,7 +573,7 @@ fn footer(s: &Studio, d: &Dialog, w: f32) -> El {
             );
         format!("{fee}  ·  由服务商实际计费，停止接收仍可能产生费用")
     } else {
-        "修改后需要重新预检，尚未提交任务。".to_string()
+        "生成时将检查参数和费用，外部服务可能计费。".to_string()
     };
     let warning = if invalid.is_some() {
         DANGER
@@ -582,13 +582,11 @@ fn footer(s: &Studio, d: &Dialog, w: f32) -> El {
     } else {
         SECONDARY
     };
-    let plan_id = reviewed.map(|r| r.plan_id.clone()).unwrap_or_default();
-    let confirm = if unknown {
-        "接受未知费用并发送"
-    } else {
-        "确认发送生成任务"
-    };
-    let ready = reviewed.is_some() && !d.prompt.is_composing();
+    let key = d.key.clone();
+    let ready = !d.prompt.is_composing()
+        && d.error.is_none()
+        && conflict.is_none()
+        && !d.context_changed(&s.session);
     el().size(w, 98.)
         .child(el().size(w, space::HAIR).fill(c(EDGE_SOFT)))
         .child(
@@ -615,7 +613,7 @@ fn footer(s: &Studio, d: &Dialog, w: f32) -> El {
         .child(
             controls::button(
                 "director-generation-recheck",
-                "重新预检",
+                "刷新估价",
                 104.,
                 metrics::ROW,
                 false,
@@ -631,14 +629,17 @@ fn footer(s: &Studio, d: &Dialog, w: f32) -> El {
         )
         .child(
             controls::button(
-                "director-generation-confirm",
-                confirm,
+                "director-generation-submit",
+                "生成",
                 170.,
                 metrics::ROW,
                 true,
                 ready,
                 move |s: &mut Studio, tx| {
-                    s.confirm_director_generation(&plan_id, unknown);
+                    if tx.key_repeat() {
+                        return;
+                    }
+                    s.submit_generation_settings(&key);
                     tx.wake_after(std::time::Duration::from_millis(60));
                 },
             )
@@ -651,7 +652,7 @@ pub(in crate::studio) fn generation_view(s: &Studio, w: f32, h: f32) -> El {
         .gen_ui
         .generation
         .as_ref()
-        .expect("director generation review");
+        .expect("director generation settings");
     let width = metrics::MODEL_DIALOG_WIDTH.min(w - 2. * space::MD);
     let height = 744_f32.min(h - 2. * space::MD);
     let inner = width - 2. * space::XL;
@@ -674,12 +675,12 @@ pub(in crate::studio) fn generation_view(s: &Studio, w: f32, h: f32) -> El {
         return base.child(picker(dialog, menu, width, height));
     }
     let title = if dialog.preview.kind == "video" {
-        "确认视频生成"
+        "视频生成参数"
     } else {
-        "确认图片生成"
+        "图片生成参数"
     };
     let mut sheet = el()
-        .key("director-generation-review")
+        .key("director-generation-settings")
         .role("dialog")
         .label(title)
         .size(width, height)

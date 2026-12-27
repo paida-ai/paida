@@ -152,7 +152,7 @@ def picture_film(binary, out, folder, host, seeded, prepare_view, replay):
     assert [w, h] == start[2:] and trees[14.59]["node-body-2"] == start
     assert trees[19.76]["node-body-2"] == start
     for t, tree in trees.items():
-        assert "review-generation" not in tree, t
+        assert "generation-options" not in tree, t
     state = fixture.read_canvas_state(binary, folder, host, project)
     node = next(n for n in state["nodes"] if n["node_id"] == 2)
     assert node["prompt"] == events[5]["text"], node
@@ -193,7 +193,7 @@ def transport_film(binary, out, folder, host, seeded, prepare_view, replay):
     a = trees[19.88]["node-body-3"]
     b = trees[24.72]["node-body-3"]
     assert abs(a[2] * 2 - b[2]) < .1 and abs(a[3] * 2 - b[3]) < .1
-    assert all("review-generation" not in tree for tree in trees.values())
+    assert all("generation-options" not in tree for tree in trees.values())
     state = fixture.read_canvas_state(binary, folder, host, project)
     node = next(n for n in state["nodes"] if n["node_id"] == 3)
     assert node["main_take"] == second and len(node["takes"]) == 2

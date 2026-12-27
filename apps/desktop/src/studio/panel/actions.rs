@@ -129,7 +129,7 @@ pub(super) fn tools(compact: bool, n: &Node, pending_count: usize, recoverable_c
                         "生成新图"
                     },
                     if pending { "close" } else { "star" },
-                    move |s, _| s.open_generation(id),
+                    move |s, _| s.canvas_generation_action(id, pending),
                 ))
                 .child(act(
                     compact,
@@ -189,7 +189,7 @@ pub(super) fn tools(compact: bool, n: &Node, pending_count: usize, recoverable_c
             "audio-generate",
             "停止生成",
             "close",
-            move |s, _| s.open_audio_generation(id),
+            move |s, _| s.stop_audio_generation(id),
         ));
     }
     if n.kind == Kind::Video && (!n.roll.is_empty() || pending_count > 0 || recoverable_count > 0) {

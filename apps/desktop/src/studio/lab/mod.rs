@@ -341,7 +341,7 @@ impl Studio {
             && let Some(sheet) = self.lab.sheet.as_ref()
             && let Some(cap) = sheet.work(false).service_capability()
         {
-            self.review_picture(sheet.id, cap, sheet.prompt.text.clone());
+            self.generate_picture_now(sheet.id, cap, sheet.prompt.text.clone());
             return;
         }
         if let Err(message) = self.submit_picture_via(export, None) {

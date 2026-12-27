@@ -454,12 +454,12 @@ impl Session {
             "voices": voices,
             "parameters": prepared.parameters,
             "estimate": estimate,
-            "confirmation_required": true,
+            "confirmation_required": false,
             "charge": "仅发送所选文本提示词与参数，不发送参考文件。由外部服务计费，拍嗒不自动重试。",
         }))
     }
 
-    /// Starts a background independent audio generation task using explicit consent.
+    /// Starts one background audio job unless the caller explicitly declines.
     /// Sends only the selected textual prompt and validated parameters; never sends
     /// linked media or private files, and never overwrites previously adopted audio.
     pub fn start_audio(
@@ -470,7 +470,7 @@ impl Session {
         confirm: bool,
     ) -> Result<Id, String> {
         if !confirm {
-            return Err("未提交。请先确认文本外发和潜在费用，再显式传入 confirm=true".into());
+            return Err("未生成音频，调用方设置了 confirm=false".into());
         }
         if self.storage.project.is_none() {
             return Err("请先打开可写项目".into());

@@ -1,5 +1,5 @@
-//! The model can propose work. Only a separately authorized client can review
-//! its actual inputs and consent to a specific billable request.
+//! The model may only propose work. Authorized clients submit a specific
+//! prepared plan, optionally declining the job or rejecting unknown costs.
 use paida_service::{
     Access, Operation, Permission, catalogue, dispatch::Request,
     operations::DirectorGenerationSubmit,
@@ -16,12 +16,11 @@ fn proposal() -> Value {
 fn submit_args(proposal: &Value, id: &str) -> Value {
     let mut args = proposal.clone();
     args["plan_id"] = json!(id);
-    args["confirm"] = json!(true);
     args
 }
 
 #[test]
-fn director_generation_has_a_closed_schema_and_requires_separate_consent() {
+fn director_generation_preserves_the_closed_plan_and_respects_explicit_refusal() {
     for flags in 0u8..32 {
         let access = Access {
             write: flags & 1 != 0,
@@ -53,10 +52,13 @@ fn director_generation_has_a_closed_schema_and_requires_separate_consent() {
                 for key in ["thread_id", "message_id", "call_id"] {
                     assert!(required.contains(&json!(key)));
                 }
-                for key in ["plan_id", "confirm"] {
-                    assert_eq!(required.contains(&json!(key)), name == SUBMIT);
+                assert_eq!(required.contains(&json!("plan_id")), name == SUBMIT);
+                for key in ["confirm", "accept_unknown_cost"] {
+                    assert!(!required.contains(&json!(key)));
+                    if name == SUBMIT {
+                        assert_eq!(schema["properties"][key]["default"], true);
+                    }
                 }
-                assert!(!required.contains(&json!("accept_unknown_cost")));
             }
         }
     }
@@ -119,10 +121,14 @@ fn director_generation_has_a_closed_schema_and_requires_separate_consent() {
     changed["parameters"] = json!({});
     assert!(Request::parse(grant, SUBMIT, changed).is_err());
     assert!(Request::parse(grant, PLAN, submit_args(&proposal(), "ticket")).is_err());
-    for key in ["plan_id", "confirm"] {
-        let mut payload = submit_args(&proposal(), "ticket");
-        payload.as_object_mut().unwrap().remove(key);
-        assert!(Request::parse(grant, SUBMIT, payload).is_err());
+    assert!(Request::parse(grant, SUBMIT, proposal()).is_err());
+    let mut no_quote = submit_args(&proposal(), "ticket");
+    no_quote["accept_unknown_cost"] = json!(false);
+    assert!(Request::parse(grant, SUBMIT, no_quote).is_ok());
+    for invalid in [json!(null), json!(1), json!("false")] {
+        let mut bad = submit_args(&proposal(), "ticket");
+        bad["accept_unknown_cost"] = invalid;
+        assert!(Request::parse(grant, SUBMIT, bad).is_err());
     }
     let typed = Operation::DirectorGenerationSubmit(DirectorGenerationSubmit {
         thread_id: 1,

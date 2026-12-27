@@ -151,10 +151,9 @@ fn the_smallest_window_keeps_prompt_and_generation_controls_reachable() {
                 "director covers {id}"
             );
         }
-        // A new, empty card has nothing to send. Once the composer has input
-        // the same control must still open review in the narrowest viewport.
+        // A blank card and a card with no model cannot submit. Neither opens an approval dialog.
         click(&mut app, "generate");
-        assert!(app.find("review-generation").is_none());
+        assert!(app.find("generation-options").is_none());
         assert_eq!(app.state.selected, vec![1]);
         assert!(app.find("node-prompt").is_some());
         assert!(!app.state.busy());
@@ -165,7 +164,9 @@ fn the_smallest_window_keeps_prompt_and_generation_controls_reachable() {
         });
         app.frame(0.);
         click(&mut app, "generate");
-        assert!(app.find("review-generation").is_some());
+        assert!(app.find("generation-options").is_none());
+        assert_eq!(app.state.jobs.receipts().count(), 0);
+        assert!(app.find("node-prompt").is_some());
         assert!(!app.state.busy());
     }
     fs::remove_dir_all(root).unwrap();

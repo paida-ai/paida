@@ -107,9 +107,9 @@ def scenes(vid, takes):
                 act(0.86, "script-mention"),
                 act(1.43, "director-input"),
                 {"t": 1.75, "type": "paste", "text": "试两个近景，保留原来的雨声和电车铃。"},
-                act(2.13, "director-send"),
+                act(2.13, "agent-prefs"),
             ],
-            ["assistant", "drop-ref-1", "director-confirm-card", "director-cancel-send"],
+            ["assistant", "drop-ref-1", "director-prefs", "director-scope-summary"],
         ),
         "shots": (
             True,
@@ -221,8 +221,8 @@ def film(binary, folder, project, dest):
         act(5.1, "director-input"),
         {"t": 5.5, "type": "paste", "text": "保留车铃，先试两版电车驶近。"},
         hover(6.6, "agent-mention"),
-        act(7.4, "director-send"),
-        act(8.18, "director-cancel-send"),
+        act(7.4, "agent-prefs"),
+        act(8.18, "agent-prefs"),
         act(8.4, "agent-close"),
         act(9.2, "stage-2"),
         hover(10.0, "shot-compare"),
@@ -252,7 +252,7 @@ def film(binary, folder, project, dest):
         1.96: "studio-start",
         3.91: "script-field",
         6.42: "drop-ref-1",
-        8.10: "director-confirm-card",
+        8.10: "director-scope-summary",
         9.8: "shots-desk",
         11.8: "compare-mode-ab",
         14.66: "cut-desk",
@@ -322,7 +322,7 @@ def main():
                         ).read_bytes()
         if args.film or args.only_film:
             report["film"] = film(binary, folder, drama, dest)
-        assert not server.requests(), "confirmation without approval must not send"
+        assert not server.requests(), "inspecting a draft must not contact a provider"
     output = dest / ("film.json" if args.only_film else "frames.json")
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
 

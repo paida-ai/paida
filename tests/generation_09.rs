@@ -1,5 +1,5 @@
 //! Phase-09 desktop integration tests: 3-column Settings dialog (Day/Night),
-//! standalone Creation page with all 8 visual tweaks, preflight confirmation,
+//! standalone Creation page with all 8 visual tweaks, direct generation,
 //! controlled mock HTTP generation, strict `paida-service` handoff, no auto-retry,
 //! and strict separation of credentials/URLs from project JSON & `desktop.json`.
 #[path = "support/isolated_device.rs"]
@@ -350,16 +350,21 @@ fn standalone_creation_preflight_mock_http_handoff_and_no_auto_retry() {
     assert!(rt.find("create-clear-refs").is_some());
     click(&mut rt, "create-expand-toggle");
 
-    // Preflight modal gates outbound request (POST count MUST stay 0 before confirm).
+    // Editing and inspecting the resolved prompt must never submit generation.
     click(&mut rt, "create-prompt");
     rt.ime(Ime::Commit("雨夜霓虹街景".into()));
     rt.frame(0.02);
-    click(&mut rt, "create-send-btn");
-    assert!(rt.find("create-confirm-dialog").is_some());
+    click(&mut rt, "create-expand-toggle");
+    click(&mut rt, "create-prompt-preview");
+    assert!(rt.find("create-wire-card").is_some());
+    click(&mut rt, "create-wire-back");
+    click(&mut rt, "create-expand-toggle");
     assert_eq!(img_posts.load(Ordering::SeqCst), 0);
 
-    // Explicit confirm runs mock HTTP and stores result outside project folder.
-    click(&mut rt, "create-confirm-send");
+    // A single Generate click sends the request and stores the result outside the project.
+    click(&mut rt, "create-send-btn");
+    assert!(rt.find("create-confirm-dialog").is_none());
+    assert!(rt.find("create-confirm-send").is_none());
     step_until(&mut rt, Duration::from_secs(10), |rt| {
         rt.find("create-to-canvas-1").is_some()
     });
@@ -391,10 +396,10 @@ fn standalone_creation_preflight_mock_http_handoff_and_no_auto_retry() {
     click(&mut rt, "create-prompt");
     rt.ime(Ime::Commit("Slow push-in over the road".into()));
     rt.frame(0.02);
-    click(&mut rt, "create-send-btn");
-    assert!(rt.find("create-confirm-dialog").is_some());
     assert_eq!(vid_posts.load(Ordering::SeqCst), 0);
-    click(&mut rt, "create-confirm-send");
+    click(&mut rt, "create-send-btn");
+    assert!(rt.find("create-confirm-dialog").is_none());
+    assert!(rt.find("create-confirm-send").is_none());
     step_until(&mut rt, Duration::from_secs(10), |rt| {
         rt.find("create-result-2").is_some()
     });
@@ -469,15 +474,15 @@ fn standalone_comfyui_binds_the_seed_that_preflight_promises() {
     click(&mut rt, "create-prompt");
     rt.ime(Ime::Commit("海边车站".into()));
     rt.frame(0.02);
+    assert!(seeds.lock().unwrap().is_empty(), "no POST while editing");
     click(&mut rt, "create-send-btn");
-    assert!(rt.find("create-confirm-dialog").is_some());
-    assert!(seeds.lock().unwrap().is_empty(), "no POST during preflight");
-    click(&mut rt, "create-confirm-send");
+    assert!(rt.find("create-confirm-dialog").is_none());
+    assert!(rt.find("create-confirm-send").is_none());
     step_until(&mut rt, Duration::from_secs(8), |rt| {
         rt.find("create-result-1").is_some()
     });
     let received = seeds.lock().unwrap();
-    assert_eq!(received.len(), 1, "exactly one confirmed workflow");
+    assert_eq!(received.len(), 1, "exactly one workflow per click");
     assert!(received[0].is_some_and(|v| v < 2147483647));
     assert!(rt.find("create-to-canvas-1").is_some());
     drop(rt);

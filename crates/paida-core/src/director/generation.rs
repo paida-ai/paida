@@ -1,5 +1,5 @@
-//! A generation tool call is an intent, never a submission. An operator first
-//! reviews the actual media plan, then confirms its short-lived local handle.
+//! Director proposals cannot start jobs. An authorized submit action consumes
+//! the short-lived handle of a matching, locally prepared plan.
 mod review;
 mod submit;
 
@@ -69,7 +69,7 @@ pub struct GenerationPreview {
 }
 
 /// The wire prompt includes linked text. It is available to the native
-/// confirmation sheet only. The transport receives IDs and a character count.
+/// generation controls only. The transport receives IDs and a character count.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct GenerationReview {
     pub plan_id: String,

@@ -370,7 +370,6 @@ impl CreationState {
             RefKind::Audio => "audio",
         };
         self.prompt.insert_pill(format!("{key}-{}", r.id), &text);
-        self.frozen_review = None;
     }
 
     pub(super) fn reorder(&mut self, id: u64, forward: bool) {

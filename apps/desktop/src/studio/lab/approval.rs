@@ -110,7 +110,7 @@ impl Studio {
                 return Err("图片、提示词、选区或全景位置已变化，请返回编辑后重新预检".into());
             }
         } else if work.service_capability().is_some() {
-            return Err("请先预检并确认此次图片修改".into());
+            return Err("本次图片修改缺少有效参数，请重新生成".into());
         }
         if let Stage::Edit(p) = &sheet.view
             && p.mask.as_raw().iter().all(|v| *v == 0)

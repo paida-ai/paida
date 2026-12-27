@@ -1,5 +1,4 @@
-//! Operator-only generation review. Opening a card quotes a proposal locally.
-//! No provider sees a submission before the separate, bound confirmation.
+//! Only the generate button submits a proposal. Parameter edits and estimates are local.
 use super::{
     Catalogue, MediaConstraints, MediaTuple, Studio, TextEdit, Tx,
     media_options::DynamicLimitsCache, shot_ui,
@@ -125,6 +124,9 @@ fn providers(catalogue: &Catalogue, preview: &GenerationPreview) -> Vec<Provider
 
 pub(in crate::studio) struct Dialog {
     key: ProposalKey,
+    revision: u64,
+    canvas_id: Id,
+    thread_version: Option<u64>,
     preview: GenerationPreview,
     providers: Vec<Provider>,
     parameters: MediaTuple,
@@ -149,7 +151,7 @@ impl Dialog {
         self.review.as_ref()
     }
 
-    fn new(key: ProposalKey, preview: GenerationPreview, catalogue: &Catalogue) -> Self {
+    fn new(key: ProposalKey, preview: GenerationPreview, session: &paida_core::Session) -> Self {
         let original = MediaTuple {
             seconds: preview.seconds,
             resolution: preview.resolution.clone(),
@@ -158,6 +160,9 @@ impl Dialog {
         };
         Self {
             key,
+            revision: session.revision,
+            canvas_id: session.board.active_canvas_id(),
+            thread_version: session.director_current().map(|t| t.version),
             parameters: original.clone(),
             original,
             seed: preview.seed,
@@ -165,7 +170,7 @@ impl Dialog {
             wire_open: false,
             limits: DynamicLimitsCache::default(),
             constraints: None,
-            providers: providers(catalogue, &preview),
+            providers: providers(&session.services, &preview),
             service: None,
             model: None,
             prompt: TextEdit::new(preview.prompt.clone()).with_return_inserts_newline(true),
@@ -214,8 +219,20 @@ impl Dialog {
         self.error = None;
     }
 
+    fn context_changed(&self, session: &paida_core::Session) -> bool {
+        self.revision != session.revision
+            || self.canvas_id != session.board.active_canvas_id()
+            || session.director_current().is_none_or(|t| {
+                t.id != self.key.thread_id || Some(t.version) != self.thread_version
+            })
+    }
+
     fn check(&mut self, session: &mut paida_core::Session) {
         self.invalidate(session);
+        if self.context_changed(session) {
+            self.error = Some("画布或对话已变化，请返回提案重新打开参数。".into());
+            return;
+        }
         self.menu = None;
         self.sync_constraints(&session.services);
         let choice = GenerationChoice {
@@ -246,17 +263,12 @@ impl Dialog {
     }
 
     fn stale(&self, s: &Studio) -> Option<&'static str> {
-        let r = self.review.as_ref()?;
-        if r.revision != s.session.revision
-            || r.canvas_id != s.board.active_canvas_id()
-            || s.session
-                .director_current()
-                .is_none_or(|t| t.id != r.thread_id)
-        {
-            return Some("画布或对话已变化，请重新预检。");
+        if self.context_changed(&s.session) {
+            return Some("画布或对话已变化，请返回提案重新打开参数。");
         }
+        let r = self.review.as_ref()?;
         if self.checked_at.elapsed() >= Duration::from_secs(r.expires_in_secs) {
-            return Some("预检已过期，请重新核对费用。");
+            return Some("估价已过期，生成时会重新计算。");
         }
         if self.prompt.text != r.preview.prompt
             || self.seed.is_some_and(|v| r.preview.seed != Some(v))
@@ -267,7 +279,7 @@ impl Dialog {
             || self.service.as_deref() != Some(r.estimate.service_id.as_str())
             || self.model != r.estimate.model
         {
-            return Some("已修改生成要求，请重新预检。");
+            return Some("生成参数已修改，生成时会重新检查。");
         }
         None
     }
@@ -282,8 +294,7 @@ impl Dialog {
 }
 
 impl Studio {
-    /// A newly created node should open with the exact choices the operator
-    /// accepted. Existing targets may have their own unsent local edits.
+    /// A new node inherits the submitted settings. Existing targets keep unsent edits.
     fn seed_director_draft(
         &mut self,
         id: Id,
@@ -377,39 +388,54 @@ impl Studio {
         &mut self,
         key: ProposalKey,
         preview: GenerationPreview,
+        submit: bool,
     ) {
-        if self.gen_ui.visible() {
+        if self.gen_ui.visible() || self.project_transition_pending() {
             return;
         }
         self.sync_text();
         self.deck.stop();
         self.reconcile();
-        let mut dialog = Dialog::new(key, preview, &self.session.services);
-        dialog.check(&mut self.session);
-        self.gen_ui.generation = Some(dialog);
+        let mut dialog = Dialog::new(key, preview, &self.session);
+        if submit {
+            self.send_generation_dialog(dialog);
+        } else {
+            dialog.check(&mut self.session);
+            self.gen_ui.generation = Some(dialog);
+        }
     }
 
-    fn confirm_director_generation(&mut self, plan_id: &str, accept_unknown: bool) {
-        let Some(mut dialog) = self.gen_ui.generation.take() else {
+    fn submit_generation_settings(&mut self, key: &ProposalKey) {
+        if self.project_transition_pending() {
+            return;
+        }
+        let Some(dialog) = self.gen_ui.generation.as_ref() else {
             return;
         };
-        let valid = dialog
-            .review
-            .as_ref()
-            .is_some_and(|r| r.plan_id == plan_id && Dialog::unknown_cost(r) == accept_unknown);
-        if !valid
+        if key != &dialog.key
             || dialog.parameters_open
             || dialog.wire_open
             || dialog.menu.is_some()
             || dialog.prompt.is_composing()
-            || dialog.conflict().is_some()
         {
-            self.gen_ui.generation = Some(dialog);
             return;
         }
-        if let Some(problem) = dialog.stale(self) {
-            dialog.invalidate(&mut self.session);
-            dialog.error = Some(problem.into());
+        if let Some(dialog) = self.gen_ui.generation.take() {
+            self.send_generation_dialog(dialog);
+        }
+    }
+
+    fn send_generation_dialog(&mut self, mut dialog: Dialog) {
+        // Always bind the current choices on the same click. An expired estimate
+        // or an edited prompt needs no additional interaction to refresh it.
+        if dialog.review.is_none() || dialog.stale(self).is_some() {
+            dialog.check(&mut self.session);
+        }
+        let Some(review) = dialog.review.as_ref() else {
+            self.gen_ui.generation = Some(dialog);
+            return;
+        };
+        if dialog.conflict().is_some() || dialog.stale(self).is_some() {
             self.gen_ui.generation = Some(dialog);
             return;
         }
@@ -418,14 +444,12 @@ impl Studio {
             key.thread_id,
             key.message_id,
             &key.call_id,
-            plan_id,
+            &review.plan_id,
             true,
-            accept_unknown,
+            Dialog::unknown_cost(review),
         ) {
             Ok(sent) => {
-                if let Some(review) = &dialog.review {
-                    self.seed_director_draft(sent.node_id, review, dialog.seed);
-                }
+                self.seed_director_draft(sent.node_id, review, dialog.seed);
                 self.director_generation_sent(dialog.key, sent.task_id);
             }
             Err(error) => {
@@ -446,7 +470,9 @@ impl Studio {
         if let Some(problem) = dialog.stale(self) {
             let dialog = self.gen_ui.generation.as_mut().unwrap();
             dialog.invalidate(&mut self.session);
-            dialog.error = Some(problem.into());
+            if dialog.context_changed(&self.session) {
+                dialog.error = Some(problem.into());
+            }
             tx.instant();
             return true;
         }

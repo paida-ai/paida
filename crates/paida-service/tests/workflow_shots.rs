@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use support::*;
 
 #[test]
-fn preview_and_submission_require_media_grants_and_separate_consent() {
+fn preview_and_submission_require_media_grants_even_for_direct_requests() {
     for field in ["video_reference_ids", "audio_reference_ids"] {
         let mut args = json!({
             "node_id":7,"prompt":"停步","video_mode":"reference","reference_ids":[]
@@ -21,9 +21,10 @@ fn preview_and_submission_require_media_grants_and_separate_consent() {
         args[field] = json!([2]);
         for name in ["generation_plan", "video_generate"] {
             if name == "video_generate" {
-                assert!(Request::parse(full_access(), name, args.clone()).is_err());
-                args["confirm"] = json!(true);
                 args["if_input_fingerprint"] = json!("example");
+                let mut declined = args.clone();
+                declined["confirm"] = json!(false);
+                assert!(Request::parse(full_access(), name, declined).is_err());
             }
             for grant in [
                 Access::default(),

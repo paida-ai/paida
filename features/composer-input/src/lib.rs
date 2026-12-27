@@ -1,5 +1,5 @@
 //! Composer mode, provider/model selection, scope toggles, send availability,
-//! and explicit confirmation gating behind an object-safe host boundary.
+//! and single-action dispatch behind an object-safe host boundary.
 #![forbid(unsafe_code)]
 
 use paida_kernel::{HostEvent, HostFeedback};
@@ -63,23 +63,7 @@ impl ModelChoice {
     }
 }
 
-/// Exact external data scope confirmed by the user for optional in-thread
-/// plain-text prompt suppression. Never persisted across restarts.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SendScope {
-    pub project_key: String,
-    pub thread_id: Option<u64>,
-    pub service_id: String,
-    pub model_id: String,
-    pub catalog_rev: Option<u64>,
-    pub include_images: bool,
-    pub tools_enabled: bool,
-    pub reasoning_level: Option<String>,
-    pub ref_count: usize,
-    pub image_count: usize,
-}
-
-/// Ephemeral project and thread binding used to isolate optional suppression.
+/// Project and thread binding for model and attachment preferences.
 /// Never carries endpoints, headers, credentials, or raw filesystem paths.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ThreadContext {
@@ -89,28 +73,10 @@ pub struct ThreadContext {
     pub thread_model: Option<String>,
 }
 
-impl ThreadContext {
-    /// Returns true when the thread already belongs to a different provider or model.
-    pub fn belongs_to_other_model(&self, service_id: &str, model_id: &str) -> bool {
-        let svc_mismatch = self
-            .thread_service
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .is_some_and(|s| s != service_id);
-        let model_mismatch = self
-            .thread_model
-            .as_deref()
-            .filter(|m| !m.trim().is_empty())
-            .is_some_and(|m| m != model_id);
-        svc_mismatch || model_mismatch
-    }
-}
-
 /// Action performed when activating the composer's primary submit control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendAction {
     SaveNote,
-    OpenConfirm,
     SendChat,
     Stop,
 }
@@ -135,15 +101,6 @@ pub struct DraftSnapshot {
     pub busy: bool,
 }
 
-impl DraftSnapshot {
-    pub fn is_plain_text_only(&self) -> bool {
-        self.ref_count == 0
-            && self.image_ref_count == 0
-            && self.audio_ref_count == 0
-            && self.deleted_ref_count == 0
-    }
-}
-
 /// Per-tab composer state stored in `paida_kernel::StateSlots`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComposerState {
@@ -160,9 +117,6 @@ pub struct ComposerState {
     tools_enabled: bool,
     reasoning_level: Option<String>,
     picker_open: bool,
-    confirm_open: bool,
-    suppress_draft: bool,
-    acknowledged_scope: Option<SendScope>,
 }
 
 impl ComposerState {
@@ -209,11 +163,7 @@ impl ComposerState {
         {
             return false;
         }
-        if self.reasoning_level != level {
-            self.reasoning_level = level;
-            self.clear_consent();
-            self.confirm_open = false;
-        }
+        self.reasoning_level = level;
         true
     }
 
@@ -221,58 +171,18 @@ impl ComposerState {
         self.picker_open && self.has_chat_models()
     }
 
-    pub fn confirm_open(&self) -> bool {
-        self.confirm_open && self.mode == ComposerMode::Chat && self.active_model().is_some()
-    }
-
-    pub fn suppress_draft(&self) -> bool {
-        self.confirm_open() && self.suppress_draft
-    }
-
-    pub fn context(&self) -> &ThreadContext {
-        &self.context
-    }
-
-    pub fn thread_belongs_to_other_model(&self) -> bool {
-        self.active_model().is_some_and(|m| {
-            self.context
-                .belongs_to_other_model(&m.service_id, &m.model_id)
-        })
-    }
-
-    /// Optional prompt suppression is only offered for plain-text turns in the
-    /// same thread, without references, images, tools, or provider/model drift.
-    pub fn can_suppress_plain_text(&self, draft: &DraftSnapshot) -> bool {
-        let Some(model) = self.active_model() else {
-            return false;
-        };
-        self.mode == ComposerMode::Chat
-            && draft.is_plain_text_only()
-            && !self.include_images()
-            && !self.tools_enabled()
-            && !self
-                .context
-                .belongs_to_other_model(&model.service_id, &model.model_id)
-    }
-
-    pub fn clear_consent(&mut self) {
-        self.acknowledged_scope = None;
-        self.suppress_draft = false;
+    fn reset_external_options(&mut self) {
+        self.include_images = false;
+        self.tools_enabled = false;
     }
 
     pub fn suspend_overlays(&mut self) {
         self.picker_open = false;
-        self.confirm_open = false;
-        self.suppress_draft = false;
     }
 
     /// Synchronizes available chat models while respecting explicit user mode choices.
     /// Defaults to `ComposerMode::Chat` as soon as at least one chat model is available.
     pub fn sync_catalog(&mut self, models: Vec<ModelChoice>, default_service_id: Option<String>) {
-        if self.models != models || self.default_service_id != default_service_id {
-            self.clear_consent();
-            self.confirm_open = false;
-        }
         self.models = models;
         self.default_service_id = default_service_id;
         if self.models.is_empty() {
@@ -281,11 +191,8 @@ impl ComposerState {
             self.selected_model = None;
             self.model_chosen_by_user = false;
             self.reasoning_level = None;
-            self.include_images = false;
-            self.tools_enabled = false;
+            self.reset_external_options();
             self.picker_open = false;
-            self.confirm_open = false;
-            self.clear_consent();
             return;
         }
         if self.active_model().is_none()
@@ -315,14 +222,11 @@ impl ComposerState {
         self.selected_service = Some(pick.service_id.clone());
         self.selected_model = Some(pick.model_id.clone());
         self.reasoning_level = None;
-        self.include_images = false;
-        self.tools_enabled = false;
-        self.clear_consent();
-        self.confirm_open = false;
+        self.reset_external_options();
     }
 
     /// Synchronizes catalog entries alongside an opaque revision digest so
-    /// endpoint, auth header, credential, or protocol reloads clear consent.
+    /// endpoint, credential or protocol changes cannot silently reuse prior media choices.
     pub fn sync_catalog_rev(
         &mut self,
         models: Vec<ModelChoice>,
@@ -331,13 +235,12 @@ impl ComposerState {
     ) {
         if self.catalog_rev != Some(rev) {
             self.catalog_rev = Some(rev);
-            self.clear_consent();
-            self.confirm_open = false;
+            self.reset_external_options();
         }
         self.sync_catalog(models, default_service_id);
     }
 
-    /// Updates the bound project/thread context and clears suppression on any change.
+    /// A different conversation starts with media and tools turned off.
     pub fn sync_context(&mut self, context: ThreadContext) {
         if self.context != context {
             if self.context.thread_id.is_some() && context.thread_id.is_none() {
@@ -345,26 +248,18 @@ impl ComposerState {
             }
             self.reasoning_level = None;
             self.context = context;
-            self.clear_consent();
-            self.confirm_open = false;
+            self.reset_external_options();
         }
     }
 
-    /// Attaches the newly created thread ID to a just-confirmed opt-in scope
-    /// after `director_send` succeeds. Clears consent if binding drifts.
+    /// Sending the first turn binds its thread without changing the chosen options.
     pub fn bind_sent_thread(&mut self, context: ThreadContext) {
-        let same_pending_new = self.acknowledged_scope.as_ref().is_some_and(|scope| {
-            scope.thread_id.is_none()
-                && scope.project_key == context.project_key
-                && context.thread_id.is_some()
-                && !context.belongs_to_other_model(&scope.service_id, &scope.model_id)
-        });
-        if same_pending_new {
-            if let Some(scope) = self.acknowledged_scope.as_mut() {
-                scope.thread_id = context.thread_id;
-            }
-        } else if self.context != context {
-            self.clear_consent();
+        if context.project_key != self.context.project_key
+            || (self.context.thread_id.is_some() && self.context.thread_id != context.thread_id)
+            || self.selected_service != context.thread_service
+            || self.selected_model != context.thread_model
+        {
+            self.reset_external_options();
         }
         self.context = context;
     }
@@ -376,16 +271,15 @@ impl ComposerState {
             return false;
         }
         if self.mode != mode {
-            self.clear_consent();
+            self.reset_external_options();
         }
         self.mode = mode;
         self.user_pinned_mode = true;
         self.picker_open = false;
-        self.confirm_open = false;
         true
     }
 
-    /// Switches active provider/model and clears prior external-send consent.
+    /// Start with text only when switching to another provider or model.
     pub fn select_model(&mut self, service_id: &str, model_id: &str) -> bool {
         let Some(found) = self
             .models
@@ -403,8 +297,7 @@ impl ComposerState {
         self.picker_open = false;
         if changed {
             self.reasoning_level = None;
-            self.clear_consent();
-            self.confirm_open = false;
+            self.reset_external_options();
         }
         self.clamp_capabilities();
         true
@@ -420,8 +313,7 @@ impl ComposerState {
             self.selected_model = Some(model_id.to_owned());
             if changed {
                 self.reasoning_level = None;
-                self.clear_consent();
-                self.confirm_open = false;
+                self.reset_external_options();
             }
             self.clamp_capabilities();
         }
@@ -433,7 +325,6 @@ impl ComposerState {
             return false;
         }
         self.include_images = !self.include_images;
-        self.clear_consent();
         true
     }
 
@@ -443,64 +334,7 @@ impl ComposerState {
             return false;
         }
         self.tools_enabled = !self.tools_enabled;
-        self.clear_consent();
         true
-    }
-
-    pub fn current_scope(&self, draft: &DraftSnapshot) -> Option<SendScope> {
-        let model = self.active_model()?;
-        let include_images = self.include_images();
-        Some(SendScope {
-            project_key: self.context.project_key.clone(),
-            thread_id: self.context.thread_id,
-            service_id: model.service_id.clone(),
-            model_id: model.model_id.clone(),
-            catalog_rev: self.catalog_rev,
-            include_images,
-            tools_enabled: self.tools_enabled(),
-            reasoning_level: self.reasoning_level().map(str::to_owned),
-            ref_count: draft.ref_count,
-            image_count: if include_images {
-                draft.image_ref_count
-            } else {
-                0
-            },
-        })
-    }
-
-    pub fn needs_confirm(&self, draft: &DraftSnapshot) -> bool {
-        let Some(scope) = self.current_scope(draft) else {
-            return true;
-        };
-        if !self.can_suppress_plain_text(draft) {
-            return true;
-        }
-        match &self.acknowledged_scope {
-            None => true,
-            Some(prev) => {
-                prev.project_key != scope.project_key
-                    || prev.thread_id != scope.thread_id
-                    || prev.service_id != scope.service_id
-                    || prev.model_id != scope.model_id
-                    || prev.catalog_rev != scope.catalog_rev
-                    || prev.include_images
-                    || prev.tools_enabled
-                    || prev.ref_count != 0
-                    || prev.image_count != 0
-            }
-        }
-    }
-
-    /// Records explicit send confirmation. Suppresses subsequent prompts only
-    /// when `suppress_same_scope` is explicitly opted in for a plain-text scope.
-    pub fn mark_confirmed(&mut self, draft: &DraftSnapshot, suppress_same_scope: bool) {
-        if suppress_same_scope && self.can_suppress_plain_text(draft) {
-            self.acknowledged_scope = self.current_scope(draft);
-        } else {
-            self.acknowledged_scope = None;
-        }
-        self.confirm_open = false;
-        self.suppress_draft = false;
     }
 
     pub fn availability(&self, draft: &DraftSnapshot) -> SendAvailability {
@@ -551,14 +385,9 @@ impl ComposerState {
                 reason: Some("请先选择可用的对话模型".into()),
             };
         }
-        let action = if self.needs_confirm(draft) {
-            SendAction::OpenConfirm
-        } else {
-            SendAction::SendChat
-        };
         SendAvailability {
             enabled: true,
-            action,
+            action: SendAction::SendChat,
             reason: None,
         }
     }
@@ -597,10 +426,8 @@ pub enum ComposerEvent {
     ToggleImages,
     ToggleTools,
     ChooseReasoning(Option<String>),
-    ToggleSuppressPlainText(DraftSnapshot),
     Submit(DraftSnapshot),
-    ConfirmSend(DraftSnapshot),
-    CancelConfirm,
+    Stop,
 }
 
 /// Effects returned to the shell adapter without touching services directly.
@@ -636,7 +463,6 @@ pub fn step(host: &mut dyn ComposerHost, event: ComposerEvent) -> Vec<ComposerEf
         ComposerEvent::TogglePicker => {
             if state.has_chat_models() {
                 state.picker_open = !state.picker_open;
-                state.confirm_open = false;
             }
         }
         ComposerEvent::ClosePicker => {
@@ -665,13 +491,7 @@ pub fn step(host: &mut dyn ComposerHost, event: ComposerEvent) -> Vec<ComposerEf
                 effects.push(ComposerEffect::ShowBlocked("当前模型不支持修改建议".into()));
             }
         }
-        ComposerEvent::ToggleSuppressPlainText(draft) => {
-            if state.confirm_open() && state.can_suppress_plain_text(&draft) {
-                state.suppress_draft = !state.suppress_draft;
-            } else {
-                state.suppress_draft = false;
-            }
-        }
+        ComposerEvent::Stop => effects.push(ComposerEffect::StopActive),
         ComposerEvent::Submit(draft) => {
             let ready = state.availability(&draft);
             if !ready.enabled {
@@ -681,55 +501,23 @@ pub fn step(host: &mut dyn ComposerHost, event: ComposerEvent) -> Vec<ComposerEf
             } else {
                 match ready.action {
                     SendAction::SaveNote => effects.push(ComposerEffect::SaveNote),
-                    SendAction::Stop => effects.push(ComposerEffect::StopActive),
-                    SendAction::OpenConfirm => {
-                        if !state.can_suppress_plain_text(&draft) {
-                            state.clear_consent();
-                        }
-                        state.picker_open = false;
-                        state.confirm_open = true;
-                        state.suppress_draft = false;
-                    }
+                    // Only a press on the stop control can interrupt a turn.
+                    // A second submit shortcut while streaming is a no-op.
+                    SendAction::Stop => {}
                     SendAction::SendChat => {
-                        if let Some(scope) = state.current_scope(&draft) {
+                        state.suspend_overlays();
+                        if let Some(model) = state.active_model() {
                             effects.push(ComposerEffect::DispatchChat {
-                                service_id: scope.service_id,
-                                model_id: scope.model_id,
-                                include_images: scope.include_images,
-                                tools_enabled: scope.tools_enabled,
-                                reasoning_level: scope.reasoning_level,
+                                service_id: model.service_id.clone(),
+                                model_id: model.model_id.clone(),
+                                include_images: state.include_images(),
+                                tools_enabled: state.tools_enabled(),
+                                reasoning_level: state.reasoning_level().map(str::to_owned),
                             });
                         }
                     }
                 }
             }
-        }
-        ComposerEvent::ConfirmSend(draft) => {
-            if state.mode() != ComposerMode::Chat {
-                state.suspend_overlays();
-            } else {
-                let ready = state.availability(&draft);
-                if !ready.enabled || ready.action == SendAction::Stop {
-                    state.suspend_overlays();
-                    if let Some(reason) = ready.reason {
-                        effects.push(ComposerEffect::ShowBlocked(reason));
-                    }
-                } else if let Some(scope) = state.current_scope(&draft) {
-                    let opt_in = state.suppress_draft;
-                    state.mark_confirmed(&draft, opt_in);
-                    effects.push(ComposerEffect::DispatchChat {
-                        service_id: scope.service_id,
-                        model_id: scope.model_id,
-                        include_images: scope.include_images,
-                        tools_enabled: scope.tools_enabled,
-                        reasoning_level: scope.reasoning_level,
-                    });
-                }
-            }
-        }
-        ComposerEvent::CancelConfirm => {
-            state.confirm_open = false;
-            state.suppress_draft = false;
         }
     }
     host.emit(HostEvent::RequestRedraw);

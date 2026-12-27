@@ -176,7 +176,7 @@ fn director_and_audio_player_auth_matrix_discovery_and_cli_options() {
             "director_send",
             json!({"prompt":"hi"})
         )
-        .is_err()
+        .is_ok()
     );
     assert!(
         Request::parse(
@@ -785,7 +785,7 @@ fn reasoning_level_uses_local_configuration_and_preserves_director_consent() {
     .unwrap();
 
     let command = |args| Request::parse(director_text_access(), "director_send", args);
-    let request = json!({"prompt":"写一个分镜", "reasoning_level":"low","confirm":true});
+    let request = json!({"prompt":"写一个分镜", "reasoning_level":"low"});
     assert!(Request::parse(Access::default(), "director_send", request.clone()).is_err());
     for field in ["reasoning_mapping", "reasoning_effort", "body", "headers"] {
         let mut altered = request.clone();

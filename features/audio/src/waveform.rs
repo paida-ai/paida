@@ -623,10 +623,17 @@ fn transport_bar<H: AudioHost + Window + 'static>(
     bar = bar.child(kit::tool::<H>(
         format!("audio-gen-open-{node_id}"),
         "sparkle",
-        "打开音频生成面板",
+        "打开音频参数",
         btn_s,
         btn_s,
-        Style::Plain,
+        if matches!(
+            status,
+            AudioStatus::Generating { .. } | AudioStatus::Importing
+        ) {
+            Style::Disabled
+        } else {
+            Style::Plain
+        },
         move |h: &mut H, _| h.on_audio_action(AudioAction::OpenGeneration(node_id)),
     ));
     if asset.is_some() {

@@ -226,8 +226,11 @@ pub(super) fn bottom(s: &Studio, n: &Node, pw: f32, ph: f32, stop_in_panel: bool
     } else {
         (space::MD, panel)
     };
-    let width = (paida_ui::tabs::measure(label_text) + space::XXL + space::XS)
-        .clamp(88., (pw - 2. * metrics::COMMAND - space::MD - x).max(88.));
+    let controls = if s.separate_instruction(n) { 3. } else { 2. };
+    let width = (paida_ui::tabs::measure(label_text) + space::XXL + space::XS).clamp(
+        88.,
+        (pw - controls * metrics::COMMAND - space::MD - x).max(88.),
+    );
     let level = model
         .and_then(|m| s.writing_level(id, m))
         .map(str::to_owned);
@@ -277,7 +280,7 @@ pub(super) fn bottom(s: &Studio, n: &Node, pw: f32, ph: f32, stop_in_panel: bool
     let tip = if s.session.director_busy() {
         "请等待当前回复完成"
     } else if enabled {
-        "将文本与相连参考交给导演助手，确认后发送"
+        "将文本与相连参考加入导演助手草稿"
     } else {
         "请先输入文本"
     };

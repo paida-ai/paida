@@ -370,6 +370,7 @@ def check(command, root, server):
         )
         public = client.call("generation_services")
         expect(len(public["services"]) == len(settings["services"]), "catalogue mismatch")
+        expect(public.get("confirmation_required") is False, "unexpected submission interlock")
 
         def expect_private(data):
             text = json.dumps(data, ensure_ascii=False)
@@ -392,9 +393,9 @@ def check(command, root, server):
 
         def finish(tool, service, **params):
             if service == "flow":
-                done = server.progress.run(client, tool, service_id=service, confirm=True, **params)
+                done = server.progress.run(client, tool, service_id=service, **params)
             else:
-                done = client.task(tool, service_id=service, confirm=True, **params)
+                done = client.task(tool, service_id=service, **params)
             expect(
                 done["status"] == "completed"
                 and done["service_id"] == service
@@ -407,7 +408,7 @@ def check(command, root, server):
         a = create()
         plan = client.call("generation_plan", node_id=a, prompt=TEXT)
         expect(plan["service_id"] == "open" and plan["capability"] == "image", "incorrect default")
-        client.denied("image_generate", node_id=a, prompt=TEXT)
+        client.denied("image_generate", node_id=a, prompt=TEXT, confirm=False)
         client.denied("image_generate", node_id=a, prompt=TEXT, confirm=True, service_id="missing")
         client.denied(
             "image_generate", node_id=a, prompt=TEXT, confirm=True, base_url="https://unapproved.invalid"
@@ -437,8 +438,8 @@ def check(command, root, server):
                 info["reference_ids"] == [a] and info["size"] == dict(zip(["width", "height"], wh)),
                 "wrong masked operation",
             )
-        client.denied("panorama_create", node_id=a, method="extend", prompt=TEXT)
-        client.denied("image_retouch", node_id=a, mode="inpaint", prompt=TEXT)
+        client.denied("panorama_create", node_id=a, method="extend", prompt=TEXT, confirm=False)
+        client.denied("image_retouch", node_id=a, mode="inpaint", prompt=TEXT, confirm=False)
         expect(server.calls == silent, "mask plan triggered submission")
         for driver in ["tela", "poster", "flow"]:
             dest = finish(
@@ -642,7 +643,8 @@ def check(command, root, server):
         "fixture": "isolated HTTP and WebSocket doubles, no external generation",
         "comfy_progress": server.progress.evidence(server.calls),
         "calls": verified,
-        "unconfirmed_blocked": True,
+        "direct_submission": True,
+        "explicit_refusal_blocked": True,
         "unauthorized_blocked": True,
         "scoped_cancel": True,
         "no_replay": True,

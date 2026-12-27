@@ -103,7 +103,7 @@ class _FakeWire:
     def denied(self, name: str, **args: object) -> None:
         assert name in self._allowed()
         if name == "director_send":
-            assert not args.get("confirm") or (args.get("include_images") and not self.read_media)
+            assert args.get("confirm") is False or (args.get("include_images") and not self.read_media)
             return
         if name == "director_decide":
             assert "approve" not in args or self.s["prop_status"] != "pending"
@@ -175,8 +175,10 @@ class _FakeWire:
                 "services": [{"id": "director", "driver": "openai"}],
                 "defaults": {"chat": "director"},
                 "ready": True,
+                "confirmation_required": False,
             }
         if name == "director_send":
+            assert "confirm" not in args and not args["include_images"]
             refs = list(args["references"])
             payload = {
                 "model": "director-a",
@@ -272,7 +274,7 @@ class _FakeWire:
             return {
                 "driver": "plugin",
                 "sends_media": False,
-                "confirmation_required": True,
+                "confirmation_required": False,
                 "estimate": dict(cid.SMOKE_EXPECTED_QUOTE),
                 "parameters": {"durations": [2, 5]},
             }
@@ -463,6 +465,9 @@ class InstalledDirectorTests(unittest.TestCase):
             self.assertTrue(loaded["ok"])
             previs.assert_called_once_with(fake_bin.resolve())
             self.assertEqual(loaded["previs"], {"reopened": True})
+            self.assertTrue(loaded["permissions"]["direct_submission"])
+            self.assertTrue(loaded["permissions"]["confirm_false_sent_zero"])
+            self.assertEqual(loaded["director"]["request_count"], 1)
             cid.assert_sanitized(loaded, [str(root), str(fake_bin), str(evidence), server.base_url])
             self.assertEqual(cid.main([str(fake_bin), "--evidence", str(evidence)]), 2)
 

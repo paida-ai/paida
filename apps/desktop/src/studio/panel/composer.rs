@@ -40,7 +40,7 @@ pub(super) struct ResolvedMedia<'a> {
     pub spec: Option<paida_generation::CreationSpec>,
 }
 
-pub(super) struct ResolvedAudio<'a> {
+pub(in crate::studio) struct ResolvedAudio<'a> {
     pub cap: AudioCapabilityKind,
     pub profile: Option<&'a Profile>,
     pub model: Option<ModelEntry>,
@@ -234,7 +234,7 @@ pub(super) fn to_gen_audio_cap(cap: AudioCapabilityKind) -> Capability {
     }
 }
 
-fn to_feat_audio_cap(cap: AudioCapability) -> AudioCapabilityKind {
+pub(in crate::studio) fn to_feat_audio_cap(cap: AudioCapability) -> AudioCapabilityKind {
     match cap {
         AudioCapability::Speech => AudioCapabilityKind::Speech,
         AudioCapability::Music => AudioCapabilityKind::Music,
@@ -242,7 +242,7 @@ fn to_feat_audio_cap(cap: AudioCapability) -> AudioCapabilityKind {
     }
 }
 
-pub(super) fn resolve_audio<'a>(s: &'a Studio, n: &Node) -> ResolvedAudio<'a> {
+pub(in crate::studio) fn resolve_audio<'a>(s: &'a Studio, n: &Node) -> ResolvedAudio<'a> {
     let prefs = s.draft.prefs_for(n.id).cloned().unwrap_or_default();
     let default_cap = n
         .audio
@@ -578,7 +578,7 @@ pub(super) fn build_panel(
                 && !s.instruction(id).is_composing()
                 && !s.draft.popover_open()
             {
-                s.review_text(id, tx);
+                s.submit_text_node(id, tx);
                 return true;
             }
             false
@@ -698,7 +698,8 @@ fn submit_circle(
 fn audio_bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> El {
     let id = n.id;
     let resolved = resolve_audio(s, n);
-    let pending = s.session.jobs.generating(id).is_some();
+    let audio_task = s.session.jobs.generating_audio(id);
+    let pending = audio_task.is_some();
     let model_name = resolved
         .model
         .as_ref()
@@ -803,11 +804,17 @@ fn audio_bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> El {
     let tip = if pending {
         "停止生成音频".to_owned()
     } else {
-        "确认并生成音频".to_owned()
+        "生成音频".to_owned()
     };
     panel.child(left_row).child(
         submit_circle(pending, tip, move |s: &mut Studio, tx: &mut Tx| {
-            s.open_audio_generation(id);
+            if s.current() == Some(id) && s.session.jobs.generating_audio(id) == audio_task {
+                if pending {
+                    s.stop_audio_generation(id);
+                } else {
+                    s.generate_audio_now(id);
+                }
+            }
             tx.instant();
         })
         .absolute(pw - tone::space::SM - tone::metrics::HIT, bar_y),

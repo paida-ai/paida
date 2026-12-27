@@ -253,7 +253,7 @@ def media_film(binary, out, folder, host, seeded, prepare_view, replay):
     assert seconds == [5, 10, 5, 10], seconds
     assert "node-duration-popover" not in trees[14.96]
     for t, tree in trees.items():
-        assert "review-generation" not in tree
+        assert "generation-options" not in tree
         if "assistant" in tree:
             assert_clear(tree, t, ["generate", "edit-panel", "node-expand"])
     info.update({"seconds": seconds, "returned_from_previews": 2})

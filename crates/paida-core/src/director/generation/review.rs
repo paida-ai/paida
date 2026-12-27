@@ -67,7 +67,7 @@ impl Reviews {
                     && r.call_id == call
                     && item.issued.elapsed() < LIFETIME
             })
-            .ok_or_else(|| "生成预检不存在、已过期或与提案不符，请重新查看费用".to_owned())
+            .ok_or_else(|| "生成预检不存在、已过期或与提案不符，请重新预检".to_owned())
     }
 
     pub(super) fn forget(&mut self, plan_id: &str) {
@@ -152,7 +152,7 @@ impl Session {
             .ok_or("找不到对应的导演对话")?;
         let ctx = proposals::find_proposal_context(&thread, message_id, call_id)?;
         if ctx.proposal.name != TOOL || ctx.proposal.status != "pending" {
-            return Err("只能处理尚未确认的生成提案".into());
+            return Err("只能处理尚未提交或拒绝的生成提案".into());
         }
         let refs = ctx.user_refs.iter().map(|r| r.node_id).collect();
         let ParsedProposal::Generation(intent) = proposals::validate_call_against_refs(
@@ -180,7 +180,7 @@ impl Session {
             .canvas_id
             .unwrap_or_default();
         if self.board.active_canvas_id() != canvas_id {
-            return Err("请切回提案所属画布再查看费用和提交".into());
+            return Err("请切回提案所属画布再生成".into());
         }
         if !proposals::find_stale_refs(&self.board, &self.root, &ctx.user_refs).is_empty() {
             return Err("提案中的节点、选片或素材已改变，请重新提出生成方案".into());

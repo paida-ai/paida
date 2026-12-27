@@ -1,7 +1,7 @@
 """Offline end-to-end GUI acceptance check for Director tool proposals.
 
 Exercises two real available image nodes on the seeded Studio 12 project:
-1. Pre-confirm pause & cancel guards (zero outbound requests before confirm).
+1. Draft and scope checks (zero outbound requests until Send is clicked).
 2. Normal text reply (2 image data parts, explicit refs, no director-continue).
 3. Draft proposal turn (2 image data parts, explicit refs, no audio or paths).
 4. Approve -> `proposal-locate-<call_id>` (2 linked drafts fitted away from float).
@@ -43,7 +43,7 @@ check_png, rect_valid, rect_inside, run_rune = (
 
 EXPECTED_IMAGE_IDS = (2, 4)
 EXPECTED_TEXT = "我想先让观众听见电车铃，再看清林岚站在雨中的表情。"
-PHASE_NAMES = ("confirm", "cancelled", "answer", "propose", "locate", "undo", "redo")
+PHASE_NAMES = ("draft", "scope", "answer", "propose", "locate", "undo", "redo")
 MAX_CHAT_BODY_BYTES = 2 * 1024 * 1024
 MAX_SINGLE_IMAGE_BYTES = 2 * 1024 * 1024
 _DATA_FENCE_RE = re.compile(r"```json\s*(.*?)\s*```", re.DOTALL)
@@ -321,14 +321,14 @@ def build_phases(
         return events + [
             act(round(t + 0.26, 2), "director-input", wait_s=8), paste(round(t + 0.41, 2), f"@{q1}"), act(round(t + 0.71, 2), f"mention-{id1}", wait_s=8),
             act(round(t + 1.01, 2), "director-input", wait_s=8), paste(round(t + 1.16, 2), f"@{q2}"), act(round(t + 1.46, 2), f"mention-{id2}", wait_s=8),
-            act(round(t + 1.76, 2), "director-input", wait_s=8), paste(round(t + 1.91, 2), prompt), act(round(t + 2.21, 2), "director-send", wait_s=8),
+            act(round(t + 1.76, 2), "director-input", wait_s=8), paste(round(t + 1.91, 2), prompt),
         ]
 
     base_draft = compose(True, "结合这两张参考图，提议新建远景和近景两个分镜草稿。")
     base_answer = compose(False, "请结合这两张参考图拆分车站等车的两个镜头。")
     ed, ea = base_draft[-1]["t"], base_answer[-1]["t"]
     approved = base_draft + [
-        act(round(ed + 0.35, 2), "director-confirm-send", wait_s=8),
+        act(round(ed + 0.35, 2), "director-send", wait_s=8),
         act(round(ed + 0.70, 2), approve_key, wait_s=15),
         act(round(ed + 1.20, 2), locate_key, wait_s=10),
     ]
@@ -336,25 +336,25 @@ def build_phases(
     undo = {"t": round(al + 0.50, 2), "type": "key", "name": "z", "cmd": True}
     redo = {"t": round(al + 1.00, 2), "type": "key", "name": "z", "cmd": True, "shift": True}
     common_bad = ["director-error", "director-continue", "director-mode-chat", "director-mode-notes", "director-save"]
+    common_bad += ["director-confirm-send", "director-confirm-card", "director-cancel-send"]
     stopped_keys = ["director-stop", "director-stop-inline", "director-stop-header"]
-    post_bad = common_bad + [approve_key, reject_key, "director-confirm-card", "undo", "redo"]
+    post_bad = common_bad + [approve_key, reject_key, "undo", "redo"]
     return {
-        "confirm": FlowSpec(
-            "confirm", base_draft + [hover(round(ed + 0.35, 2), "director-confirm-card", wait_s=8)],
-            ["director-confirm-card", "director-confirm-send", "director-cancel-send",
-             "agent-prefs", "director-send", f"drop-ref-{id1}", f"drop-ref-{id2}"],
-            common_bad + ["director-prefs", f"drop-ref-{aid}"], ["附带 2 张图片/封面", "修改建议：已开启"],
+        "draft": FlowSpec(
+            "draft", base_draft + [hover(round(ed + 0.35, 2), "director-send", wait_s=8)],
+            ["assistant", "director-input", "agent-prefs", "director-send", f"drop-ref-{id1}", f"drop-ref-{id2}"],
+            common_bad + ["director-prefs", f"drop-ref-{aid}"],
+            state_check="unchanged", forbid_messages=True,
         ),
-        "cancelled": FlowSpec(
-            "cancelled", base_draft + [
-                act(round(ed + 0.35, 2), "director-cancel-send", wait_s=8),
-                act(round(ed + 0.65, 2), "agent-prefs", wait_s=8),
-                hover(round(ed + 0.95, 2), "director-prefs", wait_s=8),
+        "scope": FlowSpec(
+            "scope", base_draft + [
+                act(round(ed + 0.35, 2), "agent-prefs", wait_s=8),
+                hover(round(ed + 0.65, 2), "director-prefs", wait_s=8),
             ],
             ["assistant", "director-send", "agent-prefs", "director-prefs",
              "director-scope-images", "director-scope-tools", "director-scope-summary",
              f"drop-ref-{id1}", f"drop-ref-{id2}"],
-            common_bad + ["director-confirm-card", f"drop-ref-{aid}"], ["附带 2 张图片/封面"],
+            common_bad + [f"drop-ref-{aid}"], ["附带 2 张图片/封面"],
             state_check="unchanged", forbid_messages=True,
             bounds_checks=[
                 ("director-prefs", "assistant"), ("director-scope-images", "director-prefs"),
@@ -362,15 +362,15 @@ def build_phases(
             ],
         ),
         "answer": FlowSpec(
-            "answer", base_answer + [act(round(ea + 0.35, 2), "director-confirm-send", wait_s=8), hover(round(ea + 0.70, 2), "director-send", wait_s=15)],
+            "answer", base_answer + [act(round(ea + 0.35, 2), "director-send", wait_s=8), hover(round(ea + 0.70, 2), "director-send", wait_s=15)],
             ["director-timeline", "timeline-messages", "director-send", "agent-prefs"],
-            common_bad + stopped_keys + ["director-confirm-card", "director-prefs"], [EXPECTED_TEXT],
+            common_bad + stopped_keys + ["director-prefs"], [EXPECTED_TEXT],
             expect_mode="answer", state_check="unchanged", min_messages=2, forbid_proposals=True,
         ),
         "propose": FlowSpec(
-            "propose", base_draft + [act(round(ed + 0.35, 2), "director-confirm-send", wait_s=8), hover(round(ed + 0.70, 2), approve_key, wait_s=15)],
+            "propose", base_draft + [act(round(ed + 0.35, 2), "director-send", wait_s=8), hover(round(ed + 0.70, 2), approve_key, wait_s=15)],
             ["director-timeline", "timeline-messages", "director-send", "agent-prefs", prop_key, approve_key, reject_key, f"proposal-toggle-{call_id}"],
-            common_bad + stopped_keys + ["director-confirm-card", "director-prefs"], expect_mode="proposal", state_check="unchanged", min_messages=2,
+            common_bad + stopped_keys + ["director-prefs"], expect_mode="proposal", state_check="unchanged", min_messages=2,
         ),
         "locate": FlowSpec(
             "locate", approved + [move(round(al + 0.55, 2), 310, 180)],

@@ -59,7 +59,7 @@ fn provider_box(reg: &Catalogue, r: &Review, provider: Option<&Profile>, w: f32,
     let details = if r.operation.is_some() && active_model.is_none() {
         format!("请选择可用模型   ·   {}", profile.driver.label())
     } else if r.model_error.is_some() {
-        format!("需确认默认模型   ·   {}", profile.driver.label())
+        format!("请选择默认模型   ·   {}", profile.driver.label())
     } else if model_name == profile.driver.label() {
         model_name
     } else {
@@ -512,7 +512,7 @@ fn options_panel(
     (box_el, total_h)
 }
 
-pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
+pub(in crate::studio) fn generation_options_view(s: &Studio, w: f32, h: f32) -> El {
     let r = s.gen_ui.review.as_ref().unwrap();
     if r.preview_open {
         return submit_sources::preview(s, r, w, h);
@@ -545,10 +545,10 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
         (el().size(0., 0.), 0.)
     };
     let title = format!(
-        "确认{}  /  {}",
+        "{}  /  {}",
         cap.label(),
         if r.kind == Kind::Video {
-            "添加候选"
+            "视频生成参数"
         } else {
             "生成图片"
         }
@@ -574,7 +574,7 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
     let height = btn_y + if compact { 49. } else { 58. };
 
     let mut dialog = el()
-        .key("review-generation")
+        .key("generation-options")
         .size(width, height)
         .radius(19.)
         .fill(c(tone::PANEL))
@@ -798,7 +798,7 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
             "参数不兼容"
         };
         dialog = dialog.child(
-            el().key("confirm-disabled")
+            el().key("generation-options-disabled")
                 .role("button")
                 .disabled(true)
                 .label(block_label)
@@ -829,15 +829,21 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
         let send_label = if is_video_batch && r.count > 1 {
             format!("发送 {} 份", r.count)
         } else {
-            "确认发送".into()
+            "开始生成".into()
         };
         dialog = dialog.child(
-            primary("confirm-generation", &send_label, "send", 152., |s, tx| {
-                if let Err(e) = s.submit_review() {
-                    active(s).error = e;
-                }
-                tx.wake_after(Duration::from_millis(60));
-            })
+            primary(
+                "generation-options-submit",
+                &send_label,
+                "send",
+                152.,
+                |s, tx| {
+                    if let Err(e) = s.submit_review() {
+                        active(s).error = e;
+                    }
+                    tx.wake_after(Duration::from_millis(60));
+                },
+            )
             .absolute(width - 178., btn_y - 2.),
         );
     }

@@ -240,9 +240,6 @@ pub(super) fn attach(s: &Studio, root: El, w: f32, h: f32, t: f32) -> El {
     if let Some(menu) = super::history::overlay(s, width, height) {
         panel = panel.child(menu);
     }
-    if let Some(card) = super::confirmation::confirm_card(s, width, height) {
-        panel = panel.child(card);
-    }
     if more {
         panel = panel.child(dock::menu(width, height, pinned));
     }

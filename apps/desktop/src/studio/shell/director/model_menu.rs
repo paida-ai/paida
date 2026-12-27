@@ -239,7 +239,7 @@ impl Studio {
 
 pub(super) fn director(s: &Studio, w: f32, h: f32, panel: Rect, t: f32) -> Option<El> {
     let state = s.shell.work.slots.get(&DIRECTOR_COMPOSER)?;
-    if !state.picker_open() || state.confirm_open() || active_mode(s) != ComposerMode::Chat {
+    if !state.picker_open() || active_mode(s) != ComposerMode::Chat {
         return None;
     }
     let [x, y, width, height] = panel.to_array();

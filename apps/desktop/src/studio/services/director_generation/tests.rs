@@ -83,7 +83,7 @@ fn configured(mut preview: GenerationPreview) -> (Dialog, paida_core::Session) {
     settings.services.push(profile);
     let mut session = paida_core::Session::default();
     session.services = Catalogue::new(settings).unwrap();
-    let mut d = Dialog::new(ProposalKey::new(1, 2, "call"), preview, &session.services);
+    let mut d = Dialog::new(ProposalKey::new(1, 2, "call"), preview, &session);
     d.sync_constraints(&session.services);
     (d, session)
 }
@@ -254,7 +254,7 @@ fn director_shot_picker_keeps_the_proposed_media_scope_and_requires_another_revi
     );
     let mut s = Studio::demo();
     s.session.services = super::super::creation::workflow_catalogue();
-    let mut dialog = Dialog::new(ProposalKey::new(1, 2, "native"), p, &s.session.services);
+    let mut dialog = Dialog::new(ProposalKey::new(1, 2, "native"), p, &s.session);
     dialog.sync_constraints(&s.session.services);
     s.gen_ui.generation = Some(dialog);
     let mut rt = Runtime::new(s, crate::studio::view, (840., 560.), Env::new(true, 1.));

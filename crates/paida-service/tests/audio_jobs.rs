@@ -215,7 +215,7 @@ fn wait_task(session: &mut Session, task_id: u64) -> Value {
 }
 
 #[test]
-fn audio_operations_auth_matrix_schema_and_consent() {
+fn audio_operations_auth_matrix_schema_and_explicit_refusal() {
     let all = catalogue(full_access());
     for name in ["audio_plan", "audio_generate"] {
         let spec = all.iter().find(|s| s.name == name).unwrap();
@@ -683,6 +683,7 @@ fn http_and_mcp_enforce_auth_and_execute_audio_plan_and_generate() {
     assert_eq!(s_plan, 200, "{b_plan}");
     let plan_val: Value = serde_json::from_str(&b_plan).unwrap();
     assert_eq!(plan_val["model"], "tts-v1");
+    assert_eq!(plan_val["confirmation_required"], false);
 
     let (s_noconfirm, _, b_noconfirm) = http_request(
         port,
@@ -743,7 +744,7 @@ fn http_and_mcp_enforce_auth_and_execute_audio_plan_and_generate() {
                 "name": "audio_generate",
                 "arguments": {
                     "node_id": audio_id,
-                    "prompt": "MCP 无确认",
+                    "prompt": "MCP 明确拒绝",
                     "capability": "speech",
                     "confirm": false
                 }
@@ -771,8 +772,7 @@ fn http_and_mcp_enforce_auth_and_execute_audio_plan_and_generate() {
                 "arguments": {
                     "node_id": audio_id,
                     "prompt": "MCP 语音",
-                    "capability": "speech",
-                    "confirm": true
+                    "capability": "speech"
                 }
             }
         })),

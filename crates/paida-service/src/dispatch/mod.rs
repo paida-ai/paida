@@ -45,7 +45,7 @@ impl Request {
     }
 
     /// Typed native commands must pass exactly the same authorization and
-    /// per-submission consent checks as wire commands. Keep fields private so a
+    /// explicit refusal checks as wire commands. Keep fields private so a
     /// validated request cannot be changed while waiting in the inbox.
     pub fn checked(access: Access, operation: Operation, expected: Option<u64>) -> Result<Self> {
         if !access.permits(operation.permission()) {
@@ -69,7 +69,7 @@ impl Request {
                 return Err("附带参考图片发送给导演模型需要同时授权 --read-media".into());
             }
             if !a.confirm {
-                return Err("未提交。向导演模型发送内容需要显式传入 confirm=true".into());
+                return Err("未发送导演对话，调用方设置了 confirm=false".into());
             }
         }
         if let Operation::TextGenerate(a) = &operation {
@@ -77,10 +77,10 @@ impl Request {
                 return Err("附带图片或视频封面进行文本生成需要同时授权 --read-media".into());
             }
             if !a.confirm {
-                return Err("未提交。向文本模型发送内容需要显式传入 confirm=true".into());
+                return Err("未调用文本模型，调用方设置了 confirm=false".into());
             }
         }
-        let consent = match &operation {
+        let submission = match &operation {
             Operation::DirectorGenerationSubmit(a) => {
                 if a.plan_id.trim().is_empty() {
                     return Err("请先预检生成提案并传入 plan_id".into());
@@ -93,12 +93,12 @@ impl Request {
             Operation::Scene(a) if a.method == imagery::Method::Extend => Some(a.confirm),
             _ => None,
         };
-        if let Some(approved) = consent {
+        if let Some(send) = submission {
             if !access.permits(Permission::Generation) {
                 return Err("未授权外部生成，请由用户在拍嗒中开启".into());
             }
-            if !approved {
-                return Err("未提交。请先确认素材外发和潜在费用，再显式传入 confirm=true".into());
+            if !send {
+                return Err("未提交生成任务，调用方设置了 confirm=false".into());
             }
         }
         Ok(Self {
@@ -642,7 +642,7 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         }
         Op::Services(_) => {
             json!({"services":s.services.summaries(),"defaults":s.services.default_ids(),
-            "ready":s.services.issue.is_none()&&!s.services.default_ids().is_empty(),"confirmation_required":true})
+            "ready":s.services.issue.is_none()&&!s.services.default_ids().is_empty(),"confirmation_required":false})
         }
         Op::Plan(a) => {
             let plan = if let Some(cap) = a.capability

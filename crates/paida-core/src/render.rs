@@ -40,6 +40,13 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+/// An authorized submit operation expresses intent to run. Older clients can
+/// veto that invocation with an explicit false. This default grants no access
+/// and is never used for selecting media, accepting edits or planning a job.
+pub fn submit_by_default() -> bool {
+    true
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct Options {
     pub service_id: Option<String>,

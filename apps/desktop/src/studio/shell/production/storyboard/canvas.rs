@@ -336,7 +336,7 @@ impl Shot {
         .child(
             self.button(
                 "generate",
-                "查看生成提案，确认后才会提交",
+                "查看生成提案，点「生成」即可提交",
                 [w - 32., 0., 32., metrics::HIT],
                 Action::Review,
             )

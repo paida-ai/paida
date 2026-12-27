@@ -106,7 +106,7 @@ fn flyout_crosses_the_assistant_edge_and_diagonal_moves_keep_it_open() {
 }
 
 #[test]
-fn node_default_and_manual_level_reach_confirmation_without_sending() {
+fn node_default_and_manual_level_reach_director_without_sending() {
     let env = TrialEnv::new("strength-handoff");
     let size = (1370., 932.);
     let mut ui = open_studio(env.project("node"), size, false, levels());
@@ -136,16 +136,11 @@ fn node_default_and_manual_level_reach_confirmation_without_sending() {
     click(&mut ui, "director-input");
     ui.ime(Ime::Commit("写一句镜头说明".into()));
     step(&mut ui);
-    click(&mut ui, "director-send");
-    within(
-        &ui,
-        &["director-confirm-reasoning", "director-confirm-send"],
-        size,
-    );
+    assert_eq!(active_level(&ui), Some("high"));
+    assert!(ui.find("director-send").is_some());
     assert_eq!(ui.state.session.revision, revision);
     assert!(!ui.state.session.director_busy());
     assert!(ui.state.session.director_history().unwrap().is_empty());
-    press_key(&mut ui, Key::Escape);
     click(&mut ui, "agent-prefs");
     click(&mut ui, "director-reasoning-3");
     press_key(&mut ui, Key::Escape);

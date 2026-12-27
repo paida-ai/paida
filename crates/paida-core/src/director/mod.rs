@@ -42,6 +42,8 @@ pub struct SendTurn {
     /// A declared level, never caller-supplied request parameters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_level: Option<String>,
+    /// Optional for authorized callers. False cancels this turn.
+    #[serde(default = "crate::render::submit_by_default")]
     pub confirm: bool,
 }
 
@@ -66,15 +68,15 @@ impl Drop for Director {
 }
 
 impl Session {
-    /// Start one streaming Director turn after explicit confirmation,
-    /// capability checks, reference snapshotting, and pre-dispatch persistence.
+    /// Start a requested turn after checking capabilities, snapshotting
+    /// references and persisting the pending message.
     pub fn director_send(&mut self, args: SendTurn) -> Result<u64> {
         self.ensure_project_open()?;
         if self.director_busy() {
             return Err("当前已有正在进行的导演对话，请等待完成或先停止".into());
         }
         if !args.confirm {
-            return Err("发送导演对话需要显式确认（confirm=true）".into());
+            return Err("未发送导演对话，调用方设置了 confirm=false".into());
         }
         context::validate_prompt(&args.prompt)?;
 
@@ -417,7 +419,7 @@ impl Session {
         }
 
         if ctx.proposal.name == generation::TOOL {
-            return Err("生成任务需要先查看费用，再单独确认提交".into());
+            return Err("生成提案请通过专用的预检和提交操作发起".into());
         }
 
         let preview = proposals::preview_on_canvas(

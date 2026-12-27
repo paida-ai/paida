@@ -261,7 +261,7 @@ pub fn poll_audio(host: &mut dyn AudioHost) -> (bool, bool) {
 pub fn request_audio_plan(host: &mut dyn AudioHost) {
     let Some(req) = host.audio_draft().and_then(|d| d.build_request(false)) else {
         if let Some(d) = host.audio_draft_mut() {
-            d.error = Some("请先填写内容并确认参数".into());
+            d.error = Some("请先填写音频描述或台词".into());
         }
         host.emit(paida_kernel::HostEvent::RequestRedraw);
         return;
@@ -276,29 +276,14 @@ pub fn request_audio_plan(host: &mut dyn AudioHost) {
     host.emit(paida_kernel::HostEvent::RequestRedraw);
 }
 
-/// Explicitly submit `"audio_generate"` with `confirm = true` through the host.
-pub fn confirm_audio_generate(host: &mut dyn AudioHost) {
-    let (req, revision, node_id) = match host.audio_draft() {
-        Some(d) => match d.build_request(true) {
-            Some(req) => (req, d.revision, d.node_id),
-            None => {
-                if let Some(draft) = host.audio_draft_mut() {
-                    draft.error = Some("请选择服务和模型，并填写内容".into());
-                }
-                host.emit(paida_kernel::HostEvent::RequestRedraw);
-                return;
-            }
-        },
-        None => return,
-    };
-    if host.audio_catalog().is_empty() {
-        if let Some(draft) = host.audio_draft_mut() {
-            draft.error = Some("尚未配置支持音频生成的服务".into());
-        }
-        host.emit(paida_kernel::HostEvent::RequestRedraw);
+/// The parameter editor can submit directly, even without a quote preview.
+pub fn submit_audio_generation(host: &mut dyn AudioHost) {
+    let Some(draft) = host.audio_draft() else {
         return;
-    }
-    match host.submit_audio(&req, revision) {
+    };
+    let (revision, node_id) = (draft.revision, draft.node_id);
+    let request = draft.generation_request(host.audio_catalog());
+    match request.and_then(|req| host.submit_audio(&req, revision)) {
         Ok(_task_id) => {
             host.close_audio_draft();
             host.on_audio_action(AudioAction::Select(node_id));

@@ -34,7 +34,7 @@ fn seeded(dir: PathBuf, size: (f32, f32), dark: bool, prompt: &str) -> Runtime<S
     let mut ui = open_studio(dir.clone(), size, dark);
     ui.state.session.services = catalogue();
     let user = Message::new(Role::User, "准备一份生成提案".into());
-    let mut assistant = Message::new(Role::Assistant, "请核对后再提交。".into());
+    let mut assistant = Message::new(Role::Assistant, "这是本次生成的建议。".into());
     assistant.proposals.push(Proposal {
         name: "propose_generation".into(),
         call_id: "cost".into(),
@@ -48,9 +48,11 @@ fn seeded(dir: PathBuf, size: (f32, f32), dark: bool, prompt: &str) -> Runtime<S
 }
 
 fn open_review(ui: &mut Runtime<Studio>) {
-    scroll_into_view(ui, "proposal-approve-cost", "timeline-messages");
-    click(ui, "proposal-approve-cost");
-    assert!(ui.find("director-generation-review").is_some());
+    scroll_into_view(ui, "proposal-parameters-cost", "timeline-messages");
+    assert!(ui.find("proposal-generate-cost").is_some());
+    assert!(ui.find("proposal-approve-cost").is_none());
+    click(ui, "proposal-parameters-cost");
+    assert!(ui.find("director-generation-settings").is_some());
 }
 
 fn plan(ui: &Runtime<Studio>) -> Option<&paida_core::director::GenerationReview> {
@@ -123,7 +125,7 @@ fn escape(ui: &mut Runtime<Studio>) {
 }
 
 #[test]
-fn generation_review_is_separate_from_chat_and_esc_disposes_the_ticket() {
+fn optional_generation_settings_are_local_and_esc_disposes_the_ticket() {
     let env = TrialEnv::new("review-escape");
     for (dark, size) in [(true, (840., 560.)), (false, (1370., 932.))] {
         let prompt = "镜头缓慢推进，保持画面中的人物位置。".repeat(75);
@@ -146,7 +148,7 @@ fn generation_review_is_separate_from_chat_and_esc_disposes_the_ticket() {
         assert!(ui.state.jobs.receipts().next().is_none());
         for key in [
             "director-generation-cancel",
-            "director-generation-confirm",
+            "director-generation-submit",
             "director-generation-recheck",
         ] {
             let [x, y, w, h] = rect(&ui, key);
@@ -196,7 +198,7 @@ fn generation_review_is_separate_from_chat_and_esc_disposes_the_ticket() {
 }
 
 #[test]
-fn generation_review_model_and_prompt_changes_require_fresh_explicit_checks() {
+fn changes_clear_old_estimates_and_optional_refresh_never_submits() {
     let env = TrialEnv::new("review-choices");
     let mut ui = seeded(
         env.project("choices"),
@@ -311,7 +313,7 @@ fn submitted_generation_card_locates_only_the_trusted_output_after_reopen() {
         .unwrap();
     ui.state.flush().unwrap();
     let user = Message::new(Role::User, "生成一个候选".into());
-    let mut bot = Message::new(Role::Assistant, "请核对生成费用。".into());
+    let mut bot = Message::new(Role::Assistant, "可以开始试拍了。".into());
     bot.proposals.push(Proposal {
         name: "propose_generation".into(),
         call_id: "queued".into(),
@@ -322,7 +324,7 @@ fn submitted_generation_card_locates_only_the_trusted_output_after_reopen() {
         Role::Tool,
         json!({
             "name":"propose_generation","call_id":"queued","status":"executed",
-            "affected_nodes":[target],"note":"已接受未知费用 · 5 秒 · 已调整提示词","task_id":901,
+            "affected_nodes":[target],"note":"服务未提供报价 · 5 秒 · 已调整提示词","task_id":901,
         })
         .to_string(),
     );
@@ -335,7 +337,7 @@ fn submitted_generation_card_locates_only_the_trusted_output_after_reopen() {
     let card = first_card(&vm, "queued");
     assert!(!card.can_decide);
     let receipt = card.generation.as_ref().unwrap().task.as_deref().unwrap();
-    assert!(receipt.contains("已接受未知费用 · 5 秒 · 已调整提示词"));
+    assert!(receipt.contains("服务未提供报价 · 5 秒 · 已调整提示词"));
     assert!(
         card.generation
             .as_ref()
@@ -345,14 +347,15 @@ fn submitted_generation_card_locates_only_the_trusted_output_after_reopen() {
             .unwrap()
             .contains("901")
     );
-    assert!(ui.find("proposal-approve-queued").is_none());
+    assert!(ui.find("proposal-generate-queued").is_none());
+    assert!(ui.find("proposal-parameters-queued").is_none());
     click(&mut ui, "proposal-locate-queued");
     assert_eq!(ui.state.selected, vec![target]);
     assert_eq!(ui.state.jobs.receipts().count(), 0);
 }
 
 #[test]
-fn generation_review_blocks_stale_approval_and_preserves_the_proposal() {
+fn generation_settings_block_stale_submissions_and_preserve_the_proposal() {
     let env = TrialEnv::new("generation-stale");
     let mut ui = seeded(env.project("stale"), (1370., 932.), true, "变化前的提示词");
     open_review(&mut ui);
@@ -360,6 +363,8 @@ fn generation_review_blocks_stale_approval_and_preserves_the_proposal() {
     ui.state.session.changed();
     step(&mut ui);
     assert!(plan(&ui).is_none());
+    click(&mut ui, "director-generation-submit");
+    assert!(ui.find("director-generation-settings").is_some());
     assert!(
         ui.state
             .session

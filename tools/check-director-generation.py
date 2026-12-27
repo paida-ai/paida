@@ -1,4 +1,4 @@
-"""Exercise the real 3D stage -> Director -> preflight -> confirmation path offline."""
+"""Exercise 3D stage -> Director -> generation and optional parameter edits offline."""
 
 from __future__ import annotations
 
@@ -20,19 +20,21 @@ REC = runpy.run_path(str(Path(__file__).with_name("record-studio12.py")))
 act, hover, move = REC["act"], REC["hover"], REC["move"]
 STAGE = "stage3d-generation"
 REVIEW = "director-generation"
-APPROVE = f"proposal-approve-{CALL}"
+PARAMETERS = f"proposal-parameters-{CALL}"
+GENERATE = f"proposal-generate-{CALL}"
 REJECT = f"proposal-reject-{CALL}"
 LOCATE = f"proposal-locate-{CALL}"
 TRACK = f"proposal-task-{CALL}"
 COMPLETE = f"proposal-completed-{CALL}"
-PRESEND = ("stage", "sources", "draft", "chat-confirm")
+PRESEND = ("stage", "sources", "draft", "chat-ready")
 REVIEWS = ("review", "no-media", "wrong-model", "video", "unsupported", "changed", "rechecked", "unknown")
-SUBMITS = ("image-done", "video-done", "unknown-done", "edited-done", "track")
+DIRECT = ("unknown-done", "track")
+SUBMITS = ("image-done", "video-done", "edited-done", *DIRECT)
 PHASES = (*PRESEND, "proposal", *REVIEWS, "cancelled", "escaped", "rejected", *SUBMITS)
 
 
 def recipe(phase: str):
-    video = phase in ("sources", "draft", "chat-confirm", "proposal", "wrong-model", "video", "video-done")
+    video = phase in ("sources", "draft", "chat-ready", "proposal", "wrong-model", "video", "video-done")
     unsupported = phase in ("unsupported", "changed", "rechecked", "image-done")
     args = proposal(video, unsupported)
     events = []
@@ -61,18 +63,23 @@ def recipe(phase: str):
     step("agent-prefs")
     step("director-scope-tools")
     step("agent-prefs")
+    if phase == "chat-ready":
+        step("director-send", point=True)
+        return finish()
     step("director-send")
-    if phase == "chat-confirm":
-        return finish()
-    step("director-confirm-send")
     if phase == "proposal":
-        step(APPROVE, point=True)
+        step(GENERATE, point=True)
         return finish()
-    step(APPROVE)
+    if phase in DIRECT or phase in ("no-media", "wrong-model", "unsupported"):
+        # Invalid defaults must open settings without a provider call.
+        step(GENERATE)
+    else:
+        step(PARAMETERS)
     if phase in ("video", "video-done"):
         step(REVIEW + "-model")
         step(REVIEW + "-model-0")
-        step(REVIEW + "-recheck")
+        if phase == "video":
+            step(REVIEW + "-recheck")
     if phase == "escaped":
         events.append({"t": round(events[-1]["t"] + .4, 2), "type": "key", "name": "Escape"})
     elif phase in ("cancelled", "rejected"):
@@ -82,15 +89,15 @@ def recipe(phase: str):
     elif unsupported and phase != "unsupported":
         step(REVIEW + "-resolution")
         step(REVIEW + "-resolution-1")
-        if phase != "changed":
+        if phase == "rechecked":
             step(REVIEW + "-recheck")
     elif phase == "edited-done":
         step(REVIEW + "-prompt")
         events.append({"t": round(events[-1]["t"] + .2, 2), "type": "key", "name": "a", "cmd": True})
         events.append(REC["paste"](round(events[-1]["t"] + .2, 2), EDITED_PROMPT))
-        step(REVIEW + "-recheck")
     if phase in SUBMITS:
-        step(REVIEW + "-confirm")
+        if phase not in DIRECT:
+            step(REVIEW + "-submit")
         step(COMPLETE, point=True, delay=.8)
         if phase == "track":
             step(TRACK)
@@ -123,14 +130,14 @@ def inspect(phase, elements):
         keys = [STAGE + end for end in ("-picker", "-source-2", "-source-4", "-draft")]
     elif phase == "draft":
         keys = ["director-input", "director-send", "agent-prefs"]
-    elif phase == "chat-confirm":
-        keys = ["director-confirm-card", "director-confirm-send"]
+    elif phase == "chat-ready":
+        keys = ["director-input", "director-send", "agent-prefs", "drop-ref-4", "drop-ref-2"]
     elif phase in ("proposal", "cancelled", "escaped"):
-        keys = [APPROVE, REJECT]
-        require(REVIEW + "-review" not in by_key, "Review did not close")
+        keys = [PARAMETERS, GENERATE, REJECT]
+        require(REVIEW + "-settings" not in by_key, "Settings did not close")
     elif phase in REVIEWS:
-        keys = [REVIEW + end for end in ("-review", "-prompt", "-service", "-model", "-cost",
-                                          "-recheck", "-cancel", "-confirm")]
+        keys = [REVIEW + end for end in ("-settings", "-prompt", "-service", "-model", "-cost",
+                                          "-recheck", "-cancel", "-submit")]
     elif phase == "track":
         keys = ["tasks-panel", "tasks-scroll"]
     elif phase in SUBMITS:
@@ -142,12 +149,15 @@ def inspect(phase, elements):
         require(rect_inside(by_key[key]["rect"], [0., 0., *SIZE]), f"Out of bounds {key}")
     require("director-error" not in by_key, "Director error in UI")
     if phase in ("rejected", *SUBMITS):
-        require(APPROVE not in by_key and REJECT not in by_key, "A final proposal is still actionable")
+        require(not {PARAMETERS, GENERATE, REJECT}.intersection(by_key), "A final proposal is still actionable")
+    require(not {"director-confirm-card", "director-confirm-send", REVIEW+"-confirm"}.intersection(by_key),
+            "Unexpected second approval step")
     if phase in REVIEWS:
         cost = by_key[REVIEW + "-cost"]["label"]
-        confirm = by_key[REVIEW + "-confirm"]
-        blocked = phase in ("no-media", "wrong-model", "unsupported", "changed")
-        require(confirm.get("disabled", False) == blocked, "Unexpected approval control state")
+        submit = by_key[REVIEW + "-submit"]
+        blocked = phase in ("no-media", "wrong-model", "unsupported")
+        require(submit.get("disabled", False) == blocked, "Unexpected generate button state")
+        require(submit["label"] == "生成", "Parameter panel must submit directly")
         if phase == "no-media":
             require("服务" in cost and REVIEW + "-wire" not in by_key, "Missing service not reported")
         elif phase == "wrong-model":
@@ -155,16 +165,16 @@ def inspect(phase, elements):
         elif phase == "unsupported":
             require("预估" not in cost and REVIEW + "-wire" not in by_key, "Invalid size received a quote")
         elif phase == "changed":
-            require("重新预检" in cost and REVIEW + "-wire" not in by_key, "Stale quote retained")
+            require("生成时" in cost and REVIEW + "-wire" not in by_key, "Stale quote retained")
         elif phase == "unknown":
-            require("费用未知" in cost and "接受未知费用" in confirm["label"], "Missing explicit cost warning")
+            require("费用未知" in cost, "Missing cost information")
         else:
             expected = "0.35 USD" if phase == "video" else "0.03 USD"
             require(expected in cost and REVIEW + "-wire" in by_key, "Missing total or wire prompt")
     if phase in SUBMITS and phase != "track":
         text = by_key[COMPLETE].get("text", "")
-        expected = {"unknown-done": "已接受未知费用", "video-done": "0.35 USD"}.get(phase, "0.03 USD")
-        require(expected in text, "Missing local cost decision")
+        expected = {"unknown-done": "服务未提供报价", "video-done": "0.35 USD"}.get(phase, "0.03 USD")
+        require(expected in text, "Missing local cost record")
         if phase == "edited-done":
             require("已调整提示词" in text, "Prompt edit not recorded")
     return {key: by_key[key]["rect"] for key in keys}
@@ -234,7 +244,7 @@ def run_one(binary, out, server, source, theme, phase, scale):
             expected.append(VIDEO if args["kind"] == "video" else IMAGE)
         requests = server.requests()
         require([r["route"] for r in requests] == expected and all(r["ok"] for r in requests),
-                "Requests did not match the explicit confirmations")
+                "Request count did not match the send and generate actions")
         return {"ok": True, "image": png.name, "size": size, "rects": rects,
                 "requests": requests, "nodes": len(state["nodes"])}
 
@@ -246,16 +256,16 @@ def record(binary, out, server, source):
         (.8, "stage3d-open-1"), (3.3, STAGE), (4.6, STAGE + "-first-last"),
         (5.7, STAGE + "-source-4"), (6.9, STAGE + "-source-2"), (8.8, STAGE + "-draft"),
         (10.8, "agent-prefs"), (11.9, "director-scope-tools"), (13.1, "agent-prefs"),
-        (14., "director-send"), (16.7, "director-confirm-send"), (19.4, APPROVE),
+        (14., "director-send"), (19.4, PARAMETERS),
         (21.3, REVIEW + "-model"), (22.3, REVIEW + "-model-0"),
-        (23.2, REVIEW + "-recheck"), (26.6, REVIEW + "-confirm"),
+        (23.2, REVIEW + "-recheck"), (26.6, REVIEW + "-submit"),
     ]
     events = [act(t, key, wait_s=15) for t, key in clicks]
     events.extend([hover(27.3, COMPLETE, wait_s=20), act(27.8, LOCATE, wait_s=10),
                    move(28.4, 864., 223.)])
     check = {
         2.: STAGE, 7.8: STAGE + "-draft", 9.9: "director-input", 12.4: "director-scope-tools",
-        15.4: "director-confirm-send", 18.7: APPROVE, 20.5: REVIEW + "-model",
+        13.6: "director-send", 18.7: GENERATE, 20.5: REVIEW + "-model",
         21.9: REVIEW + "-model-0", 25.1: REVIEW + "-wire", 29.4: COMPLETE,
     }
     with tempfile.TemporaryDirectory(prefix="paida-123-film-") as tmp:

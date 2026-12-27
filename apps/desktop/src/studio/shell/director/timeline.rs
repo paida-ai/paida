@@ -289,6 +289,22 @@ impl TimelineHost for Studio {
                 locate_proposal_nodes(self, thread_id, message_id, &call_id);
                 TimelineOutcome::REDRAW
             }
+            TimelineAction::GenerationSettings {
+                thread_id,
+                message_id,
+                call_id,
+            } => {
+                self.generation_action(ProposalKey::new(thread_id, message_id, call_id), false);
+                TimelineOutcome::REDRAW
+            }
+            TimelineAction::Generate {
+                thread_id,
+                message_id,
+                call_id,
+            } => {
+                self.generation_action(ProposalKey::new(thread_id, message_id, call_id), true);
+                TimelineOutcome::REDRAW
+            }
             TimelineAction::TrackGeneration {
                 thread_id,
                 message_id,
@@ -311,6 +327,22 @@ impl TimelineHost for Studio {
 }
 
 impl Studio {
+    fn generation_action(&mut self, key: ProposalKey, submit: bool) {
+        let (valid, pending) = self.proposal_flags(key.thread_id, key.message_id, &key.call_id);
+        let busy = self.session.director_busy();
+        let check = self
+            .shell
+            .work
+            .slots
+            .get_or_default(&DIRECTOR_EXTRAS)
+            .can_decide(&key, busy, valid, pending, true);
+        if let Err(reason) = check {
+            self.shell.work.slots.get_or_default(&DIRECTOR_RT).notice = Some(reason);
+            return;
+        }
+        self.open_generation_if_proposed(&key, submit);
+    }
+
     fn decide_proposal(&mut self, thread_id: u64, message_id: u64, call_id: String, approve: bool) {
         let busy = self.session.director_busy();
         let (valid, is_pending) = self.proposal_flags(thread_id, message_id, &call_id);
@@ -335,7 +367,7 @@ impl Studio {
                     self.session.jobs.note(msg);
                 }
                 ExtrasEffect::CommitDecision { key, approve } => {
-                    if approve && self.open_generation_if_proposed(&key) {
+                    if approve && self.open_generation_if_proposed(&key, false) {
                         return;
                     }
                     let res = self.session.director_decide(

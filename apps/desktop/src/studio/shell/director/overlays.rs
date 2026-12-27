@@ -257,12 +257,16 @@ pub(super) fn prefs_popover(s: &Studio, w: f32, h: f32, composer_y: f32) -> Opti
         )
         .child(sel_row.absolute(space::XS, options_y + 92.))
         .child(
-            caption(scope_text, font::DETAIL, font::NORMAL, MUTED)
-                .key("director-scope-summary")
-                .max_w(inner_w)
-                .single_line()
-                .truncate_fade()
-                .absolute(space::SM, options_y + 130.),
+            paida_ui::hint::<Studio>(
+                caption(scope_text, font::DETAIL, font::NORMAL, MUTED)
+                    .key("director-scope-summary")
+                    .max_w(inner_w)
+                    .single_line()
+                    .truncate_fade(),
+                "director-scope-summary",
+                &super::context::scope_hint(s, scope),
+            )
+            .absolute(space::SM, options_y + 130.),
         );
 
     if !levels.is_empty() {

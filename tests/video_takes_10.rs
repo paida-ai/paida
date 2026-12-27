@@ -358,15 +358,16 @@ fn concurrent_video_batch_out_of_order_compare_choose_and_undo() {
     }
 
     // Open preflight, switch model to motion-b, pick 6s duration, batch count=2.
-    click(&mut rt, "generate");
-    assert_inside(&rt, "review-generation", size);
+    click(&mut rt, "node-params-trigger");
+    click(&mut rt, "node-generation-options");
+    assert_inside(&rt, "generation-options", size);
     assert_inside(&rt, "review-model-next", size);
     click(&mut rt, "review-model-next");
     assert_inside(&rt, "review-sec-6", size);
     click(&mut rt, "review-sec-6");
     click(&mut rt, "review-count-2");
-    assert!(rt.find("confirm-generation").is_some());
-    click(&mut rt, "confirm-generation");
+    assert!(rt.find("generation-options-submit").is_some());
+    click(&mut rt, "generation-options-submit");
 
     step_until(&mut rt, Duration::from_secs(15), |rt| {
         !rt.state.busy() && rt.state.board.get(vid).unwrap().roll.len() == 2
@@ -700,16 +701,17 @@ fn compare_and_tasks_render_cleanly_in_day_and_night_across_viewports() {
             let _ = fs::remove_dir_all(tmp_lib);
 
             // Video preflight review bounds
-            click(&mut rt, "generate");
+            click(&mut rt, "node-params-trigger");
+            click(&mut rt, "node-generation-options");
             for k in [
-                "review-generation",
+                "generation-options",
                 "review-model-prev",
                 "review-model-next",
                 "review-count-1",
                 "review-count-4",
                 "review-sec-4",
                 "back-canvas",
-                "confirm-generation",
+                "generation-options-submit",
             ] {
                 assert_inside(&rt, k, size);
             }

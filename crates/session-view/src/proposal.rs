@@ -1,4 +1,4 @@
-//! Read-only proposal preview card with explicit Apply / Reject decisions.
+//! Proposal cards keep generation, parameter editing and local changes distinct.
 use crate::{
     ProposalCardVm, ProposalStatus, TimelineAction, TimelineHost,
     model::{split_unicode_chunks, truncate_chars},
@@ -29,6 +29,8 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
 ) -> El {
     let inner_w = (w - space::MD * 2.).max(120.);
     let (status, (badge_bg, badge_ink)) = match (&card.generation, card.status) {
+        (Some(_), ProposalStatus::Pending) => ("待生成", (ACCENT_SOFT, BLUE)),
+        (Some(_), ProposalStatus::Rejected) => ("已放弃", (PAPER, LESS)),
         (Some(g), ProposalStatus::Executed) if g.task.is_some() => ("已提交", (ACCENT_SOFT, BLUE)),
         (Some(_), ProposalStatus::Executed) => ("待核对", (WARNING_BG, WARNING)),
         (_, status) => (status.label(), status_colors(status)),
@@ -129,12 +131,17 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
         let reject_id = card.call_id.clone();
         let approve_enabled = card.can_decide && card.valid;
         let reject_enabled = card.can_decide;
-        let btn_w = ((inner_w - space::XS) * 0.5).clamp(64., 132.);
+        let generation = card.generation.is_some();
+        let btn_w = if generation {
+            (inner_w - 2. * space::XS) / 3.
+        } else {
+            ((inner_w - space::XS) * 0.5).clamp(64., 132.)
+        };
         let mut actions = el().size(inner_w, metrics::HIT).shrink_by(0.);
         actions = actions.child(
             controls::button(
                 format!("proposal-reject-{}", card.call_id),
-                "拒绝",
+                if generation { "放弃" } else { "拒绝" },
                 btn_w,
                 metrics::HIT,
                 false,
@@ -156,34 +163,78 @@ pub(crate) fn render_proposal<H: Window + TimelineHost + 'static>(
             )
             .absolute(0., 0.),
         );
+        if generation {
+            let settings_id = call_id.clone();
+            actions = actions.child(
+                controls::button(
+                    format!("proposal-parameters-{call_id}"),
+                    "参数",
+                    btn_w,
+                    metrics::HIT,
+                    false,
+                    approve_enabled,
+                    move |host: &mut H, tx| {
+                        let out = crate::dispatch_action(
+                            host,
+                            TimelineAction::GenerationSettings {
+                                thread_id,
+                                message_id,
+                                call_id: settings_id.clone(),
+                            },
+                        );
+                        if out.redraw {
+                            tx.instant();
+                        }
+                    },
+                )
+                .absolute(btn_w + space::XS, 0.),
+            );
+        }
+        let (key, title, left) = if generation {
+            (
+                format!("proposal-generate-{call_id}"),
+                "生成",
+                2. * (btn_w + space::XS),
+            )
+        } else {
+            (
+                format!("proposal-approve-{call_id}"),
+                "应用提案",
+                btn_w + space::XS,
+            )
+        };
         actions = actions.child(
             controls::button(
-                format!("proposal-approve-{}", card.call_id),
-                if card.generation.is_some() {
-                    "查看费用"
-                } else {
-                    "应用提案"
-                },
+                key,
+                title,
                 btn_w,
                 metrics::HIT,
                 true,
                 approve_enabled,
                 move |host: &mut H, tx| {
-                    let out = crate::dispatch_action(
-                        host,
+                    if generation && tx.key_repeat() {
+                        return;
+                    }
+                    let action = if generation {
+                        TimelineAction::Generate {
+                            thread_id,
+                            message_id,
+                            call_id: approve_id.clone(),
+                        }
+                    } else {
                         TimelineAction::DecideProposal {
                             thread_id,
                             message_id,
                             call_id: approve_id.clone(),
                             approve: true,
-                        },
-                    );
-                    if out.redraw {
+                        }
+                    };
+                    if crate::dispatch_action(host, action).redraw {
                         tx.instant();
                     }
                 },
             )
-            .absolute(btn_w + space::XS, 0.),
+            .absolute(left, 0.),
         );
         body = body.child(actions);
     }
@@ -335,7 +386,7 @@ fn render_generation(g: &crate::GenerationCardVm, call_id: &str, w: f32, expande
         }
         body = body.child(
             caption(
-                "原始提案 · 提交时的调整见确认记录",
+                "原始提案 · 参数变更见提交记录",
                 font::CAPTION,
                 font::MEDIUM,
                 LESS,

@@ -481,35 +481,32 @@ fn send(prompt: &str, refs: Vec<Id>) -> SendTurn {
 }
 
 #[test]
-fn send_turn_schema_denies_unknown_fields_and_requires_confirm() {
+fn send_turn_schema_is_closed_and_preserves_an_explicit_refusal() {
     let schema = serde_json::to_value(schema_for!(SendTurn)).unwrap();
     assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["properties"]["confirm"]["default"], true);
+    let mut data = json!({
+        "prompt": "hi",
+        "references": [],
+        "include_images": false,
+        "tools": false
+    });
     assert!(
-        serde_json::from_value::<SendTurn>(json!({
-            "thread_id": null,
-            "service": null,
-            "model": null,
-            "prompt": "hi",
-            "references": [],
-            "include_images": false,
-            "tools": false,
-            "confirm": true,
-            "extra": 1
-        }))
-        .is_err()
+        serde_json::from_value::<SendTurn>(data.clone())
+            .unwrap()
+            .confirm
     );
+    data["confirm"] = json!(false);
     assert!(
-        serde_json::from_value::<SendTurn>(json!({
-            "thread_id": null,
-            "service": null,
-            "model": null,
-            "prompt": "hi",
-            "references": [],
-            "include_images": false,
-            "tools": false
-        }))
-        .is_err()
+        !serde_json::from_value::<SendTurn>(data.clone())
+            .unwrap()
+            .confirm
     );
+    data["confirm"] = json!(null);
+    assert!(serde_json::from_value::<SendTurn>(data.clone()).is_err());
+    data["confirm"] = json!(true);
+    data["extra"] = json!(1);
+    assert!(serde_json::from_value::<SendTurn>(data).is_err());
 }
 
 #[test]

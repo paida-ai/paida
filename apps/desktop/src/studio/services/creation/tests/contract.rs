@@ -31,21 +31,18 @@ fn the_same_model_and_empty_shot_resolve_identically_in_standalone_and_canvas() 
     standalone.state.gen_ui.creation.refs.push(image(27));
     update(&mut standalone);
     input(&mut standalone, "看到窗外后回头");
-    click(&mut standalone, "create-send-btn");
+    let generated = standalone.state.prepare_creation().unwrap();
     let cs = &standalone.state.gen_ui.creation;
     assert_eq!(cs.values(), ShotParameters::default());
-    let approved = cs
-        .frozen_review
-        .as_ref()
-        .unwrap_or_else(|| panic!("{:?}", cs.error));
-    let plan = approved.workflow.as_ref().unwrap();
+    assert!(cs.active_job.is_none());
+    let plan = generated.prepared.workflow.as_ref().unwrap();
     assert_eq!(plan.seconds, Some(8));
     assert_eq!(plan.seed, Some(347));
     assert!(!plan.values.contains_key("steps") && !plan.defaults.contains_key("steps"));
-    assert_eq!(approved.request(&p).unwrap().request.seed, Some(347));
+    assert_eq!(generated.prepared.request.seed, Some(347));
     let (_project, mut canvas, _, _, target) = canvas::scene((1370., 932.), false);
     canvas.state.session.services = fixtures::catalogue(p);
-    canvas.state.open_generation(target);
+    canvas.state.open_generation_options(target);
     let r = canvas.state.gen_ui.review.as_ref().unwrap();
     assert_eq!(r.shot_values(), ShotParameters::default());
     assert_eq!(r.request_seed(&canvas.state.session.services), None);
@@ -100,19 +97,13 @@ fn adding_media_selects_the_matching_input_contract_without_a_manual_route() {
             shot_ui::effective(&cs.values(), &spec).seconds,
             Some(seconds)
         );
-        click(&mut rt, "create-send-btn");
-        let cs = &rt.state.gen_ui.creation;
-        let approval = cs
-            .frozen_review
-            .as_ref()
-            .unwrap_or_else(|| panic!("{:?}", cs.error));
-        let plan = approval.workflow.as_ref().unwrap();
+        let resolved = rt.state.prepare_creation().unwrap();
+        let plan = resolved.prepared.workflow.as_ref().unwrap();
         assert_eq!(plan.selection.variant_id, variant);
         assert_eq!(plan.seconds, Some(seconds));
-        assert_eq!(approval.params.seconds, None);
-        assert_eq!(approval.model_id, "h3");
+        assert_eq!(resolved.params.seconds, None);
+        assert_eq!(resolved.model_id, "h3");
         assert!(plan.selection.overrides.is_empty());
-        click(&mut rt, "create-confirm-cancel");
     }
 }
 
@@ -167,9 +158,7 @@ fn only_the_chosen_format_field_is_overridden_when_model_defaults_change() {
     );
     assert!(cs.params.resolution.is_none() && cs.params.dimensions.is_none());
     click(&mut rt, "create-ratio-btn");
-    click(&mut rt, "create-send-btn");
-    let frozen = rt.state.gen_ui.creation.frozen_review.as_ref().unwrap();
-    let reviewed = frozen.request(&p).unwrap().request;
+    let reviewed = rt.state.prepare_creation().unwrap().prepared.request;
     assert_eq!(
         reviewed.size,
         Some(Dimensions {
@@ -178,7 +167,6 @@ fn only_the_chosen_format_field_is_overridden_when_model_defaults_change() {
         })
     );
     assert_eq!(reviewed.resolution.as_deref(), Some("720P"));
-    click(&mut rt, "create-confirm-cancel");
     click(&mut rt, "create-ratio-btn");
     click(&mut rt, "shot-defaults");
     click(&mut rt, "shot-resolution-480P");
@@ -192,7 +180,7 @@ fn only_the_chosen_format_field_is_overridden_when_model_defaults_change() {
 }
 
 #[test]
-fn a_pair_only_model_exposes_controls_before_the_required_tail_but_still_blocks_approval() {
+fn a_pair_only_model_exposes_controls_before_the_required_tail_but_still_blocks_generation() {
     let (_tmp, mut rt) = boot((1370., 932.), true, Some(CreateMode::Video));
     let mut p = profile();
     p.workflows
@@ -215,19 +203,20 @@ fn a_pair_only_model_exposes_controls_before_the_required_tail_but_still_blocks_
     click(&mut rt, "create-ratio-btn");
     click(&mut rt, "create-send-btn");
     let cs = &rt.state.gen_ui.creation;
-    assert!(!cs.confirm_open && cs.frozen_review.is_none());
+    assert!(cs.active_job.is_none());
     assert!(cs.error.as_ref().unwrap().contains("尾帧"));
     rt.state.gen_ui.creation.last_frame = Some(image(76));
     update(&mut rt);
-    click(&mut rt, "create-send-btn");
-    let cs = &rt.state.gen_ui.creation;
-    let approval = cs
-        .frozen_review
-        .as_ref()
-        .unwrap_or_else(|| panic!("{:?}", cs.error));
-    assert_eq!(approval.capability, Capability::FirstLastFrame);
-    assert_eq!(approval.params.seconds, Some(8));
-    assert_eq!(approval.workflow.as_ref().unwrap().frames, Some(192));
+    let resolved = rt.state.prepare_creation().unwrap();
+    assert_eq!(
+        resolved.prepared.request.capability,
+        Capability::FirstLastFrame
+    );
+    assert_eq!(resolved.params.seconds, Some(8));
+    assert_eq!(
+        resolved.prepared.workflow.as_ref().unwrap().frames,
+        Some(192)
+    );
 }
 
 #[test]
@@ -267,8 +256,8 @@ fn a_disabled_model_does_not_silently_fall_back_and_its_settings_stay_reachable(
         Some("h3")
     );
     input(&mut rt, "不应发送");
-    rt.state.begin_creation_review();
-    assert!(!rt.state.gen_ui.creation.confirm_open);
+    click(&mut rt, "create-send-btn");
+    assert!(rt.state.gen_ui.creation.error.is_some());
     assert!(rt.state.gen_ui.creation.active_job.is_none());
     click(&mut rt, "create-settings-btn");
     let editor = rt.state.gen_ui.editor.as_ref().unwrap();

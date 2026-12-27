@@ -1,4 +1,4 @@
-//! A review retains two independent material lists until the user confirms.
+//! A shot retains independent material lists when switching input modes.
 //! No role is inferred by truncating references or promoting a dangling tail.
 use super::*;
 use crate::studio::{

@@ -487,3 +487,185 @@ fn plan_summary_formats_quotes_limits_and_unknown_states_naturally() {
             .is_some_and(|l| l.contains("时长由服务自动决定"))
     );
 }
+
+#[test]
+fn audio_one_click_uses_the_displayed_voice_and_stop_cannot_resubmit() {
+    // Avoid device settings, task journals and private receipts in other tests.
+    let case = std::thread::current().name().unwrap().to_owned();
+    if std::env::var("PAIDA_AUDIO_DIRECT_TEST").as_deref() != Ok(&case) {
+        let root =
+            std::env::temp_dir().join(format!("paida-audio-direct-{}", paida_core::project::uid()));
+        fs::create_dir_all(&root).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &case, "--nocapture"])
+            .env("PAIDA_AUDIO_DIRECT_TEST", &case)
+            .env("PAIDA_TASK_JOURNAL_PATH", root.join("tasks.json"))
+            .env("PAIDA_RECEIPTS_PATH", root.join("receipts.json"))
+            .env("PAIDA_GENERATION_CONFIG", root.join("providers.json"))
+            .env("PAIDA_DIALOGUE_DB", root.join("dialogue.sqlite"))
+            .env("PAIDA_DESKTOP_STATE", root.join("desktop.json"))
+            .env("PAIDA_NO_KEYCHAIN", "1")
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(root);
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+
+    use std::net::TcpListener;
+    for (options, dark) in [(false, true), (true, false)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut t = Trial::new(dark, (1370., 932.));
+        t.click("new-canvas");
+        let s = &mut t.ui.state;
+        let id = s
+            .create(Kind::Audio, [320., 118.], "旁白", "等下一班车")
+            .unwrap();
+        s.session.selected = vec![id];
+        s.after_edit();
+        s.sync_text();
+        let mut provider = sample_catalogue().profiles()[0].clone();
+        provider.base_url = format!("http://{}", listener.local_addr().unwrap());
+        let mut other = provider.clone();
+        other.id = "other-local".into();
+        other.base_url = "http://127.0.0.1:1".into();
+        s.session.services = Catalogue::new(Settings {
+            version: 1,
+            services: vec![other, provider],
+            defaults: [(Capability::Speech, "audio-svc".to_owned())]
+                .into_iter()
+                .collect(),
+        })
+        .unwrap();
+        let prefs = s.draft.prefs_mut(id);
+        prefs.audio_voice = Some("chen".into());
+        prefs.model_id = Some("missing-voice-model".into());
+        s.generate_audio_now(id);
+        assert!(!s.audio_blocking() && !s.jobs.waiting(id));
+        assert!(s.jobs.message.contains("重新选择"));
+        s.draft.prefs_mut(id).model_id = None;
+        assert!(matches!(listener.accept(), Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+        t.ui.poll = Some(crate::studio::poll);
+
+        if options {
+            // Empty non-drama cards keep their action in the composer. Open
+            // the separate parameters editor directly for this second route.
+            t.ui.state.open_audio_generation(id);
+            t.refresh();
+            assert!(t.ui.find("audio-gen-dialog").is_some());
+            let draft = t.ui.state.audio.draft.as_ref().unwrap();
+            assert_eq!(draft.service_id.as_deref(), Some("audio-svc"));
+            assert_eq!(draft.voice.as_deref(), Some("chen"));
+            assert!(draft.preview.is_none());
+            assert!(
+                matches!(listener.accept(), Err(e) if e.kind()==std::io::ErrorKind::WouldBlock)
+            );
+            t.click("audio-gen-confirm");
+        } else {
+            t.click("generate");
+        }
+
+        assert!(t.ui.find("audio-gen-dialog").is_none());
+        let s = &mut t.ui.state;
+        let task = s
+            .jobs
+            .generating_audio(id)
+            .unwrap_or_else(|| panic!("{}", s.jobs.message));
+        assert!(s.jobs.generating(id).is_none());
+        assert!(matches!(
+            s.node_audio_view(s.node(id).unwrap()).status,
+            AudioStatus::Generating { count: 1, .. }
+        ));
+        s.generate_audio_now(id);
+        assert_eq!(s.jobs.generating_audio(id), Some(task));
+        assert_eq!(s.jobs.pending_count(id), 1);
+        let mut stream = speech_request(&listener);
+        if options {
+            let wav = make_pcm_wav(24_000, 1, 12_000);
+            write!(stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                wav.len()).unwrap();
+            stream.write_all(&wav).unwrap();
+        } else {
+            t.click("generate");
+            assert!(matches!(
+                t.ui.state.jobs.receipt(task).unwrap().status,
+                "stopping" | "cancelled" | "interrupted" | "needs_reconciliation"
+            ));
+        }
+        drop(stream);
+        let start = Instant::now();
+        while t.ui.state.jobs.waiting(id) {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(12));
+            t.ui.frame(start.elapsed().as_secs_f64());
+        }
+        let s = &mut t.ui.state;
+        assert_eq!(s.jobs.generating_audio(id), None);
+        assert_eq!(
+            s.node(id).unwrap().audio.is_some(),
+            options,
+            "{}",
+            s.jobs.message
+        );
+        s.stop_audio_generation(id);
+        assert!(!s.audio_blocking() && !s.jobs.waiting(id));
+        assert!(matches!(listener.accept(), Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+        t.dispose();
+    }
+}
+
+fn speech_request(listener: &std::net::TcpListener) -> std::net::TcpStream {
+    use std::io::{BufRead, BufReader, Read};
+    let started = Instant::now();
+    let stream = loop {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        match listener.accept() {
+            Ok((s, _)) => break s,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut headers = reader.by_ref().lines();
+    assert!(
+        headers
+            .next()
+            .unwrap()
+            .unwrap()
+            .starts_with("POST /audio/speech ")
+    );
+    let mut length = None;
+    for line in headers {
+        let field = line.unwrap();
+        if field.is_empty() {
+            break;
+        }
+        if let Some((header, value)) = field.split_once(':') {
+            assert!(!header.eq_ignore_ascii_case("authorization"));
+            if header.eq_ignore_ascii_case("content-length") {
+                length = Some(value.trim().parse::<usize>().unwrap());
+            }
+        }
+    }
+    let mut body = vec![0; length.filter(|n| *n < 8192).unwrap()];
+    reader.read_exact(&mut body).unwrap();
+    let actual: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        actual,
+        json!({"input":"等下一班车","voice":"chen","model":"tts-studio"})
+    );
+    reader.into_inner()
+}

@@ -1,5 +1,5 @@
 //! Unit tests for `text_generate` and `text_generation_status` schema,
-//! permission matrix, explicit consent, batch isolation, and invalid payloads.
+//! permission matrix, explicit refusal, batch isolation, and invalid payloads.
 use paida_core::Session;
 use paida_service::{
     Access, Operation, Permission, catalogue,
@@ -189,15 +189,16 @@ fn text_ops_full_permission_matrix_wire_and_typed() {
                                 "status typed {access:?}"
                             );
 
-                            // Omitted confirm defaults to false and must always be rejected.
-                            assert!(
+                            // Omitting the legacy flag never bypasses the caller's grants.
+                            assert_eq!(
                                 Request::parse(
                                     access,
                                     "text_generate",
                                     json!({"node_id": 1, "instruction": "润色"})
                                 )
-                                .is_err(),
-                                "omitted confirm {access:?}"
+                                .is_ok(),
+                                dir_ok,
+                                "direct request {access:?}"
                             );
                             // Omitted include_images defaults to false and does not need read_media.
                             assert_eq!(

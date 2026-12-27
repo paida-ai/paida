@@ -129,7 +129,6 @@ impl CreationState {
         self.mode = mode;
         self.popover = None;
         self.handoff_note = None;
-        self.confirm_open = false;
         self.error = None;
         self.error_kind = None;
         self.status.clear();

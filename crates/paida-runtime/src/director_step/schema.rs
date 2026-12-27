@@ -244,7 +244,7 @@ pub(crate) fn validate_text_delta(
 }
 
 /// Validate one `propose_generation` object while preserving input order and prompt text.
-/// The project host separately verifies canvas references, cost review and approval.
+/// The project host separately checks references, pricing and submission access.
 pub fn validate_generation_args(args: &Value) -> Result<(), String> {
     validate_json_depth(args, 0)?;
     generation::validate(args)

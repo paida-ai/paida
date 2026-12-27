@@ -119,6 +119,7 @@ fn reviewed_files_are_separate_and_changed_assets_or_options_block_all_uploads()
     assert_eq!(review["fps"], 24);
     assert!(review.get("workflow").is_none());
     let catalogue_info = call(&mut s, full_access(), "generation_services", json!({})).unwrap();
+    assert_eq!(catalogue_info["confirmation_required"], false);
     let public = catalogue_info.to_string();
     assert!(public.contains("reference_to_video"));
     for private in [
@@ -168,7 +169,6 @@ fn reviewed_files_are_separate_and_changed_assets_or_options_block_all_uploads()
     let background = std::thread::spawn(probe).join().unwrap().unwrap();
     assert_eq!(review["input_fingerprint"], background.input_fingerprint);
     let mut approved = args.clone();
-    approved["confirm"] = true.into();
     approved["if_input_fingerprint"] = review["input_fingerprint"].clone();
     let submit =
         |s: &mut Session, input: &Value| call(s, full_access(), "video_generate", input.clone());
@@ -183,7 +183,7 @@ fn reviewed_files_are_separate_and_changed_assets_or_options_block_all_uploads()
             .contains("if_input_fingerprint")
     );
     // Same logical model and creative input. Editing a private default
-    // between review and confirmation must invalidate the previous approval.
+    // between preflight and submission must invalidate the original plan.
     let mut different = s.services.profiles()[0].clone();
     let parameter = different.workflows[0]
         .parameters

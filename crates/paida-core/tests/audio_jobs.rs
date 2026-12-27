@@ -398,7 +398,7 @@ fn audio_plan_metadata_privacy_plugin_quote_and_mismatched_providers() {
     assert_eq!(plan["sends_media"], false);
     assert_eq!(plan["reference_ids"], json!([secret_text_node, img_node]));
     assert!(plan["estimate"].is_null());
-    assert_eq!(plan["confirmation_required"], true);
+    assert_eq!(plan["confirmation_required"], false);
     let plan_raw = plan.to_string();
     assert!(!plan_raw.contains(&mock_url));
     assert!(!plan_raw.contains("mock-audio-key-placeholder-01"));

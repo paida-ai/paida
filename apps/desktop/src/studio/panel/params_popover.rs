@@ -111,6 +111,28 @@ fn choice(key: String, name: String, active: bool, w: f32, h: f32) -> El {
         .cursor(Cursor::Pointer)
 }
 
+fn generation_details(id: crate::canvas::Id, width: f32) -> El {
+    paida_ui::controls::action(
+        "node-generation-options",
+        "生成参数与费用",
+        width,
+        metrics::HIT,
+        move |s: &mut Studio, _| s.open_generation_options(id),
+    )
+    .focus_ring(1.5, 1., c(tone::ROW.focus))
+    .hover_fill(c(tone::ROW.hover))
+    .press_fill(c(tone::ROW.pressed))
+    .radius(radius::CONTROL)
+    .shrink_by(0.)
+    .center()
+    .child(caption(
+        "生成参数与费用",
+        font::CAPTION,
+        font::MEDIUM,
+        tone::INK,
+    ))
+}
+
 pub(super) fn media_params_popover(
     s: &Studio,
     n: &Node,
@@ -139,7 +161,7 @@ pub(super) fn media_params_popover(
             rm.counts,
             rm.values,
             width - space::XL,
-            height - space::XL,
+            height - space::XL - metrics::HIT - space::XXS,
             true,
             move |s, v| {
                 s.pin_node_model(id);
@@ -158,7 +180,8 @@ pub(super) fn media_params_popover(
             .on_wheel_any(|_, _| true)
             .on_magnify(|_: &mut Studio, _, _| true)
             .child(panel_backing(width, height))
-            .child(body.absolute(space::SM, space::SM));
+            .child(generation_details(id, width - space::XL).absolute(space::SM, space::SM))
+            .child(body.absolute(space::SM, space::SM + metrics::HIT + space::XXS));
     }
     let (legal, constrained) = rm
         .constraints
@@ -183,7 +206,7 @@ pub(super) fn media_params_popover(
 
     let pop_w = metrics::MEDIA_PARAMETERS.min(w - left_safe - space::SM);
     let inner = pop_w - 2. * space::MD;
-    let mut sections = Vec::new();
+    let mut sections = vec![(metrics::HIT, generation_details(id, inner))];
     sections.push(choice_section(
         "画面比例",
         inner,

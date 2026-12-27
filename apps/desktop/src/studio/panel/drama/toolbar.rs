@@ -17,7 +17,7 @@ enum Command {
     Scene,
     CopyPath,
     Reveal,
-    StartSound,
+    StopSound,
     StageExport,
     Share(Share),
 }
@@ -187,7 +187,7 @@ impl Toolbar {
                 if busy {
                     buttons.push(Button::direct(
                         "audio-generate",
-                        StartSound,
+                        StopSound,
                         "close",
                         "停止生成",
                         92.,
@@ -392,7 +392,7 @@ impl Toolbar {
                         Command::Scene => s.open_sheet(id, lab::Entry::Scene, true),
                         Command::Reveal => s.reveal_audio_file(id, tx),
                         Command::CopyPath => s.copy_audio_relative_path(id, tx),
-                        Command::StartSound => s.open_audio_generation(id),
+                        Command::StopSound => s.stop_audio_generation(id),
                         Command::StageExport => s.show_stage_export(id, tx),
                         Command::Disabled(_) | Command::Menu(_) | Command::Share(_) => {}
                     }

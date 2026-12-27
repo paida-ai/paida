@@ -2,7 +2,7 @@
 """Replay the text model sheet and director controls with disposable device state.
 
 Uses the native Rune renderer. No network listener, account data or real key.
-The assistant sequence stops at the explicit confirmation and cancels.
+The assistant sequence opens preferences and checks the draft without sending.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ SMALL = (840, 560)
 FLAGS = (
     "text", "vision", "video", "pdf", "structured", "web-search", "mid-system", "tools"
 )
-PREFS = ("prefs", "confirm", "default")
+PREFS = ("prefs", "draft", "default")
 SCENES = (
     "blank", "smart", "empty", "advanced", "manual", "help", "custom",
     "add-level", "invalid", "reset", "saved", "edit", *PREFS
@@ -107,9 +107,9 @@ def recipe(scene, size):
         "saved": bottom + [hit(2.65, "cfg-model-save")],
         "prefs": prefs,
         "default": prefs + [hit(1.68, "director-reasoning-0")],
-        "confirm": prefs + [
+        "draft": prefs + [
             key(1.73, "Escape"), hit(2.14, "director-input"),
-            paste(2.43, "请把纸船的镜头拆成两个动作。"), hit(2.87, "director-send"),
+            paste(2.43, "请把纸船的镜头拆成两个动作。"), hit(2.87, "agent-prefs"),
         ],
     }
     seq = sequences[scene]
@@ -152,10 +152,12 @@ def check_tree(elements, size, scene):
             last = top + h
         for slot in range(4):
             inside(f"director-reasoning-{slot}", "director-reasoning-levels")
-    elif scene == "confirm":
-        inside("director-confirm-card")
-        for field in ("director-confirm-reasoning", "director-confirm-send"):
-            inside(field, "director-confirm-card")
+    elif scene == "draft":
+        inside("director-prefs")
+        inside("director-reasoning-1", "director-prefs")
+        inside("director-send", "assistant")
+        assert not {"director-confirm-card", "director-stop"}.intersection(rows)
+        assert "纸船" in rows["director-input"].get("text", "")
     elif scene == "saved":
         assert "cfg-model-dialog" not in rows
         inside("model-edit-3")
@@ -230,7 +232,7 @@ def film(binary, out):
         hit(20.55, "agent-on"), hit(21.61, "agent-prefs"),
         hit(22.66, "director-reasoning-1"), key(23.54, "Escape"),
         hit(24.09, "director-input"), paste(24.47, "请把纸船的镜头拆成两个动作。"),
-        hit(25.12, "director-send"), move(25.62, 1143, 790),
+        hit(25.12, "agent-prefs"), move(25.62, 1143, 790),
         key(27.03, "Escape"), move(27.44, 642, 440),
     ]
     checkpoints = {
@@ -239,7 +241,7 @@ def film(binary, out):
         11.78: "cfg-level-2", 12.56: "cfg-model-smart", 13.91: "cfg-reasoning-map",
         15.98: "model-edit-3", 16.77: "cfg-model-dialog", 18.67: "cfg-level-2",
         20.27: "agent-on", 22.23: "director-reasoning-levels", 23.2: "director-reasoning-1",
-        24.88: "director-input", 26.53: "director-confirm-reasoning", 27.78: "director-input",
+        24.88: "director-input", 26.53: "director-reasoning-1", 27.78: "director-input",
     }
     with tempfile.TemporaryDirectory(prefix="paida-model-film-") as folder:
         tmp = Path(folder).resolve()
@@ -364,7 +366,7 @@ def main():
     for theme in ("light", "dark"):
         for name in SCENES:
             sizes = [SIZE if name in PREFS else FULL]
-            if name in ("blank", "advanced", "invalid", "prefs", "confirm"):
+            if name in ("blank", "advanced", "invalid", "prefs", "draft"):
                 sizes.append(SMALL)
             for size in sizes:
                 frame = shot(binary, out, name, theme, size, args.scale)

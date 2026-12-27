@@ -302,6 +302,11 @@ class RecorderLogicTests(unittest.TestCase):
             ):
                 self.assertNotIn(stale, keys, f"{name}: stale key in events: {stale}")
 
+        for name in ("send", "answer", "propose"):
+            clicks = [ev["key"] for ev in scenes[name].events if ev.get("type") is None]
+            self.assertNotIn("director-confirm-send", clicks)
+            self.assertEqual(clicks.count("director-send"), 0 if name == "send" else 1)
+
         # Chat opens prefs popover before asserting scope controls.
         self.assertEqual(
             [ev.get("key") for ev in scenes["chat"].events],

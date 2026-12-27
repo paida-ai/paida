@@ -159,11 +159,12 @@ fn first_run_opens_settings_and_returns_to_the_pending_review() {
         return;
     }
     let mut rt = window((840., 560.), false);
-    click(&mut rt, "generate");
-    assert!(rt.find("confirm-generation").is_none());
+    click(&mut rt, "node-params-trigger");
+    click(&mut rt, "node-generation-options");
+    assert!(rt.find("generation-options-submit").is_none());
     click(&mut rt, "setup-provider");
     click(&mut rt, "cfg-close");
-    assert!(rt.find("review-generation").is_some());
+    assert!(rt.find("generation-options").is_some());
     click(&mut rt, "review-close");
     assert!(rt.find("generate").is_some());
     assert!(!rt.state.busy());
@@ -179,19 +180,20 @@ fn switching_service_and_deselecting_references_never_generates_on_click() {
     let size = (1360., 850.);
     let mut rt = window(size, true);
     let starting = rt.state.revision;
-    click(&mut rt, "generate");
+    click(&mut rt, "node-params-trigger");
+    click(&mut rt, "node-generation-options");
     for k in [
         "review-prompt",
         "ref-1",
         "ref-2",
         "next-provider",
-        "confirm-disabled",
+        "generation-options-disabled",
     ] {
         visible(&rt, k, size);
     }
     click(&mut rt, "next-provider");
     click(&mut rt, "ref-2");
-    visible(&rt, "confirm-generation", size);
+    visible(&rt, "generation-options-submit", size);
     click(&mut rt, "ref-1");
     click(&mut rt, "review-prompt");
     rt.ime(rune::Ime::Commit("再试一次".into()));
@@ -209,24 +211,26 @@ fn existing_image_can_be_used_as_reference_or_left_out() {
     }
     let mut rt = window((1360., 850.), true);
     click(&mut rt, "node-body-1");
-    click(&mut rt, "image-generate");
-    assert!(rt.find("review-generation").is_some());
+    click(&mut rt, "node-params-trigger");
+    click(&mut rt, "node-generation-options");
+    assert!(rt.find("generation-options").is_some());
     click(&mut rt, "ref-1");
-    assert!(rt.find("confirm-disabled").is_some());
-    assert!(rt.find("confirm-generation").is_none());
+    assert!(rt.find("generation-options-disabled").is_some());
+    assert!(rt.find("generation-options-submit").is_none());
     click(&mut rt, "review-prompt");
     rt.ime(rune::Ime::Commit("拍摄雨中的电车".into()));
     rt.frame(0.);
-    assert!(rt.find("confirm-generation").is_some());
+    assert!(rt.find("generation-options-submit").is_some());
     click(&mut rt, "review-close");
     click(&mut rt, "add-image");
     click(&mut rt, "generate");
-    assert!(rt.find("review-generation").is_none());
+    assert!(rt.find("generation-options").is_none());
     click(&mut rt, "node-prompt");
     rt.ime(rune::Ime::Commit("车窗上的倒影".into()));
     rt.frame(0.);
-    click(&mut rt, "generate");
-    assert!(rt.find("confirm-generation").is_some());
+    click(&mut rt, "node-params-trigger");
+    click(&mut rt, "node-generation-options");
+    assert!(rt.find("generation-options-submit").is_some());
     assert_eq!(rt.state.jobs.receipts().count(), 0);
 }
 

@@ -14,11 +14,12 @@ import director_generation_fixture as fixture
 DRIVER = runpy.run_path(str(Path(__file__).with_name("check-director-generation.py")))
 recipe = DRIVER["recipe"]
 REVIEW = DRIVER["REVIEW"]
-APPROVE = DRIVER["APPROVE"]
+GENERATE = DRIVER["GENERATE"]
+PARAMETERS = DRIVER["PARAMETERS"]
 
 
 class DirectorGenerationTests(unittest.TestCase):
-    def test_consent_requires_two_different_clicks(self):
+    def test_one_chat_send_and_one_media_click_only_for_explicit_generation(self):
         for phase in DRIVER["PHASES"]:
             with self.subTest(phase=phase):
                 args, events = recipe(phase)
@@ -26,15 +27,19 @@ class DirectorGenerationTests(unittest.TestCase):
                 self.assertEqual(times, sorted(set(times)))
                 clicks = [e["key"] for e in events if e.get("type") is None]
                 self.assertNotIn("director-scope-images", clicks)
-                self.assertEqual("director-confirm-send" in clicks, phase not in DRIVER["PRESEND"])
-                self.assertEqual(clicks.count(REVIEW + "-confirm"), int(phase in DRIVER["SUBMITS"]))
+                self.assertNotIn("director-confirm-send", clicks)
+                self.assertNotIn(REVIEW + "-confirm", clicks)
+                self.assertEqual(clicks.count("director-send"), int(phase not in DRIVER["PRESEND"]))
                 if phase in DRIVER["SUBMITS"]:
-                    self.assertLess(clicks.index("director-confirm-send"), clicks.index(APPROVE))
-                    self.assertLess(clicks.index(APPROVE), clicks.index(REVIEW + "-confirm"))
+                    direct = phase in DRIVER["DIRECT"]
+                    submit = GENERATE if direct else REVIEW + "-submit"
+                    self.assertLess(clicks.index("director-send"), clicks.index(submit))
+                    self.assertEqual(clicks.count(GENERATE) + clicks.count(REVIEW + "-submit"), 1)
+                    self.assertEqual(PARAMETERS in clicks, not direct)
+                    self.assertNotIn(REVIEW + "-recheck", clicks)
                 if phase == "image-done":
                     self.assertEqual(args["resolution"], "2K")
-                    self.assertLess(clicks.index(REVIEW + "-resolution-1"), clicks.index(REVIEW + "-recheck"))
-                    self.assertLess(clicks.index(REVIEW + "-recheck"), clicks.index(REVIEW + "-confirm"))
+                    self.assertLess(clicks.index(REVIEW + "-resolution-1"), clicks.index(REVIEW + "-submit"))
                 if args["kind"] == "video":
                     a, b = [clicks.index("stage3d-generation-source-" + str(i)) for i in (4, 2)]
                     self.assertLess(a, b)
@@ -121,12 +126,12 @@ class DirectorGenerationTests(unittest.TestCase):
 
     def test_reject_out_of_bounds_and_stale_totals(self):
         rows = [{"key": REVIEW + "-" + key, "rect": [0, 0, 30, 30], "label": ""}
-                for key in ("review", "prompt", "service", "model", "recheck", "cancel", "confirm", "cost")]
+                for key in ("settings", "prompt", "service", "model", "recheck", "cancel", "submit", "cost")]
         rows[-1]["label"] = "预估 0.03 USD"
-        rows[-2]["disabled"] = True
+        rows[-2]["label"] = "生成"
         with self.assertRaisesRegex(ValueError, "Stale"):
             DRIVER["inspect"]("changed", rows)
-        rows[-1]["label"] = "修改后需要重新预检"
+        rows[-1]["label"] = "生成时将检查参数和费用"
         DRIVER["inspect"]("changed", rows)
         rows[-1]["rect"][0] = -100
         with self.assertRaisesRegex(ValueError, "bounds"):

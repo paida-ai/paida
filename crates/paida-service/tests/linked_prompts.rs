@@ -561,7 +561,7 @@ fn rejects_invalid_text_refs_and_stale_revision_before_submit() {
 }
 
 #[test]
-fn schema_permissions_and_confirm_gate_text_reference_ids() {
+fn linked_text_uses_generation_grants_and_respects_explicit_refusal() {
     let all = catalogue(full_access());
     for name in ["generation_plan", "image_generate", "video_generate"] {
         let spec = all.iter().find(|s| s.name == name).unwrap();
@@ -598,13 +598,14 @@ fn schema_permissions_and_confirm_gate_text_reference_ids() {
                 allowed
             );
             for name in ["image_generate", "video_generate"] {
-                assert!(
+                assert_eq!(
                     Request::parse(
                         access,
                         name,
                         json!({"node_id": 1, "prompt": "", "text_reference_ids": [2]})
                     )
-                    .is_err()
+                    .is_ok(),
+                    allowed
                 );
                 for confirm in [false, true] {
                     assert_eq!(Request::parse(access, name, json!({"node_id": 1, "prompt": "", "text_reference_ids": [2], "confirm": confirm})).is_ok(), allowed && confirm);

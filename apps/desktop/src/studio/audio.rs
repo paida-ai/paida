@@ -3,7 +3,7 @@
 //! and typed `Operation::parse("audio_plan" | "audio_generate", ...)` requests.
 use super::*;
 use crate::canvas::{Id, Node};
-use paida_core::audio::{AudioCapability, is_safe_audio_path};
+use paida_core::audio::is_safe_audio_path;
 use paida_feature_audio::{
     self as feat, AudioAction, AudioAssetView, AudioCapabilityKind, AudioCatalogModel,
     AudioCatalogProvider, AudioEngine, AudioGenDraft, AudioHost, AudioNodeView, AudioPlanSummary,
@@ -28,14 +28,6 @@ pub(super) struct AudioState {
     copy_pending: Option<Id>,
 }
 
-fn to_feat_cap(cap: AudioCapability) -> AudioCapabilityKind {
-    match cap {
-        AudioCapability::Speech => AudioCapabilityKind::Speech,
-        AudioCapability::Music => AudioCapabilityKind::Music,
-        AudioCapability::SoundEffect => AudioCapabilityKind::SoundEffect,
-    }
-}
-
 fn to_gen_cap(cap: Capability) -> Option<AudioCapabilityKind> {
     match cap {
         Capability::Speech => Some(AudioCapabilityKind::Speech),
@@ -54,6 +46,7 @@ fn build_catalog(catalogue: &Catalogue) -> Vec<AudioCatalogProvider> {
         let models: Vec<AudioCatalogModel> = profile
             .effective_models()
             .into_iter()
+            .filter(|m| m.enabled)
             .filter_map(|m| {
                 let caps: Vec<AudioCapabilityKind> = m
                     .capabilities
@@ -322,11 +315,14 @@ impl AudioHost for Studio {
 
     fn submit_audio(&mut self, request: &AudioRequest, revision: u64) -> Result<u64, String> {
         if !request.confirm {
-            return Err("提交音频生成前必须显式确认".into());
+            return Err("音频生成请求已取消".into());
         }
         let payload = request_json(request, true);
         let op = Operation::parse("audio_generate", payload)?;
-        self.enqueue(op, Some(revision))
+        let task = self.enqueue(op, Some(revision))?;
+        self.stop_competing_media();
+        self.stop_audio_playback();
+        Ok(task)
     }
 
     fn on_audio_action(&mut self, action: AudioAction) {
@@ -359,13 +355,7 @@ impl AudioHost for Studio {
                     self.open_node_popup(id, at);
                 }
             }
-            AudioAction::CancelGeneration(id) => {
-                if let Some(task_id) = self.session.jobs.generating(id) {
-                    self.edit(Operation::Cancel(paida_service::operations::Task {
-                        task_id,
-                    }));
-                }
-            }
+            AudioAction::CancelGeneration(id) => self.stop_audio_generation(id),
         }
     }
 }
@@ -410,66 +400,118 @@ impl Studio {
         None
     }
 
-    pub(super) fn open_audio_generation(&mut self, id: Id) {
-        self.sync_text();
-        let (is_audio, initial_cap, prompt) = {
-            let Some(node) = self.session.board.get(id) else {
-                return;
-            };
-            (
-                node.kind == Kind::Audio,
-                node.audio
-                    .as_ref()
-                    .and_then(|a| a.capability)
-                    .map(to_feat_cap)
-                    .unwrap_or(AudioCapabilityKind::Speech),
-                node.prompt.clone(),
-            )
-        };
-        if !is_audio {
-            return;
-        }
-        if let Some(task_id) = self.session.jobs.generating(id) {
+    /// Stop is always a separate action. If the old task just finished, a
+    /// stale stop click must never create a new request.
+    pub(super) fn stop_audio_generation(&mut self, id: Id) {
+        if let Some(task_id) = self.session.jobs.generating_audio(id) {
             self.edit(Operation::Cancel(paida_service::operations::Task {
                 task_id,
             }));
-            return;
         }
-        self.deck.stop();
-        self.reconcile();
-        self.audio.catalog = build_catalog(&self.session.services);
-        let prefs = self.draft.prefs_for(id).cloned();
-        let cap = prefs
-            .as_ref()
-            .and_then(|p| p.audio_cap)
-            .unwrap_or(initial_cap);
-        let req_id = self.next_audio_request_id(id);
+    }
+
+    fn audio_parameters(
+        &self,
+        id: Id,
+        request_id: String,
+        catalog: &[AudioCatalogProvider],
+    ) -> Result<AudioGenDraft, String> {
+        let node = self.session.node(id)?;
+        if node.kind != Kind::Audio {
+            return Err("请选择音频节点".into());
+        }
+        // Use exactly the service, voice and duration shown by both canvas
+        // layouts. A catalog's first model is not necessarily the default.
+        let selected = panel::composer::resolve_audio(self, node);
         let mut draft = AudioGenDraft::new(
             id,
             self.session.revision,
-            &prompt,
-            cap,
-            req_id,
-            &self.audio.catalog,
+            &node.prompt,
+            selected.cap,
+            request_id,
+            catalog,
         );
-        if let Some(p) = prefs {
-            if let Some(sid) = p.service_id
-                && self.audio.catalog.iter().any(|svc| svc.id == sid)
-            {
-                draft.service_id = Some(sid);
-            }
-            if let Some(mid) = p.model_id {
-                draft.model_id = Some(mid);
-            }
-            if cap == AudioCapabilityKind::Speech {
-                if let Some(v) = p.audio_voice {
-                    draft.voice = Some(v);
+        if let Some(service) = selected.profile {
+            draft.select_service(service.id.clone(), catalog);
+        }
+        if let Some(model) = selected.model {
+            draft.select_model(model.id, catalog);
+            if let Some(voice) = selected.voice {
+                if model.voices.is_empty() {
+                    draft.custom_voice = rune::TextEdit::new(voice);
+                } else {
+                    draft.voice = Some(voice);
                 }
-            } else if let Some(sec) = p.audio_seconds {
-                draft.seconds = Some(sec);
+            }
+            if selected.seconds.is_some() {
+                draft.seconds = selected.seconds;
             }
         }
+        Ok(draft)
+    }
+
+    /// Called only by an explicit Generate action. Leave the request id empty
+    /// so the core also guards an outstanding task by its actual parameters.
+    pub(super) fn generate_audio_now(&mut self, id: Id) {
+        if self.audio_blocking()
+            || self.gen_ui.visible()
+            || self.project_transition_pending()
+            || self.session.jobs.waiting(id)
+        {
+            return;
+        }
+        if self.draft.owner == Some(id) && self.draft.input.is_composing() {
+            self.session.jobs.note("请先完成输入");
+            return;
+        }
+        let edited = (self.draft.owner == Some(id)).then(|| self.draft.input.text.clone());
+        self.sync_text();
         self.draft.close_popover();
+        let result = (|| {
+            let catalog = build_catalog(&self.session.services);
+            let draft = self.audio_parameters(id, String::new(), &catalog)?;
+            if edited
+                .as_deref()
+                .is_some_and(|text| text != draft.prompt.text)
+            {
+                return Err("音频内容已变化，请检查后再生成".to_owned());
+            }
+            if let Some(prefs) = self.draft.prefs_for(id)
+                && (prefs
+                    .service_id
+                    .as_ref()
+                    .is_some_and(|sid| Some(sid) != draft.service_id.as_ref())
+                    || prefs
+                        .model_id
+                        .as_ref()
+                        .is_some_and(|mid| Some(mid) != draft.model_id.as_ref()))
+            {
+                return Err("原音频模型已不可用，请重新选择音频模型".to_owned());
+            }
+            let request = draft.generation_request(&catalog)?;
+            self.submit_audio(&request, draft.revision)
+        })();
+        if let Err(error) = result {
+            self.session.jobs.note(error);
+        }
+    }
+
+    /// Explicit parameter and audio-type controls still open the optional
+    /// editor. Opening, closing and estimating never schedule generation.
+    pub(super) fn open_audio_generation(&mut self, id: Id) {
+        if self.session.jobs.waiting(id) {
+            return;
+        }
+        self.sync_text();
+        let catalog = build_catalog(&self.session.services);
+        let request_id = self.next_audio_request_id(id);
+        let Ok(draft) = self.audio_parameters(id, request_id, &catalog) else {
+            return;
+        };
+        self.deck.stop();
+        self.reconcile();
+        self.draft.close_popover();
+        self.audio.catalog = catalog;
         self.audio.draft = Some(draft);
     }
 
@@ -566,7 +608,7 @@ impl Studio {
             peaks: a.peaks.clone(),
             sample_rate: a.sample_rate,
             channels: a.channels,
-            capability: a.capability.map(to_feat_cap),
+            capability: a.capability.map(panel::composer::to_feat_audio_cap),
             file_label: a
                 .file
                 .file_name()
@@ -578,7 +620,7 @@ impl Studio {
             AudioStatus::NeedsReconcile { count: rec_count }
         } else if self.session.jobs.waiting(id) {
             let pending_n = self.session.jobs.pending_count(id);
-            if let Some(task) = self.session.jobs.generating(id) {
+            if let Some(task) = self.session.jobs.generating_audio(id) {
                 let pct = self.session.jobs.receipt(task).and_then(|r| r.percent);
                 AudioStatus::Generating {
                     count: pending_n.max(1),

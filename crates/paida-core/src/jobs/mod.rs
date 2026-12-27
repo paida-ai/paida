@@ -151,6 +151,12 @@ impl Jobs {
             matches!(dest, Destination::Generate(target) if *target == id).then_some(task)
         })
     }
+    /// A sound job can be stopped from the node without cancelling an import.
+    pub fn generating_audio(&self, id: Id) -> Option<Id> {
+        self.waiting.iter().find_map(|(&task, (dest, _))| {
+            matches!(dest, Destination::AudioGenerate(target) if *target == id).then_some(task)
+        })
+    }
     /// First generating task for `id` that is not already in `"stopping"` state.
     pub fn active_generating(&self, id: Id) -> Option<Id> {
         self.waiting.iter().find_map(|(&task, (dest, _))| {

@@ -36,7 +36,7 @@ pub(super) use settings::{
 };
 use std::time::Instant;
 use submit::Review;
-pub(super) use submit_view::confirmation_view;
+pub(super) use submit_view::generation_options_view;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::studio) enum CreateMode {
@@ -84,7 +84,9 @@ pub(super) struct Services {
     standalone: bool,
     pub(in crate::studio::services) active_kind: ProviderKind,
     editor: Option<Form>,
+    /// Only the optional settings panel lives here. A generate click never opens it.
     pub review: Option<Review>,
+    direct: submit::DirectSubmissions,
     pub(super) generation: Option<director_generation::Dialog>,
     saving: Option<Receiver<Finish>>,
     saving_meta: Option<SavingMeta>,
@@ -108,6 +110,7 @@ impl Default for Services {
             active_kind: ProviderKind::Media,
             editor: None,
             review: None,
+            direct: Default::default(),
             generation: None,
             saving: None,
             saving_meta: None,
@@ -322,16 +325,11 @@ impl Studio {
                 let cs = &mut self.gen_ui.creation;
                 if cs.wire_open {
                     cs.wire_open = false;
-                    tx.focus("create-confirm-preview", true);
+                    tx.focus("create-prompt-preview", true);
                     tx.instant();
                     return Some(true);
                 }
-                if cs.confirm_open {
-                    cs.confirm_open = false;
-                    cs.frozen_review = None;
-                    tx.instant();
-                    return Some(true);
-                } else if cs.popover.is_some() {
+                if cs.popover.is_some() {
                     cs.popover = None;
                     tx.instant();
                     return Some(true);
@@ -355,7 +353,8 @@ impl Studio {
             .review
             .as_mut()
             .is_some_and(|r| r.poll_probe(tx));
-        a || b || review || media
+        let submitted = self.poll_direct_submissions(tx);
+        a || b || review || media || submitted
     }
 
     pub(super) fn creation_page(&self, w: f32, h: f32) -> El {

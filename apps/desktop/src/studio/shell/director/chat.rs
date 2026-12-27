@@ -286,7 +286,6 @@ pub(super) fn sync_director_state(s: &mut Studio) {
 
     if root_changed {
         let composer = s.shell.work.slots.get_or_default(&DIRECTOR_COMPOSER);
-        composer.clear_consent();
         composer.suspend_overlays();
         s.shell
             .work
@@ -360,13 +359,6 @@ pub(super) fn sync_director_state(s: &mut Studio) {
     }
 
     sync_director_context(s);
-    if !s.shell.work.refs.is_empty() {
-        s.shell
-            .work
-            .slots
-            .get_or_default(&DIRECTOR_COMPOSER)
-            .clear_consent();
-    }
     refresh_preview_cache(s);
 }
 
@@ -487,7 +479,28 @@ impl Studio {
     }
 
     pub(super) fn director_dispatch_composer(&mut self, event: ComposerEvent, tx: &mut Tx) {
+        let sender = |s: &Studio| {
+            let signature = s
+                .shell
+                .work
+                .slots
+                .get(&DIRECTOR_RT)
+                .map(|rt| rt.last_services_sig);
+            (signature, current_thread_context(s))
+        };
+        let before = matches!(event, ComposerEvent::Submit(_)).then(|| sender(self));
         sync_director_state(self);
+        // A catalogue or thread change during dispatch must not redirect the
+        // user's draft to a different recipient on the same click.
+        if before.is_some_and(|old| old != sender(self)) {
+            self.apply_composer_effects(
+                vec![ComposerEffect::ShowBlocked(
+                    "对话或模型已变化，请检查输入后重试".into(),
+                )],
+                tx,
+            );
+            return;
+        }
         if matches!(
             event,
             ComposerEvent::TogglePicker
@@ -543,13 +556,15 @@ impl Studio {
     }
 
     pub(in crate::studio::shell) fn submit_director_chat(&mut self, tx: &mut Tx) {
+        if tx.key_repeat()
+            || self.project_transition_pending()
+            || self.shell.work.message.is_composing()
+            || self.session.director_busy()
+        {
+            return;
+        }
         let draft = draft_snapshot(self);
         self.director_dispatch_composer(ComposerEvent::Submit(draft), tx);
-    }
-
-    pub(super) fn confirm_director_send(&mut self, tx: &mut Tx) {
-        let draft = draft_snapshot(self);
-        self.director_dispatch_composer(ComposerEvent::ConfirmSend(draft), tx);
     }
 
     fn send_director_chat(
@@ -597,11 +612,6 @@ impl Studio {
                 tx.wake_after(Duration::from_millis(25));
             }
             Err(err) => {
-                self.shell
-                    .work
-                    .slots
-                    .get_or_default(&DIRECTOR_COMPOSER)
-                    .clear_consent();
                 self.shell.work.slots.get_or_default(&DIRECTOR_RT).notice = Some(err.clone());
                 self.session.jobs.note(err);
             }
@@ -609,10 +619,6 @@ impl Studio {
     }
 
     pub(super) fn director_dispatch_mention(&mut self, event: MentionsEvent, tx: &mut Tx) {
-        let mutates_refs = matches!(
-            event,
-            MentionsEvent::Add(_) | MentionsEvent::Remove(_) | MentionsEvent::ClearAll
-        );
         let effects = {
             let mut adapter = MentionsAdapter {
                 studio: self,
@@ -620,13 +626,6 @@ impl Studio {
             };
             mentions_feat::step(&mut adapter, event)
         };
-        if mutates_refs {
-            self.shell
-                .work
-                .slots
-                .get_or_default(&DIRECTOR_COMPOSER)
-                .clear_consent();
-        }
         for effect in effects {
             match effect {
                 MentionsEffect::Notify(msg) => {

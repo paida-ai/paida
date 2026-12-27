@@ -1,5 +1,5 @@
 //! Exercise the actual stage, director SSE, local price review, media POSTs,
-//! asynchronous publishing and durable approval using only loopback services.
+//! asynchronous publishing and durable submission using only loopback services.
 #[path = "director_generation/loopback.rs"]
 mod loopback;
 #[path = "director_generation/scene.rs"]
@@ -100,14 +100,14 @@ fn exercise(base: &Path) {
         let record: Value = serde_json::from_str(&note.text).unwrap();
         assert_eq!(record["call_id"], call.as_str());
         assert_eq!(record["affected_nodes"], json!([review.estimate.node_id]));
-        let confirmation = record["note"].as_str().unwrap();
+        let submission = record["note"].as_str().unwrap();
         if let Some(quote) = &review.estimate.estimate {
-            assert!(confirmation.contains(&format!("确认时预估 {} {}", quote.amount, quote.unit)));
+            assert!(submission.contains(&format!("提交时预估 {} {}", quote.amount, quote.unit)));
         } else {
-            assert!(confirmation.contains("已接受未知费用"));
+            assert!(submission.contains("服务未提供报价"));
         }
         assert_eq!(
-            confirmation.contains("已调整提示词"),
+            submission.contains("已调整提示词"),
             msg.proposals[0].arguments["prompt"].as_str() != Some(review.preview.prompt.as_str())
         );
         let task = record["task_id"].as_u64().unwrap();

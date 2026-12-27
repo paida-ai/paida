@@ -1,4 +1,4 @@
-"""Replay the 12.8 model editor, reference consent and live progress on the record binary.
+"""Replay the 12.8 model editor, direct submission and live progress on the record binary.
 
 Uses only the committed tram still and temporary projects. Generation is not
 granted to MCP. The one-shot mock binds an ephemeral IPv4 loopback port and
@@ -337,12 +337,14 @@ SCENES = ("models", "reference", "anchors", "fixed", "shot", "review", "progress
 def actions_for(scene: str, size: tuple[int, int]) -> list:
     width, height = size
     if scene in ("review", "progress", "tasks"):
-        steps = ["fit", "handle-2", "generate"]
-        if scene != "review":
+        steps = ["fit", "handle-2"]
+        if scene == "review":
+            steps.extend(["node-params-trigger", "node-generation-options"])
+        else:
             # A normal "working" badge can mean upload, queue or reconnecting.
             # Await the measured indicator, which only exists for an actual
             # numeric event. Virtual replay time cannot stand in for the WS.
-            steps.extend(["confirm-generation", {
+            steps.extend(["generate", {
                 "type": "move", "key": "working-percent-2", "wait_s": 16,
             }])
             if scene == "tasks":
@@ -479,10 +481,10 @@ class Evidence:
                               prefix + "detail")
 
     def review(self) -> None:
-        area = "review-generation"
+        area = "generation-options"
         self.item(area)
-        title = next((e for e in self.elements if label(e) == "确认全能参考 / 添加候选"), None)
-        check(title, "missing all-reference confirmation title")
+        title = next((e for e in self.elements if label(e) == "全能参考 / 视频生成参数"), None)
+        check(title, "missing all-reference options title")
         self.item("review-title", within=area, row=title)
         self.item("ref-1", "站台", within=area)
         self.item("review-mode-reference", "全能参考", within=area)
@@ -490,13 +492,14 @@ class Evidence:
         self.item("review-summary", "16:9", "448P", "768 × 448", "124 帧", "5.17 秒",
                   "费用未知", within=area)
         self.item("review-parameters-open", within=area)
-        self.item("confirm-generation", "确认发送", within=area)
+        self.item("generation-options-submit", "开始生成", within=area)
         self.item("back-canvas", within=area)
         self.disjoint("review-mode-reference", "review-mode-first_last_frame",
                       "review-parameters-open", "ref-1", "review-summary",
-                      "confirm-generation", "back-canvas")
+                      "generation-options-submit", "back-canvas")
 
     def progress(self) -> None:
+        check("generation-options" not in self.by_key, "generate opened a second submission step")
         self.item("node-body-2")
         status = "采样 3/8 步 · 38%"
         self.item("working-2", status, within="node-body-2")

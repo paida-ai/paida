@@ -73,7 +73,7 @@ fn native_and_remote_edits_share_one_project_history_and_save() {
 }
 
 #[test]
-fn native_and_wire_calls_require_a_grant_and_explicit_generation_consent() {
+fn native_and_wire_media_commands_require_a_grant_and_respect_explicit_refusal() {
     use paida_service::operations::Generate;
     for grant in [false, true] {
         for confirm in [false, true] {
@@ -141,6 +141,141 @@ fn native_and_wire_calls_require_a_grant_and_explicit_generation_consent() {
             }
         }
     }
+}
+
+#[test]
+fn submit_defaults_apply_only_to_authorized_generation_commands() {
+    let caller = Access {
+        write: true,
+        allow_generation: true,
+        allow_director: true,
+        ..Access::default()
+    };
+    let ops = paida_service::catalogue(caller);
+    for (name, args) in [
+        ("image_generate", json!({"node_id":1,"prompt":"窗边"})),
+        ("video_generate", json!({"node_id":1,"prompt":"镜头推进"})),
+        ("image_retouch", json!({"node_id":1,"mode":"inpaint"})),
+        ("panorama_create", json!({"node_id":1,"method":"extend"})),
+        (
+            "audio_generate",
+            json!({"node_id":1,"prompt":"雨声","capability":"sound_effect"}),
+        ),
+        ("director_send", json!({"prompt":"列出机位"})),
+        ("text_generate", json!({"node_id":1,"instruction":"润色"})),
+        (
+            "director_generation_submit",
+            json!({
+                "thread_id":1,"message_id":2,"call_id":"proposal","plan_id":"local-plan"
+            }),
+        ),
+    ] {
+        let spec = ops.iter().find(|spec| spec.name == name).unwrap();
+        let schema = &spec.input_schema;
+        assert_eq!(schema["properties"]["confirm"]["default"], true, "{name}");
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("confirm"))
+        );
+        let direct = |access| Request::parse(access, name, args.clone()).is_ok();
+        assert!(direct(caller), "{name}");
+        assert!(
+            !direct(Access {
+                write: false,
+                ..caller
+            }),
+            "{name}"
+        );
+        assert!(
+            !direct(Access {
+                allow_generation: false,
+                ..caller
+            }),
+            "{name}"
+        );
+        assert_eq!(
+            direct(Access {
+                allow_director: false,
+                ..caller
+            }),
+            spec.permission != paida_service::Permission::Director,
+            "{name}"
+        );
+        for value in [
+            json!(true),
+            json!(false),
+            json!(null),
+            json!(0),
+            json!("true"),
+        ] {
+            let mut old = args.clone();
+            old["confirm"] = value.clone();
+            assert_eq!(
+                Request::parse(caller, name, old).is_ok(),
+                value == true,
+                "{name} {value}"
+            );
+        }
+        let mut override_attempt = args;
+        override_attempt["credential"] = json!("untrusted");
+        assert!(
+            Request::parse(caller, name, override_attempt).is_err(),
+            "{name}"
+        );
+    }
+
+    // A direct request never opts the caller into sending protected media.
+    for (name, args) in [
+        (
+            "text_generate",
+            json!({"node_id":1,"instruction":"润色","include_images":true}),
+        ),
+        (
+            "director_send",
+            json!({"prompt":"参考","include_images":true}),
+        ),
+        (
+            "video_generate",
+            json!({"node_id":1,"video_reference_ids":[2]}),
+        ),
+        (
+            "video_generate",
+            json!({"node_id":1,"audio_reference_ids":[2]}),
+        ),
+    ] {
+        assert!(
+            Request::parse(caller, name, args.clone()).is_err(),
+            "{name}"
+        );
+        assert!(
+            Request::parse(
+                Access {
+                    read_media: true,
+                    ..caller
+                },
+                name,
+                args
+            )
+            .is_ok(),
+            "{name}"
+        );
+    }
+    // Offline image changes still use only write permission.
+    let writer = Access {
+        write: true,
+        ..Access::default()
+    };
+    assert!(Request::parse(writer, "image_retouch", json!({"node_id":1,"mode":"tint"})).is_ok());
+    assert!(
+        Request::parse(
+            writer,
+            "panorama_create",
+            json!({"node_id":1,"method":"frame"})
+        )
+        .is_ok()
+    );
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Exercise the two independent editors through the actual Rune focus and
-//! pointer paths. These cases must never reach a generation service.
+//! pointer paths. The only provider used here is a disconnected local port.
 use super::*;
 
 const IDEA: &str = "请把石桥写在第一个镜头。";
@@ -39,7 +39,7 @@ fn local_only(ui: &mut Runtime<Studio>, revision: u64) {
 }
 
 #[test]
-fn review_and_escape_leave_instruction_separate_from_body() {
+fn writing_options_and_escape_leave_instruction_separate_from_body() {
     let env = TrialEnv::new("writing-scope");
     let size = (840., 560.);
     let mut ui = fixture(&env, size, false);
@@ -50,45 +50,40 @@ fn review_and_escape_leave_instruction_separate_from_body() {
     assert!(ui.state.text_card_busy());
     assert_eq!(ui.state.node(id).unwrap().prompt, BODY);
     assert_eq!(ui.state.instruction(id).text, IDEA);
-    ui.key(KeyEvent {
-        key: Key::Enter,
-        mods: Mods {
-            cmd: true,
-            ..Mods::default()
-        },
-    });
-    step(&mut ui);
+    click(&mut ui, "text-options");
     within(
         &ui,
         &[
-            "text-review-card",
-            "text-review-model",
-            "text-review-instruction",
+            "text-options-card",
+            "text-options-model",
+            "text-options-instruction",
             "text-include-body",
-            "text-cancel-send",
-            "text-confirm-send",
+            "text-options-done",
         ],
         size,
     );
     assert!(ui.state.text_card_busy());
     click(&mut ui, "text-include-body");
     press_key(&mut ui, Key::Escape);
-    assert!(ui.find("text-review-card").is_none());
-    click(&mut ui, "text-generate");
-    click(&mut ui, "text-cancel-send");
+    assert!(ui.find("text-options-card").is_none());
+    assert!(ui.find("text-confirm-send").is_none());
+    click(&mut ui, "text-options");
+    click(&mut ui, "text-include-body");
+    click(&mut ui, "text-options-done");
+    assert!(ui.find("text-options-card").is_none());
     assert_eq!(ui.state.node(id).unwrap().prompt, BODY);
     assert_eq!(ui.state.instruction(id).text, IDEA);
     local_only(&mut ui, rev);
 }
 
 #[test]
-fn confirmed_scope_never_replaces_text_that_changed_while_review_was_open() {
+fn stale_text_options_do_not_apply_or_replace_an_externally_edited_body() {
     let env = TrialEnv::new("writing-changed");
     let mut ui = fixture(&env, (1370., 932.), true);
     let id = ui.state.selected[0];
     enter(&mut ui, "node-prompt", IDEA);
-    click(&mut ui, "text-generate");
-    assert!(ui.find("text-review-card").is_some());
+    click(&mut ui, "text-options");
+    assert!(ui.find("text-options-card").is_some());
     assert!(ui.find("text-include-body").is_none());
     ui.state
         .session
@@ -96,13 +91,62 @@ fn confirmed_scope_never_replaces_text_that_changed_while_review_was_open() {
         .unwrap();
     let rev = ui.state.session.revision;
     step(&mut ui);
-    click(&mut ui, "text-confirm-send");
-    assert!(ui.find("text-review-card").is_some());
+    click(&mut ui, "text-options-done");
+    assert!(ui.find("text-options-card").is_some());
     press_key(&mut ui, Key::Escape);
     assert_eq!(ui.state.draft.input.text, BODY);
     assert_eq!(ui.state.node(id).unwrap().prompt, BODY);
     assert_eq!(ui.state.instruction(id).text, IDEA);
     local_only(&mut ui, rev);
+}
+
+#[test]
+fn text_button_and_keyboard_start_one_job_without_a_second_dialog() {
+    for shortcut in [false, true] {
+        let env = TrialEnv::new("writing-submit");
+        let mut ui = fixture(&env, (1370., 932.), shortcut);
+        let id = ui.state.selected[0];
+        set_body(&mut ui);
+        enter(&mut ui, "node-prompt", IDEA);
+        let rev = ui.state.session.revision;
+        if shortcut {
+            ui.repeat_key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods {
+                    cmd: true,
+                    ..Default::default()
+                },
+            });
+            step(&mut ui);
+            local_only(&mut ui, rev);
+            ui.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods {
+                    cmd: true,
+                    ..Default::default()
+                },
+            });
+            step(&mut ui);
+        } else {
+            click(&mut ui, "text-options");
+            click(&mut ui, "text-include-body");
+            click(&mut ui, "text-options-done");
+            assert_eq!(ui.state.session.jobs.receipts().count(), 0);
+            click(&mut ui, "text-generate");
+        }
+        assert!(ui.find("text-review-card").is_none());
+        assert!(ui.find("text-options-card").is_none());
+        assert_eq!(ui.state.session.jobs.receipts().count(), 1);
+        let start = Instant::now();
+        while ui.state.session.jobs.waiting(id) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            ui.frame(0.05);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(ui.state.session.jobs.receipts().count(), 1);
+        assert_eq!(ui.state.node(id).unwrap().prompt, BODY);
+        assert_eq!(ui.state.instruction(id).text, IDEA);
+    }
 }
 
 #[test]

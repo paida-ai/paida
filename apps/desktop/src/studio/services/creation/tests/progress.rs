@@ -1,4 +1,4 @@
-//! Exercise the real desktop approval, provider and receipt paths. The local
+//! Exercise the desktop submission, provider and receipt paths. The local
 //! listener only returns our repository sample and cannot submit work elsewhere.
 use super::*;
 use crate::studio::tasks::LiveProgress;
@@ -229,7 +229,8 @@ fn canvas_and_task_center_follow_measured_steps_and_clear_them_during_save() {
         rt.invalidate();
         rt.frame(0.02);
         click(&mut rt, "generate");
-        click(&mut rt, "confirm-generation");
+        assert!(rt.state.gen_ui.review.is_none());
+        assert!(rt.find("generation-options").is_none());
         let task = rt.state.session.jobs.generating(node).unwrap();
         wait_for(&mut rt, |s| {
             s.jobs.receipt(task).unwrap().external_id.is_some()
@@ -402,6 +403,95 @@ fn parallel_video_tasks_keep_canvas_order_and_locate_the_origin_across_pages() {
     });
 }
 
+fn generation_shortcut(rt: &mut Runtime<Studio>, command: bool) {
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Enter,
+        mods: rune::Mods {
+            cmd: command,
+            ctrl: !command,
+            ..Default::default()
+        },
+    });
+    rt.frame(0.02);
+}
+
+#[test]
+fn standalone_shortcut_sends_the_current_video_once_and_never_retries_a_refusal() {
+    isolated(|| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (_tmp, mut rt) = boot((1370., 932.), true, Some(CreateMode::Video));
+        let mut p = profile();
+        p.base_url = format!("http://{}", listener.local_addr().unwrap());
+        rt.state.session.services = fixtures::catalogue(p);
+        rt.poll = Some(crate::studio::poll);
+        input(&mut rt, "雨中回头");
+        generation_shortcut(&mut rt, false);
+        assert!(rt.state.gen_ui.creation.error.is_some());
+        assert!(rt.state.gen_ui.creation.active_job.is_none());
+        rt.state.gen_ui.creation.refs.push(image(81));
+        update(&mut rt);
+        click(&mut rt, "create-expand-toggle");
+        click(&mut rt, "create-prompt-preview");
+        generation_shortcut(&mut rt, true);
+        assert!(rt.state.gen_ui.creation.active_job.is_none());
+        assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+        click(&mut rt, "create-wire-back");
+        click(&mut rt, "create-prompt");
+        generation_shortcut(&mut rt, true);
+        let job = rt.state.gen_ui.creation.active_job.as_ref().unwrap();
+        let seed = job.workflow.as_ref().unwrap().seed.unwrap();
+        assert!(rt.find("create-confirm-dialog").is_none());
+
+        let start = Instant::now();
+        for expected in ["/upload/image", "/ws", "/prompt"] {
+            let mut stream = loop {
+                assert!(
+                    start.elapsed() < Duration::from_secs(12),
+                    "waiting for {expected}"
+                );
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            let (path, body) = request(&mut stream);
+            assert_eq!(path, expected);
+            match path.as_str() {
+                "/upload/image" => respond(
+                    stream,
+                    "200 OK",
+                    json!({"type":"input","name":"still.png","subfolder":"fixture"}),
+                ),
+                "/ws" => respond(stream, "404 Not Found", json!({})),
+                "/prompt" => {
+                    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let graph = &payload["prompt"];
+                    assert_eq!(graph["1"]["inputs"]["value"], "雨中回头");
+                    assert_eq!(graph["10"]["inputs"]["image"], "fixture/still.png");
+                    assert_eq!(graph["30"]["inputs"]["seed"], seed);
+                    respond(
+                        stream,
+                        "400 Bad Request",
+                        json!({"error":"fixture rejected"}),
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+        wait_for(&mut rt, |s| s.gen_ui.creation.active_job.is_none());
+        let cs = &rt.state.gen_ui.creation;
+        assert!(cs.error.is_some());
+        assert_eq!(cs.history.len(), 1);
+        assert_eq!(cs.history[0].status, HistoryStatus::Failed);
+        assert_eq!(cs.prompt.text, "雨中回头");
+        assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    });
+}
+
 #[test]
 fn standalone_falls_back_to_scoped_status_and_receives_the_same_prompt_once() {
     isolated(|| {
@@ -411,7 +501,15 @@ fn standalone_falls_back_to_scoped_status_and_receives_the_same_prompt_once() {
         service.attach(&mut rt);
         input(&mut rt, "细雨的站台");
         click(&mut rt, "create-send-btn");
-        click(&mut rt, "create-confirm-send");
+        let id = rt.state.gen_ui.creation.active_job.as_ref().unwrap().id;
+        assert_eq!(rt.state.gen_ui.creation.selected_history, Some(id));
+        assert!(rt.find("create-confirm-dialog").is_none());
+        // A second shortcut must not schedule or stop an existing request.
+        input(&mut rt, "继续编辑下一稿");
+        generation_shortcut(&mut rt, false);
+        let current = rt.state.gen_ui.creation.active_job.as_ref().unwrap();
+        assert_eq!(current.id, id);
+        assert!(!current.stop.load(Ordering::Acquire));
         wait_for(&mut rt, |s| {
             s.gen_ui
                 .creation
@@ -426,7 +524,12 @@ fn standalone_falls_back_to_scoped_status_and_receives_the_same_prompt_once() {
         service.advance(4);
         wait_for(&mut rt, |s| s.gen_ui.creation.active_job.is_none());
         service.server.join().unwrap();
-        let entry = &rt.state.gen_ui.creation.history[0];
+        let cs = &rt.state.gen_ui.creation;
+        assert_eq!(cs.history.len(), 1);
+        assert!(cs.prompt.text.contains("继续编辑下一稿"));
+        let entry = &cs.history[0];
+        assert_eq!(entry.id, id);
+        assert_eq!(entry.prompt, "细雨的站台");
         assert_eq!(entry.status, HistoryStatus::Succeeded, "{:?}", entry.error);
         assert!(entry.temp_path.as_ref().unwrap().is_file());
     });

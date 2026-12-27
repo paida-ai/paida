@@ -28,8 +28,11 @@ pub(super) fn dock(
 ) -> El {
     let cs = &s.gen_ui.creation;
     let expanded = cs.expanded_input;
+    let mode = cs.mode;
     let busy = cs.active_job.is_some();
-    let ready = !cs.prompt.text.trim().is_empty() && cs.loading_reference.is_none();
+    let ready = !cs.prompt.text.trim().is_empty()
+        && cs.loading_reference.is_none()
+        && !cs.prompt.is_composing();
     let wide = dock_w >= 741.;
     let bar_y = dock_h - 48.;
 
@@ -132,6 +135,35 @@ pub(super) fn dock(
             .child(strip)
             .child(
                 controls::tool(
+                    "create-prompt-preview",
+                    "eye",
+                    "查看完整提示词",
+                    30.,
+                    30.,
+                    if ready {
+                        controls::Style::Plain
+                    } else {
+                        controls::Style::Disabled
+                    },
+                    |s: &mut Studio, tx| match s.creation_wire_prompt() {
+                        Ok(_) => {
+                            let cs = &mut s.gen_ui.creation;
+                            cs.stop_preview();
+                            cs.popover = None;
+                            cs.wire_open = true;
+                            tx.focus("create-wire-back", true);
+                        }
+                        Err(error) => {
+                            s.gen_ui.creation.error = Some(error);
+                            s.gen_ui.creation.error_kind =
+                                Some(paida_generation::ErrorKind::Rejected);
+                        }
+                    },
+                )
+                .absolute(dock_w - 80., 10.),
+            )
+            .child(
+                controls::tool(
                     "create-expand-toggle",
                     "collapse",
                     "收起输入区",
@@ -202,7 +234,7 @@ pub(super) fn dock(
             c(PLACEHOLDER),
         )
         .on_edit(|s: &mut Studio| {
-            s.gen_ui.creation.frozen_review = None;
+            s.gen_ui.creation.wire_open = false;
             &mut s.gen_ui.creation.prompt
         })
         .on_key_preview(move |s: &mut Studio, k, tx| {
@@ -225,8 +257,9 @@ pub(super) fn dock(
                 return true;
             }
             if (k.mods.ctrl || k.mods.cmd) && k.key == Key::Enter {
-                s.begin_creation_review();
-                tx.instant();
+                if !tx.key_repeat() && s.gen_ui.creation.popover.is_none() {
+                    s.submit_creation(mode, tx);
+                }
                 return true;
             }
             false
@@ -510,32 +543,33 @@ pub(super) fn dock(
             bx += width + space::XXS;
         }
     }
-    if dock_w - bx > 125. {
-        let footer_tag = if let Some((prof, ref m)) = selected
-            && prof.driver == Driver::Plugin
-        {
-            let cap = if m.capabilities.contains(&cs.active_capability()) {
-                cs.active_capability()
-            } else {
-                m.capabilities
-                    .first()
-                    .copied()
-                    .unwrap_or_else(|| cs.active_capability())
-            };
-            let img_count = cs.refs.len() + usize::from(cs.last_frame.is_some());
-            let cached = cs.cached_quote_for(prof, &m.id, cap, img_count);
-            format_quote_badge(cached, cs.params.count, false)
+    let footer_tag = if let Some((prof, ref m)) = selected
+        && prof.driver == Driver::Plugin
+    {
+        let cap = if m.capabilities.contains(&cs.active_capability()) {
+            cs.active_capability()
         } else {
-            "本机预检".to_owned()
+            m.capabilities
+                .first()
+                .copied()
+                .unwrap_or_else(|| cs.active_capability())
         };
+        let img_count = cs.refs.len() + usize::from(cs.last_frame.is_some());
+        let cached = cs.cached_quote_for(prof, &m.id, cap, img_count);
+        format_quote_badge(cached, cs.params.count, false)
+    } else {
+        "费用未知".to_owned()
+    };
+    if dock_w - bx > 125. {
         let fw = footer_tag
             .chars()
             .fold(8.0_f32, |a, ch| a + if ch.is_ascii() { 6.2 } else { 11. })
-            .clamp(54., 112.);
+            .clamp(54., 112.)
+            .min(dock_w - bx - 56.);
         shell = shell.child(
             box_at(dock_w - 56. - fw, bar_y, fw, metrics::HIT)
                 .center_y()
-                .child(label(footer_tag, font::MICRO, MUTED).truncate()),
+                .child(label(footer_tag.clone(), font::MICRO, MUTED).truncate()),
         );
     }
 
@@ -560,22 +594,34 @@ pub(super) fn dock(
     } else {
         MUTED
     };
+    let send_label = if busy {
+        "停止接收"
+    } else if cs.loading_reference.is_some() {
+        "正在处理参考素材"
+    } else if cs.prompt.is_composing() {
+        "请先完成输入"
+    } else if !ready {
+        "请先输入提示词"
+    } else if mode == CreateMode::Video {
+        "生成视频"
+    } else {
+        "生成图片"
+    };
+    let hint = if ready && !busy {
+        format!("{send_label} · {footer_tag}")
+    } else {
+        send_label.to_owned()
+    };
     let send_btn = controls::action(
         "create-send-btn",
-        if busy {
-            "停止接收"
-        } else if ready {
-            "预检并生成"
-        } else {
-            "请先输入提示词"
-        },
+        send_label,
         34.,
         34.,
         move |s: &mut Studio, tx: &mut Tx| {
             if busy {
                 s.stop_creation_job();
             } else {
-                s.begin_creation_review();
+                s.submit_creation(mode, tx);
             }
             tx.instant();
         },
@@ -587,7 +633,10 @@ pub(super) fn dock(
     .hover_fill(c(send_hover))
     .press_scale(duration::PRESS_SCALE)
     .child(icon(if busy { "close" } else { "send" }, 17., send_fg));
-    shell = shell.child(send_btn.absolute(dock_w - 48., bar_y - 1.));
+    shell = shell.child(
+        paida_ui::hint::<Studio>(send_btn, "create-send-btn", &hint)
+            .absolute(dock_w - 48., bar_y - 1.),
+    );
 
     let mut wrapper = el()
         .size(win_w, win_h)

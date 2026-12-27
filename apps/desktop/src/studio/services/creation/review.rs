@@ -1,38 +1,46 @@
-//! Freeze before consent. A stale profile, invalidated prompt, or edited
-//! workflow must be re-reviewed. The worker never reads a newer draft.
+//! Local preparation is part of a single Generate action. The worker receives
+//! that exact request, including the resolved seed and ordered references.
 use super::*;
 use crate::canvas::Kind;
-use paida_core::render::{CreationRequest, PreparedCreation, capability_for_request};
+use paida_core::render::{CreationRequest, capability_for_request};
 
 impl Studio {
-    pub(in crate::studio::services) fn begin_creation_review(&mut self) {
+    pub(super) fn creation_wire_prompt(&self) -> Result<String, String> {
+        let typed = resolve_selection(self).is_some_and(|(p, m)| shot_ui::typed(p, &m.id));
+        self.gen_ui.creation.snapshot().outbound_prompt(typed)
+    }
+
+    pub(super) fn submit_creation(&mut self, expected: CreateMode, tx: &mut rune::Tx) {
+        let cs = &self.gen_ui.creation;
+        if cs.mode != expected
+            || self.gen_ui.page() != Some(expected)
+            || self.gen_ui.visible()
+            || self.project_transition_pending()
+            || cs.active_job.is_some()
+            || cs.wire_open
+            || cs.prompt.is_composing()
+        {
+            return;
+        }
         let cs = &mut self.gen_ui.creation;
         cs.stop_preview();
         cs.popover = None;
         cs.error = None;
         cs.error_kind = None;
-        cs.frozen_review = None;
-        cs.confirm_open = false;
-        cs.wire_open = false;
-        if cs.active_job.is_some() {
-            return;
-        }
-        match self.creation_review() {
-            Ok(frozen) => {
-                self.gen_ui.creation.frozen_review = Some(frozen);
-                self.gen_ui.creation.confirm_open = true;
-            }
+        match self.prepare_creation() {
+            Ok(plan) => runner::start(self, plan, tx),
             Err(error) => {
                 self.gen_ui.creation.error = Some(error);
                 self.gen_ui.creation.error_kind = Some(ErrorKind::Rejected);
             }
         }
+        tx.instant();
     }
 
-    fn creation_review(&mut self) -> Result<FrozenCreationReview, String> {
+    pub(in crate::studio::services) fn prepare_creation(&mut self) -> Result<CreationPlan, String> {
         let cs = &self.gen_ui.creation;
         if cs.loading_reference.is_some() {
-            return Err("正在处理本机参考素材，请完成后再预检".into());
+            return Err("正在处理本机参考素材，请完成后再生成".into());
         }
         if cs.prompt.text.trim().is_empty() {
             return Err("请先输入创作提示词".into());
@@ -41,7 +49,7 @@ impl Studio {
             return Err("请先指定首帧图片，尾帧不能替代首帧".into());
         }
         if cs.params.count != 1 {
-            return Err("单次确认仅发送一条请求，请将数量改为 1".into());
+            return Err("每次只发送一条请求，请将数量改为 1".into());
         }
         let (profile, model) = resolve_selection(self)
             .map(|(p, m)| (p.clone(), m))
@@ -125,23 +133,14 @@ impl Studio {
         };
         let request = creation_request(&profile, &model.id, &params, &prompt, requested_seed);
         let prepared = request.prepare(&profile, image_count, shot.media())?;
-        let seed = prepared.request.seed;
-        let plan = prepared.workflow;
         self.refresh_creation_quote();
-        let cs = &self.gen_ui.creation;
-        Ok(FrozenCreationReview {
+        Ok(CreationPlan {
             profile_digest: shot_ui::profile_digest(&profile)?,
-            mode: cs.mode,
+            mode: self.gen_ui.creation.mode,
             service_id: profile.id,
-            service_name: profile.name,
             model_id: model.id,
-            capability: cap,
             params,
-            requested_seed,
-            seed,
-            prompt,
-            quote: cs.quote.clone(),
-            workflow: plan,
+            prepared,
             shot,
         })
     }
@@ -167,7 +166,7 @@ fn creation_request(
     }
 }
 
-impl FrozenCreationReview {
+impl CreationPlan {
     pub(super) fn unchanged(&self, cs: &CreationState) -> bool {
         self.mode == cs.mode
             && (!self.shot.model_managed
@@ -183,251 +182,11 @@ impl FrozenCreationReview {
                 .as_ref()
                 .is_none_or(|service| *service == self.service_id)
     }
-    pub(super) fn request(&self, profile: &Profile) -> Result<PreparedCreation, String> {
+
+    pub(super) fn validate_profile(&self, profile: &Profile) -> Result<(), String> {
         if self.profile_digest != shot_ui::profile_digest(profile)? {
-            return Err("服务配置已变更，请重新预检".into());
+            return Err("服务配置已变更，请重新生成".into());
         }
-        let count = self
-            .shot
-            .refs
-            .iter()
-            .filter(|r| r.kind == RefKind::Image)
-            .count();
-        let prepared = creation_request(
-            profile,
-            &self.model_id,
-            &self.params,
-            &self.prompt,
-            self.requested_seed,
-        )
-        .prepare(profile, count, self.shot.media())?;
-        if self.workflow != prepared.workflow || self.seed != prepared.request.seed {
-            return Err("模型或镜头参数已变更，请重新预检".into());
-        }
-        Ok(prepared)
+        Ok(())
     }
-}
-
-use super::super::media_options::format_quote_for_count;
-use paida_ui::{appearance::Elevation, controls, paint::*, tokens::*};
-use rune::{El, el, row};
-pub(super) fn confirm_modal(s: &Studio, w: f32, h: f32) -> El {
-    let cs = &s.gen_ui.creation;
-    let Some(fr) = cs.frozen_review.as_ref() else {
-        return el();
-    };
-    if cs.wire_open {
-        return shot_ui::wire_sheet("create-wire", &fr.prompt, None, w, h, |s, tx| {
-            s.gen_ui.creation.wire_open = false;
-            tx.focus("create-confirm-preview", true);
-            tx.instant();
-        });
-    }
-    let chars = fr.prompt.chars().count();
-    let params = &fr.params;
-    let mw = 546_f32.min(w - 40.);
-    let mh = 492_f32.min(h - 40.);
-    let width = mw - 48.;
-    let mut details = rune::col()
-        .size(width, mh - 144.)
-        .absolute(24., 64.)
-        .key("create-confirm-summary")
-        .gap(space::SM)
-        .scroll(rune::ScrollSpec {
-            stick_bottom: false,
-        })
-        .clip_rounded(0.);
-    let mut entries = vec![("模型", format!("{} · {}", fr.service_name, fr.model_id))];
-    if fr.mode == CreateMode::Video {
-        entries.push(("模式", fr.shot.video_mode.label().into()));
-    }
-    if let Some(plan) = &fr.workflow {
-        entries.push(("输出", shot_ui::plan_lines(plan).join("\n")));
-    } else {
-        let mut parts = vec![
-            params
-                .aspect_ratio
-                .as_deref()
-                .unwrap_or("默认画幅")
-                .to_owned(),
-        ];
-        if let Some(r) = &params.resolution {
-            parts.push(r.clone());
-        }
-        if let Some(seconds) = params.seconds {
-            parts.push(format!("目标 {seconds} 秒"));
-        }
-        if let Some(dim) = params.dimensions {
-            parts.push(format!("{} × {}", dim.width, dim.height));
-        }
-        if let Some(on) = params.generate_audio {
-            parts.push(if on { "成片有声" } else { "成片静音" }.into());
-        }
-        entries.push(("输出", parts.join(" · ")));
-    }
-    let mut refs = Vec::new();
-    if fr.shot.video_mode == super::VideoMode::FirstLastFrame {
-        if let Some(first) = fr.shot.refs.first() {
-            refs.push(format!("首帧 · {} · 第 0 帧", first.label));
-        }
-        if let Some(last) = &fr.shot.last_frame {
-            let anchor = fr
-                .workflow
-                .as_ref()
-                .and_then(|p| p.frames)
-                .map(|v| format!("第 {} 帧", v.saturating_sub(1)))
-                .unwrap_or_else(|| "末帧".into());
-            refs.push(format!("尾帧 · {} · {anchor}", last.label));
-        }
-    } else {
-        for (kind, name) in [
-            (super::RefKind::Image, "图片"),
-            (super::RefKind::Video, "视频"),
-            (super::RefKind::Audio, "音频"),
-        ] {
-            for (i, r) in fr.shot.refs.iter().filter(|r| r.kind == kind).enumerate() {
-                refs.push(format!("{name}{} · {}", i + 1, r.label));
-            }
-        }
-        if fr.shot.refs.iter().any(|r| r.kind == super::RefKind::Video) {
-            refs.push("参考视频仅发送画面".into());
-        }
-    }
-    entries.push((
-        "参考",
-        if refs.is_empty() {
-            "无".into()
-        } else {
-            refs.join("\n")
-        },
-    ));
-    if chars > 180 || fr.prompt.lines().count() > 4 {
-        let head = fr
-            .prompt
-            .chars()
-            .take(75.min(chars / 2))
-            .collect::<String>();
-        let last = fr
-            .prompt
-            .chars()
-            .skip(chars.saturating_sub(75.min(chars / 2)))
-            .collect::<String>();
-        entries.push(("摘要", format!("{head} … {last}")));
-    } else {
-        entries.push(("提示词", fr.prompt.clone()));
-    }
-    for (key, text) in entries {
-        details = details.child(
-            row()
-                .w(width)
-                .shrink_by(0.)
-                .gap(space::MD)
-                .child(label(key, font::CAPTION, LESS).w(54.))
-                .child(
-                    label(text, font::CAPTION, INK)
-                        .w(width - 76.)
-                        .wrap_anywhere()
-                        .shrink_by(0.),
-                ),
-        );
-    }
-    let quote_text = if fr.workflow.is_some() {
-        "费用未知 · 只提交一次，异常不会自动重发".into()
-    } else {
-        format!(
-            "{} · 异常不会自动重发",
-            format_quote_for_count(&fr.quote, params.count, false)
-        )
-    };
-    let mut dialog = el()
-        .key("create-confirm-dialog")
-        .role("dialog")
-        .label("确认发送生成请求")
-        .size(mw, mh)
-        .radius(radius::PANEL)
-        .fill(c(MENU))
-        .border(space::HAIR, c(OUTLINE))
-        .elevation(WINDOW_SHADOW)
-        .child(title("确认发送生成请求", font::TITLE, 24., 22.))
-        .child(
-            controls::action(
-                "create-confirm-preview",
-                "查看完整提示词",
-                178.,
-                metrics::HIT,
-                |s: &mut Studio, tx| {
-                    s.gen_ui.creation.wire_open = true;
-                    tx.focus("create-wire-back", true);
-                    tx.instant();
-                },
-            )
-            .radius(radius::ELEMENT)
-            .hover_fill(c(ROW.hover))
-            .press_fill(c(ROW.pressed))
-            .center()
-            .child(label(
-                format!("查看完整提示词 · {chars} 字"),
-                font::CAPTION,
-                BLUE,
-            ))
-            .absolute(mw - 232., 16.),
-        )
-        .child(
-            controls::tool(
-                "create-confirm-close",
-                "close",
-                "取消",
-                metrics::HIT,
-                metrics::HIT,
-                controls::Style::Plain,
-                |s: &mut Studio, _| {
-                    s.gen_ui.creation.confirm_open = false;
-                    s.gen_ui.creation.frozen_review = None;
-                },
-            )
-            .absolute(mw - 48., 16.),
-        )
-        .child(details)
-        .child(
-            label(quote_text, font::CAPTION, LESS)
-                .max_w(width)
-                .single_line()
-                .truncate_fade()
-                .absolute(24., mh - 78.),
-        );
-
-    dialog = dialog
-        .child(
-            controls::button(
-                "create-confirm-cancel",
-                "返回调整",
-                102.,
-                metrics::ROW,
-                false,
-                true,
-                |s: &mut Studio, _| {
-                    s.gen_ui.creation.confirm_open = false;
-                    s.gen_ui.creation.frozen_review = None;
-                },
-            )
-            .absolute(24., mh - 56.),
-        )
-        .child(
-            controls::button(
-                "create-confirm-send",
-                "确认发送",
-                133.,
-                metrics::ROW,
-                true,
-                true,
-                |s: &mut Studio, tx| s.confirm_creation_submit(tx),
-            )
-            .absolute(mw - 157., mh - 56.),
-        );
-
-    el().size(w, h)
-        .absolute(0., 0.)
-        .fill(c(SCRIM).alpha(0.55))
-        .center()
-        .child(dialog)
 }

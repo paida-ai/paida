@@ -77,7 +77,7 @@ pub(in crate::studio::services) fn wire_sheet(
         .child(
             controls::button(
                 format!("{prefix}-back"),
-                "返回预检",
+                "返回",
                 108.,
                 metrics::ROW,
                 false,

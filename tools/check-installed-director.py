@@ -532,8 +532,10 @@ def run_suite(binary: Path, server: AuditingDirectorServer) -> tuple[dict[str, A
                     }),
                 ]
             )
+            services = gen.call("generation_services")
+            expect(services.get("confirmation_required") is False, "unexpected generation approval flag")
             assert_clean(
-                gen.call("generation_services"),
+                services,
                 leak_tokens + ["auth_header", "credential", "plugin"],
                 "generation_services",
             )
@@ -556,16 +558,8 @@ def run_suite(binary: Path, server: AuditingDirectorServer) -> tuple[dict[str, A
                 "director_send",
                 prompt="no",
                 references=[script_id, audio_id],
-                include_images=False,
-                tools=True,
-            )
-            dapi.denied(
-                "director_send",
-                prompt="no",
-                references=[script_id, audio_id],
                 include_images=True,
                 tools=True,
-                confirm=True,
             )
             expect(not server.requests(), "denied director_send leaked outbound request")
             tid = dapi.call(
@@ -577,7 +571,6 @@ def run_suite(binary: Path, server: AuditingDirectorServer) -> tuple[dict[str, A
                 references=[script_id, audio_id],
                 include_images=False,
                 tools=True,
-                confirm=True,
             )["thread_id"]
             cur = wait_director_idle(dapi, tid)
             assert_clean(cur, leak_tokens + ["episodes/ep01/assets"], "director_current")
@@ -705,7 +698,7 @@ def run_suite(binary: Path, server: AuditingDirectorServer) -> tuple[dict[str, A
             expect(
                 plan.get("driver") == "plugin"
                 and plan.get("sends_media") is False
-                and plan.get("confirmation_required") is True,
+                and plan.get("confirmation_required") is False,
                 "unexpected audio_plan flags",
             )
             expect(
@@ -748,6 +741,7 @@ def run_suite(binary: Path, server: AuditingDirectorServer) -> tuple[dict[str, A
                 "director_hidden_without_grant": True,
                 "include_images_denied_without_read_media": True,
                 "confirm_false_sent_zero": True,
+                "direct_submission": True,
             },
             "director": {
                 "request_count": 1,

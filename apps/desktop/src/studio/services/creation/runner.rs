@@ -101,18 +101,14 @@ pub(super) fn detect_extension(bytes: &[u8], video: bool) -> &'static str {
     }
 }
 
-pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
+pub(super) fn start(s: &mut Studio, plan: super::CreationPlan, tx: &mut Tx) {
     if s.gen_ui.creation.active_job.is_some() || s.gen_ui.creation.wire_open {
         return;
     }
     let cs = &mut s.gen_ui.creation;
-    cs.confirm_open = false;
-    let Some(fr) = cs.frozen_review.take() else {
-        cs.error = Some("创作内容已变化，请重新预检".into());
-        return;
-    };
-    if !fr.unchanged(cs) {
-        cs.error = Some("素材、提示词或参数已变更，请重新预检".into());
+    if !plan.unchanged(cs) {
+        cs.error = Some("素材、提示词或参数已变更，请重新生成".into());
+        cs.error_kind = Some(ErrorKind::Rejected);
         return;
     }
     let Some(profile) = s
@@ -120,30 +116,29 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
         .services
         .profiles()
         .iter()
-        .find(|p| p.id == fr.service_id && p.enabled)
+        .find(|p| p.id == plan.service_id && p.enabled)
         .cloned()
     else {
-        cs.error = Some("所选服务已变更或停用，请重新确认".into());
+        cs.error = Some("所选服务已变更或停用，请重新选择".into());
+        cs.error_kind = Some(ErrorKind::Rejected);
         return;
     };
-    let prepared = match fr.request(&profile) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            cs.error = Some(error);
-            cs.error_kind = Some(ErrorKind::Rejected);
-            return;
-        }
-    };
-    let mut extras = prepared.extras;
-    let actual = prepared.request;
-    let cap = fr.capability;
-    let prompt = fr.prompt;
-    let params = fr.params;
-    let seed = fr.seed;
-    let mode = fr.mode;
-    let model_id = fr.model_id;
+    if let Err(error) = plan.validate_profile(&profile) {
+        cs.error = Some(error);
+        cs.error_kind = Some(ErrorKind::Rejected);
+        return;
+    }
+    let mut extras = plan.prepared.extras;
+    let actual = plan.prepared.request;
+    let workflow = plan.prepared.workflow;
+    let cap = actual.capability;
+    let prompt = actual.prompt.clone();
+    let params = plan.params;
+    let seed = actual.seed;
+    let mode = plan.mode;
+    let model_id = plan.model_id;
     let journal_id = paida_core::project::uid();
-    let mut images = fr.shot.bytes(RefKind::Image);
+    let mut images = plan.shot.bytes(RefKind::Image);
     // Include the distinct tail in the key, then return it to its own slot.
     let tail = extras.last_frame.take();
     let has_tail = tail.is_some();
@@ -170,13 +165,13 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
     }
     extras.idempotency_key = Some(workflow_idempotency_key(
         &base,
-        fr.workflow.as_ref(),
+        workflow.as_ref(),
         &extras.videos,
         &extras.audios,
     ));
     let id = cs.next_id;
     cs.next_id += 1;
-    cs.confirm_open = false;
+    cs.selected_history = Some(id);
     cs.error = None;
     cs.error_kind = None;
     cs.status = "正在提交到外部服务…".into();
@@ -194,13 +189,12 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
             node_id: None,
             kind: Some(kind_str.into()),
             capability: Some(cap),
-            workflow: fr
-                .workflow
+            workflow: workflow
                 .clone()
-                .map(|plan| paida_core::render::WorkflowTrace {
+                .map(|resolved| paida_core::render::WorkflowTrace {
                     source_fingerprints: Default::default(),
-                    requested: Some(fr.shot.requested(&params)),
-                    plan,
+                    requested: Some(plan.shot.requested(&params)),
+                    plan: resolved,
                     video_reference_ids: Vec::new(),
                     audio_reference_ids: Vec::new(),
                 }),
@@ -284,8 +278,8 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
         service_id,
         model_id,
         params,
-        shot: fr.shot,
-        workflow: fr.workflow,
+        shot: plan.shot,
+        workflow,
         stop,
         rx,
         stage: "准备提交".into(),

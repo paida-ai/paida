@@ -507,7 +507,7 @@ pub(super) fn reserve(entry: JournalEntry) -> Result<(), String> {
     let path = task_journal_path()?;
     TaskJournal::update(&path, |journal| {
         if journal.get(entry.task_id).is_some() {
-            return Err("任务编号冲突，请重新查看费用".into());
+            return Err("任务编号冲突，请重新预检".into());
         }
         if journal
             .entries

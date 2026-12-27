@@ -1,4 +1,4 @@
-//! Freeze the node, provider and explicit inputs before displaying a consent sheet.
+//! Optional writing inputs. Opening, changing or closing these options never submits.
 use super::*;
 use paida_core::writing::{GenerateText, TextPlan};
 use paida_service::{Access, Operation, dispatch::Request};
@@ -10,7 +10,7 @@ use paida_ui::{
     tokens::{font, metrics, radius, space},
 };
 
-pub(super) struct Review {
+pub(super) struct Options {
     args: GenerateText,
     plan: TextPlan,
     revision: u64,
@@ -25,59 +25,109 @@ pub(super) struct Review {
     scope_warning: Option<String>,
 }
 
-impl Review {
+impl Options {
     fn valid(&self, s: &Studio) -> bool {
         s.session.revision == self.revision
             && self.catalogue == s.writing_catalogue_revision()
             && s.draft.owner == Some(self.args.node_id)
             && s.current() == Some(self.args.node_id)
-            && s.instruction(self.args.node_id).text == self.args.instruction
             && s.board.active_canvas_id() == self.plan.canvas_id
     }
 }
 
 impl Studio {
-    pub(super) fn review_text(&mut self, node: Id, tx: &mut Tx) {
+    fn writing_request(&mut self, node: Id, tx: &mut Tx) -> Option<GenerateText> {
         self.sync_text();
-        if self.current() != Some(node)
+        if self.project_transition_pending()
+            || self.current() != Some(node)
             || self.draft.owner != Some(node)
-            || self.draft.card.review.is_some()
+            || self.draft.card.options.is_some()
             || self.instruction(node).is_composing()
             || self.session.jobs.waiting(node)
         {
-            return;
+            return None;
         }
         let instruction = self.instruction(node).text.clone();
         if instruction.trim().is_empty() {
             tx.focus("node-prompt", false);
-            return;
+            return None;
         }
         let (models, index) = self.writing_models(node);
         let Some(model) = models.get(index) else {
             self.open_settings(crate::studio::services::SettingsSection::TextModels);
-            return;
+            return None;
         };
-        let Some(target) = self.board.get(node) else {
-            return;
-        };
-        let original = !target.prompt.trim().is_empty();
-        let level = self.writing_level(node, model);
-        let strength = (!model.reasoning_levels.is_empty())
-            .then(|| shell::writing_level_label(level).to_owned());
-        let references = self.board.inputs(node);
-        let media = references
-            .iter()
-            .filter_map(|id| self.board.get(*id))
-            .any(|n| n.image.is_some() || n.roll.main().is_some());
-        let args = GenerateText {
+        let mut args = GenerateText {
             node_id: node,
             service: Some(model.service_id.clone()),
             model: Some(model.model_id.clone()),
             instruction,
-            reasoning_level: level.map(str::to_owned),
-            include_current: false,
-            references,
+            reasoning_level: self.writing_level(node, model).map(str::to_owned),
+            references: self.board.inputs(node),
             ..GenerateText::default()
+        };
+        if let Some(options) = &self.draft.card.scope {
+            args.include_current = options.args.include_current;
+            args.include_images = options.args.include_images;
+            if !options.valid(self)
+                || args.service != options.args.service
+                || args.model != options.args.model
+                || self.session.plan_text(&args).as_ref().ok() != Some(&options.plan)
+            {
+                self.draft.card.scope = None;
+                self.session
+                    .jobs
+                    .note("模型、正文或参考已变化，请重新选择写作选项");
+                tx.instant();
+                return None;
+            }
+        }
+        Some(args)
+    }
+
+    pub(super) fn submit_text_node(&mut self, node: Id, tx: &mut Tx) {
+        if tx.key_repeat() {
+            return;
+        }
+        let Some(mut args) = self.writing_request(node, tx) else {
+            return;
+        };
+        args.confirm = true;
+        let access = Access {
+            write: true,
+            allow_generation: true,
+            allow_director: true,
+            read_media: args.include_images,
+            ..Access::default()
+        };
+        // generate_text performs local validation and starts a single bound job.
+        // A failed validation leaves the editor and its choices available.
+        let submit = Request::checked(
+            access,
+            Operation::TextGenerate(args),
+            Some(self.session.revision),
+        )
+        .and_then(|request| self.commit_command(request));
+        match submit {
+            Ok(_) => {
+                self.draft.card.scope = None;
+                self.draft.expanded = false;
+                self.draft.close_popover();
+                self.shell.clear_hints();
+                tx.blur();
+            }
+            Err(err) => self.session.jobs.note(err),
+        }
+        tx.instant();
+    }
+
+    pub(super) fn open_text_options(&mut self, node: Id, tx: &mut Tx) {
+        let Some(args) = self.writing_request(node, tx) else {
+            return;
+        };
+        let (models, index) = self.writing_models(node);
+        let (Some(model), Some(target)) = (models.get(index), self.board.get(node)) else {
+            return;
         };
         let plan = match self.session.plan_text(&args) {
             Ok(p) => p,
@@ -87,7 +137,18 @@ impl Studio {
                 return;
             }
         };
-        let review = Review {
+        let media = args
+            .references
+            .iter()
+            .filter_map(|id| self.board.get(*id))
+            .any(|n| {
+                n.image.is_some()
+                    || n.roll.main().is_some()
+                    || n.stage.as_ref().is_some_and(|st| st.poster.is_some())
+            });
+        let options = Options {
+            strength: (!model.reasoning_levels.is_empty())
+                .then(|| shell::writing_level_label(args.reasoning_level.as_deref()).to_owned()),
             args,
             plan,
             revision: self.session.revision,
@@ -95,31 +156,30 @@ impl Studio {
             title: target.title.clone(),
             provider: model.display_service().to_owned(),
             model: model.display_model().to_owned(),
-            strength,
-            original,
+            original: !target.prompt.trim().is_empty(),
             media,
             vision: model.supports_vision,
             scope_warning: None,
         };
         self.draft.close_popover();
-        self.draft.card.review = Some(review);
+        self.draft.card.options = Some(options);
         self.shell.clear_hints();
-        tx.focus("text-cancel-send", true);
+        tx.focus("text-options-done", true);
         tx.instant();
     }
 
-    pub(super) fn dismiss_text_review(&mut self, tx: &mut Tx) {
-        self.draft.card.review = None;
+    pub(super) fn dismiss_text_options(&mut self, tx: &mut Tx) {
+        self.draft.card.options = None;
         tx.focus("node-prompt", false);
         tx.instant();
     }
 
     pub(super) fn toggle_writing_scope(&mut self, images: bool, tx: &mut Tx) {
-        let Some(mut review) = self.draft.card.review.take() else {
+        let Some(mut options) = self.draft.card.options.take() else {
             return;
         };
-        if review.valid(self) {
-            let mut args = review.args.clone();
+        if options.valid(self) {
+            let mut args = options.args.clone();
             if images {
                 args.include_images = !args.include_images;
             } else {
@@ -127,45 +187,33 @@ impl Studio {
             }
             match self.session.plan_text(&args) {
                 Ok(plan) => {
-                    review.args = args;
-                    review.plan = plan;
-                    review.scope_warning = None;
+                    options.args = args;
+                    options.plan = plan;
+                    options.scope_warning = None;
                 }
-                Err(e) => review.scope_warning = Some(format!("未添加该参考，原发送范围不变。{e}")),
+                Err(e) => {
+                    options.scope_warning = Some(format!("未添加该参考，原发送范围不变。{e}"))
+                }
             }
         }
-        self.draft.card.review = Some(review);
+        self.draft.card.options = Some(options);
         tx.instant();
     }
 
-    fn confirm_writing(&mut self, tx: &mut Tx) {
-        let Some(review) = self.draft.card.review.take() else {
+    fn save_text_options(&mut self, tx: &mut Tx) {
+        let Some(options) = self.draft.card.options.take() else {
             return;
         };
-        let submit = || -> std::result::Result<(), String> {
-            if !review.valid(self) || self.session.plan_text(&review.args)? != review.plan {
-                return Err("内容或模型已变化，请重新核对".into());
-            }
-            let mut args = review.args;
-            args.confirm = true;
-            let access = Access {
-                write: true,
-                allow_generation: true,
-                allow_director: true,
-                read_media: args.include_images,
-                ..Access::default()
-            };
-            let request =
-                Request::checked(access, Operation::TextGenerate(args), Some(review.revision))?;
-            self.commit_command(request)?;
-            self.draft.expanded = false;
-            Ok(())
-        };
-        if let Err(e) = submit() {
-            self.session.jobs.note(e);
+        if !options.valid(self) {
+            self.draft.card.scope = None;
+            self.session
+                .jobs
+                .note("节点或模型已变化，请重新选择写作选项");
+        } else {
+            self.draft.card.scope =
+                (options.args.include_images || options.args.include_current).then_some(options);
         }
-        tx.blur();
-        tx.instant();
+        self.dismiss_text_options(tx);
     }
 }
 
@@ -211,8 +259,8 @@ fn toggle(key: &str, title: &str, on: bool, images: bool, width: f32) -> El {
     )
 }
 
-pub(super) fn overlay(s: &Studio, review: &Review, w: f32, h: f32) -> El {
-    let valid = review.valid(s);
+pub(super) fn overlay(s: &Studio, options: &Options, w: f32, h: f32) -> El {
+    let valid = options.valid(s);
     let width = metrics::TEXT_REVIEW_WIDTH.min(w - 2. * space::MD);
     let inner = width - 2. * space::LG;
     let row_height = space::XL;
@@ -230,73 +278,73 @@ pub(super) fn overlay(s: &Studio, review: &Review, w: f32, h: f32) -> El {
             std::mem::replace(&mut content, el()).child(paida_ui::hint::<Studio>(row, key, &value));
     };
     line(
-        "text-review-model",
-        format!("{} · {}", review.provider, review.model),
+        "text-options-model",
+        format!("{} · {}", options.provider, options.model),
         tone::INK,
     );
-    if let Some(level) = &review.strength {
+    if let Some(level) = &options.strength {
         line(
-            "text-review-strength",
+            "text-options-strength",
             format!("思考强度  {level}"),
             tone::INK,
         );
     }
-    let summary = review
+    let summary = options
         .args
         .instruction
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
     line(
-        "text-review-instruction",
+        "text-options-instruction",
         format!("指令  {summary}"),
         tone::SECONDARY,
     );
-    let names: Vec<_> = review
+    let names: Vec<_> = options
         .plan
         .sources
         .iter()
-        .filter(|v| v.node_id != review.args.node_id)
+        .filter(|v| v.node_id != options.args.node_id)
         .map(|v| v.title.as_str())
         .collect();
     if !names.is_empty() {
         line(
-            "text-review-sources",
+            "text-options-sources",
             format!("参考  {} 个 · {}", names.len(), names.join("、")),
             tone::SECONDARY,
         );
     }
-    if review.original {
+    if options.original {
         content = content.child(toggle(
             "text-include-body",
             "附上当前正文用于改写",
-            review.args.include_current,
+            options.args.include_current,
             false,
             inner,
         ));
         size += metrics::HIT + space::XXS;
     }
-    if review.media && review.vision {
-        let name = if review.args.include_images {
-            format!("附带图片与视频封面（{} 张）", review.plan.image_count)
+    if options.media && options.vision {
+        let name = if options.args.include_images {
+            format!("附带图片与视频封面（{} 张）", options.plan.image_count)
         } else {
             "附带图片与视频封面".to_string()
         };
         content = content.child(toggle(
             "text-include-images",
             &name,
-            review.args.include_images,
+            options.args.include_images,
             true,
             inner,
         ));
         size += metrics::HIT + space::XXS;
     }
     let message = if !valid {
-        Some("节点或模型已变化，请取消后重试")
+        Some("节点或模型已变化，请返回后重试")
     } else {
-        review.scope_warning.as_deref()
+        options.scope_warning.as_deref()
     };
-    let note = if review.original {
+    let note = if options.original {
         "完成后替换本节点正文，可撤销。"
     } else {
         "完成后写入本节点，可撤销。"
@@ -304,21 +352,20 @@ pub(super) fn overlay(s: &Studio, review: &Review, w: f32, h: f32) -> El {
     let height = size + 194.;
     let x = (w - width) * 0.5;
     let y = ((h + metrics::TITLE_BAR - height) * 0.5).max(space::XS);
-    let prompt = message.unwrap_or("仅发送上面列出的内容，外部服务可能计费。");
-    let bw = (inner - space::XS) * 0.5;
+    let prompt = message.unwrap_or("选项仅用于本次写作，点击画布上的生成按钮才会发送。");
     let mut card = rect(x, y, width, height, radius::PANEL, tone::MENU)
-        .key("text-review-card")
+        .key("text-options-card")
         .role("dialog")
-        .label("确认生成文本")
+        .label("写作选项")
         .elevation(tone::POPOVER_SHADOW)
         .border(space::HAIR, c(tone::EDGE_SOFT))
         .child(super::panel_backing(width, height).on_press(|_: &mut Studio| {}))
         .child(
-            caption("确认生成文本", font::SECTION, font::BOLD, tone::INK)
+            caption("写作选项", font::SECTION, font::BOLD, tone::INK)
                 .absolute(space::LG, space::LG),
         )
         .child(
-            label(&review.title, font::CAPTION, tone::LESS)
+            label(&options.title, font::CAPTION, tone::LESS)
                 .single_line()
                 .truncate_fade()
                 .max_w(inner - 130.)
@@ -344,45 +391,32 @@ pub(super) fn overlay(s: &Studio, review: &Review, w: f32, h: f32) -> El {
                     tone::LESS
                 },
             )
-            .key("text-review-note")
+            .key("text-options-note")
             .max_w(inner)
             .single_line()
             .truncate_fade()
             .absolute(space::LG, size + 100.),
         );
     let by = height - space::LG - metrics::ROW;
-    card = card
-        .child(
-            kit::button(
-                "text-cancel-send",
-                "取消",
-                bw,
-                metrics::ROW,
-                false,
-                true,
-                |s: &mut Studio, tx| s.dismiss_text_review(tx),
-            )
-            .absolute(space::LG, by),
+    card = card.child(
+        kit::button(
+            "text-options-done",
+            "完成",
+            inner,
+            metrics::ROW,
+            true,
+            valid,
+            |s: &mut Studio, tx| s.save_text_options(tx),
         )
-        .child(
-            kit::button(
-                "text-confirm-send",
-                "确认生成",
-                bw,
-                metrics::ROW,
-                true,
-                valid,
-                |s: &mut Studio, tx| s.confirm_writing(tx),
-            )
-            .absolute(space::LG + bw + space::XS, by),
-        );
+        .absolute(space::LG, by),
+    );
     el().size(w, h)
         .absolute(0., 0.)
-        .modal_tx(true, |s: &mut Studio, tx| s.dismiss_text_review(tx))
+        .modal_tx(true, |s: &mut Studio, tx| s.dismiss_text_options(tx))
         .child(
             shell::scrim(w, h)
                 .fill(c(tone::SCRIM).alpha(metrics::TEXT_SCRIM_ALPHA))
-                .on_press(|s: &mut Studio, tx: &mut Tx| s.dismiss_text_review(tx)),
+                .on_press(|s: &mut Studio, tx: &mut Tx| s.dismiss_text_options(tx)),
         )
         .child(card)
 }

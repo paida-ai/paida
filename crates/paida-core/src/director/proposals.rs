@@ -426,7 +426,7 @@ pub(crate) fn execute_proposal(
     let fallback_anchor = user_refs.first().map(|r| r.node_id);
 
     session.transaction(|s| match parsed {
-        ParsedProposal::Generation(_) => Err("生成任务需要单独核对费用和确认".into()),
+        ParsedProposal::Generation(_) => Err("生成提案请通过专用的预检和提交操作发起".into()),
         ParsedProposal::DraftNodes(nodes) => {
             let items: Vec<(Option<Id>, [f32; 2])> = nodes
                 .iter()

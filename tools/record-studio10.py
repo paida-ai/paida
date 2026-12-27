@@ -529,12 +529,13 @@ def capture_all(exe: Path, dest: Path, folder: Path, proj_src: Path, v1: int, ta
             [
                 {"t": 0.25, "type": "key", "name": "f"},
                 act(0.52, f"handle-{v1}"),
-                act(0.75, "generate"),
+                act(0.72, "node-params-trigger"),
+                act(0.90, "node-generation-options"),
                 act(1.05, "review-count-2"),
                 act(1.25, "review-model-next"),
             ],
-            ["review-generation", "review-model-prev", "review-model-next", "review-count-1", "review-count-4", "confirm-generation"],
-            1.55, ["review-generation"], cfg,
+            ["generation-options", "review-model-prev", "review-model-next", "review-count-1", "review-count-4", "generation-options-submit"],
+            1.55, ["generation-options"], cfg,
         )
         with lock:
             assert hits["posts"] == posts_before, f"preflight-batch sent POST: {hits}"

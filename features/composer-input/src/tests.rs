@@ -66,269 +66,142 @@ fn defaults_to_notes_when_unconfigured_and_chat_when_configured() {
 }
 
 #[test]
-fn requires_explicit_confirm_by_default_and_reconfirms_on_refs_model_or_scope() {
+fn one_submit_dispatches_once_with_the_active_model_and_only_selected_media() {
     let mut host = MockHost {
         state: ComposerState::default(),
         events: Vec::new(),
     };
     host.state.sync_catalog_rev(models(), Some("p2".into()), 1);
-    host.state.sync_context(ThreadContext {
-        project_key: "proj-a".into(),
-        thread_id: Some(10),
-        thread_service: Some("p2".into()),
-        thread_model: Some("m-full".into()),
-    });
     let plain = DraftSnapshot {
-        text: "润色镜头".into(),
-        ..DraftSnapshot::default()
+        text: "完善这段对白".into(),
+        ..Default::default()
     };
-    let with_image = DraftSnapshot {
-        text: "润色镜头".into(),
-        ref_count: 1,
+    let refs = DraftSnapshot {
+        text: "结合画面改写台词".into(),
         image_ref_count: 1,
-        ..DraftSnapshot::default()
+        audio_ref_count: 1,
+        ref_count: 2,
+        ..Default::default()
     };
-
-    // Default send without opting in ALWAYS requires confirmation on the next turn.
-    let fx = step(&mut host, ComposerEvent::Submit(plain.clone()));
-    assert!(fx.is_empty());
-    assert!(host.state.confirm_open());
-    assert!(!host.state.suppress_draft());
-    let fx = step(&mut host, ComposerEvent::ConfirmSend(plain.clone()));
+    for draft in [plain, refs.clone()] {
+        assert_eq!(host.state.availability(&draft).action, SendAction::SendChat);
+        assert_eq!(
+            step(&mut host, ComposerEvent::Submit(draft)),
+            vec![ComposerEffect::DispatchChat {
+                service_id: "p2".into(),
+                model_id: "m-full".into(),
+                include_images: false,
+                tools_enabled: false,
+                reasoning_level: None,
+            }]
+        );
+    }
+    for event in [
+        ComposerEvent::ToggleImages,
+        ComposerEvent::ToggleTools,
+        ComposerEvent::ChooseReasoning(Some("high".into())),
+    ] {
+        assert!(step(&mut host, event).is_empty());
+    }
     assert_eq!(
-        fx,
+        step(&mut host, ComposerEvent::Submit(refs)),
         vec![ComposerEffect::DispatchChat {
             service_id: "p2".into(),
             model_id: "m-full".into(),
-            include_images: false,
-            tools_enabled: false,
-            reasoning_level: None,
+            include_images: true,
+            tools_enabled: true,
+            reasoning_level: Some("high".into()),
         }]
     );
-    assert!(!host.state.confirm_open());
-    let fx = step(&mut host, ComposerEvent::Submit(plain.clone()));
-    assert!(fx.is_empty());
-    assert!(host.state.confirm_open());
-
-    // Explicit opt-in suppresses same-scope plain-text confirmations in this thread.
-    step(
-        &mut host,
-        ComposerEvent::ToggleSuppressPlainText(plain.clone()),
-    );
-    assert!(host.state.suppress_draft());
-    step(&mut host, ComposerEvent::ConfirmSend(plain.clone()));
-    let fx = step(&mut host, ComposerEvent::Submit(plain.clone()));
-    assert!(matches!(
-        fx.as_slice(),
-        [ComposerEffect::DispatchChat { .. }]
-    ));
-
-    // Any reference, including text/audio/image, forces re-confirmation and forbids opt-in.
-    let with_text_ref = DraftSnapshot {
-        text: "引用文本".into(),
-        ref_count: 1,
-        ..DraftSnapshot::default()
-    };
-    assert!(!host.state.can_suppress_plain_text(&with_text_ref));
-    assert!(host.state.needs_confirm(&with_text_ref));
-    let fx = step(&mut host, ComposerEvent::Submit(with_image.clone()));
-    assert!(fx.is_empty());
-    assert!(host.state.confirm_open());
-    step(
-        &mut host,
-        ComposerEvent::ToggleSuppressPlainText(with_image.clone()),
-    );
-    assert!(!host.state.suppress_draft());
-    step(&mut host, ComposerEvent::ConfirmSend(with_image.clone()));
-    assert!(host.state.needs_confirm(&with_image));
-    assert!(host.state.needs_confirm(&plain));
-
-    // Switching to text-only model clamps capabilities and clears consent.
-    step(
-        &mut host,
-        ComposerEvent::SelectModel {
-            service_id: "p1".into(),
-            model_id: "m-text".into(),
-        },
-    );
-    assert!(!host.state.include_images());
-    assert!(!host.state.tools_enabled());
-    assert!(host.state.needs_confirm(&plain));
-
-    // Audio refs send safe text metadata only and always require confirmation.
-    let audio = DraftSnapshot {
-        text: "参考音频".into(),
-        ref_count: 1,
-        audio_ref_count: 1,
-        ..DraftSnapshot::default()
-    };
-    let audio_ready = host.state.availability(&audio);
-    assert!(audio_ready.enabled);
-    assert_eq!(audio_ready.action, SendAction::OpenConfirm);
-    assert!(!host.state.can_suppress_plain_text(&audio));
-
-    // Deleted/stale refs remain blocked in chat mode.
-    let deleted = DraftSnapshot {
-        deleted_ref_count: 1,
-        ..with_image
-    };
-    let blocked = host.state.availability(&deleted);
-    assert!(!blocked.enabled);
-    assert!(blocked.reason.is_some());
-
-    // Expanding to images or tools clears prior opt-in even if toggled back off.
-    host.state.sync_context(ThreadContext {
-        project_key: "proj-a".into(),
-        thread_id: Some(11),
-        thread_service: Some("p2".into()),
-        thread_model: Some("m-full".into()),
-    });
-    step(
-        &mut host,
-        ComposerEvent::SelectModel {
-            service_id: "p2".into(),
-            model_id: "m-full".into(),
-        },
-    );
-    step(&mut host, ComposerEvent::Submit(plain.clone()));
-    step(
-        &mut host,
-        ComposerEvent::ToggleSuppressPlainText(plain.clone()),
-    );
-    step(&mut host, ComposerEvent::ConfirmSend(plain.clone()));
-    assert!(!host.state.needs_confirm(&plain));
-
-    step(&mut host, ComposerEvent::ToggleImages);
-    assert!(host.state.needs_confirm(&plain));
-    step(&mut host, ComposerEvent::ToggleImages);
-    assert!(host.state.needs_confirm(&plain));
-
-    step(&mut host, ComposerEvent::Submit(plain.clone()));
-    step(
-        &mut host,
-        ComposerEvent::ToggleSuppressPlainText(plain.clone()),
-    );
-    step(&mut host, ComposerEvent::ConfirmSend(plain.clone()));
-    assert!(!host.state.needs_confirm(&plain));
-
-    step(&mut host, ComposerEvent::ToggleTools);
-    assert!(host.state.needs_confirm(&plain));
-    step(&mut host, ComposerEvent::ToggleTools);
-    assert!(host.state.needs_confirm(&plain));
 }
 
 #[test]
-fn opt_in_suppression_never_crosses_reload_project_thread_owner_or_restart() {
+fn empty_drafts_stale_refs_and_repeated_submit_during_streaming_do_not_send() {
     let mut host = MockHost {
         state: ComposerState::default(),
         events: Vec::new(),
     };
-    let plain = DraftSnapshot {
-        text: "继续完善对白".into(),
-        ..DraftSnapshot::default()
+    host.state.sync_catalog(models(), None);
+    for draft in [
+        DraftSnapshot::default(),
+        DraftSnapshot {
+            text: "续写".into(),
+            deleted_ref_count: 1,
+            ..Default::default()
+        },
+    ] {
+        assert!(!host.state.availability(&draft).enabled);
+        assert!(matches!(
+            step(&mut host, ComposerEvent::Submit(draft)).as_slice(),
+            [ComposerEffect::ShowBlocked(_)]
+        ));
+    }
+    let busy = DraftSnapshot {
+        text: "下一条".into(),
+        busy: true,
+        ..Default::default()
     };
-    host.state
-        .sync_catalog_rev(models(), Some("p2".into()), 100);
-    host.state.sync_context(ThreadContext {
-        project_key: "proj-a".into(),
-        thread_id: None,
-        thread_service: None,
-        thread_model: None,
-    });
-
-    // Opt in on a brand new thread, then bind the created thread ID on success.
-    step(&mut host, ComposerEvent::Submit(plain.clone()));
-    step(
-        &mut host,
-        ComposerEvent::ToggleSuppressPlainText(plain.clone()),
+    assert_eq!(host.state.availability(&busy).action, SendAction::Stop);
+    assert!(step(&mut host, ComposerEvent::Submit(busy)).is_empty());
+    assert_eq!(
+        step(&mut host, ComposerEvent::Stop),
+        vec![ComposerEffect::StopActive]
     );
-    step(&mut host, ComposerEvent::ConfirmSend(plain.clone()));
-    host.state.bind_sent_thread(ThreadContext {
-        project_key: "proj-a".into(),
-        thread_id: Some(7),
-        thread_service: Some("p2".into()),
-        thread_model: Some("m-full".into()),
-    });
-    assert!(!host.state.needs_confirm(&plain));
-
-    // Config/endpoint reload clears suppression even when visible models match.
-    host.state
-        .sync_catalog_rev(models(), Some("p2".into()), 200);
-    assert!(host.state.needs_confirm(&plain));
-
-    // Re-opt-in, then thread switch clears suppression permanently.
-    step(&mut host, ComposerEvent::Submit(plain.clone()));
-    step(
-        &mut host,
-        ComposerEvent::ToggleSuppressPlainText(plain.clone()),
-    );
-    step(&mut host, ComposerEvent::ConfirmSend(plain.clone()));
-    assert!(!host.state.needs_confirm(&plain));
-    host.state.sync_context(ThreadContext {
-        project_key: "proj-a".into(),
-        thread_id: Some(8),
-        thread_service: Some("p2".into()),
-        thread_model: Some("m-full".into()),
-    });
-    assert!(host.state.needs_confirm(&plain));
-
-    // Switching back does not resurrect suppression.
-    host.state.sync_context(ThreadContext {
-        project_key: "proj-a".into(),
-        thread_id: Some(7),
-        thread_service: Some("p2".into()),
-        thread_model: Some("m-full".into()),
-    });
-    assert!(host.state.needs_confirm(&plain));
-
-    // Project switch clears suppression.
-    step(&mut host, ComposerEvent::Submit(plain.clone()));
-    step(
-        &mut host,
-        ComposerEvent::ToggleSuppressPlainText(plain.clone()),
-    );
-    step(&mut host, ComposerEvent::ConfirmSend(plain.clone()));
-    assert!(!host.state.needs_confirm(&plain));
-    host.state.sync_context(ThreadContext {
-        project_key: "proj-b".into(),
-        thread_id: Some(7),
-        thread_service: Some("p2".into()),
-        thread_model: Some("m-full".into()),
-    });
-    assert!(host.state.needs_confirm(&plain));
-
-    // Thread belonging to another provider blocks suppression even if opted in.
-    host.state.sync_context(ThreadContext {
-        project_key: "proj-b".into(),
-        thread_id: Some(9),
-        thread_service: Some("p1".into()),
-        thread_model: Some("m-text".into()),
-    });
-    assert!(host.state.thread_belongs_to_other_model());
-    assert!(!host.state.can_suppress_plain_text(&plain));
-    step(&mut host, ComposerEvent::Submit(plain.clone()));
-    step(
-        &mut host,
-        ComposerEvent::ToggleSuppressPlainText(plain.clone()),
-    );
-    assert!(!host.state.suppress_draft());
-    step(&mut host, ComposerEvent::ConfirmSend(plain.clone()));
-    assert!(host.state.needs_confirm(&plain));
-
-    // Restart (fresh default state) always confirms again.
-    let mut fresh = ComposerState::default();
-    fresh.sync_catalog_rev(models(), Some("p2".into()), 200);
-    fresh.sync_context(ThreadContext {
-        project_key: "proj-a".into(),
-        thread_id: Some(7),
-        thread_service: Some("p2".into()),
-        thread_model: Some("m-full".into()),
-    });
-    assert!(fresh.needs_confirm(&plain));
 }
 
 #[test]
-fn reasoning_level_is_scoped_to_the_selected_model_and_confirmation() {
+fn project_thread_endpoint_and_model_changes_reset_outbound_options() {
+    let mut state = ComposerState::default();
+    let default = Some("p2".to_string());
+    let mut context = ThreadContext {
+        project_key: "p".into(),
+        ..Default::default()
+    };
+    state.sync_catalog_rev(models(), default.clone(), 1);
+    state.sync_context(context.clone());
+    let select = |s: &mut ComposerState| {
+        assert!(s.toggle_images());
+        assert!(s.toggle_tools());
+    };
+    let text_only = |s: &ComposerState| {
+        assert!(!s.include_images());
+        assert!(!s.tools_enabled());
+    };
+    select(&mut state);
+    context.thread_id = Some(1);
+    context.thread_service = Some("p2".into());
+    context.thread_model = Some("m-full".into());
+    state.bind_sent_thread(context.clone());
+    state.sync_context(context.clone());
+    assert!(state.include_images() && state.tools_enabled());
+    state.sync_catalog_rev(models(), default.clone(), 2);
+    text_only(&state);
+    select(&mut state);
+    context.thread_id = Some(2);
+    state.sync_context(context.clone());
+    text_only(&state);
+    select(&mut state);
+    context.project_key = "another".into();
+    state.sync_context(context);
+    text_only(&state);
+    select(&mut state);
+    let mut refreshed = models();
+    refreshed[0].supports_vision = true;
+    refreshed[0].supports_tools = true;
+    state.sync_catalog(refreshed, default);
+    assert!(state.select_model("p1", "m-text"));
+    text_only(&state);
+    assert!(state.select_model("p2", "m-full"));
+    text_only(&state);
+    select(&mut state);
+    state.sync_catalog(Vec::new(), None);
+    text_only(&state);
+    state.sync_catalog(models(), Some("p2".to_owned()));
+    text_only(&state);
+}
+
+#[test]
+fn reasoning_level_is_scoped_to_the_selected_model_and_sent_turn() {
     let mut host = MockHost {
         state: ComposerState::default(),
         events: Vec::new(),
@@ -339,19 +212,17 @@ fn reasoning_level_is_scoped_to_the_selected_model_and_confirmation() {
         ..Default::default()
     };
     assert!(!host.state.choose_reasoning(Some("bad".into())));
-    assert!(host.state.choose_reasoning(Some("low".into())));
-    step(&mut host, ComposerEvent::Submit(draft.clone()));
-    assert!(host.state.confirm_open());
-    step(
-        &mut host,
-        ComposerEvent::ChooseReasoning(Some("high".into())),
-    );
-    assert!(!host.state.confirm_open());
-    step(&mut host, ComposerEvent::Submit(draft.clone()));
-    let effect = step(&mut host, ComposerEvent::ConfirmSend(draft));
-    assert!(
-        matches!(&effect[..],[ComposerEffect::DispatchChat{reasoning_level:Some(v),..}] if v=="high")
-    );
+    for level in ["low", "high"] {
+        let effect = step(
+            &mut host,
+            ComposerEvent::ChooseReasoning(Some(level.into())),
+        );
+        assert!(effect.is_empty());
+        let effect = step(&mut host, ComposerEvent::Submit(draft.clone()));
+        assert!(
+            matches!(&effect[..],[ComposerEffect::DispatchChat{reasoning_level:Some(v),..}] if v==level)
+        );
+    }
     assert!(host.state.select_model("p1", "m-text"));
     assert_eq!(host.state.reasoning_level(), None);
     assert!(host.state.select_model("p2", "m-full"));

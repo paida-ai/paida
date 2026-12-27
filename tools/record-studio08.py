@@ -387,7 +387,7 @@ def capture_all(exe: Path, dest: Path, folder: Path, empty_src: Path, board_src:
             ("create-video", None, [
                 act(0.30, "nav-create-video"), act(0.62, "create-prompt"),
                 {"t": 0.80, "type": "paste", "text": "海边黄昏缓缓推进，微风吹动白纱窗帘"},
-                act(1.02, "create-audio-toggle"), act(1.24, "create-send-btn"), act(1.56, "create-confirm-send"),
+                act(1.02, "create-audio-toggle"), act(1.24, "create-send-btn"),
                 {"t": 1.85, "type": "move", "key": "create-to-canvas-1", "wait_s": 12},
             ], ["creation-page", "creation-tab-video", "create-audio-toggle", "create-duration-btn", "create-result-1", "create-to-canvas-1", "create-send-btn"], 2.30),
         ]
@@ -558,7 +558,6 @@ def film_generation09(exe: Path, dest: Path, folder: Path, board_src: Path, base
         {"t": 20.70, "type": "paste", "text": "雨夜站台镜头缓缓推进"},
     ]
     tap(events, glide, 21.35, 1184, 876, "create-send-btn", 0.45)
-    tap(events, glide, 22.45, 835, 599, "create-confirm-send", 0.40)
     events.append({"t": 22.90, "type": "move", "key": "create-to-canvas-1", "wait_s": 12})
     tap(events, glide, 23.80, 1116, 617, "create-to-canvas-1", 0.45)
     tap(events, glide, 24.85, 227, 22, "current-project", 0.40)
@@ -577,7 +576,7 @@ def film_generation09(exe: Path, dest: Path, folder: Path, board_src: Path, base
         4.76: "cfg-toast-2", 6.3: "cfg-catalog-confirm", 7.9: "cfg-model-row-1",
         9.1: "cfg-model-dialog", 10.9: "cfg-model-audio-3", 15.7: "creation-page",
         16.7: "create-popover-model", 18.4: "create-popover-ratio",
-        21.9: "create-confirm-dialog", 23.3: "create-to-canvas-1",
+        21.9: "creation-page", 23.3: "create-to-canvas-1",
         25.5: "surface", 27.0: "settings-view", 28.6: "surface",
     }
     verify_film(exe, folder, events, 29, stages, dest / "generation-09.mp4")

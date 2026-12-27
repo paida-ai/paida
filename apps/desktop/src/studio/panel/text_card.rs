@@ -13,7 +13,8 @@ use rune::{TextStyle, text_input};
 pub(super) struct Card {
     pub inline: bool,
     pub fullscreen: bool,
-    pub review: Option<super::text_review::Review>,
+    pub options: Option<super::text_review::Options>,
+    pub scope: Option<super::text_review::Options>,
     empty: TextEdit,
 }
 
@@ -22,7 +23,8 @@ impl Default for Card {
         Self {
             inline: false,
             fullscreen: false,
-            review: None,
+            options: None,
+            scope: None,
             empty: TextEdit::new("").with_return_inserts_newline(true),
         }
     }
@@ -33,7 +35,7 @@ impl Studio {
         let card = &self.draft.card;
         card.inline
             || card.fullscreen
-            || card.review.is_some()
+            || card.options.is_some()
             || self.draft.owner.is_some_and(|id| {
                 self.board
                     .get(id)
@@ -105,9 +107,9 @@ impl Studio {
     }
 
     pub(in crate::studio) fn text_card_keys(&mut self, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
-        if self.draft.card.review.is_some() {
+        if self.draft.card.options.is_some() {
             if e.key == Key::Escape {
-                self.dismiss_text_review(tx);
+                self.dismiss_text_options(tx);
                 return Some(true);
             }
             if matches!(&e.key, Key::Text(k) if k == " ") {
@@ -142,7 +144,7 @@ impl Studio {
                 return Some(false);
             }
             if !self.draft.popover_open() && e.key == Key::Enter && (e.mods.ctrl || e.mods.cmd) {
-                self.review_text(id, tx);
+                self.submit_text_node(id, tx);
                 return Some(true);
             }
         }
@@ -205,7 +207,7 @@ impl Studio {
     }
 
     pub(in crate::studio) fn writing_overlay(&self, w: f32, h: f32) -> Option<El> {
-        if let Some(review) = &self.draft.card.review {
+        if let Some(review) = &self.draft.card.options {
             return Some(super::text_review::overlay(self, review, w, h));
         }
         if !self.draft.card.fullscreen {
@@ -455,6 +457,25 @@ pub(super) fn buttons(
     let has_input = !instruction.is_empty();
     let configured = model.is_some();
     let x = pw - space::MD - metrics::HIT;
+    if task.is_none() && configured && has_input {
+        let selected = s.draft.card.scope.is_some();
+        panel = panel.child(
+            kit::tool(
+                "text-options",
+                "sliders",
+                "写作选项，可附上当前正文或已连接的图片和封面",
+                metrics::HIT,
+                metrics::HIT,
+                if selected {
+                    Style::Selected
+                } else {
+                    Style::Plain
+                },
+                move |s: &mut Studio, tx| s.open_text_options(id, tx),
+            )
+            .absolute(x - 2. * metrics::COMMAND, y),
+        );
+    }
     if task.is_none() && (has_body || has_input || !s.board.inputs(id).is_empty()) {
         let state = if s.session.director_busy() {
             Style::Disabled
@@ -526,9 +547,9 @@ pub(super) fn buttons(
         } else if !configured {
             "配置文本模型"
         } else if failed {
-            "重新生成，确认后发送"
+            "重新生成文本，外部服务可能计费"
         } else {
-            "在当前节点生成文本，确认后发送"
+            "在当前节点生成文本，可撤销。外部服务可能计费"
         };
         let style = if enabled {
             Style::Plain
@@ -542,7 +563,7 @@ pub(super) fn buttons(
             metrics::HIT,
             metrics::HIT,
             style,
-            move |s: &mut Studio, tx| s.review_text(id, tx),
+            move |s: &mut Studio, tx| s.submit_text_node(id, tx),
         )
         .fill(c(if enabled {
             tone::ACCENT_ACTIVE

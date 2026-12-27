@@ -122,20 +122,14 @@ pub(in crate::studio) struct StandaloneRecoverable {
     pub message: String,
 }
 
-#[derive(Clone)]
-pub(in crate::studio) struct FrozenCreationReview {
-    pub service_id: String,
-    pub service_name: String,
+/// One immutable, locally validated request. Never stored in the editor.
+pub(in crate::studio::services) struct CreationPlan {
+    service_id: String,
     profile_digest: String,
     pub model_id: String,
-    pub capability: Capability,
     pub params: GenParams,
-    requested_seed: Option<u32>,
-    pub seed: Option<u32>,
-    pub quote: QuoteState,
-    pub prompt: String,
-    pub workflow: Option<WorkflowPlan>,
-    pub mode: CreateMode,
+    pub prepared: paida_core::render::PreparedCreation,
+    mode: CreateMode,
     shot: Shot,
 }
 
@@ -173,12 +167,10 @@ pub(in crate::studio) struct CreationState {
     pub recoverable: Vec<StandaloneRecoverable>,
     pub recovering: BTreeMap<u64, (Arc<AtomicBool>, Receiver<runner::RecoverEvent>)>,
     pub standalone_loaded: bool,
-    pub confirm_open: bool,
     pub wire_open: bool,
     pub quote: QuoteState,
     pub(super) quote_key: Option<QuoteKey>,
     pub(super) dynamic_cache: DynamicLimitsCache,
-    pub(super) frozen_review: Option<FrozenCreationReview>,
     pub quote_evals: u64,
     pub status: String,
     pub error: Option<String>,
@@ -229,12 +221,10 @@ impl Default for CreationState {
             recoverable: Vec::new(),
             recovering: BTreeMap::new(),
             standalone_loaded: false,
-            confirm_open: false,
             wire_open: false,
             quote: QuoteState::NotApplicable,
             quote_key: None,
             dynamic_cache: DynamicLimitsCache::default(),
-            frozen_review: None,
             quote_evals: 0,
             status: String::new(),
             error: None,
@@ -284,7 +274,6 @@ impl CreationState {
     pub(super) fn invalidate_quote(&mut self) {
         self.quote = QuoteState::NotApplicable;
         self.quote_key = None;
-        self.frozen_review = None;
         self.wire_open = false;
     }
 
@@ -811,13 +800,6 @@ impl Studio {
 
     pub(in crate::studio) fn dismiss_standalone_task(&mut self, task_id: u64) {
         runner::dismiss_standalone(self, task_id);
-    }
-
-    pub(super) fn confirm_creation_submit(&mut self, tx: &mut rune::Tx) {
-        runner::start(self, tx);
-        if let Some(job) = &self.gen_ui.creation.active_job {
-            self.gen_ui.creation.selected_history = Some(job.id);
-        }
     }
 
     pub(in crate::studio) fn stop_creation_job(&mut self) {

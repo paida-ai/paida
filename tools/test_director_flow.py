@@ -139,6 +139,9 @@ class DirectorFlowTests(unittest.TestCase):
                 self.assertNotIn(stale, keys)
                 self.assertIn(stale, spec.forbidden)
             self.assertEqual(keys[0], "agent-on")
+            clicks = [ev.get("key") for ev in spec.events if ev.get("type") is None]
+            self.assertNotIn("director-confirm-send", clicks)
+            self.assertEqual(clicks.count("director-send"), int(spec.expect_mode != "zero"))
             self.assertEqual(keys[1], "agent-prefs")
             self.assertEqual(keys[2], "director-scope-images")
             if name == "answer":
@@ -147,9 +150,9 @@ class DirectorFlowTests(unittest.TestCase):
             else:
                 self.assertEqual(keys[3], "director-scope-tools")
                 self.assertEqual(keys[4], "agent-prefs")
-        cancel_keys = [ev.get("key") for ev in self.specs["cancelled"].events if ev.get("key")]
+        cancel_keys = [ev.get("key") for ev in self.specs["scope"].events if ev.get("key")]
         self.assertEqual(cancel_keys[-2:], ["agent-prefs", "director-prefs"])
-        self.assertIn(("director-scope-tools", "director-prefs"), self.specs["cancelled"].bounds_checks)
+        self.assertIn(("director-scope-tools", "director-prefs"), self.specs["scope"].bounds_checks)
 
     def test_inspecting_server_delegates_same_stream_and_sanitizes(self) -> None:
         base = fix.LoopbackDirectorServer()
@@ -203,9 +206,9 @@ class DirectorFlowTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             flow.verify_request_inspections(self.specs["propose"], [flow.inspect_chat_request(remote, {})], [2, 4])
 
-        # Pre-confirm expects zero outbound calls
+        # Draft editing expects zero outbound calls
         with self.assertRaises(AssertionError):
-            flow.verify_request_inspections(self.specs["confirm"], [flow.inspect_chat_request(_multimodal_payload(), {})], [2, 4])
+            flow.verify_request_inspections(self.specs["draft"], [flow.inspect_chat_request(_multimodal_payload(), {})], [2, 4])
 
         # Text-only reply forbids tools
         with self.assertRaises(AssertionError):
@@ -291,7 +294,7 @@ class DirectorFlowTests(unittest.TestCase):
                     original_ids=orig_ids,
                 )
 
-            # Cancelled phase checks prefs popover bounds and forbids legacy mode keys.
+            # Scope phase checks prefs popover bounds and forbids legacy mode keys.
             cancel_els = [
                 {"key": "assistant", "rect": [958, 280, 400, 640]},
                 {"key": "director-send", "rect": [1312, 858, 30, 30]},
@@ -304,16 +307,16 @@ class DirectorFlowTests(unittest.TestCase):
                 {"key": "drop-ref-4", "rect": [1060, 790, 80, 26]},
                 {"text": "附带 2 张图片/封面"},
             ]
-            flow.verify_phase_tree(self.specs["cancelled"], cancel_els, png_path=png, scale=1, original_ids=orig_ids)
+            flow.verify_phase_tree(self.specs["scope"], cancel_els, png_path=png, scale=1, original_ids=orig_ids)
             clipped = [
                 dict(e, rect=[974, 790, 296, 40]) if e.get("key") == "director-scope-tools" else e
                 for e in cancel_els
             ]
             with self.assertRaises(AssertionError):
-                flow.verify_phase_tree(self.specs["cancelled"], clipped, png_path=png, scale=1, original_ids=orig_ids)
+                flow.verify_phase_tree(self.specs["scope"], clipped, png_path=png, scale=1, original_ids=orig_ids)
             with self.assertRaises(AssertionError):
                 flow.verify_phase_tree(
-                    self.specs["cancelled"],
+                    self.specs["scope"],
                     cancel_els + [{"key": "director-mode-chat", "rect": [980, 300, 60, 24]}],
                     png_path=png,
                     scale=1,

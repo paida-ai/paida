@@ -31,6 +31,9 @@ pub(super) fn toggle_audio(s: &mut Studio, id: Id) {
 
 fn blocked(s: &Studio, n: &Node, rm: &ResolvedMedia<'_>) -> Option<&'static str> {
     let id = n.id;
+    if s.checking_media(id) {
+        return Some("正在检查参考素材");
+    }
     let empty =
         composer::prompt_text(s, n).trim().is_empty() && s.session.linked_texts(id).is_empty();
     if n.kind == Kind::Video && s.session.jobs.generating_all(id).len() >= 4 {
@@ -418,14 +421,18 @@ pub(in crate::studio::panel) fn footer(
         if stop {
             "停止生成"
         } else {
-            "预检并确认生成"
+            if video {
+                "生成视频"
+            } else {
+                "生成图片"
+            }
         },
         stop,
         why,
         move |s, _| {
             if s.current() == Some(id) && (video || s.session.jobs.generating(id).is_some() == stop)
             {
-                s.open_generation(id);
+                s.canvas_generation_action(id, stop);
             }
         },
     );
@@ -435,18 +442,29 @@ pub(in crate::studio::panel) fn footer(
         } else if rm.typed() {
             "费用未知"
         } else {
-            "预检费用"
+            "查看费用"
         };
         let fee = row()
-            .key("shot-price")
             .size(82., metrics::HIT)
             .gap(space::XXS)
             .items_center()
             .child(symbol("price", font::CONTROL, ink::INK))
             .child(item_text(text, font::CAPTION, ink::INK));
         panel = panel.child(
-            paida_ui::hint::<Studio>(fee, "shot-price", "实际费用与请求内容请在预检中核对")
-                .absolute(submit_x - 83., y),
+            action(
+                "shot-price",
+                "查看本次生成参数与预计费用",
+                82.,
+                metrics::HIT,
+                false,
+                s.checking_media(id).then_some("正在检查参考素材"),
+                move |s, tx| {
+                    s.open_generation_options(id);
+                    tx.instant();
+                },
+            )
+            .child(fee)
+            .absolute(submit_x - 83., y),
         );
     }
     panel.child(line).child(send.absolute(submit_x, y))

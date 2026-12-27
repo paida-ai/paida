@@ -2,7 +2,7 @@
 use super::AudioGenDraft;
 use crate::{
     AudioAction, AudioCapabilityKind, AudioCatalogModel, AudioCatalogProvider, AudioHost,
-    confirm_audio_generate, refresh_request_id, request_audio_plan,
+    refresh_request_id, request_audio_plan, submit_audio_generation,
 };
 use paida_ui::{
     Window,
@@ -53,12 +53,12 @@ pub fn editor_view<H: AudioHost + Window + 'static>(host: &H, w: f32, h: f32) ->
 
     let header = box_at(0., 0., dialog.width, header_h)
         .child(icon("wave", 18., tone::BLUE).absolute(space::XL, 17.))
-        .child(caption("生成音频", font::TITLE, font::BOLD, tone::INK).absolute(48., 13.))
+        .child(caption("音频参数", font::TITLE, font::BOLD, tone::INK).absolute(48., 13.))
         .child(
             kit::tool::<H>(
                 "audio-gen-close",
                 "close",
-                "关闭音频生成面板",
+                "关闭音频参数",
                 32.,
                 32.,
                 Style::Plain,
@@ -243,13 +243,13 @@ pub fn editor_view<H: AudioHost + Window + 'static>(host: &H, w: f32, h: f32) ->
         .child(
             kit::button::<H>(
                 "audio-gen-confirm",
-                "确认生成",
+                "生成音频",
                 104.,
                 34.,
                 true,
                 can_submit,
                 |h: &mut H, tx| {
-                    confirm_audio_generate(h);
+                    submit_audio_generation(h);
                     tx.instant();
                 },
             )
@@ -257,7 +257,7 @@ pub fn editor_view<H: AudioHost + Window + 'static>(host: &H, w: f32, h: f32) ->
         );
 
     let panel = dialog
-        .surface("audio-gen-dialog", "生成音频")
+        .surface("audio-gen-dialog", "音频参数")
         .hit()
         .on_wheel_any(|_, _| true)
         .on_secondary_press_local(|_: &mut H, _, _| {})
@@ -779,7 +779,7 @@ fn preview_section<H: AudioHost + Window + 'static>(
                     .wrap(),
             )
             .child(label(
-                "点击「查看预估」，核对参数和费用说明；此步骤不会发送内容。",
+                "「查看预估」只预览参数和费用，不会发起生成。",
                 font::MICRO,
                 tone::SUBTLE,
             ));

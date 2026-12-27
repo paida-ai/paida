@@ -59,7 +59,7 @@ fn send(client: &Client, refs: &[u64], call_id: &str) -> Value {
         "director_send",
         &json!({
             "service":"chat-dir","model":"director-v1","prompt":"请提出生成方案",
-            "references":refs,"tools":true,"confirm":true
+            "references":refs,"tools":true
         }),
     );
     let current = client.wait("director_current", &json!({}), "busy", json!(true));
@@ -231,8 +231,8 @@ fn two_step_review_checks_each_connection_and_submits_each_proposal_once() {
             ordinary.hidden(PLAN, proposal());
             ordinary.hidden(SUBMIT, submit_args(&proposal(), "ticket"));
 
-            // A chat turn confirms only that chat. Neither approval nor an injected
-            // reference list can replace this proposal's separate media review.
+            // Neither a chat turn nor a canvas approval can dispatch the proposal.
+            // Its own plan and the submitting connection's media grant are required.
             let start = full.call("canvas_state", &json!({}));
             let ids = send(
                 &limited,
@@ -241,7 +241,7 @@ fn two_step_review_checks_each_connection_and_submits_each_proposal_once() {
             );
             let mut approval = ids.clone();
             approval["approve"] = json!(true);
-            full.blocked("director_decide", &approval, "单独确认");
+            full.blocked("director_decide", &approval, "预检和提交");
             full.blocked(SUBMIT, &submit_args(&ids, "unreviewed"), "预检不存在");
             limited.blocked(PLAN, &ids, "--read-media");
             let mut request = ids.clone();
@@ -281,7 +281,7 @@ fn two_step_review_checks_each_connection_and_submits_each_proposal_once() {
             limited.blocked(SUBMIT, &image_ticket, "--read-media");
             let mut denied = image_ticket.clone();
             denied["confirm"] = json!(false);
-            full.blocked(SUBMIT, &denied, "confirm=true");
+            full.blocked(SUBMIT, &denied, "confirm=false");
             denied = image_ticket.clone();
             denied["prompt"] = json!("not approved");
             full.blocked(SUBMIT, &denied, "参数无效");
@@ -327,12 +327,13 @@ fn two_step_review_checks_each_connection_and_submits_each_proposal_once() {
             no_leaks(&quote, &project);
             assert_eq!(quote["estimate"]["service_id"], "unpriced");
             assert!(quote["estimate"]["estimate"].is_null());
-            let first = submit_args(&ids, quote["plan_id"].as_str().unwrap());
+            let mut first = submit_args(&ids, quote["plan_id"].as_str().unwrap());
+            first["accept_unknown_cost"] = json!(false);
             limited.blocked(SUBMIT, &first, "未提供报价");
             assert_eq!(calls.lock().unwrap().len(), 1);
             let quote = limited.call(PLAN, &ids);
-            let mut video_ticket = submit_args(&ids, quote["plan_id"].as_str().unwrap());
-            video_ticket["accept_unknown_cost"] = json!(true);
+            // An authorized submit needs only the bound ticket, even without pricing.
+            let video_ticket = submit_args(&ids, quote["plan_id"].as_str().unwrap());
             let submitted = limited.http(SUBMIT, &video_ticket, 200);
             assert_eq!(submitted["node_id"], video);
             let video_task = poll_task(&limited, &submitted);

@@ -295,7 +295,8 @@ def check_mcp_direct_gates(
         client.initialize()
         vid = client.call("node_create", kind="video", position=[0.0, 0.0])["node_id"]
         client.denied(
-            "video_generate", node_id=vid, service_id="loopback-vid", prompt=LOOPBACK_PROMPT, seed=1
+            "video_generate", node_id=vid, service_id="loopback-vid",
+            prompt=LOOPBACK_PROMPT, seed=1, confirm=False,
         )
         client.denied(
             "video_generate",

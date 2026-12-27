@@ -70,8 +70,9 @@ fn canvas_mode_switch_reopens_pinned_drafts_and_never_promotes_a_lone_tail() {
         click(&mut rt, "node-prompt");
         rt.ime(Ime::Commit("回到桌边".into()));
         rt.frame(0.02);
-        click(&mut rt, "generate");
-        inside(&rt, "review-generation", size);
+        click(&mut rt, "node-params-trigger");
+        click(&mut rt, "node-generation-options");
+        inside(&rt, "generation-options", size);
         let r = rt.state.gen_ui.review.as_ref().unwrap();
         assert_eq!(r.uploads, [first, last]);
         assert_eq!(r.model.as_deref(), Some("h3"));
@@ -92,7 +93,7 @@ fn canvas_mode_switch_reopens_pinned_drafts_and_never_promotes_a_lone_tail() {
             "{:?}",
             r.plan_cache
         );
-        inside(&rt, "confirm-generation", size);
+        inside(&rt, "generation-options-submit", size);
         click(&mut rt, "review-parameters-open");
         inside(&rt, "review-parameters-panel", size);
         for key in [
@@ -113,7 +114,7 @@ fn canvas_mode_switch_reopens_pinned_drafts_and_never_promotes_a_lone_tail() {
         let r = rt.state.gen_ui.review.as_ref().unwrap();
         assert!(r.uploads.is_empty());
         assert_eq!(r.binding.tail, Some(last));
-        assert!(rt.find("confirm-generation").is_none());
+        assert!(rt.find("generation-options-submit").is_none());
         click(&mut rt, &format!("ref-{first}"));
         assert_eq!(
             rt.state.gen_ui.review.as_ref().unwrap().uploads,
@@ -121,7 +122,7 @@ fn canvas_mode_switch_reopens_pinned_drafts_and_never_promotes_a_lone_tail() {
         );
         click(&mut rt, "review-mode-reference");
         assert!(rt.elements().iter().any(|e| {
-            !e.exiting && e.text.as_deref() == Some("确认全能参考  /  添加候选")
+            !e.exiting && e.text.as_deref() == Some("全能参考  /  视频生成参数")
         }));
         let r = rt.state.gen_ui.review.as_ref().unwrap();
         assert_eq!(r.uploads, [first]);
@@ -134,7 +135,8 @@ fn canvas_mode_switch_reopens_pinned_drafts_and_never_promotes_a_lone_tail() {
         click(&mut rt, "node-video-mode-trigger");
         click(&mut rt, "video-mode-reference");
         assert_eq!(rt.state.draft.input.text, "看到窗外后回头");
-        click(&mut rt, "generate");
+        click(&mut rt, "node-params-trigger");
+        click(&mut rt, "node-generation-options");
         let r = rt.state.gen_ui.review.as_ref().unwrap();
         assert_eq!(r.uploads, [first]);
         assert_eq!(
@@ -143,7 +145,7 @@ fn canvas_mode_switch_reopens_pinned_drafts_and_never_promotes_a_lone_tail() {
         );
         assert_eq!(r.model.as_deref(), Some("h3"));
         inside(&rt, "review-preview", size);
-        inside(&rt, "confirm-generation", size);
+        inside(&rt, "generation-options-submit", size);
         click(&mut rt, "back-canvas");
         click(&mut rt, "node-video-mode-trigger");
         click(&mut rt, "video-mode-first_last_frame");
@@ -158,19 +160,20 @@ fn canvas_mode_switch_reopens_pinned_drafts_and_never_promotes_a_lone_tail() {
 #[test]
 fn stale_review_cannot_enqueue_after_seed_or_model_changes() {
     let (_tmp, mut rt, _first, _last, target) = scene((1370., 932.), false);
-    click(&mut rt, "generate");
+    click(&mut rt, "node-params-trigger");
+    click(&mut rt, "node-generation-options");
     let r = rt.state.gen_ui.review.as_mut().unwrap();
     assert!(r.plan_cache.as_ref().unwrap().workflow.is_some());
     r.binding.seed = Some(r.frozen_seed.wrapping_add(1));
     let err = rt.state.submit_review().unwrap_err();
-    assert!(err.contains("重新预检"), "{err}");
+    assert!(err.contains("重新生成"), "{err}");
     assert!(rt.state.session.jobs.generating_all(target).is_empty());
     rt.state.refresh_review_plan();
     let mut changed = profile();
     changed.base_url = "http://127.0.0.1:2".into();
     rt.state.session.services = fixtures::catalogue(changed);
     let err = rt.state.submit_review().unwrap_err();
-    assert!(err.contains("重新预检"), "{err}");
+    assert!(err.contains("重新生成"), "{err}");
     assert!(rt.state.session.jobs.generating_all(target).is_empty());
 }
 
@@ -232,6 +235,36 @@ pub(super) fn attach_av(tmp: &Temp, rt: &mut Runtime<Studio>, target: Id) -> (Id
 }
 
 #[test]
+fn changing_the_board_while_a_direct_media_check_runs_never_sends_a_stale_shot() {
+    let sink = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    sink.set_nonblocking(true).unwrap();
+    let mut p = profile();
+    p.base_url = format!("http://{}", sink.local_addr().unwrap());
+    let (tmp, mut rt, first, _, target) = scene((1370., 932.), false);
+    rt.state.session.services = fixtures::catalogue(p);
+    let (movie, sound) = attach_av(&tmp, &mut rt, target);
+    for id in [first, movie, sound] {
+        click(&mut rt, &format!("ref-{id}"));
+    }
+    rt.state.open_generation(target);
+    assert!(rt.state.checking_media(target));
+    assert!(rt.state.gen_ui.review.is_none());
+    rt.state.open_generation(target);
+    // Change project data before the first poll can dispatch even a very fast probe.
+    rt.state
+        .create(Kind::Text, [240., 100.], "修改", "新描述")
+        .unwrap();
+    rt.invalidate();
+    for _ in 0..4 {
+        rt.frame(0.03);
+    }
+    assert!(!rt.state.checking_media(target));
+    assert!(rt.state.jobs.generating_all(target).is_empty());
+    assert_eq!(rt.state.jobs.receipts().count(), 0);
+    assert!(sink.accept().is_err());
+}
+
+#[test]
 fn canvas_links_require_explicit_av_selection_and_only_latest_probe_can_be_approved() {
     let size = (1370., 932.);
     let (tmp, mut rt, _, _, target) = scene(size, true);
@@ -257,13 +290,14 @@ fn canvas_links_require_explicit_av_selection_and_only_latest_probe_can_be_appro
     video.validate().unwrap();
     rt.state.session.services = fixtures::catalogue(p.clone());
     let (movie, sound) = attach_av(&tmp, &mut rt, target);
-    click(&mut rt, "generate");
+    click(&mut rt, "node-params-trigger");
+    click(&mut rt, "node-generation-options");
     let r = rt.state.gen_ui.review.as_ref().unwrap();
     assert!(r.binding.videos.is_empty() && r.binding.audios.is_empty());
     assert!(!r.waiting());
     click(&mut rt, &format!("review-material-{movie}"));
     assert!(rt.state.gen_ui.review.as_ref().unwrap().waiting());
-    assert!(rt.find("confirm-generation").is_none());
+    assert!(rt.find("generation-options-submit").is_none());
     click(&mut rt, &format!("review-material-{sound}"));
     let start = Instant::now();
     while rt.state.gen_ui.review.as_ref().unwrap().waiting()
@@ -277,12 +311,12 @@ fn canvas_links_require_explicit_av_selection_and_only_latest_probe_can_be_appro
     assert_eq!(r.binding.audios, [sound]);
     assert!(!r.waiting());
     assert!(rt.elements().iter().any(|e| {
-        !e.exiting && e.text.as_deref() == Some("确认全能参考  /  添加候选")
+        !e.exiting && e.text.as_deref() == Some("全能参考  /  视频生成参数")
     }));
     let cache = r.plan_cache.as_ref().unwrap();
     assert_eq!(cache.plan_error, None);
     assert_eq!(cache.workflow.as_ref().unwrap().generate_audio, Some(true));
-    inside(&rt, "confirm-generation", size);
+    inside(&rt, "generation-options-submit", size);
     click(&mut rt, "back-canvas");
     assert!(rt.state.session.jobs.generating_all(target).is_empty());
     rt.state.open_creation(CreateMode::Video);
@@ -317,14 +351,12 @@ fn canvas_links_require_explicit_av_selection_and_only_latest_probe_can_be_appro
     assert_eq!(rt.state.gen_ui.creation.params.generate_audio, None);
     click(&mut rt, "create-audio-toggle");
     assert_eq!(rt.state.gen_ui.creation.params.generate_audio, Some(false));
-    click(&mut rt, "create-send-btn");
+    let fr = rt.state.prepare_creation().unwrap();
+    fr.validate_profile(&p).unwrap();
     let cs = &rt.state.gen_ui.creation;
-    let fr = cs
-        .frozen_review
-        .as_ref()
-        .unwrap_or_else(|| panic!("missing plan {:?}", cs.error));
-    assert!(fr.prompt.contains("<Video 1>") && fr.prompt.contains("<Audio 1>"));
-    let prepared = fr.request(&p).unwrap();
+    let prepared = fr.prepared;
+    let prompt = &prepared.request.prompt;
+    assert!(prompt.contains("<Video 1>") && prompt.contains("<Audio 1>"));
     assert_eq!(prepared.request.generate_audio, Some(false));
     let extras = prepared.extras;
     assert_eq!(
@@ -394,7 +426,8 @@ fn shift_arrow_changes_the_transmitted_picture_order_without_rewriting_prompt_id
         },
     });
     rt.frame(0.06);
-    click(&mut rt, "generate");
+    click(&mut rt, "node-params-trigger");
+    click(&mut rt, "node-generation-options");
     let r = rt.state.gen_ui.review.as_ref().unwrap();
     assert_eq!(r.uploads, [last, first]);
     let prompt = rt
@@ -494,7 +527,7 @@ fn history_preserves_prompts_and_temporary_playback_stops_on_tab_change() {
 #[test]
 fn journal_result_recovers_standard_values_without_reinventing_missing_local_assets() {
     let (_tmp, mut rt, _, _, target) = scene((1370., 932.), true);
-    rt.state.open_generation(target);
+    rt.state.open_generation_options(target);
     let review = rt.state.gen_ui.review.as_ref().unwrap();
     let plan = review
         .plan_cache
@@ -552,7 +585,7 @@ fn disconnected_tail_cannot_silently_submit_the_single_frame_branch() {
     assert_eq!(prefs.model_id.as_deref(), Some("h3"));
     assert_eq!(prefs.keyframes, Some((Some(first), Some(last))));
     rt.state.link(last, target, false).unwrap();
-    rt.state.open_generation(target);
+    rt.state.open_generation_options(target);
     assert!(rt.state.gen_ui.review.is_none());
     assert!(rt.state.session.jobs.message.contains("尾帧连接"));
     let prefs = rt.state.draft.prefs_for(target).unwrap();
@@ -562,7 +595,7 @@ fn disconnected_tail_cannot_silently_submit_the_single_frame_branch() {
     assert_eq!(prefs.model_id.as_deref(), Some("h3"));
     assert_eq!(prefs.keyframes, Some((Some(first), None)));
     rt.state.draft.input = TextEdit::new("朝窗户转身");
-    rt.state.open_generation(target);
+    rt.state.open_generation_options(target);
     let r = rt.state.gen_ui.review.as_ref().unwrap();
     assert_eq!(
         r.capability(&rt.state.session.services),
@@ -585,13 +618,13 @@ fn disconnected_tail_cannot_silently_submit_the_single_frame_branch() {
 fn a_missing_source_requires_explicit_removal_and_changed_file_bytes_invalidate_approval() {
     let (tmp, mut rt, first, last, target) = scene((1370., 932.), false);
     rt.state.draft.prefs_mut(target).image_reference_ids = Some(vec![first, last]);
-    rt.state.open_generation(target);
+    rt.state.open_generation_options(target);
     rt.invalidate();
     rt.frame(0.02);
-    assert!(rt.find("confirm-generation").is_none());
+    assert!(rt.find("generation-options-submit").is_none());
     click(&mut rt, "review-remove-missing");
     assert_eq!(rt.state.gen_ui.review.as_ref().unwrap().uploads, [first]);
-    assert!(rt.find("confirm-generation").is_some());
+    assert!(rt.find("generation-options-submit").is_some());
     let path = tmp
         .0
         .join(rt.state.board.get(first).unwrap().image.as_ref().unwrap());
@@ -601,7 +634,7 @@ fn a_missing_source_requires_explicit_removal_and_changed_file_bytes_invalidate_
         .join("../../tests/fixtures/studio11/tram-reference.png");
     fs::copy(other, path).unwrap();
     let result = rt.state.submit_review().unwrap_err();
-    assert!(result.contains("重新预检"), "{result}");
+    assert!(result.contains("重新生成"), "{result}");
     assert!(rt.state.session.jobs.generating_all(target).is_empty());
 }
 

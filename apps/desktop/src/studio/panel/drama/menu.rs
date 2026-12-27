@@ -429,7 +429,7 @@ fn choices(s: &Studio, n: &Node, which: Menu) -> Vec<Entry> {
         Menu::Clip => vec![
             E::new("video", "连接到新视频节点", Action::NewNode(Kind::Video))
                 .off(!ready, "请先导入或生成图片"),
-            E::new("picture-spark", "确认并生成图片", Action::Generate)
+            E::new("picture-spark", "生成图片", Action::Generate)
                 .off(s.session.jobs.generating(n.id).is_some(), "已有生成任务"),
             E::new("pencil", "编辑提示词", Action::Inspect),
             adjust(),
