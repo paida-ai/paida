@@ -32,6 +32,7 @@ fn editor_document_never_becomes_executable_or_leaks_example_data() {
     assert_eq!(a.sources[0].target, "1.image");
     assert_eq!(a.sources[0].optional_inputs, ["4.ref_images.ref_image_0"]);
     assert!(a.hints.iter().any(|s| s.contains("7.value")));
+    assert!(a.warnings.iter().any(|s| s.contains("全能参考节点")));
     assert!(!a.required_classes.contains(&"RandomNoise".into()));
     assert!(!a.required_classes.contains(&"GetNode".into()));
     let saved = serde_json::to_string(&p).unwrap();
@@ -47,6 +48,21 @@ fn editor_document_never_becomes_executable_or_leaks_example_data() {
     p.enabled = true;
     assert!(p.validate().is_err());
     assert!(!p.ready());
+}
+
+#[test]
+fn legacy_h3_notice_uses_the_current_mode_name_without_rewriting_saved_analysis() {
+    let legacy = "这是 H3 参考图，没有首尾帧锚点。需另行配对首尾帧工作流。";
+    let other = "参考图 1 尚未绑定。";
+    let report = WorkflowAnalysis {
+        warnings: vec![legacy.into(), other.into()],
+        ..Default::default()
+    };
+    let notices: Vec<_> = report.display_warnings().collect();
+    assert!(notices[0].contains("全能参考"));
+    assert!(notices[0].contains("首尾帧"));
+    assert_eq!(notices[1], other);
+    assert_eq!(report.warnings[0], legacy);
 }
 
 #[test]

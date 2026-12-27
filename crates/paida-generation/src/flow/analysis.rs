@@ -5,6 +5,21 @@ use super::*;
 use crate::template::text_id;
 use std::collections::{BTreeMap, BTreeSet};
 
+const H3_REFERENCE_NOTICE: &str =
+    "此 H3 工作流使用全能参考节点，未检测到首尾帧锚点。使用首尾帧需另配工作流。";
+
+impl WorkflowAnalysis {
+    /// Keep saved reports and their fingerprints intact when showing older imports.
+    pub fn display_warnings(&self) -> impl Iterator<Item = &str> {
+        self.warnings.iter().map(|warning| match warning.as_str() {
+            "这是 H3 参考图，没有首尾帧锚点。需另行配对首尾帧工作流。" => {
+                H3_REFERENCE_NOTICE
+            }
+            other => other,
+        })
+    }
+}
+
 type Nodes<'a> = BTreeMap<String, &'a Value>;
 type Edges = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -344,8 +359,7 @@ pub(super) fn canvas(value: &Value) -> Result<WorkflowAnalysis> {
         outputs.extend(ports(&edges, &id).map(|(_, parent)| parent.clone()));
     }
     if classes.contains("MiniMaxH3ReferenceToVideo") && !classes.contains("MiniMaxH3AddGuide") {
-        a.warnings
-            .push("这是 H3 参考图，没有首尾帧锚点。需另行配对首尾帧工作流。".into());
+        a.warnings.push(H3_REFERENCE_NOTICE.into());
     }
     if unknown > 0 {
         a.warnings

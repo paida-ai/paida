@@ -1,4 +1,4 @@
-"""Exercise the shipped binary against isolated HTTP protocol doubles.
+"""Exercise the shipped binary against isolated HTTP and WebSocket doubles.
 Uses original repository media as test payloads. No external calls, weights
 or account credentials. The same test runs headlessly in all release jobs.
 """
@@ -19,6 +19,8 @@ from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+from comfy_progress_fixture import PackageProgress
 
 api = __import__("check-service")
 expect = api.expect
@@ -186,10 +188,17 @@ class Stub(BaseHTTPRequestHandler):
             )
         if path.endswith("/v1/videos/mov-1/content"):
             return self.send(MOVIE, typ="video/mp4")
+        if path == "/comfy/ws":
+            return self.server.progress.connect(self, parsed)
+        if path in ("/comfy/api/jobs/job-2", "/comfy/api/jobs/job-3"):
+            expect(self.command == "GET", "scoped status must be read-only")
+            return self.send({"id": path.split("/")[-1], "status": "in_progress"})
         if path == "/comfy/upload/image":
             expect(p["image"].startswith(PNG) and p["type"] == "input", "upload failed")
             return self.send({"name": f"asset-{call}.png", "subfolder": "inputs"})
         if path == "/comfy/prompt":
+            expect(self.command == "POST", "prompt method")
+            self.server.progress.on_post(call, p)
             graph = p["prompt"]
             expect(graph["6"]["inputs"]["text"] == TEXT, "positive binding")
             expect(graph["7"]["inputs"]["text"] == "unchanged", "negative prompt overwritten")
@@ -200,9 +209,10 @@ class Stub(BaseHTTPRequestHandler):
             expect(graph["3"]["inputs"]["seed"] == 100, "typed seed binding")
             return self.send({"prompt_id": f"job-{call}"})
         if path.startswith("/comfy/history/job-"):
-            if call == 1:
-                return self.send({})
             job = path.split("/")[-1]
+            expect(self.command == "GET" and job in ("job-1", "job-2", "job-3"), "wrong history")
+            if call == 1 or (job == "job-1" and not self.server.progress.observed.is_set()):
+                return self.send({})
             return self.send(
                 {
                     job: {
@@ -381,7 +391,10 @@ def check(command, root, server):
             ]
 
         def finish(tool, service, **params):
-            done = client.task(tool, service_id=service, confirm=True, **params)
+            if service == "flow":
+                done = server.progress.run(client, tool, service_id=service, confirm=True, **params)
+            else:
+                done = client.task(tool, service_id=service, confirm=True, **params)
             expect(
                 done["status"] == "completed"
                 and done["service_id"] == service
@@ -626,7 +639,8 @@ def check(command, root, server):
         "device_profile": True,
         "file_credential": True,
         "version": 1,
-        "fixture": "isolated HTTP doubles, no external generation",
+        "fixture": "isolated HTTP and WebSocket doubles, no external generation",
+        "comfy_progress": server.progress.evidence(server.calls),
         "calls": verified,
         "unconfirmed_blocked": True,
         "unauthorized_blocked": True,
@@ -660,6 +674,7 @@ def main():
         cmd += ["--mcp"]
     with ThreadingHTTPServer(("127.0.0.1", 0), Stub) as server:
         server.calls = Counter()
+        server.progress = PackageProgress()
         server.failures = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

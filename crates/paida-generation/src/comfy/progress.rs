@@ -46,12 +46,11 @@ impl Phase {
             | "LoraLoader"
             | "LoraLoaderModelOnly" => Self::Other("加载模型"),
             "CLIPTextEncode" | "CLIPTextEncodeSDXL" => Self::Other("编码提示词"),
-            "LoadImage"
-            | "LoadImageMask"
-            | "LoadAudio"
-            | "VHS_LoadVideo"
-            | "MiniMaxH3AddGuide"
-            | "MiniMaxH3ReferenceToVideo" => Self::Other("处理输入"),
+            "LoadImage" | "LoadImageMask" | "LoadAudio" | "VHS_LoadVideo" => {
+                Self::Other("处理输入")
+            }
+            "MiniMaxH3ReferenceToVideo" => Self::Other("处理全能参考"),
+            "MiniMaxH3ImageToVideo" | "MiniMaxH3AddGuide" => Self::Other("处理引导帧"),
             "VAEEncode" | "VAEEncodeTiled" => Self::Other("编码画面"),
             "VAEDecode" | "VAEDecodeTiled" => Self::Other("解码画面"),
             "VAEDecodeAudio" => Self::Other("解码声音"),

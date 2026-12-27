@@ -20,8 +20,9 @@ import struct
 import subprocess
 import tempfile
 from threading import Event, Thread
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
+from comfy_progress_fixture import frame, subscription, upgrade
 from studio11_fixture import REFERENCE, REFERENCE_SHA, START, drama_copy
 from studio12_capture import rect_inside
 from studio12_fixture import assert_local_config, default_config_dir, isolated_env, stored
@@ -178,14 +179,6 @@ def capture(app: Path, root: Path, env: dict, theme: str, size: tuple[int, int],
     return image, tree["elements"]
 
 
-def frame(obj: dict) -> bytes:
-    raw = json.dumps(obj, separators=(",", ":")).encode("utf8")
-    # RFC 6455 final text message from server to client, never masked.
-    check(len(raw) < 65536, "oversized fixture packet")
-    size = bytes([len(raw)]) if len(raw) < 126 else b"\x7e" + struct.pack(">H", len(raw))
-    return b"\x81" + size + raw
-
-
 class Loopback:
     """No forwarding, result URL, service key, or real workload. One prompt at most."""
 
@@ -264,24 +257,11 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def ws(self, mock: Loopback, url) -> None:
-        clients = parse_qs(url.query, keep_blank_values=True)
-        check(list(clients) == ["clientId"] and len(clients["clientId"]) == 1, "subscription query")
-        client = clients["clientId"][0]
-        check(re.fullmatch("paida-[a-f0-9]{32}", client) and mock.client_id is None,
-              "invalid or repeated subscription")
-        check(self.headers.get("Upgrade", "").lower() == "websocket", "no WS upgrade")
-        challenge = self.headers.get("Sec-WebSocket-Key", "")
-        check(len(base64.b64decode(challenge, validate=True)) == 16, "invalid WS challenge")
-        magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        accept = hashlib.sha1((challenge + magic).encode("ascii")).digest()
+        client = subscription(self, url)
+        check(mock.client_id is None, "repeated subscription")
         mock.client_id = client
         mock.requests.append("ws")
-        self.send_response(101)
-        self.send_header("Upgrade", "websocket")
-        self.send_header("Connection", "Upgrade")
-        self.send_header("Sec-WebSocket-Accept", base64.b64encode(accept).decode("ascii"))
-        self.end_headers()
-        self.close_connection = True
+        upgrade(self)
         if not mock.ready.wait(timeout=12):
             mock.errors.append("WS subscription did not receive a prompt")
             return

@@ -250,7 +250,7 @@ pub(super) fn render(d: &Draft, w: f32, managed: bool) -> El {
                 ),
                 w,
             ));
-        for warning_text in &a.warnings {
+        for warning_text in a.display_warnings() {
             body = body.child(warning(warning_text, w));
         }
         for hint in &a.hints {

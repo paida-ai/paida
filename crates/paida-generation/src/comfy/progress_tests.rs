@@ -23,6 +23,34 @@ fn stage(s: &str, percent: Option<u8>) -> Option<Signal> {
 }
 
 #[test]
+fn h3_preparation_distinguishes_reference_encoding_from_loading_and_sampling() {
+    let mut m = Meter::new(&json!({
+        "155":{"class_type":"VHS_LoadVideo"},
+        "56":{"class_type":"MiniMaxH3ReferenceToVideo"},
+        "201":{"class_type":"SelfLiftAvatarH3Sampler"},
+        "27":{"class_type":"MiniMaxH3AddGuide"}
+    }));
+    assert_eq!(
+        decode(
+            &mut m,
+            "progress",
+            json!({"node":"155","value":31,"max":100})
+        ),
+        stage("处理输入", Some(31))
+    );
+    for (id, label) in [
+        ("56", "处理全能参考"),
+        ("201", "采样中"),
+        ("27", "处理引导帧"),
+    ] {
+        assert_eq!(
+            decode(&mut m, "executing", json!({"node":id})),
+            stage(label, None)
+        );
+    }
+}
+
+#[test]
 fn filters_unscoped_foreign_and_malformed_updates() {
     let mut m = meter();
     for event in [
