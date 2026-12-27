@@ -1,6 +1,6 @@
 //! Targeted tests for canvas image/video single-node context menus,
 //! availability guards, 840x560 four-edge reachability, keyboard focus, hover,
-//! and preservation of non-media / drama-studio / other canvas menus.
+//! and media parity across drama and regular projects, and unchanged non-media menus.
 use super::*;
 use crate::{project::uid, video::Clip};
 use paida_core::imagery::{Lens, Method, Operation as ImageOp, Recipe};
@@ -103,6 +103,31 @@ fn assert_separate(a: [f32; 4], b: [f32; 4], label: &str) {
     assert!(disjoint, "{label} overlapped: {a:?} vs {b:?}");
 }
 
+fn assert_media_rows(state: &Studio, id: Id, rows: &[Entry]) {
+    assert_eq!(
+        rows,
+        &[
+            Entry::Copy,
+            Entry::Clone,
+            Entry::Paste,
+            Entry::PreviewMedia(id),
+            Entry::InspectPrompt(id),
+            Entry::ExportMedia(id),
+            Entry::SubmenuRefs(id),
+            Entry::SubmenuDeps(id),
+            Entry::Mention(id),
+            Entry::Group,
+            Entry::Redo,
+            Entry::Undo,
+            Entry::DeleteSelection,
+        ]
+    );
+    let seps: Vec<usize> = (0..rows.len())
+        .filter(|&i| entries::section_before(state, Target::Single(id), 0, i))
+        .collect();
+    assert_eq!(seps, vec![3, 6, 10, 12]);
+}
+
 #[test]
 fn canvas_media_single_menu_groups_separators_icons_shortcuts_and_a11y() {
     let mut h = Harness::open((1370., 932.), true);
@@ -124,28 +149,7 @@ fn canvas_media_single_menu_groups_separators_icons_shortcuts_and_a11y() {
         h.rt.state.session.selected = vec![id];
         h.rt.state.after_edit();
         let rows = entries::single_entries(&h.rt.state, id);
-        assert_eq!(
-            rows,
-            vec![
-                Entry::Copy,
-                Entry::Clone,
-                Entry::Paste,
-                Entry::PreviewMedia(id),
-                Entry::InspectPrompt(id),
-                Entry::ExportMedia(id),
-                Entry::SubmenuRefs(id),
-                Entry::SubmenuDeps(id),
-                Entry::Mention(id),
-                Entry::Group,
-                Entry::Redo,
-                Entry::Undo,
-                Entry::DeleteSelection,
-            ]
-        );
-        let seps: Vec<usize> = (0..rows.len())
-            .filter(|&i| entries::section_before(&h.rt.state, Target::Single(id), 0, i))
-            .collect();
-        assert_eq!(seps, vec![3, 6, 10, 12]);
+        assert_media_rows(&h.rt.state, id, &rows);
 
         for entry in &rows {
             let (key, title, drawing, shortcut) = entry.spec(&h.rt.state);
@@ -290,7 +294,7 @@ fn media_availability_and_non_selected_guard_prevent_invalid_edit_or_export() {
 }
 
 #[test]
-fn non_media_nodes_drama_studio_and_other_menus_remain_unchanged() {
+fn drama_shares_media_actions_and_other_canvas_menus_remain_unchanged() {
     let mut h = Harness::open((1370., 932.), true);
     let text =
         h.rt.state
@@ -332,7 +336,7 @@ fn non_media_nodes_drama_studio_and_other_menus_remain_unchanged() {
         assert_eq!(seps, vec![3, 5]);
     }
 
-    // Drama studio (Stage::Assets) keeps legacy single-node menu even for Image/Video.
+    // Drama uses the same image/video actions. Empty cards allow prompt inspection only.
     let drama = paida_core::Session::create_project(
         &h.dir.join("test-projects"),
         crate::canvas::ProjectKind::Drama,
@@ -347,22 +351,20 @@ fn non_media_nodes_drama_studio_and_other_menus_remain_unchanged() {
     for id in [drama_image, drama_video] {
         other.session.selected = vec![id];
         let rows = entries::single_entries(&other, id);
-        assert_eq!(
-            rows,
-            vec![
-                Entry::Copy,
-                Entry::Clone,
-                Entry::Group,
-                Entry::SubmenuRefs(id),
-                Entry::SubmenuDeps(id),
-                Entry::Mention(id),
-                Entry::DeleteSelection,
-            ]
-        );
-        let seps: Vec<usize> = (0..rows.len())
-            .filter(|&i| entries::section_before(&other, Target::Single(id), 0, i))
-            .collect();
-        assert_eq!(seps, vec![3, 5]);
+        assert_media_rows(&other, id, &rows);
+        assert!(Entry::InspectPrompt(id).allowed(&other));
+        assert!(!Entry::PreviewMedia(id).allowed(&other));
+        assert!(!Entry::ExportMedia(id).allowed(&other));
+    }
+    other.board.nodes.get_mut(&drama_image).unwrap().image = Some("samples/portrait.jpg".into());
+    other.board.receive(
+        drama_video,
+        Clip::new(1, "samples/window.mp4".into(), [512, 288], 2.),
+    );
+    for id in [drama_image, drama_video] {
+        other.session.selected = vec![id];
+        assert!(Entry::PreviewMedia(id).allowed(&other));
+        assert!(Entry::ExportMedia(id).allowed(&other));
     }
 
     drop(other);
