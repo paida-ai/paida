@@ -788,6 +788,7 @@ fn explicit_media_opt_in_excludes_unrelated_nodes_and_raw_paths() {
         capability: Capability::Image,
         references: vec![],
         text_reference_ids: Vec::new(),
+        workflow: None,
         seed: Some(7),
     });
 

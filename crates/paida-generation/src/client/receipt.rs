@@ -174,7 +174,8 @@ pub enum ReceiptStatus {
     NeedsReconciliation,
 }
 
-/// Persisted locally before polling and updated to `Succeeded` before download.
+/// Persisted locally before polling. ComfyUI jobs remain pending through
+/// download so that an interrupted transfer can resume without resubmission.
 /// Never stores URLs, prompts, API keys, or response bodies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

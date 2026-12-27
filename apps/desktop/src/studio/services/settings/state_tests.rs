@@ -391,13 +391,37 @@ fn template_selection_persists_valid_presets_and_keeps_incomplete_as_draft() {
         Driver::Tela
     );
 
+    // A ComfyUI connection can now be saved before its first model exists.
+    // It grants no generation capability and never dispatches on creation.
+    let mut rt_comfy = dispatch_tx(
+        guard.dir.clone(),
+        Catalogue::default(),
+        |_| {},
+        |s, tx| {
+            s.select_template(TemplateChoice::MediaPreset("comfyui"), tx);
+        },
+    );
+    wait_for_idle(&mut rt_comfy, Duration::from_secs(3));
+    let profile = &rt_comfy.state.session.services.profiles()[0];
+    assert_eq!(profile.driver, Driver::Comfyui);
+    assert!(profile.models.is_empty() && profile.workflows.is_empty());
+    assert!(!profile.supports(paida_generation::Capability::Image));
+    assert!(
+        !rt_comfy
+            .state
+            .gen_ui
+            .toasts
+            .items()
+            .iter()
+            .any(|t| matches!(t.kind, ToastKind::Error))
+    );
+
     // Incomplete templates stay unsaved draft with NO error toast.
     for choice in [
         TemplateChoice::Blank(paida_generation::ProviderKind::Text),
         TemplateChoice::Blank(paida_generation::ProviderKind::Media),
         TemplateChoice::MediaPreset("new-api"),
         TemplateChoice::ChatPreset("custom-chat"),
-        TemplateChoice::MediaPreset("comfyui"),
     ] {
         let mut rt_draft = dispatch_tx(
             guard.dir.clone(),

@@ -99,7 +99,19 @@ pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compa
 
     let mut valid_refs = s.session.board.inputs(id);
     let plan = plan_strip(pw, side, valid_refs.len());
-    if refs_first && !s.draft.order_director_sources(id, &mut valid_refs) {
+    let ordered = if refs_first {
+        super::shot::ordered_references(s, n)
+    } else {
+        Vec::new()
+    };
+    if !ordered.is_empty() {
+        valid_refs.sort_by_key(|id| {
+            ordered
+                .iter()
+                .position(|(source, _)| source == id)
+                .unwrap_or(usize::MAX)
+        });
+    } else if refs_first && !s.draft.order_director_sources(id, &mut valid_refs) {
         // Group visible thumbnails without moving a currently visible source
         // into overflow when another reference is connected.
         valid_refs[..plan.visible].sort_by_key(|&from| match s.board.get(from).map(|v| v.kind) {
@@ -110,7 +122,8 @@ pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compa
     }
     for &from in valid_refs.iter().take(plan.visible) {
         if let Some(source) = s.session.board.get(from) {
-            refs = refs.child(ref_thumb(s, source, side));
+            let order = ordered.iter().find(|(id, _)| *id == from).map(|(_, i)| *i);
+            refs = refs.child(ref_thumb(s, source, side, order));
         }
     }
     if plan.hidden > 0 {
@@ -157,7 +170,7 @@ pub(in crate::studio::panel) fn open_reference_files(id: Id, studio: &mut Studio
 
 fn add_button(id: Id, media_target: bool, side: f32, large: bool) -> El {
     let tip = if media_target {
-        "添加参考（画布文字/图片或本机导入）"
+        "从画布选择或导入本机素材"
     } else {
         "添加参考素材"
     };
@@ -192,10 +205,10 @@ fn add_button(id: Id, media_target: bool, side: f32, large: bool) -> El {
 }
 
 pub(super) fn text_ref_thumb(s: &Studio, r: &Node, side: f32) -> El {
-    ref_thumb(s, r, side)
+    ref_thumb(s, r, side, None)
 }
 
-fn ref_thumb(s: &Studio, r: &Node, side: f32) -> El {
+fn ref_thumb(s: &Studio, r: &Node, side: f32, order: Option<usize>) -> El {
     let from = r.id;
     let key = format!("ref-{from}");
     let has_text = r.kind == Kind::Text && !r.prompt.trim().is_empty();
@@ -205,6 +218,11 @@ fn ref_thumb(s: &Studio, r: &Node, side: f32) -> El {
         .is_some_and(|v| s.ordinary_media(v));
     let can_preview = has_text && media;
     let can_insert = media && r.kind == Kind::Image && r.image.is_some();
+    let av_target = s.current().filter(|&id| {
+        media
+            && matches!(r.kind, Kind::Video | Kind::Audio)
+            && super::shot::slot_available(s, id, r.kind) > 0
+    });
     let tip = match r.kind {
         Kind::Text if can_preview => format!("预览文字参考 · {}", r.title),
         Kind::Text if has_text => format!("定位文字来源 · {}", r.title),
@@ -212,13 +230,24 @@ fn ref_thumb(s: &Studio, r: &Node, side: f32) -> El {
         Kind::Image if can_insert => format!("插入图片引用 · {}", r.title),
         Kind::Image if r.image.is_some() => format!("图片参考 · {}", r.title),
         Kind::Image => format!("空图片节点 · {}", r.title),
+        Kind::Video if av_target.is_some() => format!("插入视频参考 · 仅发送画面 · {}", r.title),
+        Kind::Audio if av_target.is_some() => format!("插入音频参考 · {}", r.title),
         Kind::Video => format!("视频参考 · {}", r.title),
         Kind::Audio => format!("音频参考 · {}", r.title),
         Kind::Stage3D => format!("定位 3D 导演台 · {}", r.title),
     };
+    let tip = if let Some(i) = order {
+        format!("{tip} · 第 {i} 个 · Shift + 方向键排序")
+    } else {
+        tip
+    };
     let icon_size = if side <= 28. { 14. } else { 16. };
     let thumb = kit::action(&key, &tip, side, side, move |s: &mut Studio, tx| {
         s.sync_text();
+        if let Some(target) = av_target {
+            super::shot::choose_media(s, target, from, true, tx);
+            return;
+        }
         if can_insert {
             super::ref_picker::insert_picture(s, from, tx);
             return;
@@ -293,6 +322,18 @@ fn ref_thumb(s: &Studio, r: &Node, side: f32) -> El {
                 icon_size,
                 if has_text { tone::INK } else { tone::MUTED },
             )),
+    };
+    let thumb = if let Some(i) = order {
+        thumb.child(
+            el().size(15., 15.)
+                .absolute((side - 16.).max(0.), 1.)
+                .radius(tone::radius::SMALL)
+                .center()
+                .fill(c(tone::MEDIA).alpha(0.8))
+                .child(label(i.to_string(), tone::font::MICRO, tone::ON_MEDIA)),
+        )
+    } else {
+        thumb
     };
     paida_ui::hint::<Studio>(thumb, &key, &tip)
 }

@@ -1,6 +1,7 @@
 //! Host-owned confirmation for a single proposal. Draw only the frozen local plan.
 use super::{
     Dialog, GenerationReview, Menu, Parameter, Studio, generation_destination, generation_sources,
+    shot_ui,
 };
 use crate::studio::tasks::sanitize_text;
 use paida_core::director::GenerationSource;
@@ -224,13 +225,60 @@ fn source_tile(s: &Studio, source: &GenerationSource) -> El {
                 .clip_rounded(radius::SMALL)
                 .pixels_fit(picture.pixels(), SurfaceFit::Fit);
         } else {
-            tile = tile.child(icon("text", font::SECTION, LESS));
+            tile = tile.child(icon(
+                if source.kind == "audio" {
+                    "volume"
+                } else {
+                    "text"
+                },
+                font::SECTION,
+                LESS,
+            ));
         }
     }
     tile
 }
 
-fn parameter_controls(d: &Dialog, width: f32) -> El {
+fn parameter_controls(s: &Studio, d: &Dialog, width: f32) -> El {
+    if let Some((profile, model, cap)) = d.shot_context(&s.session.services) {
+        let info = d.counts().spec(profile, model, cap).map_or_else(
+            || "当前模型不支持这组素材".into(),
+            |spec| shot_ui::compact(&d.shot_values(), &spec),
+        );
+        let mode = d
+            .preview
+            .video_mode
+            .map(|v| v.label())
+            .unwrap_or(cap.label());
+        return controls::action(
+            "director-generation-parameters",
+            "镜头参数",
+            width,
+            56.,
+            |s: &mut Studio, tx| {
+                if let Some(d) = &mut s.gen_ui.generation {
+                    d.parameters_open = true;
+                }
+                tx.blur();
+            },
+        )
+        .radius(radius::CONTROL)
+        .shrink_by(0.)
+        .fill(c(SURF))
+        .hover_fill(c(ROW.hover))
+        .press_fill(c(ROW.pressed))
+        .child(
+            label(format!("{mode} · 镜头参数"), font::CAPTION, LESS).absolute(space::SM, space::XS),
+        )
+        .child(
+            caption(info, font::CONTROL, font::MEDIUM, INK)
+                .max_w(width - 2. * space::XL)
+                .single_line()
+                .truncate_fade()
+                .absolute(space::SM, 27.),
+        )
+        .child(icon("drop", font::CONTROL, SECONDARY).absolute(width - space::XXL, 21.));
+    }
     let mut fields = vec![Parameter::Ratio, Parameter::Resolution];
     if d.preview.kind == "video" {
         fields.push(Parameter::Seconds);
@@ -264,6 +312,9 @@ fn parameter_controls(d: &Dialog, width: f32) -> El {
 
 fn parameters(r: &GenerationReview) -> String {
     let estimate = &r.estimate;
+    if let Some(plan) = estimate.workflow.as_ref() {
+        return shot_ui::plan_lines(plan).join("\n");
+    }
     let mut labels = vec![estimate.capability.label().to_string()];
     if let Some(ratio) = &estimate.aspect_ratio {
         labels.push(ratio.clone());
@@ -312,7 +363,7 @@ fn body(s: &Studio, dialog: &Dialog, w: f32, h: f32) -> El {
         .gap(if compact { space::XS } else { space::SM })
         .clip_rounded(radius::ELEMENT)
         .child(provider_controls(dialog, inner))
-        .child(parameter_controls(dialog, inner));
+        .child(parameter_controls(s, dialog, inner));
     if let Some(r) = reviewed {
         body = body.child(
             label(parameters(r), font::BODY, SECONDARY)
@@ -359,8 +410,10 @@ fn body(s: &Studio, dialog: &Dialog, w: f32, h: f32) -> El {
         "仅发送提示词与生成参数".to_string()
     } else {
         format!(
-            "将发送 {} 张图片、{} 条正文",
+            "将发送 {} 张图片、{} 段视频、{} 段音频、{} 条正文",
             preview.reference_ids.len(),
+            preview.video_reference_ids.len(),
+            preview.audio_reference_ids.len(),
             preview.text_reference_ids.len()
         )
     };
@@ -385,14 +438,24 @@ fn body(s: &Studio, dialog: &Dialog, w: f32, h: f32) -> El {
             ),
         );
     }
-    if preview
-        .sources
-        .iter()
-        .any(|v| v.kind == "video" || v.kind == "stage3d")
-    {
+    if !preview.video_reference_ids.is_empty() {
         body = body.child(
             label(
-                "视频只发送主候选封面，3D 导演台只发送片场封面。原片和场景文件留在本机。",
+                "动作视频只发送画面，音轨仅来自单独指定的参考音频。",
+                font::CAPTION,
+                LESS,
+            )
+            .max_w(inner)
+            .wrap()
+            .shrink_by(0.),
+        );
+    }
+    if preview.sources.iter().any(|v| {
+        preview.reference_ids.contains(&v.node_id) && matches!(v.kind.as_str(), "video" | "stage3d")
+    }) {
+        body = body.child(
+            label(
+                "作为图片引用的预演或 3D 导演台只发送封面，场景文件仍在本机。",
                 font::CAPTION,
                 LESS,
             )
@@ -404,15 +467,41 @@ fn body(s: &Studio, dialog: &Dialog, w: f32, h: f32) -> El {
     if let Some(r) = reviewed {
         body = body
             .child(
-                caption("外发提示词全文", font::BODY, font::MEDIUM, INK)
-                    .key("director-generation-wire-heading")
-                    .shrink_by(0.),
+                controls::action(
+                    "director-generation-wire-heading",
+                    "查看完整提示词",
+                    inner,
+                    metrics::HIT,
+                    |s: &mut Studio, tx| {
+                        if let Some(d) = s.gen_ui.generation.as_mut() {
+                            d.wire_open = true;
+                        }
+                        tx.focus("director-wire-back", true);
+                        tx.instant();
+                    },
+                )
+                .radius(radius::ELEMENT)
+                .hover_fill(c(ROW.hover))
+                .press_fill(c(ROW.pressed))
+                .child(
+                    row()
+                        .size(inner, metrics::HIT)
+                        .items_center()
+                        .child(caption("外发提示词全文", font::BODY, font::MEDIUM, INK))
+                        .child(el().grow(1.))
+                        .child(label(
+                            format!("展开查看 · {} 字", r.wire_prompt.chars().count()),
+                            font::CAPTION,
+                            BLUE,
+                        )),
+                )
+                .shrink_by(0.),
             )
             .child(
                 label(&r.wire_prompt, font::BODY, SECONDARY)
                     .key("director-generation-wire")
-                    .max_w(inner)
-                    .wrap()
+                    .w(inner)
+                    .wrap_anywhere()
                     .shrink_by(0.),
             );
         if let Some(detail) = r
@@ -567,6 +656,20 @@ pub(in crate::studio) fn generation_view(s: &Studio, w: f32, h: f32) -> El {
     let height = 744_f32.min(h - 2. * space::MD);
     let inner = width - 2. * space::XL;
     let base = el().size(w, h).fill(c(BG)).center();
+    if dialog.wire_open
+        && let Some(r) = dialog.review.as_ref()
+    {
+        return shot_ui::wire_sheet("director-wire", &r.wire_prompt, None, w, h, |s, tx| {
+            if let Some(d) = s.gen_ui.generation.as_mut() {
+                d.wire_open = false;
+            }
+            tx.focus("director-generation-wire-heading", true);
+            tx.instant();
+        });
+    }
+    if dialog.parameters_open {
+        return base.child(shot_editor(s, dialog, width, height));
+    }
     if let Some(menu) = dialog.menu {
         return base.child(picker(dialog, menu, width, height));
     }
@@ -620,4 +723,56 @@ pub(in crate::studio) fn generation_view(s: &Studio, w: f32, h: f32) -> El {
         }
     }
     base.child(sheet)
+}
+
+fn shot_editor(s: &Studio, d: &Dialog, w: f32, h: f32) -> El {
+    let width = w.min(418.);
+    let height = h.min(542.);
+    let inner = width - space::XL * 2.;
+    let content = if let Some((p, model, cap)) = d.shot_context(&s.session.services) {
+        shot_ui::panel(
+            p,
+            model,
+            cap,
+            d.counts(),
+            d.shot_values(),
+            inner,
+            height - 136.,
+            false,
+            |s, v| {
+                if let Some(d) = &mut s.gen_ui.generation {
+                    d.invalidate(&mut s.session);
+                    d.parameters = shot_ui::tuple(&v);
+                    d.seed = v.seed;
+                }
+            },
+        )
+    } else {
+        label("模型已变化，请返回重新核对。", font::CAPTION, WARNING)
+    };
+    el().key("director-parameters-panel")
+        .role("dialog")
+        .label("镜头参数")
+        .size(width, height)
+        .radius(radius::PANEL)
+        .fill(c(PANEL))
+        .child(caption("镜头参数", font::TITLE, font::BOLD, INK).absolute(space::XL, space::LG))
+        .child(content.absolute(space::XL, 60.))
+        .child(
+            controls::button(
+                "director-parameters-back",
+                "返回提案",
+                118.,
+                metrics::ROW,
+                false,
+                true,
+                |s: &mut Studio, tx| {
+                    if let Some(d) = &mut s.gen_ui.generation {
+                        d.parameters_open = false;
+                    }
+                    tx.instant();
+                },
+            )
+            .absolute(width - space::XL - 118., height - 60.),
+        )
 }

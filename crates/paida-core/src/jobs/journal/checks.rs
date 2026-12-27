@@ -26,6 +26,7 @@ fn entry(task: Id, project: &Path) -> JournalEntry {
         prompt: "街景".into(),
         seed: None,
         originals: vec![],
+        workflow: None,
         text_sources: vec![],
         prior: None,
         previous_prompt: String::new(),

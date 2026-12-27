@@ -6,6 +6,7 @@ mod client;
 mod comfy;
 mod compatible;
 mod custom;
+pub mod flow;
 pub mod media_limits;
 mod plugin;
 pub mod provider_js {
@@ -30,10 +31,15 @@ pub use client::{
     account_hash, classify_network_error, endpoint_hint, generate, generate_with,
     generate_with_local_receipt, idempotency_key, idempotency_key_with_extras, probe,
     probe_catalog, probe_hint, receipts_path, recover_receipt, recover_receipt_for_capability,
-    redact_error_body, sha256_hex,
+    recover_receipt_for_workflow, redact_error_body, sha256_hex,
 };
 pub use comfy::Workflow;
 pub use custom::{Encoding, HttpMapping};
+pub use flow::{
+    CreationSlot, CreationSpec, Placement, SlotKind, Timing, WorkflowAnalysis, WorkflowChange,
+    WorkflowFormat, WorkflowParameter, WorkflowPlan, WorkflowPreset, WorkflowSelection,
+    WorkflowSlot, resolve_plan, select_workflow, workflow_idempotency_key,
+};
 pub use plugin::{install_plugin, plugin_models, provider_parameters, provider_quote};
 use schemars::JsonSchema;
 pub use secrets::{Credential, CredentialStatus};
@@ -87,7 +93,7 @@ pub struct Input {
 }
 
 /// Optional Phase-09 request fields kept outside `Input` for API stability.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct RequestExtras {
     pub model_override: Option<String>,
     pub aspect_ratio: Option<String>,
@@ -95,6 +101,22 @@ pub struct RequestExtras {
     pub generate_audio: Option<bool>,
     pub last_frame: Option<Vec<u8>>,
     pub idempotency_key: Option<String>,
+    /// Only for replaying an internally prepared version. New creative
+    /// requests leave this empty and rely on the model's input routing.
+    pub flow: Option<WorkflowSelection>,
+    pub videos: Vec<Vec<u8>>,
+    pub audios: Vec<Vec<u8>>,
+}
+
+impl std::fmt::Debug for RequestExtras {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestExtras")
+            .field("flow", &self.flow)
+            .field("last_frame", &self.last_frame.is_some())
+            .field("video_count", &self.videos.len())
+            .field("audio_count", &self.audios.len())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Default, Clone)]
@@ -163,6 +185,23 @@ pub fn validate_inputs_with(
     }
     if seconds.is_some_and(|s| !capability.video() || !(1..=600).contains(&s)) {
         return Err("视频时长应在 1 到 600 秒之间".into());
+    }
+    if !service.workflows.is_empty()
+        || extras.is_some_and(|e| e.flow.is_some() || !e.videos.is_empty() || !e.audios.is_empty())
+    {
+        let default_extras = RequestExtras::default();
+        if resolve_plan(
+            service,
+            capability,
+            count,
+            size,
+            seconds,
+            extras.unwrap_or(&default_extras),
+        )?
+        .is_some()
+        {
+            return Ok(());
+        }
     }
     let effective_seconds = if capability.video() {
         seconds.or(service.seconds)
@@ -312,9 +351,7 @@ pub fn validate_inputs_with(
         };
         if service.driver == Driver::Comfyui {
             if has_last_frame {
-                return Err(
-                    "ComfyUI 暂未支持首尾帧尾图字段，请使用 Tela、OpenAI 兼容或插件服务".into(),
-                );
+                return Err("旧版 ComfyUI 工作流未绑定尾帧，请先为模型配置首尾帧工作流".into());
             }
             let flow = service.workflow.as_ref().ok_or("未指定 ComfyUI 工作流")?;
             let graph = flow.prepare(capability, count, true)?;

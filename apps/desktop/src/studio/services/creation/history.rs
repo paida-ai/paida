@@ -78,6 +78,8 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
             move |s: &mut Studio, _| {
                 if i == 0 {
                     s.gen_ui.creation.fresh_draft();
+                    s.reconcile_creation_selection();
+                    s.refresh_creation_quote();
                 } else {
                     s.gen_ui.creation.selected_history = None;
                     s.gen_ui.creation.popover = None;
@@ -163,10 +165,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
             (w - 24.).max(36.),
             56.,
             move |s: &mut Studio, _| {
-                s.gen_ui.creation.selected_history = Some(jid);
-                s.gen_ui.creation.mode = jmode;
-                s.gen_ui.open_page(jmode);
-                s.gen_ui.creation.popover = None;
+                s.show_creation_history(jid, jmode);
             },
         )
         .radius(radius::CONTROL)
@@ -209,10 +208,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
             (w - 24.).max(36.),
             56.,
             move |s: &mut Studio, _| {
-                s.gen_ui.creation.selected_history = Some(eid);
-                s.gen_ui.creation.mode = emode;
-                s.gen_ui.open_page(emode);
-                s.gen_ui.creation.popover = None;
+                s.show_creation_history(eid, emode);
             },
         )
         .radius(radius::CONTROL)
@@ -311,5 +307,19 @@ fn thumb(s: &Studio, entry: &HistoryEntry) -> El {
             .fill(c(WARNING_BG))
             .center()
             .child(icon("clock", 14., WARNING)),
+    }
+}
+
+impl Studio {
+    /// Open the correct draft first. Restoring the saved draft afterwards
+    /// would overwrite the entry the operator picked in the task centre.
+    pub(in crate::studio) fn show_creation_history(&mut self, id: u64, mode: CreateMode) {
+        self.open_creation(mode);
+        if self.gen_ui.page() != Some(mode) {
+            return;
+        }
+        self.gen_ui.creation.stop_preview();
+        self.gen_ui.creation.selected_history = Some(id);
+        self.gen_ui.creation.popover = None;
     }
 }

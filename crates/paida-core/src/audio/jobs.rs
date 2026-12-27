@@ -614,6 +614,7 @@ impl Session {
                 prompt: prompt_owned,
                 seed: None,
                 originals: vec![],
+                workflow: None,
                 text_sources: Vec::new(),
                 prior: None,
                 previous_prompt,

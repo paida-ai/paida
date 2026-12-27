@@ -107,12 +107,8 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
         .map(MediaConstraints::legal_durations)
         .unwrap_or_default();
     let seconds = resolved.tuple.seconds.or_else(|| legal.first().copied());
-    let show_duration = video && seconds.is_some();
-    let sound = video
-        && resolved
-            .constraints
-            .as_ref()
-            .is_some_and(|c| c.supports_audio_toggle);
+    let show_duration = !resolved.typed() && video && seconds.is_some();
+    let sound = video && resolved.audio_toggle();
     let vmode = s
         .draft
         .prefs_for(id)
@@ -160,15 +156,25 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
             },
         ));
 
-    let (brief, full) = parameter_label(
-        resolved.tuple.aspect_ratio.as_deref().unwrap_or("智能"),
-        resolved.tuple.resolution.as_deref(),
-        format!("{}{}", resolved.count, if video { "个" } else { "张" }),
-        sizes.parameters,
-    );
+    let (brief, full) = if let Some(f) = &resolved.spec {
+        let title = shot_ui::compact(&resolved.values, f);
+        (title.clone(), title)
+    } else if resolved.typed() {
+        (
+            "检查素材".into(),
+            "当前模型不支持这组素材，请调整参考或更换模型".into(),
+        )
+    } else {
+        parameter_label(
+            resolved.tuple.aspect_ratio.as_deref().unwrap_or("智能"),
+            resolved.tuple.resolution.as_deref(),
+            format!("{}{}", resolved.count, if video { "个" } else { "张" }),
+            sizes.parameters,
+        )
+    };
     controls = controls.child(bar_pill(
         "node-params-trigger",
-        &format!("画面比例、分辨率与数量 · {full}"),
+        &format!("本次生成参数 · {full}"),
         active(NodePopover::Params),
         pending,
         row()
@@ -261,6 +267,7 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
                     Style::Plain
                 },
                 move |s: &mut Studio, tx| {
+                    s.pin_node_model(id);
                     s.draft.prefs_mut(id).generate_audio = Some(!on);
                     tx.instant();
                 },
@@ -272,7 +279,7 @@ pub(super) fn bottom_bar(s: &Studio, n: &Node, pw: f32, ph: f32, panel: El) -> E
         controls = controls.child(kit::scaled_tool(
             "node-ref-mention",
             "at",
-            "引用画布中的文字或图片节点",
+            "引用画布素材",
             [metrics::HIT; 2],
             metrics::TOOL_ICON,
             if active(NodePopover::RefPicker) {

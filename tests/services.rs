@@ -41,6 +41,24 @@ fn visible(rt: &Runtime<Studio>, key: &str, size: (f32, f32)) {
     );
 }
 
+fn reveal_provider_field(rt: &mut Runtime<Studio>, key: &str, size: (f32, f32)) {
+    let [x, y, w, h] = rt.presented("cfg-card-scroll").unwrap().0;
+    for _ in 0..12 {
+        let delta = if let Some(([_, top, _, height], _)) = rt.presented(key) {
+            if top >= y - 0.5 && top + height <= y + h + 0.5 {
+                visible(rt, key, size);
+                return;
+            }
+            if top < y { 100. } else { -100. }
+        } else {
+            -100.
+        };
+        rt.wheel(x + w / 2., y + h / 2., delta);
+        rt.frame(0.04);
+    }
+    panic!("{key} was not reachable in the compact provider editor");
+}
+
 #[test]
 fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
     if !isolated_device::in_private_device(
@@ -84,17 +102,31 @@ fn compact_settings_exposes_all_four_protocols_without_adding_a_task() {
     rt.wheel(560., 360., 360.);
     rt.frame(0.02);
 
-    // Driver 2: ComfyUI
+    // Driver 2: ComfyUI offers model workflows first. The original shared
+    // mapping remains reachable from its own disclosure on a blank service.
     click(&mut rt, "cfg-driver-select");
     click(&mut rt, "driver-2");
     assert!(rt.find("cfg-driver-section").is_some());
-    visible(&rt, "load-mapping", size);
-    visible(&rt, "cfg-prompt", size);
-    visible(&rt, "cfg-seed", size);
-    rt.wheel(560., 360., -180.);
-    rt.frame(0.02);
-    visible(&rt, "cfg-output", size);
-    rt.wheel(560., 360., 180.);
+    for key in ["cfg-add-model-open", "cfg-pack-open", "cfg-shared-bindings"] {
+        reveal_provider_field(&mut rt, key, size);
+    }
+    click(&mut rt, "cfg-add-model-open");
+    visible(&rt, "cfg-model-id", size);
+    visible(&rt, "cfg-flow-tab-parameters", size);
+    click(&mut rt, "cfg-flow-start");
+    for key in [
+        "cfg-flow-purpose-first-last",
+        "cfg-flow-purpose-reference",
+        "cfg-flow-import",
+    ] {
+        visible(&rt, key, size);
+    }
+    click(&mut rt, "cfg-model-cancel");
+    click(&mut rt, "cfg-shared-bindings");
+    for key in ["load-mapping", "cfg-prompt", "cfg-seed", "cfg-output"] {
+        reveal_provider_field(&mut rt, key, size);
+    }
+    rt.wheel(560., 360., 720.);
     rt.frame(0.02);
 
     // Driver 3: Tela (advanced origins & capabilities live in bottom collapsible)

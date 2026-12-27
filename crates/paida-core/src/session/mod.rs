@@ -26,6 +26,7 @@ pub struct Session {
     pub storage: Storage,
     pub jobs: Jobs,
     pub services: crate::generation::Catalogue,
+    pub(crate) reference_cache: crate::render::probe::ReferenceCache,
     pub(crate) uploads: BTreeMap<Id, crate::transfer::Upload>,
     pub(crate) upload_positions: BTreeMap<Id, Point>,
     pub revision: u64,
@@ -49,7 +50,11 @@ pub(crate) enum Change {
     Link(Id, Id, bool),
     Main(Id, u64),
     Replace(Box<Node>),
-    StageScene(Id, Box<paida_stage3d::StageScene>, Box<crate::stage::StageRef>),
+    StageScene(
+        Id,
+        Box<paida_stage3d::StageScene>,
+        Box<crate::stage::StageRef>,
+    ),
     Text(Id, NodeFields),
     GroupState(Vec<(Id, Option<Group>)>),
     Group(Vec<Change>),
@@ -61,6 +66,7 @@ pub(crate) struct NodeFields {
     asset_role: Option<AssetRole>,
     paper: TextPaper,
     tag: NodeTag,
+    shot: Option<Box<crate::render::ShotSettings>>,
 }
 
 impl Default for Session {
@@ -86,6 +92,7 @@ impl Session {
             storage: Storage::default(),
             histories: BTreeMap::new(),
             services: Default::default(),
+            reference_cache: Default::default(),
             uploads: Default::default(),
             upload_positions: Default::default(),
             revision: project::uid(),
@@ -250,6 +257,7 @@ impl Session {
                     std::mem::swap(&mut n.asset_role, &mut fields.asset_role);
                     std::mem::swap(&mut n.paper, &mut fields.paper);
                     std::mem::swap(&mut n.tag, &mut fields.tag);
+                    std::mem::swap(&mut n.shot, &mut fields.shot);
                 }
                 Change::Text(id, fields)
             }
@@ -473,6 +481,25 @@ impl Session {
         paper: Option<TextPaper>,
         tag: Option<NodeTag>,
     ) -> Result<()> {
+        self.update_node_with_shot(id, title, prompt, asset_role, paper, tag, None)
+    }
+
+    /// The desktop and node_update both use this single undoable edit.
+    /// None leaves a draft untouched. An empty draft removes the selection.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_node_with_shot(
+        &mut self,
+        id: Id,
+        title: Option<String>,
+        prompt: Option<String>,
+        asset_role: Option<AssetRole>,
+        paper: Option<TextPaper>,
+        tag: Option<NodeTag>,
+        shot: Option<crate::render::ShotSettings>,
+    ) -> Result<()> {
+        if let Some(draft) = &shot {
+            draft.validate(self.node(id)?.kind)?;
+        }
         if title.as_ref().is_some_and(|v| v.len() > 512)
             || prompt.as_ref().is_some_and(|v| v.len() > 32768)
         {
@@ -501,6 +528,7 @@ impl Session {
                 asset_role: n.asset_role,
                 paper: n.paper,
                 tag: n.tag,
+                shot: n.shot.clone(),
             },
         );
         let node = self.board.nodes.get_mut(&id).unwrap();
@@ -511,6 +539,9 @@ impl Session {
             node.prompt = p;
         }
         node.asset_role = next_role;
+        if let Some(draft) = shot {
+            node.shot = (draft != crate::render::ShotSettings::default()).then(|| Box::new(draft));
+        }
         if let Some(color) = paper {
             node.paper = color;
         }

@@ -38,6 +38,13 @@ pub fn validate_profile(p: &Profile) -> Result<()> {
     {
         return Err("请填写有效的服务名称和模型标识".into());
     }
+    validate_connection(p)?;
+    validate_settings(p)
+}
+
+/// A draft model may be incomplete during the explicit, read-only node
+/// catalogue check. The connection and credentials must still be valid.
+pub(crate) fn validate_connection(p: &Profile) -> Result<()> {
     let url = p.url()?;
     if let Some(ref credential) = p.credential {
         credential.validate()?;
@@ -53,6 +60,10 @@ pub fn validate_profile(p: &Profile) -> Result<()> {
     {
         return Err("凭据请求头仅支持 Authorization、api-key 或 X- 前缀".into());
     }
+    Ok(())
+}
+
+fn validate_settings(p: &Profile) -> Result<()> {
     if !(1..=3600).contains(&p.timeout_seconds)
         || !(50..=60000).contains(&p.poll_ms)
         || !(1..=16).contains(&p.reference_limit())
@@ -65,7 +76,7 @@ pub fn validate_profile(p: &Profile) -> Result<()> {
     if p.seconds.is_some_and(|v| !(1..=600).contains(&v)) {
         return Err("视频时长超出允许范围".into());
     }
-    if p.capabilities.is_empty()
+    if (p.capabilities.is_empty() && !p.empty_connection())
         || p.capabilities.iter().collect::<HashSet<_>>().len() != p.capabilities.len()
     {
         return Err("至少选择一项能力，且不能重复".into());
@@ -126,6 +137,9 @@ pub fn validate_profile(p: &Profile) -> Result<()> {
     if let Some(ref plugin) = p.plugin {
         plugin.validate()?;
     }
+    if !p.workflows.is_empty() && p.driver != Driver::Comfyui {
+        return Err("只有 ComfyUI 连接支持模型工作流".into());
+    }
     match p.kind {
         Some(ProviderKind::Text) => {
             if p.driver != Driver::Openai {
@@ -171,11 +185,7 @@ pub fn validate_profile(p: &Profile) -> Result<()> {
         {
             return Err("OpenAI 兼容视频一次只能发送一张首帧".into());
         }
-        Driver::Comfyui => p
-            .workflow
-            .as_ref()
-            .ok_or("请导入 ComfyUI API 格式工作流")?
-            .validate(p)?,
+        Driver::Comfyui => crate::flow::validate_catalogue(p)?,
         Driver::Custom => p
             .http
             .as_ref()

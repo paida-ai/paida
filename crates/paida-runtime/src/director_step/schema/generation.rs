@@ -14,6 +14,8 @@ const ALLOWED: &[&str] = &[
     "prompt",
     "reference_ids",
     "text_reference_ids",
+    "video_reference_ids",
+    "audio_reference_ids",
     "target_node_id",
     "aspect_ratio",
     "resolution",
@@ -21,7 +23,13 @@ const ALLOWED: &[&str] = &[
     "seconds",
     "generate_audio",
 ];
-const VIDEO_ONLY: &[&str] = &["video_mode", "seconds", "generate_audio"];
+const VIDEO_ONLY: &[&str] = &[
+    "video_mode",
+    "seconds",
+    "generate_audio",
+    "video_reference_ids",
+    "audio_reference_ids",
+];
 const MAX_REFS: usize = 8;
 const MAX_PROMPT: usize = 8192;
 // Match the serialized argument budget for a device-local conversation proposal.
@@ -34,6 +42,11 @@ pub(super) fn tool() -> Value {
             "type":"array", "minItems":0, "maxItems":MAX_REFS, "uniqueItems":true,
             "items":node_id, "description":description
         })
+    };
+    let media = |description: &str| {
+        let mut spec = references(description);
+        spec["maxItems"] = 3.into();
+        spec
     };
     json!({
         "name":NAME,
@@ -54,6 +67,8 @@ pub(super) fn tool() -> Value {
                 },
                 "reference_ids":references("Upload order of images, 3D stage covers or selected video take covers. No video files. Use [] without images."),
                 "text_reference_ids":references("Ordered text nodes, disjoint from reference_ids."),
+                "video_reference_ids":media("Reference mode only. Upload the selected take without sound, on explicit user request only."),
+                "audio_reference_ids":media("Reference mode only. Upload complete audio nodes on explicit user request only."),
                 "target_node_id":{
                     "type":"integer", "minimum":1, "maximum":MAX_NODE_ID,
                     "description":"An explicitly referenced empty target of matching kind, distinct from all input nodes. Omit to create a new node."
@@ -98,6 +113,17 @@ pub(super) fn validate(args: &Value) -> Result<(), String> {
     let images = validate_ids(&obj["reference_ids"], "reference_ids", &mut seen)?;
     if let Some(ids) = obj.get("text_reference_ids") {
         validate_ids(ids, "text_reference_ids", &mut seen)?;
+    }
+    for key in ["video_reference_ids", "audio_reference_ids"] {
+        if let Some(ids) = obj.get(key) {
+            let n = validate_ids(ids, key, &mut seen)?;
+            if n > 3
+                || (n > 0
+                    && obj.get("video_mode").and_then(Value::as_str) == Some("first_last_frame"))
+            {
+                return Err("use at most 3 videos or audios in reference mode only".into());
+            }
+        }
     }
     if let Some(target) = obj.get("target_node_id") {
         let id = validate_node_id(target, "target_node_id")?;

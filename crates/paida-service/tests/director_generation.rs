@@ -154,3 +154,6 @@ mod support;
 #[cfg(feature = "http")]
 #[path = "director_generation/transport.rs"]
 mod transport;
+#[cfg(feature = "http")]
+#[path = "workflow_generation/fixture.rs"]
+mod workflow_fixture;

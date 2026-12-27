@@ -783,6 +783,7 @@ impl Session {
                 capability,
                 references: vec![source_id],
                 text_reference_ids: Vec::new(),
+                workflow: None,
                 seed: (p.driver != crate::generation::Driver::Openai).then_some(seed),
             });
         let cap_opt = work.service_capability();
@@ -849,6 +850,7 @@ impl Session {
                     idempotency_key: None,
                     prompt: prompt_for_journal,
                     seed: Some(seed),
+                    workflow: None,
                     text_sources: Vec::new(),
                     originals: vec![OriginalRef {
                         node_id: source_id,

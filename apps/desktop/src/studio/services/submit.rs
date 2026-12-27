@@ -1,6 +1,8 @@
 //! Explicit consent hand-off for canvas image/video/masked generation.
 //! Freezes revision, parameters, and seed when review opens, caches plugin
 //! parameter/quote metadata off the draw path, and never sends on open/switch.
+mod probe;
+mod shot;
 use super::media_options::{DynamicLimitsCache, MediaConstraints, MediaTuple, QuoteKey};
 use super::*;
 use crate::canvas::Id;
@@ -11,6 +13,7 @@ use paida_service::{
     Operation,
     operations::{Generate, Task},
 };
+use shot::Binding;
 
 #[derive(Clone, Debug)]
 pub(super) struct CachedPlan {
@@ -18,6 +21,10 @@ pub(super) struct CachedPlan {
     pub quote: QuoteState,
     pub plan_size: Option<paida_generation::Dimensions>,
     pub plan_error: Option<String>,
+    pub workflow: Option<paida_generation::WorkflowPlan>,
+    approved: Option<render::Estimate>,
+    provider_digest: Option<String>,
+    seed: Option<u32>,
 }
 
 pub(in crate::studio) struct Review {
@@ -27,6 +34,8 @@ pub(in crate::studio) struct Review {
     pub(super) operation: Option<Capability>,
     pub(in crate::studio) video_mode: render::VideoMode,
     pub(super) prompt: TextEdit,
+    pub(super) binding: Binding,
+    probe: probe::Probe,
     pub(super) available: Vec<Id>,
     pub(in crate::studio) uploads: Vec<Id>,
     pub(super) text_choices: Vec<Id>,
@@ -53,27 +62,49 @@ impl Review {
         if let Some(op) = self.operation {
             return op;
         }
-        if self.kind == Kind::Video {
-            return match self.video_mode {
-                render::VideoMode::FirstLastFrame => match self.uploads.len() {
-                    1 => Capability::ImageToVideo,
-                    _ => Capability::FirstLastFrame,
-                },
-                render::VideoMode::Reference => render::capability_for_services(
-                    services,
-                    self.selected.as_deref(),
-                    Kind::Video,
-                    self.uploads.len(),
-                    Some(render::VideoMode::Reference),
-                )
-                .unwrap_or(Capability::Video),
+        let mode = (self.kind == Kind::Video).then_some(self.video_mode);
+        let cap = render::capability_for_request(
+            services,
+            self.selected.as_deref(),
+            self.model.as_deref(),
+            self.kind,
+            self.uploads.len(),
+            self.binding.videos.len(),
+            self.binding.audios.len(),
+            mode,
+        )
+        .unwrap_or_else(|_| {
+            if self.video_mode == render::VideoMode::FirstLastFrame {
+                Capability::FirstLastFrame
+            } else {
+                Capability::ReferenceToVideo
+            }
+        });
+        if let Some(p) = services
+            .profiles()
+            .iter()
+            .find(|p| self.selected.as_deref() == Some(p.id.as_str()))
+            && let Some(m) = &self.model
+            && shot_ui::typed(p, m)
+        {
+            let target = if cap == Capability::FirstLastFrame && self.uploads.is_empty() {
+                Capability::ImageToVideo
+            } else {
+                cap
             };
+            return shot_ui::editing_capability(p, m, mode, target);
         }
-        render::capability(self.kind, !self.uploads.is_empty()).unwrap()
+        cap
     }
 
     pub(super) fn set_video_mode(&mut self, mode: render::VideoMode, services: &Catalogue) {
         if self.kind != Kind::Video || self.operation.is_some() || self.video_mode == mode {
+            return;
+        }
+        if self.typed(services) || self.has_alternate() {
+            if self.mode_allowed(services, mode) {
+                self.switch_typed(mode, services);
+            }
             return;
         }
         let before = self.capability(services);
@@ -81,16 +112,7 @@ impl Review {
         if mode == render::VideoMode::FirstLastFrame && self.uploads.len() > 2 {
             self.uploads.truncate(2);
         }
-        if self.capability(services) != before {
-            self.selected = None;
-            self.model = None;
-            self.set_tuple(MediaTuple::default());
-            self.limits_cache.clear();
-            self.reconcile_with(services, true);
-        } else {
-            self.invalidate_plan();
-        }
-        self.error.clear();
+        self.after_slot_change(services, before);
     }
 
     pub(super) fn swap_keyframes(&mut self) {
@@ -122,6 +144,7 @@ impl Review {
 
     pub(super) fn invalidate_plan(&mut self) {
         self.plan_cache = None;
+        self.probe.invalidate();
     }
 
     /// Resolves `(profile, model)` strictly without hidden model substitution.
@@ -160,8 +183,12 @@ impl Review {
         self.invalidate_plan();
         let cap = self.capability(services);
         let Ok(profile) = services.resolve(cap, self.selected.as_deref()).cloned() else {
-            self.model = None;
-            self.set_tuple(MediaTuple::default());
+            if self.selected.is_some() || self.model.is_some() {
+                self.model_error = Some(format!(
+                    "已选模型不支持{}，请调整素材或重新选模型",
+                    cap.label()
+                ));
+            }
             return;
         };
         let model_entry = if self.operation.is_some() {
@@ -195,14 +222,17 @@ impl Review {
                         self.model = Some(first.id.clone());
                         first
                     } else {
-                        self.model = None;
                         self.model_error = Some(err);
-                        self.set_tuple(MediaTuple::default());
                         return;
                     }
                 }
             }
         };
+        if self.operation.is_none() && shot_ui::typed(&profile, &model_entry.id) {
+            self.selected = Some(profile.id.clone());
+            self.reconcile_spec(&profile, &model_entry.id, cap);
+            return;
+        }
         let dyn_limits = self.limits_cache.ensure(&profile, &model_entry.id, cap);
         let constraints = MediaConstraints::build(&profile, &model_entry, cap, Some(dyn_limits));
         if let Some(err) = constraints.dynamic_error.clone() {
@@ -215,10 +245,8 @@ impl Review {
     }
 
     pub(super) fn on_services_changed(&mut self, services: &Catalogue) {
-        self.selected = None;
-        self.model = None;
         self.limits_cache.clear();
-        self.reconcile_with(services, true);
+        self.reconcile_with(services, self.model.is_none());
     }
 
     pub(super) fn toggle(&mut self, id: Id, services: &Catalogue) {
@@ -226,8 +254,19 @@ impl Review {
             return;
         }
         let before = self.capability(services);
-        if let Some(index) = self.uploads.iter().position(|x| *x == id) {
+        if !self.available.contains(&id) {
+            return;
+        }
+        if self.binding.tail == Some(id) {
+            self.binding.tail = None;
+        } else if let Some(index) = self.uploads.iter().position(|x| *x == id) {
             self.uploads.remove(index);
+            if self.kind == Kind::Video
+                && self.video_mode == render::VideoMode::FirstLastFrame
+                && index == 0
+            {
+                self.binding.tail = self.uploads.pop();
+            }
         } else {
             if self.kind == Kind::Video
                 && self.video_mode == render::VideoMode::FirstLastFrame
@@ -237,20 +276,18 @@ impl Review {
                 return;
             }
             self.uploads.push(id);
+            if let Some(tail) = self.binding.tail.take() {
+                self.uploads.push(tail);
+            }
         }
-        if self.capability(services) != before {
-            self.selected = None;
-            self.model = None;
-            self.set_tuple(MediaTuple::default());
-            self.limits_cache.clear();
-            self.reconcile_with(services, true);
-        } else {
-            self.invalidate_plan();
-        }
-        self.error.clear();
+        self.after_slot_change(services, before);
     }
 
     pub(super) fn select_provider(&mut self, id: String, services: &Catalogue) {
+        if self.selected.as_ref() == Some(&id) && self.typed(services) {
+            return;
+        }
+        self.binding.seed = None;
         self.selected = Some(id);
         self.model = None;
         self.set_tuple(MediaTuple::default());
@@ -260,9 +297,12 @@ impl Review {
     }
 
     pub(super) fn select_model(&mut self, model_id: String, services: &Catalogue) {
-        if self.operation.is_some() {
+        if self.operation.is_some()
+            || (self.model.as_ref() == Some(&model_id) && self.typed(services))
+        {
             return;
         }
+        self.binding.seed = None;
         self.model = Some(model_id);
         self.set_tuple(MediaTuple::default());
         self.error.clear();
@@ -321,7 +361,7 @@ impl Review {
     pub(super) fn refresh_plan(&mut self, session: &paida_core::Session) {
         let cap = self.capability(&session.services);
         let Ok((profile, model)) = self.resolve_active(&session.services) else {
-            self.plan_cache = None;
+            self.invalidate_plan();
             return;
         };
         let profile = profile.clone();
@@ -354,24 +394,29 @@ impl Review {
                 Err(String::new())
             }
         } else if prompt_non_empty && session.storage.project.is_some() {
-            session.generation_plan(
-                self.id,
-                self.kind,
-                &self.prompt.text,
-                render::Options {
-                    service_id: Some(profile.id.clone()),
-                    model: model_opt.clone(),
-                    references: Some(self.uploads.clone()),
-                    text_reference_ids: self.text_ids.clone(),
-                    video_mode: (self.kind == Kind::Video).then_some(self.video_mode),
-                    size: None,
-                    seconds: if cap.video() { self.seconds } else { None },
-                    seed: Some(self.frozen_seed),
-                    aspect_ratio: self.aspect_ratio.clone(),
-                    resolution: self.resolution.clone(),
-                    generate_audio: self.generate_audio,
-                },
-            )
+            let options = render::Options {
+                service_id: Some(profile.id.clone()),
+                model: model_opt.clone(),
+                references: Some(self.uploads.clone()),
+                text_reference_ids: self.text_ids.clone(),
+                video_reference_ids: self.binding.videos.clone(),
+                audio_reference_ids: self.binding.audios.clone(),
+                video_mode: (self.kind == Kind::Video).then_some(self.video_mode),
+                size: None,
+                seconds: if cap.video() { self.seconds } else { None },
+                seed: self.request_seed(&session.services),
+                aspect_ratio: self.aspect_ratio.clone(),
+                resolution: self.resolution.clone(),
+                generate_audio: self.generate_audio,
+            };
+            if shot_ui::typed(&profile, &model_id)
+                && (!options.video_reference_ids.is_empty()
+                    || !options.audio_reference_ids.is_empty())
+            {
+                self.submit_probe(session, &profile, key, options);
+                return;
+            }
+            session.generation_plan(self.id, self.kind, &self.prompt.text, options)
         } else {
             Err(String::new())
         };
@@ -383,7 +428,9 @@ impl Review {
         let cached = match plan_res {
             Ok(est) => {
                 let quote = if is_plugin {
-                    QuoteState::from_estimate(est.estimate.map(|q| (q.amount, q.unit, q.detail)))
+                    QuoteState::from_estimate(
+                        est.estimate.clone().map(|q| (q.amount, q.unit, q.detail)),
+                    )
                 } else {
                     QuoteState::NotApplicable
                 };
@@ -391,6 +438,14 @@ impl Review {
                     key,
                     quote,
                     plan_size: est.size,
+                    workflow: est.workflow.clone(),
+                    seed: self.request_seed(&session.services),
+                    provider_digest: if est.workflow.is_some() {
+                        shot_ui::profile_digest(&profile).ok()
+                    } else {
+                        None
+                    },
+                    approved: Some(est),
                     plan_error: None,
                 }
             }
@@ -417,6 +472,10 @@ impl Review {
                     key,
                     quote,
                     plan_size: profile.size,
+                    workflow: None,
+                    approved: None,
+                    provider_digest: None,
+                    seed: None,
                     plan_error: (!err.is_empty()).then_some(err),
                 }
             }
@@ -472,6 +531,11 @@ impl Studio {
     }
 
     pub(in crate::studio) fn open_generation(&mut self, id: Id) {
+        if let Some(note) = crate::studio::panel::composer::keyframes::invalid_frame(self, id) {
+            self.session.jobs.note(note);
+            return;
+        }
+        self.pin_node_model(id);
         self.sync_text();
         let Some(node) = self.session.board.get(id) else {
             return;
@@ -500,19 +564,7 @@ impl Studio {
         }
         let mut text_choices = self.session.ordered_text_inputs(id);
         self.draft.order_director_sources(id, &mut text_choices);
-        let mut available = self.session.linked_images(id);
-        let ordered = self.draft.order_director_sources(id, &mut available);
-        let mut uploads = available.clone();
-        if node.image.is_some() {
-            available.insert(0, id);
-            uploads = if render::has_image_mentions(&node.prompt) {
-                render::mentioned_images(&node.prompt, &available)
-            } else if ordered && !uploads.is_empty() {
-                uploads
-            } else {
-                vec![id]
-            };
-        }
+        let (available, uploads) = crate::studio::panel::composer::image_inputs(self, node);
         let kind = node.kind;
         let prefs = self.draft.prefs_for(id).cloned();
         let video_mode = if kind == Kind::Video {
@@ -520,9 +572,6 @@ impl Studio {
         } else {
             render::VideoMode::Reference
         };
-        if kind == Kind::Video && video_mode == render::VideoMode::FirstLastFrame {
-            uploads = crate::studio::panel::composer::keyframes::keyframe_uploads(self, id);
-        }
         let frozen_seed = (paida_core::project::uid() % 2_000_000_000) as u32;
         let has_explicit_model = prefs.as_ref().and_then(|p| p.model_id.as_ref()).is_some();
         let mut review = Review {
@@ -532,6 +581,7 @@ impl Studio {
             operation: None,
             video_mode,
             prompt: crate::studio::panel::media_editor(&node.prompt),
+            binding: Binding::new(self, id, prefs.as_ref(), video_mode),
             available,
             uploads,
             text_ids: text_choices.clone(),
@@ -550,6 +600,7 @@ impl Studio {
             model_error: None,
             limits_cache: DynamicLimitsCache::default(),
             plan_cache: None,
+            probe: Default::default(),
             quote_evals: 0,
         };
         review.reconcile_with(&self.session.services, !has_explicit_model);
@@ -569,6 +620,7 @@ impl Studio {
             operation: Some(op),
             video_mode: render::VideoMode::Reference,
             prompt: TextEdit::new(&prompt),
+            binding: Binding::default(),
             available: vec![id],
             uploads: vec![id],
             text_choices: vec![],
@@ -587,6 +639,7 @@ impl Studio {
             model_error: None,
             limits_cache: DynamicLimitsCache::default(),
             plan_cache: None,
+            probe: Default::default(),
             quote_evals: 0,
         };
         review.reconcile_with(&self.session.services, true);
@@ -603,7 +656,10 @@ impl Studio {
             if review.revision != self.session.revision {
                 return Err("画布已变化，请返回重新核对参考内容".into());
             }
-            if review.preview_open {
+            if review.waiting() {
+                return Err("本机正在检查参考素材，请稍候".into());
+            }
+            if review.preview_open || review.binding.editor {
                 return Err("请先返回生成确认窗口".into());
             }
             let provider = self
@@ -618,6 +674,10 @@ impl Studio {
                 self.submit_picture_via(false, Some((&service, review.revision, seed)))?;
                 return Ok(());
             }
+            if let Some(error) = review.prompt_error(self) {
+                return Err(error);
+            }
+            let typed = review.typed(&self.session.services);
             let is_video = review.kind == Kind::Video;
             let count = if is_video {
                 review.count.clamp(1, 4)
@@ -639,18 +699,20 @@ impl Studio {
                 return Err(err);
             }
             let tuple = review.tuple();
-            if !constraints.is_valid_tuple(&tuple) {
+            if !typed && !constraints.is_valid_tuple(&tuple) {
                 return Err("所选参数组合不受当前模型支持，请重新选择".into());
             }
             let model_override = explicit_model_id(&provider, &model_entry.id);
-            let seconds = if cap.video() {
+            let seconds = if typed {
+                tuple.seconds
+            } else if cap.video() {
                 tuple.seconds.or(provider.seconds)
             } else {
                 None
             };
             let aspect_ratio = tuple.aspect_ratio;
             let resolution = tuple.resolution;
-            let generate_audio = if constraints.supports_audio_toggle {
+            let generate_audio = if typed || constraints.supports_audio_toggle {
                 tuple.generate_audio
             } else {
                 None
@@ -662,9 +724,13 @@ impl Studio {
             let revision = review.revision;
             let base_seed = review.frozen_seed;
             // Validate exact tuple through the shared planner before submitting any batch item.
-            let first_seed = (count > 1 || provider.driver != Driver::Openai)
-                .then_some(base_seed % 2_147_483_647);
-            self.session.generation_plan(
+            let first_seed = if typed {
+                review.request_seed(&self.session.services)
+            } else {
+                (count > 1 || provider.driver != Driver::Openai)
+                    .then_some(base_seed % 2_147_483_647)
+            };
+            let estimated = self.session.generation_plan(
                 node_id,
                 review.kind,
                 &prompt,
@@ -673,6 +739,8 @@ impl Studio {
                     model: model_override.clone(),
                     references: Some(uploads.clone()),
                     text_reference_ids: review.text_ids.clone(),
+                    video_reference_ids: review.binding.videos.clone(),
+                    audio_reference_ids: review.binding.audios.clone(),
                     video_mode: is_video.then_some(review.video_mode),
                     size: None,
                     seconds,
@@ -682,23 +750,45 @@ impl Studio {
                     generate_audio,
                 },
             )?;
+            if typed {
+                let digest = shot_ui::profile_digest(&provider)?;
+                let unchanged = review
+                    .cached_quote(&self.session.services)
+                    .is_some_and(|p| {
+                        p.approved.as_ref() == Some(&estimated)
+                            && p.workflow.is_some()
+                            && p.seed == first_seed
+                            && p.provider_digest.as_ref() == Some(&digest)
+                    });
+                if !unchanged || count != 1 {
+                    review.invalidate_plan();
+                    return Err("模型、服务或输入已变更，请重新预检".into());
+                }
+            }
             let mut sent = 0u32;
             for i in 0..count {
                 let request = Generate {
                     node_id,
+                    if_input_fingerprint: typed.then(|| estimated.input_fingerprint.clone()),
                     prompt: prompt.clone(),
                     service_id: Some(service_id.clone()),
                     model: model_override.clone(),
                     reference_ids: Some(uploads.clone()),
                     text_reference_ids: review.text_ids.clone(),
+                    video_reference_ids: review.binding.videos.clone(),
+                    audio_reference_ids: review.binding.audios.clone(),
                     video_mode: is_video.then_some(review.video_mode),
                     size: None,
                     seconds,
                     aspect_ratio: aspect_ratio.clone(),
                     resolution: resolution.clone(),
                     generate_audio,
-                    seed: (count > 1 || provider.driver != Driver::Openai)
-                        .then(|| base_seed.wrapping_add(i) % 2_147_483_647),
+                    seed: if typed {
+                        first_seed
+                    } else {
+                        (count > 1 || provider.driver != Driver::Openai)
+                            .then(|| base_seed.wrapping_add(i) % 2_147_483_647)
+                    },
                     confirm: true,
                 };
                 let operation = if !is_video {
@@ -728,6 +818,9 @@ impl Studio {
                 self.session
                     .jobs
                     .note(format!("已提交 {sent} 份独立视频生成请求，结果乱序返回"));
+            }
+            if typed {
+                review.remember_shot(self.draft.prefs_mut(node_id));
             }
             if is_video {
                 let prefs = self.draft.prefs_mut(node_id);

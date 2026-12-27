@@ -5,7 +5,6 @@ use super::params_popover::{audio_params_popover, media_params_popover, pop_y};
 use super::{NodePopover, panel_backing};
 use crate::canvas::{Id, Kind, Node};
 use crate::studio::controls::glyph;
-use crate::studio::services::SettingsSection;
 use crate::studio::*;
 use paida_generation::{ModelEntry, Profile};
 use paida_service::{Operation, operations::Link};
@@ -247,6 +246,21 @@ fn model_popover(
             if !p.enabled {
                 continue;
             }
+            if p.effective_models()
+                .iter()
+                .any(|m| p.has_model_routes(&m.id))
+            {
+                for m in p.effective_models() {
+                    if m.capabilities.iter().any(|candidate| {
+                        candidate.video() == cap.video()
+                            && !candidate.mask()
+                            && (candidate.video() || candidate.image())
+                    }) {
+                        list.push((p, m));
+                    }
+                }
+                continue;
+            }
             let eff_cap = if p.supports(cap) {
                 cap
             } else if allow_i2v_fallback && p.supports(paida_generation::Capability::ImageToVideo) {
@@ -397,8 +411,22 @@ fn model_popover(
                 )
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
                     let prefs = s.draft.prefs_mut(id);
+                    if prefs.model_id.as_deref() != Some(mid.as_str())
+                        || prefs.service_id.as_deref() != Some(sid.as_str())
+                    {
+                        if !is_audio {
+                            prefs.aspect_ratio = None;
+                            prefs.resolution = None;
+                            prefs.seconds = None;
+                            prefs.generate_audio = None;
+                        }
+                        prefs.seed = None;
+                    }
                     prefs.service_id = Some(sid.clone());
                     prefs.model_id = Some(mid.clone());
+                    if !is_audio {
+                        s.pin_node_model(id);
+                    }
                     s.draft.close_popover();
                     tx.instant();
                 });
@@ -454,7 +482,11 @@ fn model_popover(
                 ))
                 .on_press(move |s: &mut Studio, tx: &mut Tx| {
                     s.draft.close_popover();
-                    s.open_settings(SettingsSection::MediaModels);
+                    let prefs = s.draft.prefs_for(id);
+                    s.open_media_model_settings(
+                        prefs.and_then(|p| p.service_id.clone()),
+                        prefs.and_then(|p| p.model_id.clone()),
+                    );
                     tx.instant();
                 }),
         )

@@ -10,6 +10,20 @@ use paida_ui::{
 };
 
 impl Review {
+    pub(super) fn has_missing_materials(&self) -> bool {
+        self.uploads.iter().any(|id| !self.available.contains(id))
+            || self
+                .binding
+                .videos
+                .iter()
+                .any(|id| !self.binding.choices.contains(&(*id, Kind::Video)))
+            || self
+                .binding
+                .audios
+                .iter()
+                .any(|id| !self.binding.choices.contains(&(*id, Kind::Audio)))
+    }
+
     pub(super) fn has_description(&self) -> bool {
         !self.text_ids.is_empty() || !self.prompt.text.trim().is_empty()
     }
@@ -34,6 +48,39 @@ impl Review {
                 return Some("首尾帧模式不使用 @图片 标记，请移除标记或切回全能参考。".into());
             }
         }
+        if self.has_missing_materials() {
+            return Some("引用中有已断开的素材，请重新连接或移除这些引用。".into());
+        }
+        if !self.typed(&s.session.services)
+            && (!self.binding.videos.is_empty()
+                || !self.binding.audios.is_empty()
+                || paida_core::render::video_mentions(&self.prompt.text)
+                    .next()
+                    .is_some()
+                || paida_core::render::audio_mentions(&self.prompt.text)
+                    .next()
+                    .is_some())
+        {
+            return Some("当前模型不支持音视频参考，请更换模型或移除引用。".into());
+        }
+        if self.typed(&s.session.services) {
+            match self.capability(&s.session.services) {
+                Capability::ReferenceToVideo
+                    if self.uploads.is_empty()
+                        && self.binding.audios.is_empty()
+                        && self.binding.videos.is_empty() =>
+                {
+                    return Some("全能参考至少需要一份素材，请勾选图片、视频或音频。".into());
+                }
+                Capability::FirstLastFrame if self.uploads.len() == 1 => {
+                    return Some("此模型需要首尾两帧，请再指定尾帧。".into());
+                }
+                Capability::Edit if self.uploads.is_empty() => {
+                    return Some("图生图请至少选择一张图片。".into());
+                }
+                _ => {}
+            }
+        }
         if !self.has_description() {
             return Some(
                 if self.uploads.is_empty() {
@@ -48,10 +95,20 @@ impl Review {
     }
 
     fn resolved_prompt(&self, s: &Studio) -> Result<String, String> {
-        let profile = s
-            .session
-            .services
-            .resolve(self.capability(&s.session.services), self.selected.as_deref())?;
+        let profile = s.session.services.resolve(
+            self.capability(&s.session.services),
+            self.selected.as_deref(),
+        )?;
+        if self.typed(&s.session.services) {
+            return s.session.preview_workflow_prompt(
+                self.id,
+                &self.prompt.text,
+                &self.text_ids,
+                &self.uploads,
+                &self.binding.videos,
+                &self.binding.audios,
+            );
+        }
         s.session.preview_media_prompt(
             self.id,
             &self.prompt.text,
@@ -65,7 +122,7 @@ impl Review {
 pub(super) fn preview_trigger() -> El {
     kit::action(
         "review-preview",
-        "预览发给模型的完整提示词",
+        "查看实际参数及完整提示词",
         108.,
         metrics::HIT,
         |s: &mut Studio, tx| {
@@ -85,7 +142,7 @@ pub(super) fn preview_trigger() -> El {
             .items_center()
             .gap(space::XXS)
             .child(caption(
-                "预览发送内容",
+                "参数与全文",
                 font::CAPTION,
                 font::MEDIUM,
                 tone::BLUE,
@@ -165,69 +222,32 @@ pub(super) fn text_tile(s: &Studio, r: &Review, id: Id, w: f32, h: f32) -> El {
 }
 
 pub(super) fn preview(s: &Studio, review: &Review, w: f32, h: f32) -> El {
-    let width = 656_f32.min(w - 2. * space::SM);
-    let height = 584_f32.min(h - 2. * space::XL);
-    let inner = width - 2. * space::XL;
     let text = if let Some(error) = review.prompt_error(s) {
         error
     } else {
         review.resolved_prompt(s).unwrap_or_else(|error| error)
     };
     let sources = format!(
-        "文字参考 {} 条，图片 {} 张。上游正文按编号排列，节点提示词放在最后。",
+        "文字 {} · 图片 {} · 视频 {} · 音频 {}  |  参考视频仅发送画面",
         review.text_ids.len(),
-        review.uploads.len()
+        review.uploads.len(),
+        review.binding.videos.len(),
+        review.binding.audios.len()
     );
-    let back = kit::button(
-        "review-preview-back",
-        "返回确认",
-        108.,
-        metrics::ROW,
-        false,
-        true,
-        |s: &mut Studio, tx| {
-            if let Some(r) = s.gen_ui.review.as_mut() {
-                r.preview_open = false;
-            }
-            tx.focus("review-preview", true);
-            tx.instant();
-        },
-    );
-    el().size(w, h).fill(c(tone::BG)).center().child(
-        el().key("review-preview-card")
-            .role("dialog")
-            .label("发送内容")
-            .size(width, height)
-            .radius(radius::PANEL)
-            .fill(c(tone::PANEL))
-            .child(
-                caption("发送内容", font::TITLE, font::BOLD, tone::INK)
-                    .absolute(space::XL, space::LG),
-            )
-            .child(
-                label(sources, font::CAPTION, tone::SECONDARY)
-                    .max_w(inner)
-                    .single_line()
-                    .truncate_fade()
-                    .absolute(space::XL, 56.),
-            )
-            .child(
-                rune::col()
-                    .key("review-preview-scroll")
-                    .absolute(space::XL, 88.)
-                    .size(inner, height - 168.)
-                    .scroll(rune::ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .clip_rounded(radius::ELEMENT)
-                    .child(
-                        label(text, font::CONTROL, tone::INK)
-                            .key("review-preview-body")
-                            .max_w(inner - space::XS)
-                            .wrap()
-                            .shrink_by(0.),
-                    ),
-            )
-            .child(back.absolute(width - 108. - space::XL, height - space::XL - metrics::ROW)),
-    )
+    let mut summary = sources;
+    if let Some(plan) = review
+        .cached_quote(&s.session.services)
+        .and_then(|c| c.workflow.as_ref())
+    {
+        let params = shot_ui::plan_lines(plan).join("\n");
+        summary.push('\n');
+        summary.push_str(&params);
+    }
+    shot_ui::wire_sheet("review-preview", &text, Some(&summary), w, h, |s, tx| {
+        if let Some(r) = s.gen_ui.review.as_mut() {
+            r.preview_open = false;
+        }
+        tx.focus("review-preview", true);
+        tx.instant();
+    })
 }

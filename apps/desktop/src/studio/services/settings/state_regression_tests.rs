@@ -738,7 +738,7 @@ fn tela_catalog_import_renders_video_badge_and_refreshes_stale_catalog_entries()
         },
         |s: &Studio, _cx: &mut rune::Cx<Studio>| {
             let f = s.gen_ui.editor.as_ref().unwrap();
-            super::catalog_dialog::render(f, 840., 560.)
+            super::catalog_dialog::render(f, 840., 560., false)
         },
         (840., 560.),
         Env::new(true, 1.),

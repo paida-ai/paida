@@ -523,6 +523,7 @@ fn restart_recovery_zero_post_reconcile_original_and_attach_as_new() {
 
     let mut journal = TaskJournal::default();
     journal.upsert(JournalEntry {
+        workflow: None,
         task_id: 7001,
         project_key: Some(pkey.clone()),
         scope: TaskScope::CanvasNode,
@@ -548,6 +549,7 @@ fn restart_recovery_zero_post_reconcile_original_and_attach_as_new() {
         updated_epoch_s: 10,
     });
     journal.upsert(JournalEntry {
+        workflow: None,
         task_id: 7002,
         project_key: Some(pkey),
         scope: TaskScope::CanvasNode,

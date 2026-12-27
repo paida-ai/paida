@@ -3,7 +3,7 @@
 //! Uses neutral `SLOT`/`LAYER` fills and reserves `ACCENT_SOFT`+`BLUE` for active states.
 use super::super::media_options::MediaConstraints;
 use super::super::{CreateMode, discovery, widgets};
-use super::{CreatePopover, RefItem, input::Anchors, resolve_selection};
+use super::{CreatePopover, VideoMode, input::Anchors, references, resolve_selection, shot_ui};
 use crate::studio::Studio;
 use paida_feature_connect::{PickerModality, PickerState};
 use paida_generation::Driver;
@@ -60,32 +60,6 @@ fn soft_row(
         .press_fill(c(ROW.pressed))
         .center()
         .child(label(name, font::BODY, INK).truncate())
-}
-
-fn add_demo_png_ref(s: &mut Studio, node_id: u64, title: String) {
-    let Some(path) = s
-        .session
-        .board
-        .get(node_id)
-        .and_then(|n| n.image.as_ref())
-        .map(|p| s.session.root.join(p))
-    else {
-        return;
-    };
-    let Ok(bytes) = std::fs::read(&path) else {
-        s.gen_ui.creation.error = Some("无法读取画布参考图".into());
-        return;
-    };
-    let cs = &mut s.gen_ui.creation;
-    let id = cs.next_id;
-    cs.next_id += 1;
-    cs.refs.push(RefItem {
-        id,
-        label: title,
-        bytes,
-    });
-    cs.popover = None;
-    s.on_creation_refs_changed();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -171,7 +145,7 @@ pub(super) fn popover_layer(
                     .iter()
                     .map(|g| 20. + g.models.len() as f32 * 50. + 4.)
                     .sum();
-                50. + rows_h + 6.
+                50. + rows_h + 48.
             };
             let ph = content_h.clamp(140., max_h);
             let mut p = pop_box(
@@ -212,7 +186,7 @@ pub(super) fn popover_layer(
                     ),
             );
             let mut list = rune::col()
-                .size(pw, (ph - 50.).max(40.))
+                .size(pw, (ph - 93.).max(40.))
                 .absolute(0., 50.)
                 .gap(4.)
                 .scroll(rune::ScrollSpec {
@@ -309,7 +283,18 @@ pub(super) fn popover_layer(
                         .absolute(12., 94.),
                     );
             } else {
-                p = p.child(list);
+                p = p.child(list).child(
+                    soft_row(
+                        "create-model-settings",
+                        "设置媒体模型",
+                        pw - 20.,
+                        32.,
+                        |s, _| {
+                            s.open_creation_model_settings();
+                        },
+                    )
+                    .absolute(10., ph - 40.),
+                );
             }
             p
         }
@@ -327,7 +312,10 @@ pub(super) fn popover_layer(
                 let cap = if m.capabilities.contains(&cs.active_capability()) {
                     cs.active_capability()
                 } else {
-                    m.capabilities[0]
+                    m.capabilities
+                        .first()
+                        .copied()
+                        .unwrap_or_else(|| cs.active_capability())
                 };
                 let dyn_lim = cs.dynamic_cache.get(prof, &m.id, cap);
                 MediaConstraints::build(prof, m, cap, dyn_lim)
@@ -496,7 +484,10 @@ pub(super) fn popover_layer(
                     let cap = if m.capabilities.contains(&cs.active_capability()) {
                         cs.active_capability()
                     } else {
-                        m.capabilities[0]
+                        m.capabilities
+                            .first()
+                            .copied()
+                            .unwrap_or_else(|| cs.active_capability())
                     };
                     let dyn_lim = cs.dynamic_cache.get(prof, &m.id, cap);
                     let constraints = MediaConstraints::build(prof, m, cap, dyn_lim);
@@ -536,90 +527,113 @@ pub(super) fn popover_layer(
             }
             p
         }
-        CreatePopover::CanvasRef => {
-            let pw = 292.;
-            let ph = 220.;
-            let mut p = pop_box(
+        CreatePopover::CanvasRef
+        | CreatePopover::First
+        | CreatePopover::Last
+        | CreatePopover::Mentions => {
+            let pw = 350_f32.min(dock_w);
+            let ph = 310_f32.min((dy - 22.).max(155.));
+            let role = if cs.keyframes() && pop == CreatePopover::CanvasRef {
+                CreatePopover::First
+            } else {
+                pop
+            };
+            pop_box(
                 "create-popover-refs",
                 clamp_x(dx + anchors.refs, pw),
                 (dy - ph - 8.).max(12.),
                 pw,
                 ph,
+            )
+            .child(references::picker(s, role, pw - 24., ph - 22.).absolute(12., 10.))
+        }
+        CreatePopover::VideoMode => {
+            let pw = 255.;
+            let ph = 132.;
+            let mut panel = pop_box(
+                "create-popover-video-mode",
+                clamp_x(dx + anchors.video_mode, pw),
+                (dy - ph - 8.).max(12.),
+                pw,
+                ph,
             );
-            p = p.child(label("从当前画布选择参考图", font::DETAIL, LESS).absolute(12., 10.));
-            let imgs: Vec<_> = s
-                .session
-                .board
-                .nodes
-                .values()
-                .filter(|n| n.image.is_some())
-                .take(4)
-                .collect();
-            let mut ry = 32.;
-            for n in imgs {
-                let nid = n.id;
-                let ntitle = n.title.clone();
-                p = p.child(
-                    soft_row(
-                        &format!("create-pick-ref-{nid}"),
-                        &format!("@{ntitle}"),
-                        pw - 24.,
-                        32.,
-                        move |s, _| add_demo_png_ref(s, nid, ntitle.clone()),
-                    )
-                    .absolute(12., ry),
-                );
-                ry += 38.;
-            }
-            if ry == 32. {
-                p = p.child(
-                    label("当前活动画布暂无图片节点", font::CAPTION, MUTED).absolute(12., 48.),
+            let selected = resolve_selection(s);
+            for (i, mode) in VideoMode::ALL.into_iter().enumerate() {
+                let enabled = cs.has_draft(mode)
+                    || selected
+                        .as_ref()
+                        .is_some_and(|(p, m)| shot_ui::mode_available(p, &m.id, mode));
+                let text = if cs.has_draft(mode) {
+                    format!("{} · 恢复草稿", mode.label())
+                } else if enabled {
+                    mode.label().to_owned()
+                } else {
+                    format!("{} · 当前模型不支持", mode.label())
+                };
+                let key = if mode == VideoMode::Reference {
+                    "create-mode-reference"
+                } else {
+                    "create-mode-frames"
+                };
+                panel = panel.child(
+                    soft_chip(key, &text, pw - 20., 32., cs.video_mode == mode, move |s| {
+                        s.choose_video_mode(mode)
+                    })
+                    .disabled(!enabled)
+                    .absolute(10., 10. + i as f32 * 39.),
                 );
             }
-            p.child(
+            panel.child(
                 soft_row(
-                    "create-pick-local",
-                    "从本机选择图片…",
-                    pw - 24.,
+                    "create-config-mode",
+                    "设置当前模型",
+                    pw - 20.,
                     32.,
-                    |s, tx| {
-                        s.gen_ui.creation.popover = None;
-                        tx.open_files(
-                            rune::FileDialogOptions {
-                                title: "选择参考图片".into(),
-                                ..Default::default()
-                            },
-                            |s: &mut Studio, reply, tx| {
-                                if let Ok(Some(files)) = reply {
-                                    let mut added = false;
-                                    for file in files.into_iter().take(4) {
-                                        if let Ok(bytes) = std::fs::read(&file) {
-                                            let id = s.gen_ui.creation.next_id;
-                                            s.gen_ui.creation.next_id += 1;
-                                            let name = file
-                                                .file_name()
-                                                .and_then(|n| n.to_str())
-                                                .unwrap_or("参考图")
-                                                .to_owned();
-                                            s.gen_ui.creation.refs.push(RefItem {
-                                                id,
-                                                label: name,
-                                                bytes,
-                                            });
-                                            added = true;
-                                        }
-                                    }
-                                    if added {
-                                        s.on_creation_refs_changed();
-                                    }
-                                    tx.instant();
-                                }
-                            },
-                        );
+                    |s, _| {
+                        s.open_creation_model_settings();
                     },
                 )
-                .absolute(12., ph - 44.),
+                .absolute(10., 88.),
             )
+        }
+        CreatePopover::Parameters => {
+            let pw = 346_f32.min(dock_w);
+            let ph = 408_f32.min((dy - 24.).max(164.));
+            let panel = pop_box(
+                "create-popover-parameters",
+                clamp_x(dx + anchors.ratio, pw),
+                (dy - ph - 8.).max(12.),
+                pw,
+                ph,
+            );
+            if let Some((p, m)) = resolve_selection(s) {
+                let values = cs.values();
+                let content = shot_ui::panel(
+                    p,
+                    &m.id,
+                    cs.branch(p, &m.id),
+                    cs.counts(),
+                    values,
+                    pw - 24.,
+                    ph - 24.,
+                    true,
+                    |s, v| s.set_creation_values(v),
+                );
+                panel.child(content.absolute(12., 12.))
+            } else {
+                panel.child(
+                    soft_row(
+                        "create-model-setup",
+                        "模型不可用 · 去配置",
+                        pw - 24.,
+                        metrics::ROW,
+                        |s, _| {
+                            s.open_creation_model_settings();
+                        },
+                    )
+                    .absolute(12., 12.),
+                )
+            }
         }
     };
     backdrop.child(panel)

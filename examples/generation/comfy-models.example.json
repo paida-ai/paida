@@ -1,0 +1,191 @@
+{
+  "models": [
+    {
+      "id": "studio-image",
+      "label": "分镜图模型",
+      "modality": "image",
+      "capabilities": [
+        "image"
+      ],
+      "aspect_ratios": [
+        "3:2",
+        "2:3"
+      ],
+      "resolutions": [
+        "标准"
+      ],
+      "workflows": [
+        {
+          "model_id": "studio-image",
+          "variant_id": "still",
+          "version": 1,
+          "label": "分镜图",
+          "capability": "image",
+          "enabled": false,
+          "default": false,
+          "formats": [
+            {
+              "ratio": "3:2",
+              "resolution": "标准",
+              "width": 768,
+              "height": 512
+            },
+            {
+              "ratio": "2:3",
+              "resolution": "标准",
+              "width": 512,
+              "height": 768
+            }
+          ],
+          "parameters": [
+            {
+              "key": "aspect_ratio",
+              "label": "画幅",
+              "placement": "common",
+              "default": "3:2"
+            },
+            {
+              "key": "resolution",
+              "label": "档位",
+              "placement": "fixed",
+              "default": "标准"
+            },
+            {
+              "key": "seed",
+              "label": "随机种子",
+              "placement": "common",
+              "default": "random"
+            },
+            {
+              "key": "steps",
+              "label": "采样步数",
+              "placement": "fixed",
+              "default": 20,
+              "min": 10,
+              "max": 40,
+              "step": 1
+            },
+            {
+              "key": "cfg",
+              "label": "提示强度",
+              "placement": "fixed",
+              "default": 7,
+              "min": 1,
+              "max": 12,
+              "step": 0.5
+            }
+          ],
+          "workflow": {
+            "graph": {
+              "3": {
+                "class_type": "KSampler",
+                "inputs": {
+                  "seed": 1,
+                  "steps": 20,
+                  "cfg": 7,
+                  "sampler_name": "euler",
+                  "scheduler": "normal",
+                  "denoise": 1,
+                  "model": [
+                    "4",
+                    0
+                  ],
+                  "positive": [
+                    "6",
+                    0
+                  ],
+                  "negative": [
+                    "7",
+                    0
+                  ],
+                  "latent_image": [
+                    "5",
+                    0
+                  ]
+                }
+              },
+              "4": {
+                "class_type": "CheckpointLoaderSimple",
+                "inputs": {
+                  "ckpt_name": "replace-with-your-checkpoint.safetensors"
+                }
+              },
+              "5": {
+                "class_type": "EmptyLatentImage",
+                "inputs": {
+                  "width": 768,
+                  "height": 512,
+                  "batch_size": 1
+                }
+              },
+              "6": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {
+                  "text": "",
+                  "clip": [
+                    "4",
+                    1
+                  ]
+                }
+              },
+              "7": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {
+                  "text": "",
+                  "clip": [
+                    "4",
+                    1
+                  ]
+                }
+              },
+              "8": {
+                "class_type": "VAEDecode",
+                "inputs": {
+                  "samples": [
+                    "3",
+                    0
+                  ],
+                  "vae": [
+                    "4",
+                    2
+                  ]
+                }
+              },
+              "9": {
+                "class_type": "SaveImage",
+                "inputs": {
+                  "images": [
+                    "8",
+                    0
+                  ],
+                  "filename_prefix": "Paida"
+                }
+              }
+            },
+            "bindings": {
+              "prompt": [
+                "6.text"
+              ],
+              "width": [
+                "5.width"
+              ],
+              "height": [
+                "5.height"
+              ],
+              "seed": [
+                "3.seed"
+              ],
+              "steps": [
+                "3.steps"
+              ],
+              "cfg": [
+                "3.cfg"
+              ]
+            },
+            "output_node": "9"
+          }
+        }
+      ]
+    }
+  ]
+}

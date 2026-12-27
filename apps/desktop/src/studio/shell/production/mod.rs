@@ -301,6 +301,7 @@ impl Studio {
             return;
         }
         if self.edit(Operation::Text(Text {
+            shot: None,
             node_id: id,
             asset_role: Some(role),
             paper: None,

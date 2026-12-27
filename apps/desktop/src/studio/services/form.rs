@@ -126,7 +126,7 @@ impl ApiFormat {
             Self::AnthropicMessages => "Anthropic Messages (/v1/messages)",
             Self::OpenaiMedia => "OpenAI 媒体兼容",
             Self::Custom => "自定义 HTTP",
-            Self::Comfyui => "ComfyUI 工作流",
+            Self::Comfyui => "ComfyUI",
             Self::Tela => "Tela 服务",
             Self::Plugin => "受限 JS 插件",
         }
@@ -139,7 +139,7 @@ impl ApiFormat {
             Self::AnthropicMessages => "Anthropic /v1/messages 接口，默认使用 x-api-key 请求头",
             Self::OpenaiMedia => "兼容 OpenAI /v1/images、/v1/videos 与 /v1/audio 接口",
             Self::Custom => "自定义提交路径、轮询与 JSON 映射",
-            Self::Comfyui => "导入 API 格式工作流 JSON 并绑定节点",
+            Self::Comfyui => "连接 ComfyUI，在每个模型中配置工作流与参数",
             Self::Tela => "连接外部 Tela 媒体服务",
             Self::Plugin => "QuickJS 沙箱纯数据脚本，无系统权限",
         }
@@ -185,6 +185,8 @@ pub(super) struct Form {
     pub password_was_focused: bool,
     pub catalog_modal: Option<CatalogModalState>,
     pub model_modal: Option<ModelModalState>,
+    pub show_shared_graph: bool,
+    pub confirm_remove_model: Option<String>,
 }
 
 fn text(value: impl Into<String>) -> TextEdit {
@@ -292,6 +294,7 @@ impl Form {
                 profile.options.clear();
                 profile.http = None;
                 profile.workflow = None;
+                profile.workflows.clear();
                 profile.plugin = None;
                 let proto = profile
                     .chat_protocol
@@ -365,6 +368,8 @@ impl Form {
             password_was_focused: false,
             catalog_modal: None,
             model_modal: None,
+            show_shared_graph: false,
+            confirm_remove_model: None,
             profile,
         };
         let p = &f.profile;
@@ -440,6 +445,10 @@ impl Form {
             return;
         }
         let driver = fmt.driver();
+        if driver != Driver::Comfyui && !self.profile.workflows.is_empty() {
+            self.status = "此连接已配置模型工作流。请添加另一条连接使用其他协议。".into();
+            return;
+        }
         self.profile.driver = driver;
         if let Some(proto) = fmt.chat_protocol() {
             self.profile.set_chat_protocol(proto);
@@ -466,6 +475,7 @@ impl Form {
                 self.load_mapping();
             }
             if driver == Driver::Comfyui {
+                self.show_shared_graph = false;
                 self.load_mapping();
             }
         }
@@ -545,6 +555,7 @@ impl Form {
                 p.options.clear();
                 p.http = None;
                 p.workflow = None;
+                p.workflows.clear();
                 p.plugin = None;
             }
             ProviderKind::Media => {
@@ -561,6 +572,47 @@ impl Form {
         p
     }
 
+    /// Read the model-less fields before the model list hides them.
+    /// Check all four first, so an incomplete edit cannot partially apply.
+    pub fn capture_media_defaults(&mut self) -> Result<(), String> {
+        use Field::*;
+        if !self.shows_media_fallback() {
+            return Ok(());
+        }
+        if self.value(Width).is_empty() != self.value(Height).is_empty() {
+            return Err("请同时指定宽和高".into());
+        }
+        let size = if self.value(Width).is_empty() {
+            None
+        } else {
+            Some(
+                Dimensions {
+                    width: self.value(Width).parse().map_err(|_| "请检查宽度")?,
+                    height: self.value(Height).parse().map_err(|_| "请检查高度")?,
+                }
+                .checked()?,
+            )
+        };
+        let seconds = self
+            .opt(Seconds)
+            .map(|s| s.parse().map_err(|_| "请检查时长"))
+            .transpose()?;
+        let limit = self
+            .opt(Limit)
+            .map(|s| s.parse().map_err(|_| "请检查参考图上限"))
+            .transpose()?;
+        if seconds.is_some_and(|s| !(1..=600).contains(&s)) {
+            return Err("请填写 1 至 600 秒的时长".into());
+        }
+        if limit.is_some_and(|n| !(1..=16).contains(&n)) {
+            return Err("请填写 1 至 16 的参考图上限".into());
+        }
+        self.profile.size = size;
+        self.profile.seconds = seconds;
+        self.profile.max_references = limit;
+        Ok(())
+    }
+
     pub fn build(&mut self) -> std::result::Result<Profile, String> {
         use Field::*;
         if self.domain == ProviderKind::Media
@@ -574,6 +626,7 @@ impl Form {
         if !raw_hdr.is_empty() {
             validate_auth_header(raw_hdr)?;
         }
+        self.capture_media_defaults()?;
         let mut p = self.draft_profile();
         if !self.existing && self.value(Name).is_empty() && !p.name.is_empty() {
             self.profile.name = p.name.clone();
@@ -582,27 +635,6 @@ impl Form {
         if self.domain == ProviderKind::Text {
             paida_generation::validate_profile(&p)?;
             return Ok(p);
-        }
-        if self.shows_media_fallback() {
-            if (self.value(Width).is_empty()) != (self.value(Height).is_empty()) {
-                return Err("请同时指定宽和高".into());
-            }
-            p.size = if self.value(Width).is_empty() {
-                None
-            } else {
-                Some(Dimensions {
-                    width: self.value(Width).parse().map_err(|_| "请检查宽度")?,
-                    height: self.value(Height).parse().map_err(|_| "请检查高度")?,
-                })
-            };
-            p.seconds = self
-                .opt(Seconds)
-                .map(|s| s.parse().map_err(|_| "请检查时长"))
-                .transpose()?;
-            p.max_references = self
-                .opt(Limit)
-                .map(|s| s.parse().map_err(|_| "请检查参考图上限"))
-                .transpose()?;
         }
         p.download_origins = self
             .value(Origins)
@@ -639,40 +671,38 @@ impl Form {
             p.plugin = None;
         }
         if let Some(flow) = p.workflow.as_mut() {
-            flow.output_node = self.opt(Output);
-            for (k, key) in [
-                (Prompt, "prompt"),
-                (Image, "image"),
-                (Mask, "mask"),
-                (Seed, "seed"),
-            ] {
-                let fields = self
-                    .value(k)
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect::<Vec<_>>();
-                if fields.is_empty() {
-                    flow.bindings.remove(key);
-                } else {
-                    flow.bindings.insert(key.to_owned(), fields);
-                }
-            }
+            self.edit_shared_bindings(flow);
         }
         paida_generation::validate_profile(&p)?;
         Ok(p)
     }
 
-    pub fn import(&mut self, path: &Path) -> std::result::Result<(), String> {
-        if !path
-            .metadata()
-            .is_ok_and(|v| v.is_file() && v.len() <= 6 * 1024 * 1024)
-        {
-            return Err("请使用 6 MiB 以内的 JSON 文件".into());
+    pub fn edit_shared_bindings(&self, flow: &mut Workflow) {
+        use Field::*;
+        flow.output_node = self.opt(Output);
+        for (k, key) in [
+            (Prompt, "prompt"),
+            (Image, "image"),
+            (Mask, "mask"),
+            (Seed, "seed"),
+        ] {
+            let fields = self
+                .value(k)
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            if fields.is_empty() {
+                flow.bindings.remove(key);
+            } else {
+                flow.bindings.insert(key.to_owned(), fields);
+            }
         }
-        let json: Value = serde_json::from_slice(&std::fs::read(path).map_err(|_| "文件不可读")?)
-            .map_err(|_| "JSON 格式错误")?;
+    }
+
+    pub fn import(&mut self, path: &Path) -> std::result::Result<(), String> {
+        let json = read_json_mapping(path)?;
         match self.profile.driver {
             Driver::Comfyui => self.profile.workflow = Some(Workflow::import(json)?),
             Driver::Custom => {
@@ -765,14 +795,27 @@ impl Form {
             return;
         }
         let removed_id = self.profile.models.remove(idx).id;
+        self.confirm_remove_model = None;
+        self.profile
+            .workflows
+            .retain(|wf| wf.model_id != removed_id);
         if self.profile.model.trim() == removed_id {
             self.profile.model.clear();
             self.fields[Field::Model as usize] = text("");
         }
         self.profile.sync_capabilities_from_models();
+        if self.profile.models.is_empty()
+            && self.profile.driver == Driver::Comfyui
+            && self.profile.workflow.is_none()
+        {
+            self.profile.capabilities.clear();
+        }
     }
 
     pub fn close_transient(&mut self) -> bool {
+        if self.confirm_remove_model.take().is_some() {
+            return true;
+        }
         if self.catalog_modal.take().is_some() {
             return true;
         }
@@ -808,4 +851,24 @@ impl Form {
         }
         false
     }
+}
+
+pub(super) fn read_json_mapping(path: &Path) -> Result<Value, String> {
+    use std::io::Read;
+    const LIMIT: u64 = 6 * 1024 * 1024;
+    if !path
+        .metadata()
+        .is_ok_and(|v| v.is_file() && v.len() <= LIMIT)
+    {
+        return Err("请使用 6 MiB 以内的 JSON 文件".into());
+    }
+    let file = std::fs::File::open(path).map_err(|_| "文件不可读")?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "文件不可读")?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("请使用 6 MiB 以内的 JSON 文件".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "JSON 格式错误".into())
 }

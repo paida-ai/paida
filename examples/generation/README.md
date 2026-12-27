@@ -12,6 +12,7 @@
 | [generation.example.json](generation.example.json) | 旧版 `version: 1` 完整示例，覆盖基础六项画面能力 | 设备配置文件或 `PAIDA_GENERATION_CONFIG`，保留兼容 |
 | [custom-image.json](custom-image.json) | 嵌套 JSON 自定义图片映射 | 在「自定义 HTTP」下点击「导入映射文件」 |
 | [custom-video.json](custom-video.json) | 表单上传与轮询取回的自定义图生视频映射 | 在「自定义 HTTP」下点击「导入映射文件」 |
+| [comfy-models.example.json](comfy-models.example.json) | 可编辑的单模型草稿，含执行图、镜头规格和固定采样参数 | 媒体模型 → ComfyUI → 导入模型包 |
 | [comfy-workflow.json](comfy-workflow.json) | 标准文生图 ComfyUI API 格式工作流 | 在「ComfyUI 工作流」下点击「导入 API 工作流」 |
 | [provider.js](../../plugins/creative-provider/provider.js) | 原生 `v1` 受限 JS 插件示例，覆盖图片、视频、语音、音效与音乐 | 在「模型设置」界面点击「导入 JS 插件…」安装 |
 
@@ -34,7 +35,7 @@
 | `video` 文生视频 | 支持 | 支持 | 支持 | 支持 | 支持 |
 | `image_to_video` 图生视频 | 支持 | 支持（需绑定首帧） | 支持（需绑定首帧） | 支持 | 支持 |
 | `first_last_frame` 首尾帧视频 | 支持 | 支持（见下方占位符限制） | 支持（见下方工作流限制） | 支持 | 支持 |
-| `reference_to_video` 多图参考视频 | 支持 | 支持（需绑定 `{{images}}` 或逐图占位符） | 支持（需绑定多图输入） | 支持 | 支持 |
+| `reference_to_video` 全能参考视频 | 支持 | 支持（需绑定 `{{images}}` 或逐图占位符） | 按工作流选择图片、视频或音频 | 支持 | 支持 |
 
 配置时有四项关键边界需要提前核对。
 
@@ -276,9 +277,9 @@
 
 ### ComfyUI 工作流
 
-[comfy-workflow.json](comfy-workflow.json) 展示标准文生图 API 图。导入前需确认是 API 格式 JSON，普通画布文件会被拒绝，节点数上限为 2500。基础地址在较新服务端通常填至 `/api`，本机调试示例为 `http://127.0.0.1:8188/api`。宿主会上传 PNG 到 `/upload/image`，提交 `/prompt`，轮询 `/history/{id}`，再从 `/view` 下载结果。
+[模型工作流与输入角色](comfy-models.md)介绍如何把固定的镜头请求交给不同服务。进入 ComfyUI 连接，点「添加模型」，在模型内管理工作流和参数。可导入 API 图或受支持的 SelfLift H3 编辑画布。无法可靠还原的画布保留为草稿，可另配 API 图。模型包内的每个模型各自携带 `workflows`。
 
-`bindings` 只允许绑定到已存在的普通输入，不能覆盖连线，也不能使用 `image_base64` 或 `mask_base64`。ComfyUI 流程仅上传 `input.images` 与 `input.mask`，`first_last_frame` 需把首尾两帧都放入 `input.images` 并绑定 `{{image_0}}` 与 `{{image_1}}`。多个保存节点时必须设置 `output_node`，仅在指定 `output_node` 后才接受 `temp` 类型输出。图像输出允许 `jpg`、`jpeg`、`png`、`webp`，视频输出允许 `mp4`、`mov`、`webm`、`m4v`、`mkv`。取消时会向 `/api/jobs/{id}/cancel` 发送按任务取消的 POST 请求（基础地址含 `/api` 时自动去重）。
+[comfy-workflow.json](comfy-workflow.json) 保留旧版共享绑定的文生图示例。执行图最多 2500 个节点。拍嗒向 `/upload/image` 分别上传已核对的素材，提交一次 `/prompt`，通过 `/history/{id}` 查询并从 `/view` 取回指定节点的结果。多输出时显式指定 `output_node`。使用首尾帧时请核对实际锚点，视频素材的原声不会自动上传。
 
 ### Tela 图像与视频
 
@@ -297,7 +298,7 @@ MCP 默认处于只读模式。命令行开启生成权限需传入 `--write --a
 | 独立音频 | `audio_plan` | `audio_generate` | `service` |
 | 导演对话 | `generation_services` 查看模型能力 | `director_send` | `service`、`model` 和可选的 `reasoning_level` |
 
-注意音频工具使用的服务字段名是 `service`，图像与视频工具使用 `service_id`。调用前可先用 `generation_services` 查看授权服务和默认映射。下面为一次图生视频调用示例，预检时去掉 `confirm`。
+注意音频工具使用的服务字段名是 `service`，图像与视频工具使用 `service_id`。调用前可先用 `generation_services` 查看授权服务和默认映射。下面为一次图生视频调用示例，预检时去掉 `confirm`。如果预检返回 `input_fingerprint`，只在确认发送时把它原样放入 `if_input_fingerprint`，并带上 `if_revision`。
 
 ```json
 {

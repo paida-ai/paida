@@ -11,6 +11,7 @@ pub(super) mod fingerprint;
 mod header;
 mod hints;
 mod list_col;
+mod model_commit;
 mod model_dialog;
 mod model_dialog_media;
 mod presets;
@@ -18,6 +19,7 @@ pub(super) mod state;
 mod text_dialog;
 mod text_state;
 pub(super) mod toast;
+mod workflow;
 
 use super::{SettingsAction, Studio, widgets};
 use paida_generation::{Driver, ProviderKind};
@@ -120,9 +122,10 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> El {
 
     let prioritize_plugin_preview =
         f.profile.driver == Driver::Plugin && f.settings_state.staged_plugin.is_some();
-    let driver_required = editor_protocol::render_driver_required(f, inner, managed);
+    let comfy = f.profile.driver == Driver::Comfyui;
+    let mut driver_required = editor_protocol::render_driver_required(f, inner, managed);
 
-    if prioritize_plugin_preview && let Some(proto_card) = driver_required {
+    if prioritize_plugin_preview && let Some(proto_card) = driver_required.take() {
         content = content.child(
             el().key("cfg-slot-protocol")
                 .w(inner)
@@ -144,7 +147,7 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> El {
                 .shrink_by(0.)
                 .child(basic),
         );
-        if let Some(proto_card) = driver_required {
+        if !comfy && let Some(proto_card) = driver_required.take() {
             content = content.child(
                 el().key("cfg-slot-protocol")
                     .w(inner)
@@ -155,13 +158,23 @@ fn editor_card(s: &Studio, w: f32, h: f32, managed: bool, compact: bool) -> El {
     }
 
     let models = editor_models::render(f, inner, managed, reg.issue.is_some());
-    content = content
-        .child(
-            el().key("cfg-slot-models")
+    content = content.child(
+        el().key("cfg-slot-models")
+            .w(inner)
+            .shrink_by(0.)
+            .child(models),
+    );
+    // New ComfyUI connections put all generation controls on the model.
+    // The old shared graph is opt-in and follows the model list.
+    if let Some(shared) = driver_required {
+        content = content.child(
+            el().key("cfg-slot-protocol")
                 .w(inner)
                 .shrink_by(0.)
-                .child(models),
-        )
+                .child(shared),
+        );
+    }
+    content = content
         .child(editor_advanced::render_advanced_collapse(
             f,
             inner,
@@ -297,7 +310,7 @@ pub(in crate::studio) fn settings_modal_overlay(s: &Studio, w: f32, h: f32) -> O
     let managed = reg.managed || reg.issue.is_some();
     let f = s.gen_ui.editor.as_ref()?;
     if f.catalog_modal.is_some() {
-        Some(catalog_dialog::render(f, w, h))
+        Some(catalog_dialog::render(f, w, h, managed))
     } else if f.model_modal.is_some() {
         Some(model_dialog::render(f, w, h, managed))
     } else {

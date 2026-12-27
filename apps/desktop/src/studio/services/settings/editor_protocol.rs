@@ -36,7 +36,11 @@ pub(super) fn proto_input(
             READONLY_TIP,
         )
     } else {
-        let err = f.field_errors.get(&field).map(String::as_str).or(extra_error);
+        let err = f
+            .field_errors
+            .get(&field)
+            .map(String::as_str)
+            .or(extra_error);
         widgets::settings_input_with_error(
             key.into(),
             &f.fields[field as usize],
@@ -58,7 +62,13 @@ pub(super) fn proto_input(
 pub(super) fn render_driver_required(f: &Form, w: f32, managed: bool) -> Option<El> {
     let heading = match f.profile.driver {
         Driver::Openai | Driver::Tela => return None,
-        Driver::Comfyui => "ComfyUI 工作流节点绑定",
+        Driver::Comfyui => {
+            if f.profile.workflow.is_none() && (!f.profile.workflows.is_empty() || managed) {
+                return None;
+            }
+            let shared=col().key("cfg-driver-section").w(w).gap(space::XS).shrink_by(0.);
+            return Some(render_comfyui_body(shared,f,w,((w-10.)*0.5).max(50.),managed));
+        }
         Driver::Custom => "自定义 HTTP 映射",
         Driver::Plugin => "受限 JS 插件 · 沙箱与权限",
     };
@@ -87,7 +97,7 @@ pub(super) fn render_driver_required(f: &Form, w: f32, managed: bool) -> Option<
 
     card = match f.profile.driver {
         Driver::Plugin => render_plugin_body(card, f, inner, managed),
-        Driver::Comfyui => render_comfyui_body(card, f, inner, half, managed),
+        Driver::Comfyui => unreachable!(),
         Driver::Custom => render_custom_body(card, f, inner, half, managed),
         Driver::Openai | Driver::Tela => unreachable!(),
     };
@@ -196,10 +206,7 @@ fn render_plugin_body(mut box_col: El, f: &Form, inner: f32, managed: bool) -> E
                         92.,
                         28.,
                         |s, tx| {
-                            s.dispatch_settings_event(
-                                SettingsEvent::ApplyStagedPluginPreview,
-                                tx,
-                            );
+                            s.dispatch_settings_event(SettingsEvent::ApplyStagedPluginPreview, tx);
                         },
                     ))
                     .child(widgets::soft_btn(
@@ -209,10 +216,7 @@ fn render_plugin_body(mut box_col: El, f: &Form, inner: f32, managed: bool) -> E
                         84.,
                         28.,
                         |s, tx| {
-                            s.dispatch_settings_event(
-                                SettingsEvent::CancelStagedPluginPreview,
-                                tx,
-                            );
+                            s.dispatch_settings_event(SettingsEvent::CancelStagedPluginPreview, tx);
                         },
                     )),
             );
@@ -257,10 +261,7 @@ fn render_plugin_body(mut box_col: El, f: &Form, inner: f32, managed: bool) -> E
                     116.,
                     30.,
                     |s, tx| {
-                        s.dispatch_settings_event(
-                            SettingsEvent::RequestRefreshPluginModels,
-                            tx,
-                        );
+                        s.dispatch_settings_event(SettingsEvent::RequestRefreshPluginModels, tx);
                     },
                 ),
                 "cfg-plugin-refresh-models",
@@ -282,7 +283,10 @@ fn render_plugin_body(mut box_col: El, f: &Form, inner: f32, managed: bool) -> E
                     .gap(8.)
                     .items_center()
                     .child(label("当前摘要", font::DETAIL, LESS))
-                    .child(hints::fingerprint_badge("cfg-plugin-digest", &plugin.sha256)),
+                    .child(hints::fingerprint_badge(
+                        "cfg-plugin-digest",
+                        &plugin.sha256,
+                    )),
             )
             .child(
                 label(
@@ -312,6 +316,10 @@ fn render_plugin_body(mut box_col: El, f: &Form, inner: f32, managed: bool) -> E
 }
 
 fn render_comfyui_body(box_col: El, f: &Form, inner: f32, half: f32, managed: bool) -> El {
+    let box_col = box_col.child(super::workflow::provider_summary(f, inner, managed));
+    if !f.show_shared_graph {
+        return box_col;
+    }
     let count = f
         .profile
         .workflow

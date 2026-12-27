@@ -25,9 +25,30 @@ pub(crate) struct GenerationJob {
 
 impl Session {
     pub fn generate(&mut self, id: Id, kind: Kind, prompt: &str, options: Options) -> Result<Id> {
+        self.generate_reviewed(id, kind, prompt, options, None)
+    }
+
+    pub fn generate_reviewed(
+        &mut self,
+        id: Id,
+        kind: Kind,
+        prompt: &str,
+        options: Options,
+        expected: Option<&str>,
+    ) -> Result<Id> {
         self.jobs
             .admission_generate(id, kind == Kind::Video, None)?;
         let plan = self.plan(id, kind, prompt, options)?;
+        if plan.workflow.is_some() && expected.is_none() {
+            return Err(
+                "请先调用 generation_plan 预检，并在确认时传入 if_input_fingerprint".into(),
+            );
+        }
+        if let Some(expected) = expected
+            && (expected.is_empty() || plan.input_fingerprint()? != expected)
+        {
+            return Err("工作流、参数或参考素材已改变，请重新预检并确认".into());
+        }
         let job = self.prepare_generation_job(plan)?;
         if self.should_persist_journal() {
             journal_upsert(job.entry(self));
@@ -69,9 +90,9 @@ impl GenerationJob {
             idempotency_key: Some(self.key.clone()),
             prompt: plan.prompt.clone(),
             seed: self.seed,
+            workflow: plan.trace(),
             originals: plan
-                .originals
-                .iter()
+                .sources()
                 .map(|(id, file)| OriginalRef {
                     node_id: *id,
                     path: file.clone(),

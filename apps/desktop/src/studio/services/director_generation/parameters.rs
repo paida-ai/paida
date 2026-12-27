@@ -1,6 +1,6 @@
 //! The operator can repair an incompatible tuple without changing the proposal,
 //! its ordered references, or a neighbouring setting on their behalf.
-use super::{Catalogue, Dialog, Kind, MediaConstraints, MediaTuple, render};
+use super::{Catalogue, Dialog, Kind, MediaConstraints, MediaTuple, render, shot_ui};
 use paida_core::director::GenerationParameters;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,11 +100,14 @@ impl Dialog {
         } else {
             Kind::Image
         };
-        let Ok(cap) = render::capability_for_services(
+        let Ok(cap) = render::capability_for_request(
             services,
             self.service.as_deref(),
+            self.model.as_deref(),
             kind,
             self.preview.reference_ids.len(),
+            self.preview.video_reference_ids.len(),
+            self.preview.audio_reference_ids.len(),
             self.preview.video_mode,
         ) else {
             return;
@@ -119,17 +122,15 @@ impl Dialog {
         if !profile.models.is_empty() {
             self.model = Some(model.id.clone());
         }
+        if shot_ui::typed(profile, &model.id) {
+            return;
+        }
         let limits = self.limits.ensure(profile, &model.id, cap);
         self.constraints = Some(MediaConstraints::build(profile, &model, cap, Some(limits)));
     }
 
     pub(super) fn parameter_override(&self) -> Option<GenerationParameters> {
-        (self.parameters != self.original).then(|| GenerationParameters {
-            aspect_ratio: self.parameters.aspect_ratio.clone(),
-            resolution: self.parameters.resolution.clone(),
-            seconds: self.parameters.seconds,
-            generate_audio: self.parameters.generate_audio,
-        })
+        (self.parameters != self.original || self.seed.is_some()).then(|| self.shot_values())
     }
 
     pub(super) fn conflict(&self) -> Option<String> {
@@ -155,5 +156,48 @@ impl Dialog {
             ));
         }
         None
+    }
+}
+
+impl Dialog {
+    pub(super) fn shot_context<'a>(
+        &'a self,
+        services: &'a Catalogue,
+    ) -> Option<(
+        &'a paida_generation::Profile,
+        &'a str,
+        paida_generation::Capability,
+    )> {
+        let model = self.model.as_deref()?;
+        let kind = if self.preview.kind == "video" {
+            Kind::Video
+        } else {
+            Kind::Image
+        };
+        let cap = render::capability_for_request(
+            services,
+            self.service.as_deref(),
+            Some(model),
+            kind,
+            self.preview.reference_ids.len(),
+            self.preview.video_reference_ids.len(),
+            self.preview.audio_reference_ids.len(),
+            self.preview.video_mode,
+        )
+        .ok()?;
+        let profile = services.resolve(cap, self.service.as_deref()).ok()?;
+        shot_ui::typed(profile, model).then_some((profile, model, cap))
+    }
+
+    pub(super) fn counts(&self) -> shot_ui::Counts {
+        shot_ui::Counts {
+            images: self.preview.reference_ids.len(),
+            videos: self.preview.video_reference_ids.len(),
+            audios: self.preview.audio_reference_ids.len(),
+        }
+    }
+
+    pub(super) fn shot_values(&self) -> shot_ui::ShotParameters {
+        shot_ui::parameters(self.parameters.clone(), self.seed)
     }
 }

@@ -302,6 +302,7 @@ fn prompt_input_or_generation_origin_auto_expands_on_selection() {
                     },
                     references: vec![],
                     text_reference_ids: Vec::new(),
+                    workflow: None,
                     seed: Some(7),
                 };
                 if kind == Kind::Image {

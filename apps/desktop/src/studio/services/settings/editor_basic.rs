@@ -34,11 +34,7 @@ pub(super) fn render(f: &Form, w: f32, input_h: f32, compact: bool, managed: boo
 
     // 1. Base URL (editable for presets & custom; read-only only when managed)
     let addr_error = f.field_errors.get(&Field::Address).map(String::as_str);
-    let mut url_block = col()
-        .key("cfg-url-block")
-        .w(w)
-        .shrink_by(0.)
-        .gap(LABEL_GAP);
+    let mut url_block = col().key("cfg-url-block").w(w).shrink_by(0.).gap(LABEL_GAP);
     if managed {
         url_block = url_block.child(hints::readonly_field_box(
             "cfg-address".into(),
@@ -207,7 +203,11 @@ fn render_api_key(f: &Form, w: f32, managed: bool) -> El {
     let right_w = EYE_BTN_W + 4. + if show_clear { CLEAR_BTN_W + 4. } else { 0. };
     let input_w = (w - 16. - right_w).max(40.);
 
-    let eye_tip = if revealed { "隐藏密钥" } else { "显示密钥" };
+    let eye_tip = if revealed {
+        "隐藏密钥"
+    } else {
+        "显示密钥"
+    };
     let eye_btn = paida_ui::hint::<Studio>(
         el().key("cfg-secret-toggle")
             .label(eye_tip)
@@ -314,12 +314,7 @@ fn render_api_key(f: &Form, w: f32, managed: bool) -> El {
 }
 
 /// Floating driver selector menu anchored directly to `cfg-driver-select`.
-pub(super) fn driver_menu_layers(
-    f: &Form,
-    win_w: f32,
-    win_h: f32,
-    trigger_w: f32,
-) -> [El; 2] {
+pub(super) fn driver_menu_layers(f: &Form, win_w: f32, win_h: f32, trigger_w: f32) -> [El; 2] {
     let options = ApiFormat::options_for(f.domain);
     let mw = trigger_w.clamp(240., (win_w - 24.).max(240.));
     let mh = options.len() as f32 * 28. + (options.len().saturating_sub(1)) as f32 * 2. + 8.;
@@ -384,11 +379,23 @@ pub(super) fn driver_menu_layers(
                         edit.switch_format(fmt);
                         edit.driver_menu = false;
                         let d = fmt.driver();
-                        !(d == Driver::Comfyui && edit.profile.workflow.is_none())
+                        d == edit.profile.driver
+                            && !(d == Driver::Comfyui
+                                && edit.profile.workflow.is_none()
+                                && edit.profile.workflows.is_empty()
+                                && !edit.profile.models.is_empty())
                             && !(d == Driver::Plugin && edit.profile.plugin.is_none())
                     };
                     if should_save {
                         s.maybe_autosave(tx);
+                    } else if let Some(edit) = s.gen_ui.editor.as_ref()
+                        && edit.profile.driver != fmt.driver()
+                    {
+                        s.gen_ui.toasts.push_now(
+                            super::toast::ToastKind::Error,
+                            edit.status.clone(),
+                            None,
+                        );
                     }
                     tx.instant();
                 }),

@@ -51,6 +51,19 @@ impl Request {
         if !access.permits(operation.permission()) {
             return Err("当前连接未获此操作权限".into());
         }
+        if !access.read_media
+            && match &operation {
+                Operation::Plan(a) => {
+                    !a.video_reference_ids.is_empty() || !a.audio_reference_ids.is_empty()
+                }
+                Operation::Generate(a) | Operation::ImageGenerate(a) => {
+                    !a.video_reference_ids.is_empty() || !a.audio_reference_ids.is_empty()
+                }
+                _ => false,
+            }
+        {
+            return Err("使用视频画面或音频素材需要同时授权 --read-media".into());
+        }
         if let Operation::DirectorSend(a) = &operation {
             if a.include_images && !access.read_media {
                 return Err("附带参考图片发送给导演模型需要同时授权 --read-media".into());
@@ -155,7 +168,7 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         "has_image":n.image.is_some(),"image_available":n.image.as_ref().is_some_and(|f|session.root.join(f).is_file()),
         "has_audio":n.audio.is_some(),"audio_available":audio_available,"audio":audio,
         "has_stage":n.stage.is_some(),"stage":stage,
-        "recipe":detail,"generation":n.generation,"busy":session.jobs.waiting(id),
+        "recipe":detail,"generation":n.generation,"shot":n.shot,"busy":session.jobs.waiting(id),
         "pending_tasks":session.jobs.pending_count(id),"recoverable_tasks":session.jobs.recoverable_for(id).len()}),
     )
 }
@@ -229,7 +242,15 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
             json!({"node_id":id})
         }
         GraphEdit::Text(a) => {
-            s.update_node(a.node_id, a.title, a.prompt, a.asset_role, a.paper, a.tag)?;
+            s.update_node_with_shot(
+                a.node_id,
+                a.title,
+                a.prompt,
+                a.asset_role,
+                a.paper,
+                a.tag,
+                a.shot,
+            )?;
             json!({"node_id":a.node_id})
         }
         GraphEdit::Move(a) => {
@@ -567,6 +588,8 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             {
                 if a.reference_ids.is_some()
                     || !a.text_reference_ids.is_empty()
+                    || !a.video_reference_ids.is_empty()
+                    || !a.audio_reference_ids.is_empty()
                     || a.video_mode.is_some()
                     || a.size.is_some()
                     || a.seconds.is_some()
@@ -584,15 +607,22 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                     a.model.as_deref(),
                 )?
             } else {
-                let video_mode = a.video_mode.or_else(|| {
-                    (a.capability == Some(paida_core::generation::Capability::FirstLastFrame))
-                        .then_some(paida_core::render::VideoMode::FirstLastFrame)
+                let video_mode = a.video_mode.or_else(|| match a.capability {
+                    Some(paida_core::generation::Capability::FirstLastFrame) => {
+                        Some(paida_core::render::VideoMode::FirstLastFrame)
+                    }
+                    Some(paida_core::generation::Capability::ReferenceToVideo) => {
+                        Some(paida_core::render::VideoMode::Reference)
+                    }
+                    _ => None,
                 });
                 let opts = paida_core::render::Options {
                     service_id: a.service_id,
                     model: a.model,
                     references: a.reference_ids,
                     text_reference_ids: a.text_reference_ids,
+                    video_reference_ids: a.video_reference_ids,
+                    audio_reference_ids: a.audio_reference_ids,
                     video_mode,
                     size: a.size,
                     seconds: a.seconds,
@@ -614,10 +644,20 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         Op::AudioGenerate(a) => {
             queued(s.start_audio(a.node_id, &a.prompt, a.options(), a.confirm)?)
         }
-        Op::ImageGenerate(a) => {
-            queued(s.generate(a.node_id, Kind::Image, &a.prompt, a.options())?)
-        }
-        Op::Generate(a) => queued(s.generate(a.node_id, Kind::Video, &a.prompt, a.options())?),
+        Op::ImageGenerate(a) => queued(s.generate_reviewed(
+            a.node_id,
+            Kind::Image,
+            &a.prompt,
+            a.options(),
+            a.if_input_fingerprint.as_deref(),
+        )?),
+        Op::Generate(a) => queued(s.generate_reviewed(
+            a.node_id,
+            Kind::Video,
+            &a.prompt,
+            a.options(),
+            a.if_input_fingerprint.as_deref(),
+        )?),
         Op::Task(a) => task(s.jobs.receipt(a.task_id).ok_or("找不到本次会话的任务")?),
         Op::TaskList(a) => {
             let include_completed = a.include_completed.unwrap_or(true);

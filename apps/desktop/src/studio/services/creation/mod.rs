@@ -1,21 +1,35 @@
 //! Standalone image & video generation workspace.
 //! Results stay in a controlled temporary directory (cleaned up on drop) and
 //! only enter a project via `Studio::commit_command` when the user clicks "添加到画布".
+mod draft;
 mod handoff;
 mod history;
 mod input;
 mod page;
 mod popovers;
+mod preview;
+mod references;
+mod review;
 mod runner;
+mod save;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+pub(super) use tests::workflow_catalogue;
 
 use super::discovery;
 use super::media_options::{DynamicLimitsCache, MediaConstraints, MediaTuple, QuoteKey};
+use super::shot_ui::{self, ShotParameters};
 use super::{CreateMode, Studio};
+use draft::{SavedDraft, Shot};
+use paida_core::render::VideoMode;
 use paida_feature_connect::{PickerModality, PickerState, QuoteState};
+use paida_generation::WorkflowPlan;
 use paida_generation::{
     Capability, Dimensions, Driver, ErrorKind, GenParams, ModelEntry, ModelModality, Profile,
     ReconcileIntent, reconcile_params,
 };
+pub(in crate::studio) use references::RefKind;
 use rune::TextEdit;
 use std::{
     collections::BTreeMap,
@@ -32,15 +46,21 @@ pub(in crate::studio) enum CreatePopover {
     Count,
     Duration,
     CanvasRef,
+    First,
+    Last,
+    Mentions,
+    VideoMode,
+    Parameters,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::studio) struct RefItem {
-    #[allow(dead_code)]
     pub id: u64,
-    #[allow(dead_code)]
     pub label: String,
-    pub bytes: Vec<u8>,
+    pub kind: RefKind,
+    pub hint: Option<&'static str>,
+    pub bytes: Arc<[u8]>,
+    pub preview: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -51,8 +71,10 @@ pub(in crate::studio) struct HistoryEntry {
     pub service_id: String,
     pub model_id: String,
     pub params: GenParams,
+    shot: Option<Shot>,
     pub temp_path: Option<PathBuf>,
     pub poster_path: Option<PathBuf>,
+    playback: Option<preview::VideoSource>,
     pub extension: &'static str,
     pub byte_len: usize,
     pub status: HistoryStatus,
@@ -76,6 +98,8 @@ pub(in crate::studio) struct ActiveJob {
     pub service_id: String,
     pub model_id: String,
     pub params: GenParams,
+    shot: Shot,
+    workflow: Option<WorkflowPlan>,
     pub stop: Arc<AtomicBool>,
     rx: Receiver<runner::JobEvent>,
     pub stage: String,
@@ -86,6 +110,9 @@ pub(in crate::studio) struct ActiveJob {
 #[derive(Clone)]
 pub(in crate::studio) struct StandaloneRecoverable {
     pub task_id: u64,
+    workflow: Option<WorkflowPlan>,
+    requested: Option<ShotParameters>,
+    shot: Option<Shot>,
     pub mode: CreateMode,
     pub capability: Capability,
     pub prompt: String,
@@ -99,18 +126,28 @@ pub(in crate::studio) struct StandaloneRecoverable {
 pub(in crate::studio) struct FrozenCreationReview {
     pub service_id: String,
     pub service_name: String,
+    profile_digest: String,
     pub model_id: String,
     pub capability: Capability,
     pub params: GenParams,
+    requested_seed: Option<u32>,
     pub seed: Option<u32>,
     pub quote: QuoteState,
     pub prompt: String,
-    pub ref_count: usize,
-    pub has_last_frame: bool,
+    pub workflow: Option<WorkflowPlan>,
+    pub mode: CreateMode,
+    shot: Shot,
 }
 
 pub(in crate::studio) struct CreationState {
     pub mode: CreateMode,
+    pub video_mode: VideoMode,
+    model_managed: bool,
+    pub seed: Option<u32>,
+    saved: BTreeMap<u8, SavedDraft>,
+    last_video_mode: VideoMode,
+    loading_reference: Option<references::Pending>,
+    previews: std::cell::RefCell<BTreeMap<u64, rune::Image>>,
     pub prompt: TextEdit,
     pub model_search: TextEdit,
     pub custom_w: TextEdit,
@@ -118,6 +155,7 @@ pub(in crate::studio) struct CreationState {
     pub lock_aspect: bool,
     pub selected_service_id: Option<String>,
     pub selected_model_id: Option<String>,
+    model_chosen: bool,
     pub params: GenParams,
     pub sidebar_open: bool,
     pub expanded_input: bool,
@@ -129,11 +167,14 @@ pub(in crate::studio) struct CreationState {
     pub next_id: u64,
     pub history: Vec<HistoryEntry>,
     pub selected_history: Option<u64>,
+    preview: Option<preview::Preview>,
+    preview_muted: bool,
     pub active_job: Option<ActiveJob>,
     pub recoverable: Vec<StandaloneRecoverable>,
     pub recovering: BTreeMap<u64, (Arc<AtomicBool>, Receiver<runner::RecoverEvent>)>,
     pub standalone_loaded: bool,
     pub confirm_open: bool,
+    pub wire_open: bool,
     pub quote: QuoteState,
     pub(super) quote_key: Option<QuoteKey>,
     pub(super) dynamic_cache: DynamicLimitsCache,
@@ -143,6 +184,7 @@ pub(in crate::studio) struct CreationState {
     pub error: Option<String>,
     pub error_kind: Option<ErrorKind>,
     pub temp_dir: PathBuf,
+    saving_original: Option<save::Pending>,
     pub handoff_note: Option<String>,
 }
 
@@ -155,6 +197,13 @@ impl Default for CreationState {
         ));
         Self {
             mode: CreateMode::Image,
+            video_mode: VideoMode::Reference,
+            model_managed: false,
+            seed: None,
+            saved: BTreeMap::new(),
+            last_video_mode: VideoMode::Reference,
+            loading_reference: None,
+            previews: Default::default(),
             prompt: TextEdit::new(""),
             model_search: TextEdit::new(""),
             custom_w: TextEdit::new("1536"),
@@ -162,6 +211,7 @@ impl Default for CreationState {
             lock_aspect: true,
             selected_service_id: None,
             selected_model_id: None,
+            model_chosen: false,
             params: GenParams::image_default(),
             sidebar_open: true,
             expanded_input: false,
@@ -173,11 +223,14 @@ impl Default for CreationState {
             next_id: 1,
             history: Vec::new(),
             selected_history: None,
+            preview: None,
+            preview_muted: false,
             active_job: None,
             recoverable: Vec::new(),
             recovering: BTreeMap::new(),
             standalone_loaded: false,
             confirm_open: false,
+            wire_open: false,
             quote: QuoteState::NotApplicable,
             quote_key: None,
             dynamic_cache: DynamicLimitsCache::default(),
@@ -187,6 +240,7 @@ impl Default for CreationState {
             error: None,
             error_kind: None,
             temp_dir: dir,
+            saving_original: None,
             handoff_note: None,
         }
     }
@@ -194,54 +248,26 @@ impl Default for CreationState {
 
 impl Drop for CreationState {
     fn drop(&mut self) {
+        self.stop_preview();
         if let Some(job) = self.active_job.take() {
             job.stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if let Some(save) = self.saving_original.take() {
+            let _ = save.finish();
         }
         let _ = fs::remove_dir_all(&self.temp_dir);
     }
 }
 
 impl CreationState {
-    pub fn set_mode(&mut self, mode: CreateMode) {
-        if self.mode == mode {
-            return;
-        }
-        self.mode = mode;
-        self.popover = None;
-        self.error = None;
-        self.error_kind = None;
-        self.handoff_note = None;
-        if let Some(sel) = self.selected_history
-            && self
-                .history
-                .iter()
-                .find(|e| e.id == sel)
-                .is_some_and(|e| e.mode != mode)
-        {
-            self.selected_history = None;
-        }
-        if let Some(sel) = self.selected_history
-            && self
-                .active_job
-                .as_ref()
-                .is_some_and(|j| j.id == sel && j.mode != mode)
-        {
-            self.selected_history = None;
-        }
-        self.params = match mode {
-            CreateMode::Image => GenParams::image_default(),
-            CreateMode::Video => GenParams::video_default(),
-        };
-        if mode == CreateMode::Image {
-            self.last_frame = None;
-        }
-        self.selected_model_id = None;
-        self.invalidate_quote();
-    }
-
     pub fn fresh_draft(&mut self) {
+        self.stop_preview();
         self.prompt = TextEdit::new("");
+        self.model_managed = false;
+        self.seed = None;
+        self.loading_reference = None;
         self.refs.clear();
+        self.previews.get_mut().clear();
         self.last_frame = None;
         self.popover = None;
         self.error = None;
@@ -259,6 +285,7 @@ impl CreationState {
         self.quote = QuoteState::NotApplicable;
         self.quote_key = None;
         self.frozen_review = None;
+        self.wire_open = false;
     }
 
     pub(super) fn tuple(&self) -> MediaTuple {
@@ -303,29 +330,6 @@ impl CreationState {
         (self.quote_key.as_ref() == Some(&key)).then_some(&self.quote)
     }
 
-    pub fn active_capability(&self) -> Capability {
-        match self.mode {
-            CreateMode::Image => {
-                if self.refs.is_empty() {
-                    Capability::Image
-                } else {
-                    Capability::Edit
-                }
-            }
-            CreateMode::Video => {
-                if self.last_frame.is_some() && !self.refs.is_empty() {
-                    Capability::FirstLastFrame
-                } else if self.refs.len() > 1 {
-                    Capability::ReferenceToVideo
-                } else if !self.refs.is_empty() {
-                    Capability::ImageToVideo
-                } else {
-                    Capability::Video
-                }
-            }
-        }
-    }
-
     pub fn sync_custom_dims(&mut self) {
         let w = self.custom_w.text.trim().parse::<u32>().ok();
         let h = self.custom_h.text.trim().parse::<u32>().ok();
@@ -337,8 +341,26 @@ impl CreationState {
     }
 
     pub fn select_model(&mut self, service_id: String, model: &ModelEntry, profile: &Profile) {
+        if self.selected_service_id.as_deref() == Some(service_id.as_str())
+            && self.selected_model_id.as_deref() == Some(model.id.as_str())
+            && self.model_managed
+            && profile.has_model_routes(&model.id)
+        {
+            self.model_chosen = true;
+            self.popover = None;
+            return;
+        }
         self.selected_service_id = Some(service_id);
         self.selected_model_id = Some(model.id.clone());
+        self.model_chosen = true;
+        self.model_managed = false;
+        self.seed = None;
+        if shot_ui::typed(profile, &model.id) {
+            self.reconcile_spec(profile, &model.id);
+            self.popover = None;
+            self.invalidate_quote();
+            return;
+        }
         let mut next = reconcile_params(&self.params, model, ReconcileIntent::Select);
         let desired_cap = self.active_capability();
         if model.capabilities.contains(&desired_cap) {
@@ -371,10 +393,16 @@ impl CreationState {
     }
 
     pub fn restore_entry(&mut self, entry: &HistoryEntry) {
-        self.mode = entry.mode;
-        self.prompt = TextEdit::new(&entry.prompt);
+        self.set_mode(entry.mode);
+        let shot = entry.shot.clone().unwrap_or_else(|| Shot {
+            local_prompt: entry.prompt.clone(),
+            ..Shot::default()
+        });
+        self.set_video_mode(shot.video_mode);
+        self.restore_shot(shot);
         self.selected_service_id = Some(entry.service_id.clone());
         self.selected_model_id = Some(entry.model_id.clone());
+        self.model_chosen = true;
         // Never silently rewrite historical parameters on restore.
         let mut stub = ModelEntry::new(
             entry.model_id.clone(),
@@ -393,6 +421,17 @@ impl CreationState {
         self.error = None;
         self.invalidate_quote();
         self.status = "已按历史原参数恢复，未发起请求".into();
+        if self.refs.is_empty()
+            && matches!(
+                entry.params.capability,
+                Capability::ReferenceToVideo
+                    | Capability::ImageToVideo
+                    | Capability::FirstLastFrame
+                    | Capability::Edit
+            )
+        {
+            self.handoff_note = Some("已恢复镜头参数，请重新选择未保存的参考素材".into());
+        }
     }
 }
 
@@ -403,27 +442,23 @@ pub(super) fn resolve_selection<'a>(s: &'a Studio) -> Option<(&'a Profile, Model
         CreateMode::Video => PickerModality::Video,
     };
     let cap = cs.active_capability();
-    if let Some(sid) = cs.selected_service_id.as_deref()
-        && let Some(p) = s
+    if let Some(sid) = cs.selected_service_id.as_deref() {
+        let p = s
             .session
             .services
             .profiles()
             .iter()
-            .find(|p| p.id == sid && p.enabled)
-    {
-        if let Some(mid) = cs.selected_model_id.as_deref()
-            && let Some(m) = p.find_model(mid)
-            && discovery::project_model(&m).matches_modality(picker_mod)
-        {
-            return Some((p, m));
-        }
-        if let Some(m) = p
-            .effective_models()
-            .into_iter()
-            .find(|m| discovery::project_model(m).matches_modality(picker_mod))
-        {
-            return Some((p, m));
-        }
+            .find(|p| p.id == sid && p.enabled)?;
+        let model = match cs.selected_model_id.as_deref() {
+            Some(mid) => p.find_model(mid)?,
+            None => p
+                .effective_models()
+                .into_iter()
+                .find(|m| discovery::project_model(m).matches_modality(picker_mod))?,
+        };
+        return discovery::project_model(&model)
+            .matches_modality(picker_mod)
+            .then_some((p, model));
     }
     if let Ok(p) = s.session.services.resolve(cap, None)
         && let Some(m) = p.models_for(cap).into_iter().next()
@@ -454,9 +489,20 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> rune::El {
 impl Studio {
     pub(super) fn creation_tick(&mut self, tx: &mut rune::Tx) -> bool {
         let prev = self.gen_ui.creation.history.first().map(|e| e.id);
-        let changed = runner::tick(self, tx);
+        let loaded = references::poll(self, Some(tx));
+        let preview = self.preview_tick(tx);
+        let saved = save::poll(&mut self.gen_ui.creation, Some(tx));
+        let changed = runner::tick(self, tx) || loaded || preview || saved;
         let next = self.gen_ui.creation.history.first().map(|e| e.id);
-        if next != prev && next.is_some() {
+        if next != prev
+            && self.gen_ui.creation.selected_history.is_none()
+            && self
+                .gen_ui
+                .creation
+                .history
+                .first()
+                .is_some_and(|e| e.mode == self.gen_ui.creation.mode)
+        {
             self.gen_ui.creation.selected_history = next;
         }
         changed
@@ -465,9 +511,19 @@ impl Studio {
     /// Pump background standalone generation events (used by headless tests).
     pub fn poll_creation_events(&mut self) -> bool {
         let prev = self.gen_ui.creation.history.first().map(|e| e.id);
-        let changed = runner::poll_now(self);
+        let loaded = references::poll(self, None);
+        let saved = save::poll(&mut self.gen_ui.creation, None);
+        let changed = runner::poll_now(self) || loaded || saved;
         let next = self.gen_ui.creation.history.first().map(|e| e.id);
-        if next != prev && next.is_some() {
+        if next != prev
+            && self.gen_ui.creation.selected_history.is_none()
+            && self
+                .gen_ui
+                .creation
+                .history
+                .first()
+                .is_some_and(|e| e.mode == self.gen_ui.creation.mode)
+        {
             self.gen_ui.creation.selected_history = next;
         }
         changed
@@ -491,16 +547,41 @@ impl Studio {
         self.refresh_creation_quote();
     }
 
+    /// A disabled model can no longer be resolved for generation, but its
+    /// editor must remain reachable so the operator can repair it in place.
+    fn open_creation_model_settings(&mut self) {
+        let cs = &self.gen_ui.creation;
+        let (service, model) = cs
+            .selected_service_id
+            .clone()
+            .zip(cs.selected_model_id.clone())
+            .or_else(|| resolve_selection(self).map(|(p, m)| (p.id.clone(), m.id)))
+            .unzip();
+        self.gen_ui.creation.popover = None;
+        self.open_media_model_settings(service, model);
+    }
+
     pub(super) fn reconcile_creation_selection(&mut self) {
         let Some((profile, model)) = resolve_selection(self).map(|(p, m)| (p.clone(), m)) else {
             self.gen_ui.creation.invalidate_quote();
             return;
         };
+        let cs = &mut self.gen_ui.creation;
+        if shot_ui::typed(&profile, &model.id) || cs.model_managed {
+            cs.selected_service_id = Some(profile.id.clone());
+            cs.selected_model_id = Some(model.id.clone());
+            cs.reconcile_spec(&profile, &model.id);
+            return;
+        }
         let desired_cap = self.gen_ui.creation.active_capability();
         let cap = if model.capabilities.contains(&desired_cap) {
             desired_cap
         } else {
-            model.capabilities[0]
+            model
+                .capabilities
+                .first()
+                .copied()
+                .unwrap_or_else(|| self.gen_ui.creation.active_capability())
         };
         let cs = &mut self.gen_ui.creation;
         cs.params.capability = cap;
@@ -541,7 +622,11 @@ impl Studio {
         {
             self.gen_ui.creation.active_capability()
         } else {
-            model.capabilities[0]
+            model
+                .capabilities
+                .first()
+                .copied()
+                .unwrap_or_else(|| self.gen_ui.creation.active_capability())
         };
         let cs = &mut self.gen_ui.creation;
         let dyn_limits = cs.dynamic_cache.ensure(&profile, &model.id, cap);
@@ -566,7 +651,11 @@ impl Studio {
         {
             self.gen_ui.creation.active_capability()
         } else {
-            model.capabilities[0]
+            model
+                .capabilities
+                .first()
+                .copied()
+                .unwrap_or_else(|| self.gen_ui.creation.active_capability())
         };
         let cs = &mut self.gen_ui.creation;
         let dyn_limits = cs.dynamic_cache.ensure(&profile, &model.id, cap);
@@ -590,7 +679,11 @@ impl Studio {
         {
             self.gen_ui.creation.active_capability()
         } else {
-            model.capabilities[0]
+            model
+                .capabilities
+                .first()
+                .copied()
+                .unwrap_or_else(|| self.gen_ui.creation.active_capability())
         };
         let cs = &mut self.gen_ui.creation;
         let dyn_limits = cs.dynamic_cache.ensure(&profile, &model.id, cap);
@@ -613,7 +706,11 @@ impl Studio {
         {
             self.gen_ui.creation.active_capability()
         } else {
-            model.capabilities[0]
+            model
+                .capabilities
+                .first()
+                .copied()
+                .unwrap_or_else(|| self.gen_ui.creation.active_capability())
         };
         let cs = &mut self.gen_ui.creation;
         let dyn_limits = cs.dynamic_cache.ensure(&profile, &model.id, cap);
@@ -628,44 +725,17 @@ impl Studio {
     }
 
     pub(super) fn on_creation_refs_changed(&mut self) {
-        if self.gen_ui.creation.refs.is_empty() {
-            self.gen_ui.creation.last_frame = None;
-        }
-        let new_cap = self.gen_ui.creation.active_capability();
-        // If current explicit model cannot serve the new capability, switch cleanly.
-        let keep_model = self
-            .gen_ui
-            .creation
-            .selected_service_id
-            .as_deref()
-            .zip(self.gen_ui.creation.selected_model_id.as_deref())
-            .is_some_and(|(sid, mid)| {
-                self.session
-                    .services
-                    .profiles()
-                    .iter()
-                    .find(|p| p.id == sid && p.enabled && p.supports(new_cap))
-                    .and_then(|p| p.find_model_for(mid, new_cap))
-                    .is_some()
-            });
-        if !keep_model {
-            self.gen_ui.creation.selected_model_id = None;
-            let keep_svc = self
-                .gen_ui
-                .creation
-                .selected_service_id
-                .as_deref()
-                .is_some_and(|sid| {
-                    self.session
-                        .services
-                        .profiles()
-                        .iter()
-                        .any(|p| p.id == sid && p.enabled && p.supports(new_cap))
-                });
-            if !keep_svc {
-                self.gen_ui.creation.selected_service_id = None;
-            }
-        }
+        // A changed reference may invalidate the current branch. Preserve the
+        // user's model and explain the missing binding during preflight.
+        let cs = &mut self.gen_ui.creation;
+        cs.previews.get_mut().retain(|id, _| {
+            cs.refs
+                .iter()
+                .chain(cs.last_frame.iter())
+                .any(|r| r.id == *id)
+        });
+        self.gen_ui.creation.error = None;
+        self.gen_ui.creation.error_kind = None;
         self.gen_ui.creation.invalidate_quote();
         self.reconcile_creation_selection();
         self.refresh_creation_quote();
@@ -680,11 +750,25 @@ impl Studio {
         let cap = if model.capabilities.contains(&desired_cap) {
             desired_cap
         } else {
-            model.capabilities[0]
+            model
+                .capabilities
+                .first()
+                .copied()
+                .unwrap_or_else(|| self.gen_ui.creation.active_capability())
         };
         let cs = &mut self.gen_ui.creation;
-        let image_count = cs.refs.len() + usize::from(cs.last_frame.is_some());
-        let key = QuoteKey::new(&profile, &model.id, cap, &cs.tuple(), image_count, false);
+        let image_count = cs.reference_count(RefKind::Image) + usize::from(cs.last_frame.is_some());
+        let managed = profile.has_model_routes(&model.id);
+        let cap = if managed {
+            cs.branch(&profile, &model.id)
+        } else {
+            cap
+        };
+        let tuple = cs.spec(&profile, &model.id).map_or_else(
+            || cs.tuple(),
+            |spec| shot_ui::effective(&cs.values(), &spec),
+        );
+        let key = QuoteKey::new(&profile, &model.id, cap, &tuple, image_count, false);
         if cs.quote_key.as_ref() == Some(&key) {
             return;
         }
@@ -697,15 +781,15 @@ impl Studio {
             &profile,
             &model.id,
             cap,
-            cs.params.aspect_ratio.as_deref(),
-            cs.params.resolution.as_deref(),
+            tuple.aspect_ratio.as_deref(),
+            tuple.resolution.as_deref(),
             if cap.video() {
-                cs.params.seconds.or(profile.seconds)
+                tuple.seconds.or(profile.seconds.filter(|_| !managed))
             } else {
                 None
             },
-            if constraints.supports_audio_toggle {
-                cs.params.generate_audio
+            if managed || constraints.supports_audio_toggle {
+                tuple.generate_audio
             } else {
                 None
             },
@@ -727,115 +811,6 @@ impl Studio {
 
     pub(in crate::studio) fn dismiss_standalone_task(&mut self, task_id: u64) {
         runner::dismiss_standalone(self, task_id);
-    }
-
-    pub(super) fn begin_creation_review(&mut self) {
-        let cs = &mut self.gen_ui.creation;
-        cs.sync_custom_dims();
-        cs.popover = None;
-        cs.error = None;
-        cs.error_kind = None;
-        cs.frozen_review = None;
-        if cs.active_job.is_some() {
-            return;
-        }
-        let prompt = cs.prompt.text.trim().to_owned();
-        if prompt.is_empty() {
-            cs.error = Some("请先输入创作提示词".into());
-            return;
-        }
-        let Some((profile, model)) = resolve_selection(self).map(|(p, m)| (p.clone(), m)) else {
-            self.gen_ui.creation.error = Some("尚未配置可用的外部生成服务，请前往设置添加".into());
-            return;
-        };
-        let desired_cap = self.gen_ui.creation.active_capability();
-        let cap = if model.capabilities.contains(&desired_cap) {
-            desired_cap
-        } else {
-            model.capabilities[0]
-        };
-        let model_id = model.id.clone();
-        let dyn_limits = self
-            .gen_ui
-            .creation
-            .dynamic_cache
-            .ensure(&profile, &model_id, cap)
-            .clone();
-        let constraints = MediaConstraints::build(&profile, &model, cap, Some(&dyn_limits));
-        if let Some(err) = constraints.dynamic_error.clone() {
-            self.gen_ui.creation.error = Some(err);
-            self.gen_ui.creation.error_kind = Some(ErrorKind::Rejected);
-            return;
-        }
-        let tuple = self.gen_ui.creation.tuple();
-        if !constraints.is_valid_tuple(&tuple) {
-            self.gen_ui.creation.error = Some("所选参数组合不受当前模型支持，请调整后重试".into());
-            self.gen_ui.creation.error_kind = Some(ErrorKind::Rejected);
-            return;
-        }
-        let generate_audio = if constraints.supports_audio_toggle {
-            tuple.generate_audio
-        } else {
-            None
-        };
-        let model_override = super::submit::explicit_model_id(&profile, &model_id);
-        let extras = paida_generation::RequestExtras {
-            model_override,
-            aspect_ratio: tuple.aspect_ratio.clone(),
-            resolution: tuple.resolution.clone(),
-            generate_audio,
-            last_frame: self
-                .gen_ui
-                .creation
-                .last_frame
-                .as_ref()
-                .map(|r| r.bytes.clone()),
-            idempotency_key: None,
-        };
-        let ref_count = self.gen_ui.creation.refs.len();
-        let has_last_frame = self.gen_ui.creation.last_frame.is_some();
-        let max_allowed =
-            constraints.max_inputs_for(tuple.aspect_ratio.as_deref(), tuple.resolution.as_deref());
-        let total_refs = ref_count + usize::from(has_last_frame);
-        if total_refs > max_allowed {
-            self.gen_ui.creation.error = Some(format!(
-                "当前模型或规格最多支持 {max_allowed} 张参考图，已选择 {total_refs} 张"
-            ));
-            self.gen_ui.creation.error_kind = Some(ErrorKind::Rejected);
-            return;
-        }
-        if let Err(err) = paida_generation::validate_inputs_with(
-            &profile,
-            cap,
-            &prompt,
-            ref_count,
-            self.gen_ui.creation.params.dimensions,
-            if cap.video() { tuple.seconds } else { None },
-            Some(&extras),
-        ) {
-            self.gen_ui.creation.error = Some(err);
-            self.gen_ui.creation.error_kind = Some(ErrorKind::Rejected);
-            return;
-        }
-        self.gen_ui.creation.params.capability = cap;
-        self.gen_ui.creation.params.generate_audio = generate_audio;
-        self.refresh_creation_quote();
-        let seed = (profile.driver != Driver::Openai)
-            .then_some((paida_core::project::uid() % 2_147_483_647) as u32);
-        let cs = &mut self.gen_ui.creation;
-        cs.frozen_review = Some(FrozenCreationReview {
-            service_id: profile.id.clone(),
-            service_name: profile.name.clone(),
-            model_id,
-            capability: cap,
-            params: cs.params.clone(),
-            seed,
-            quote: cs.quote.clone(),
-            prompt,
-            ref_count,
-            has_last_frame,
-        });
-        cs.confirm_open = true;
     }
 
     pub(super) fn confirm_creation_submit(&mut self, tx: &mut rune::Tx) {

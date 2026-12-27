@@ -120,6 +120,11 @@ pub(in crate::studio::services) fn form_fingerprint(form: &Form) -> u64 {
     if let Ok(flow) = serde_json::to_string(&form.profile.workflow) {
         h.str(&flow);
     }
+    if !form.profile.workflows.is_empty()
+        && let Ok(presets) = serde_json::to_string(&form.profile.workflows)
+    {
+        h.str(&presets);
+    }
     h.str(
         form.profile
             .plugin

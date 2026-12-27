@@ -608,3 +608,47 @@ fn concurrent_save_holds_one_lock_and_preserves_invalid_replacement() {
     assert!(catalog.save(profile, None, None).is_err());
     assert_eq!(fs::read(&file.0).unwrap(), external);
 }
+
+#[test]
+fn example_comfy_model_package_executes_by_model_only_and_protects_internal_settings() {
+    use paida_generation::{RequestExtras, resolve_plan};
+    let data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../examples/generation/comfy-models.example.json"
+    ))
+    .unwrap();
+    let mut p = Profile::new(Driver::Comfyui, "preview".into());
+    p.name = "Preview".into();
+    p.base_url = "http://127.0.0.1:8188/api".into();
+    let mut doc = json!(&p);
+    doc.as_object_mut()
+        .unwrap()
+        .extend(data.as_object().unwrap().clone());
+    p = serde_json::from_value(doc).unwrap();
+    p.sync_capabilities_from_models();
+    validate_profile(&p).unwrap();
+    assert!(!p.workflows[0].ready());
+    p.workflows[0].enabled = true;
+    validate_profile(&p).unwrap();
+    let mut selection = p.workflows[0].selection();
+    selection.overrides.insert("steps".into(), json!(23));
+    let extras = RequestExtras {
+        flow: Some(selection),
+        model_override: Some("studio-image".into()),
+        aspect_ratio: Some("2:3".into()),
+        ..Default::default()
+    };
+    assert!(resolve_plan(&p, Image, 0, None, None, &extras).is_err());
+    let extras = RequestExtras {
+        flow: None,
+        ..extras
+    };
+    let plan = resolve_plan(&p, Image, 0, None, None, &extras)
+        .unwrap()
+        .unwrap();
+    assert!(!plan.values.contains_key("steps"));
+    assert!(p.summary().to_string().find("workflows").is_none());
+    assert!(json!(&p)["models"][0]["workflows"].is_array());
+    assert_eq!(plan.dimensions.unwrap().height, 768);
+    assert_eq!(p.workflows[0].parameter("steps").unwrap().default, 20);
+    assert_eq!(plan.selection.version, 1);
+}

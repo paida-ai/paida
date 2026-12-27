@@ -3,6 +3,7 @@
 use super::super::params_popover::pop_y;
 use super::super::{NodePopover, panel_backing};
 use super::references::open_reference_files;
+use super::shot;
 use crate::canvas::{Id, Kind, Node};
 use crate::studio::*;
 use paida_service::{Operation, operations::Link};
@@ -88,6 +89,11 @@ pub(super) fn insert_picture(s: &mut Studio, source: Id, tx: &mut Tx) {
     {
         return;
     }
+    if let Some(ids) = s.draft.prefs_mut(target).image_reference_ids.as_mut()
+        && !ids.contains(&source)
+    {
+        ids.push(source);
+    }
     let label = paida_core::render::image_mention(source);
     s.draft
         .input
@@ -101,8 +107,15 @@ pub(super) fn insert_picture(s: &mut Studio, source: Id, tx: &mut Tx) {
 fn ref_row(s: &Studio, target: Id, other: &Node, linked: bool, inner_w: f32) -> El {
     let oid = other.id;
     let is_text = other.kind == Kind::Text;
+    let motion = other.kind == Kind::Video;
+    let av = motion || other.kind == Kind::Audio;
+    let linked = if av {
+        shot::selected(s, target, other.kind).contains(&oid)
+    } else {
+        linked
+    };
     let mention = s.draft.popover == Some(NodePopover::RefPicker);
-    let insert = mention && !is_text && other.image.is_some();
+    let insert = mention && !is_text && (other.image.is_some() || av);
     let inspect = mention && linked && is_text && !other.prompt.trim().is_empty();
     let action_label = if insert {
         "插入"
@@ -113,7 +126,13 @@ fn ref_row(s: &Studio, target: Id, other: &Node, linked: bool, inner_w: f32) -> 
     } else {
         "引用"
     };
-    let aria = if is_text {
+    let aria = if av {
+        format!(
+            "{action_label}{}参考 {}",
+            if motion { "视频" } else { "音频" },
+            other.title
+        )
+    } else if is_text {
         format!("{action_label}文本参考 {}", other.title)
     } else {
         format!("{action_label}图片参考 {}", other.title)
@@ -125,7 +144,13 @@ fn ref_row(s: &Studio, target: Id, other: &Node, linked: bool, inner_w: f32) -> 
         .clip_rounded(radius::SMALL)
         .border(space::HAIR, c(tone::EDGE_SOFT))
         .center();
-    let preview = if is_text {
+    let preview = if av {
+        preview.fill(c(tone::PAPER)).child(glyph(
+            if motion { "video" } else { "volume" },
+            metrics::LABEL_ICON,
+            tone::LESS,
+        ))
+    } else if is_text {
         preview
             .fill(c(if linked {
                 tone::ACCENT_SOFT
@@ -147,7 +172,11 @@ fn ref_row(s: &Studio, target: Id, other: &Node, linked: bool, inner_w: f32) -> 
             .fill(c(tone::PAPER))
             .child(glyph("image", metrics::LABEL_ICON, tone::MUTED))
     };
-    let subtitle = if is_text && other.prompt.trim().is_empty() {
+    let subtitle = if motion {
+        "视频 · 只发送画面".into()
+    } else if av {
+        "音频 · 作为参考".into()
+    } else if is_text && other.prompt.trim().is_empty() {
         "空文本 · 未发送".to_owned()
     } else if is_text {
         text_snippet(&other.prompt)
@@ -206,6 +235,10 @@ fn ref_row(s: &Studio, target: Id, other: &Node, linked: bool, inner_w: f32) -> 
             el().size(CHECK_W, CHECK_W).shrink_by(0.)
         })
         .on_press(move |s: &mut Studio, tx: &mut Tx| {
+            if av {
+                shot::choose_media(s, target, oid, insert, tx);
+                return;
+            }
             if inspect {
                 s.draft.toggle_popover(NodePopover::TextReference(oid));
                 tx.instant();
@@ -225,6 +258,18 @@ fn ref_row(s: &Studio, target: Id, other: &Node, linked: bool, inner_w: f32) -> 
                 Operation::Connect(link)
             };
             s.edit(op);
+            let now = s.board.has_link(oid, target);
+            if !is_text && let Some(ids) = &mut s.draft.prefs_mut(target).image_reference_ids {
+                if now && !ids.contains(&oid) {
+                    ids.push(oid);
+                }
+                if !now {
+                    ids.retain(|v| *v != oid);
+                }
+            }
+            if !is_text {
+                s.pin_node_model(target);
+            }
             if insert {
                 insert_picture(s, oid, tx);
             }
@@ -253,6 +298,8 @@ pub(in crate::studio::panel) fn media_popover(
     let blocked = downstream_ids(&s.board, id);
     let mut text_nodes: Vec<&Node> = Vec::new();
     let mut image_nodes: Vec<&Node> = Vec::new();
+    let videos = shot::slot_available(s, id, Kind::Video);
+    let audios = shot::slot_available(s, id, Kind::Audio);
     for other in s.board.nodes.values().rev() {
         if blocked.contains(&other.id) {
             continue;
@@ -261,6 +308,8 @@ pub(in crate::studio::panel) fn media_popover(
             Kind::Text if !other.prompt.trim().is_empty() || s.board.has_link(other.id, id) => {
                 text_nodes.push(other)
             }
+            Kind::Video if videos > 0 && other.roll.main().is_some() => image_nodes.push(other),
+            Kind::Audio if audios > 0 && other.audio.is_some() => image_nodes.push(other),
             Kind::Image if other.image.is_some() || s.board.has_link(other.id, id) => {
                 image_nodes.push(other)
             }
@@ -325,7 +374,12 @@ pub(in crate::studio::panel) fn media_popover(
             list = list.child(el().size(inner_w, space::XS).shrink_by(0.));
         }
         if m > 0 {
-            list = list.child(section_header(format!("图片 · {m}"), inner_w));
+            let header = if videos + audios > 0 {
+                format!("图片 · 视频上限 {videos} · 音频上限 {audios}")
+            } else {
+                format!("图片 · {m}")
+            };
+            list = list.child(section_header(header, inner_w));
             for other in image_nodes {
                 let linked = connected.binary_search(&other.id).is_ok();
                 list = list.child(ref_row(s, id, other, linked, inner_w));
@@ -361,7 +415,7 @@ pub(in crate::studio::panel) fn media_popover(
 
     el().key("node-ref-popover")
         .role("group")
-        .label("添加文字或图片参考")
+        .label("添加参考素材")
         .size(pop_w, pop_h)
         .absolute(x, y)
         .radius(radius::TILE)
@@ -374,7 +428,7 @@ pub(in crate::studio::panel) fn media_popover(
         .child(
             caption(
                 if s.draft.popover == Some(NodePopover::RefPicker) {
-                    "引用文字或插入图片"
+                    "引用文字或插入素材"
                 } else {
                     "添加参考"
                 },

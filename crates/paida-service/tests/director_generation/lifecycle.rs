@@ -443,3 +443,6 @@ fn two_step_review_checks_each_connection_and_submits_each_proposal_once() {
     assert!(queued.is_empty());
     assert_eq!(calls.lock().unwrap().len(), 3);
 }
+
+#[path = "motion.rs"]
+mod motion;

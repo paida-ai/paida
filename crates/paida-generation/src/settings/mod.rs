@@ -1,4 +1,5 @@
 mod catalogue;
+mod device;
 mod discovery;
 mod model;
 mod presets;
@@ -21,6 +22,7 @@ pub use model::{
     validate_voice_selection,
 };
 pub use presets::{PROVIDER_PRESETS, ProviderPreset, apply_preset};
+pub(crate) use validate::validate_connection;
 pub use validate::validate_profile;
 pub use video::{VideoOptionSet, VideoProfile, validate_video_combination};
 
@@ -243,49 +245,31 @@ fn header() -> String {
     "Authorization".into()
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone)]
 pub struct Profile {
     pub id: String,
     pub name: String,
     pub driver: Driver,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ProviderKind>,
     pub base_url: String,
-    #[serde(default)]
     pub model: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelEntry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_id: Option<String>,
     pub capabilities: Vec<Capability>,
-    #[serde(default = "yes")]
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<Credential>,
-    #[serde(default = "header")]
     pub auth_header: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<HttpMapping>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<Workflow>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workflows: Vec<crate::flow::WorkflowPreset>,
     pub options: BTreeMap<String, Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<Dimensions>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_references: Option<usize>,
-    #[serde(default = "timeout")]
     pub timeout_seconds: u64,
-    #[serde(default = "poll")]
     pub poll_ms: u64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub download_origins: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_protocol: Option<crate::chat::ChatProtocol>,
 }
 
@@ -311,6 +295,7 @@ impl Profile {
             auth_header: header(),
             http: None,
             workflow: None,
+            workflows: vec![],
             options: BTreeMap::new(),
             size: None,
             seconds: None,
@@ -378,6 +363,9 @@ impl Profile {
     }
 
     pub fn effective_models(&self) -> Vec<ModelEntry> {
+        if self.empty_connection() {
+            return Vec::new();
+        }
         if !self.models.is_empty() {
             let override_proto = (self.driver == Driver::Openai)
                 .then_some(self.chat_protocol)
@@ -388,6 +376,7 @@ impl Profile {
                 .filter(|m| m.enabled)
                 .cloned()
                 .map(|mut m| {
+                    m.capabilities.retain(|&c| self.has_route(&m.id, c));
                     if let Some(proto) = override_proto
                         && let Some(tm) = m.text_model.as_mut()
                     {
@@ -395,6 +384,7 @@ impl Profile {
                     }
                     m
                 })
+                .filter(|m| self.workflows.is_empty() || !m.capabilities.is_empty())
                 .collect();
         }
         if self.model.trim().is_empty() && self.driver == Driver::Openai {
@@ -426,7 +416,7 @@ impl Profile {
             .capabilities
             .iter()
             .copied()
-            .filter(|c| c.picture())
+            .filter(|c| c.picture() && self.has_route(&id, *c))
             .collect();
         let mut out = Vec::new();
         if !pic_caps.is_empty() {
@@ -553,6 +543,7 @@ impl Profile {
                     return Err(format!("所选模型 {id} 已停用"));
                 }
                 if !entry.capabilities.contains(&cap)
+                    || !self.has_route(id, cap)
                     || !discovery::modality_allows_capability(entry.modality, cap)
                 {
                     return Err(format!(
@@ -578,6 +569,7 @@ impl Profile {
                     ));
                 }
                 if !entry.capabilities.contains(&cap)
+                    || !self.has_route(default_id, cap)
                     || !discovery::modality_allows_capability(entry.modality, cap)
                 {
                     return Err(format!(
@@ -655,15 +647,19 @@ impl Profile {
     }
 
     /// Safe allowlisted summary for MCP/snapshots; never includes credentials,
-    /// endpoints, mappings, workflows, or `plugin` source/digest.
+    /// endpoints, mappings, raw graphs, or `plugin` source/digest.
     pub fn summary(&self) -> Value {
         let default_model = self.model.trim();
-        let default_model_disabled = !self.models.is_empty()
-            && !default_model.is_empty()
-            && self
+        let default_model_disabled = !default_model.is_empty()
+            && (self
                 .models
                 .iter()
-                .any(|m| m.id == default_model && !m.enabled);
+                .any(|m| m.id == default_model && !m.enabled)
+                || self.has_model_routes(default_model)
+                    && !self
+                        .capabilities
+                        .iter()
+                        .any(|&c| self.supports_model_route(default_model, c)));
         let safe_capabilities: Vec<Capability> = self
             .capabilities
             .iter()
@@ -680,9 +676,9 @@ impl Profile {
             "default_size": self.size,
             "default_seconds": self.seconds
         });
-        if !self.models.is_empty() {
+        if !self.models.is_empty() || !self.workflows.is_empty() {
             let safe_models: Vec<Value> = self
-                .models
+                .effective_models()
                 .iter()
                 .filter(|m| m.enabled)
                 .map(|m| {
@@ -693,6 +689,10 @@ impl Profile {
                         "capabilities": m.capabilities,
                         "audio_control": m.audio_control,
                     });
+                    if self.has_model_routes(&m.id) {
+                        item["creation_specs"] =
+                            Value::Array(self.creation_summaries(&m.id, &m.capabilities));
+                    }
                     if let Some(meta) = &m.text_model {
                         let extra = meta.effective_advanced(m.source, &self.base_url, &m.id);
                         item["text_capabilities"] = json!({
@@ -717,6 +717,22 @@ impl Profile {
     }
 
     pub fn reference_limit(&self) -> usize {
+        if !self.workflows.is_empty() && self.max_references.is_none() {
+            use crate::SlotKind::*;
+            return self
+                .workflows
+                .iter()
+                .filter(|wf| {
+                    self.is_current_route(wf)
+                        && self.viable_inputs(wf)
+                        && (self.models.is_empty()
+                            || self.models.iter().any(|m| m.id == wf.model_id && m.enabled))
+                })
+                .map(|wf| wf.slot_limit(Image) + wf.slot_limit(First) + wf.slot_limit(Last))
+                .max()
+                .unwrap_or(1)
+                .max(1);
+        }
         self.max_references.unwrap_or(match self.driver {
             Driver::Tela => 8,
             Driver::Openai
@@ -739,10 +755,12 @@ impl Profile {
             && self.capabilities.contains(&c)
             && if self.models.is_empty() {
                 !(self.driver == Driver::Openai && self.model.trim().is_empty())
+                    && self.has_route(self.model.trim(), c)
             } else {
                 self.models.iter().any(|m| {
                     m.enabled
                         && m.capabilities.contains(&c)
+                        && self.has_route(&m.id, c)
                         && discovery::modality_allows_capability(m.modality, c)
                 })
             }

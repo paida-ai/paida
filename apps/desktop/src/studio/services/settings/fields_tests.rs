@@ -361,6 +361,9 @@ fn driver_switch_renders_driver_card_directly_below_api_key() {
     click(&mut rt, "cfg-driver-select");
     click(&mut rt, "driver-2");
     assert!(rt.find("cfg-driver-section").is_some());
+    assert!(rt.find("load-mapping").is_none());
+    scroll_card_to(&mut rt, "cfg-shared-bindings");
+    click(&mut rt, "cfg-shared-bindings");
     for k in [
         "load-mapping",
         "cfg-prompt",

@@ -32,6 +32,7 @@ pub(in crate::studio::services) struct CatalogRow {
 }
 
 pub(in crate::studio::services) struct CatalogModalState {
+    pub(super) package: Option<super::workflow::Package>,
     pub query: TextEdit,
     pub entries: Vec<CatalogRow>,
     pub selected: BTreeSet<String>,
@@ -67,6 +68,7 @@ impl CatalogModalState {
             query: TextEdit::new(""),
             entries,
             selected: BTreeSet::new(),
+            package: None,
         }
     }
 
@@ -100,6 +102,7 @@ impl CatalogModalState {
             query: TextEdit::new(""),
             entries,
             selected: BTreeSet::new(),
+            package: None,
         }
     }
 
@@ -124,6 +127,7 @@ impl CatalogModalState {
             query: TextEdit::new(""),
             entries,
             selected: BTreeSet::new(),
+            package: None,
         }
     }
 
@@ -159,6 +163,7 @@ impl CatalogModalState {
 }
 
 pub(in crate::studio::services) struct ModelModalState {
+    pub flow: Option<super::workflow::Editor>,
     pub domain: ProviderKind,
     pub editing_index: Option<usize>,
     pub id_edit: TextEdit,
@@ -240,6 +245,7 @@ impl ModelModalState {
         Self {
             domain,
             editing_index: None,
+            flow: super::workflow::Editor::new(profile, None),
             id_edit: TextEdit::new(""),
             label_edit: TextEdit::new(""),
             modality,
@@ -283,6 +289,7 @@ impl ModelModalState {
         Some(Self {
             domain,
             editing_index: Some(idx),
+            flow: super::workflow::Editor::new(profile, Some(m)),
             id_edit: TextEdit::new(m.id.clone()),
             // The catalog may have copied the ID into the optional label.
             // Treat it as an inherited name, just like the model list does.
@@ -528,6 +535,11 @@ impl ModelModalState {
         if label.chars().count() > 80 || label.chars().any(char::is_control) {
             return Err("模型显示名称不能超过 80 个字符".into());
         }
+        if let Some(flow) = &self.flow
+            && flow.has_variants()
+        {
+            return flow.model_entry(id, label);
+        }
         let effective_modality = if self.modality.is_picture() {
             if self.capabilities.iter().any(|c| c.video()) {
                 ModelModality::Video
@@ -587,6 +599,7 @@ impl Form {
     }
 
     pub fn open_model_modal_new(&mut self) {
+        self.confirm_remove_model = None;
         self.clear_blur_tracking();
         self.model_modal = Some(ModelModalState::for_new(
             self.domain,
@@ -597,6 +610,7 @@ impl Form {
     }
 
     pub fn open_model_modal_edit(&mut self, idx: usize) {
+        self.confirm_remove_model = None;
         if let Some(mut modal) = ModelModalState::for_edit(self.domain, &self.profile, idx) {
             self.clear_blur_tracking();
             modal.load_smart_hints();
@@ -614,6 +628,19 @@ impl Form {
     }
 
     pub fn commit_catalog_modal(&mut self) -> usize {
+        if self
+            .catalog_modal
+            .as_ref()
+            .is_some_and(|m| m.package.is_some())
+        {
+            return 0;
+        }
+        if self.catalog_modal.is_some()
+            && let Err(err) = self.capture_media_defaults()
+        {
+            self.status = err;
+            return 0;
+        }
         let Some(modal) = self.catalog_modal.take() else {
             return 0;
         };
@@ -689,7 +716,13 @@ impl Form {
         }
         let mut changed = false;
         for existing in &mut self.profile.models {
-            if existing.source != ModelSource::Catalog {
+            if existing.source != ModelSource::Catalog
+                || self
+                    .profile
+                    .workflows
+                    .iter()
+                    .any(|p| p.model_id == existing.id)
+            {
                 continue;
             }
             let Some(disc) = catalog
@@ -718,84 +751,6 @@ impl Form {
             self.profile.sync_capabilities_from_models();
         }
         changed
-    }
-
-    pub fn commit_model_modal(&mut self) -> Result<String, String> {
-        if let Some(m) = self.model_modal.as_mut() {
-            m.poll_language();
-        }
-        let (editing_idx, make_default, built) = {
-            let modal = self.model_modal.as_ref().ok_or("未打开模型编辑弹窗")?;
-            (modal.editing_index, modal.make_default, modal.build_entry())
-        };
-        let mut entry = match built {
-            Ok(e) => e,
-            Err(err) => {
-                if let Some(m) = self.model_modal.as_mut() {
-                    m.error = Some(err.clone());
-                }
-                return Err(err);
-            }
-        };
-        if self
-            .profile
-            .models
-            .iter()
-            .enumerate()
-            .any(|(i, m)| Some(i) != editing_idx && m.id == entry.id)
-        {
-            let err = format!("模型 \"{}\" 已存在，请直接编辑现有条目", entry.id);
-            if let Some(m) = self.model_modal.as_mut() {
-                m.error = Some(err.clone());
-            }
-            return Err(err);
-        }
-        if self.domain == ProviderKind::Text
-            && let Some(tm) = entry.text_model.as_mut()
-        {
-            tm.protocol = self.profile.effective_chat_protocol();
-        }
-        let prev_id = if let Some(idx) = editing_idx
-            && let Some(prev) = self.profile.models.get(idx).cloned()
-        {
-            entry.enabled = prev.enabled;
-            entry.source = prev.source;
-            if prev.id == entry.id {
-                entry.unlisted = prev.unlisted;
-                if self.domain == ProviderKind::Text
-                    && entry.label.is_empty()
-                    && prev.label.trim() == prev.id
-                {
-                    entry.label = prev.label;
-                }
-            } else if self.domain == ProviderKind::Text {
-                // A manually renamed ID is no longer the original catalog row.
-                entry.source = ModelSource::Manual;
-            }
-            if prev.modality.is_picture() && entry.supports_image() {
-                entry.image_profiles = prev.image_profiles;
-                entry.edit_profiles = prev.edit_profiles;
-            }
-            self.profile.models[idx] = entry.clone();
-            Some(prev.id)
-        } else {
-            entry.enabled = true;
-            entry.source = ModelSource::Manual;
-            self.profile.models.push(entry.clone());
-            None
-        };
-        if make_default {
-            self.profile.model = entry.id.clone();
-            self.fields[Field::Model as usize] = TextEdit::new(entry.id.clone());
-        } else if let Some(old) = prev_id.as_deref()
-            && self.profile.model.trim() == old
-        {
-            self.profile.model.clear();
-            self.fields[Field::Model as usize] = TextEdit::new("");
-        }
-        self.profile.sync_capabilities_from_models();
-        self.model_modal = None;
-        Ok(entry.id)
     }
 
     pub fn legacy_credential_note(&self) -> Option<String> {

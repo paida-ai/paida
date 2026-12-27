@@ -97,7 +97,9 @@ impl Session {
         call_id: &str,
     ) -> Result<bool> {
         let (_, _, intent) = self.generation_context(thread_id, message_id, call_id)?;
-        Ok(!intent.reference_ids.is_empty())
+        Ok(!intent.reference_ids.is_empty()
+            || !intent.video_reference_ids.is_empty()
+            || !intent.audio_reference_ids.is_empty())
     }
 
     /// Generate a local, expiring quote. Only the opaque handle and bounded
@@ -193,11 +195,13 @@ impl Session {
                 for key in ["aspect_ratio", "resolution", "seconds", "generate_audio"] {
                     object.remove(key);
                 }
-                let serde_json::Value::Object(replacement) =
+                let serde_json::Value::Object(mut replacement) =
                     serde_json::to_value(parameters).map_err(|_| "无法读取生成参数")?
                 else {
                     return Err("生成参数无效".into());
                 };
+                // Only the operator can supply a seed. The language model never sees that field.
+                replacement.remove("seed");
                 object.extend(replacement);
             }
             intent = Intent::parse(&updated)?;
@@ -215,7 +219,7 @@ impl Session {
             }
         }
         intent.validate_destination(&self.board)?;
-        let preview = intent.preview(&self.board, &self.root)?;
+        let mut preview = intent.preview(&self.board, &self.root)?;
         let position = if intent.target_node_id.is_none() {
             let center = self.board.view.world(self.viewport.center());
             let anchor = intent.inputs().next();
@@ -231,7 +235,8 @@ impl Session {
         let plan = self.project_generation_inputs(&intent, choice)?;
         self.jobs.admission(plan.node)?;
         let estimate = plan.estimate()?;
-        let inputs_digest = plan.request_key(&self.root, None)?;
+        preview.seed = plan.options.seed;
+        let inputs_digest = plan.request_key(&self.root, plan.options.seed)?;
         let profile_digest =
             sha256_hex(&serde_json::to_vec(&plan.profile).map_err(|_| "无法核对生成模型信息")?);
         let review = GenerationReview {
@@ -273,6 +278,7 @@ impl Session {
         let mut local = Session::default();
         local.root = self.root.clone();
         local.services = self.services.clone();
+        local.reference_cache = self.reference_cache.clone();
         let kind = intent.media_kind();
         let target = match intent.target_node_id {
             Some(id) => {
@@ -317,6 +323,9 @@ impl Session {
             model: choice.model.clone(),
             references: Some(intent.reference_ids.clone()),
             text_reference_ids: intent.text_reference_ids.clone(),
+            video_reference_ids: intent.video_reference_ids.clone(),
+            audio_reference_ids: intent.audio_reference_ids.clone(),
+            seed: choice.parameters.as_ref().and_then(|p| p.seed),
             video_mode: intent.video_mode,
             seconds: intent.seconds,
             aspect_ratio: intent.aspect_ratio.clone(),

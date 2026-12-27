@@ -136,6 +136,8 @@ args!(Text{
     pub paper: Option<TextPaper>,
     /// Color label for any kind of node. Omit to preserve, "none" to clear.
     pub tag: Option<NodeTag>,
+    /// Optional complete shot draft. Omit to preserve, {} to reset. Never triggers generation.
+    pub shot: Option<paida_core::render::ShotSettings>,
 });
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -199,6 +201,12 @@ args!(Plan{
     /// or empty list sends no text references. The local prompt comes last.
     #[serde(default)]
     pub text_reference_ids:Vec<Id>,
+    /// Ordered, directly connected video nodes. Only the chosen visual tracks are shared.
+    #[serde(default)]
+    pub video_reference_ids:Vec<Id>,
+    /// Ordered, directly connected sound nodes. Empty means no sound upload.
+    #[serde(default)]
+    pub audio_reference_ids:Vec<Id>,
     /// Video generation mode (`reference` or `first_last_frame`). Only valid on video nodes.
     #[serde(default)]
     pub video_mode:Option<paida_core::render::VideoMode>,
@@ -213,6 +221,8 @@ args!(Plan{
     pub seed:Option<u32>,
 });
 args!(Generate{
+    /// When generation_plan returns input_fingerprint, supply that exact digest.
+    pub if_input_fingerprint:Option<String>,
     pub node_id:Id,
     /// Local instruction only. May be omitted if text_reference_ids supply the prompt.
     /// @图片[ID] points to an already selected, linked image. It never adds uploads.
@@ -228,6 +238,12 @@ args!(Generate{
     /// or empty list sends no text references. The local prompt comes last.
     #[serde(default)]
     pub text_reference_ids:Vec<Id>,
+    /// Ordered, directly connected video nodes. Only the chosen visual tracks are shared.
+    #[serde(default)]
+    pub video_reference_ids:Vec<Id>,
+    /// Ordered, directly connected sound nodes. Empty means no sound upload.
+    #[serde(default)]
+    pub audio_reference_ids:Vec<Id>,
     /// Video generation mode (`reference` or `first_last_frame`). Only valid on video nodes.
     #[serde(default)]
     pub video_mode:Option<paida_core::render::VideoMode>,
@@ -251,6 +267,8 @@ impl Generate {
             model: self.model.clone(),
             references: self.reference_ids.clone(),
             text_reference_ids: self.text_reference_ids.clone(),
+            video_reference_ids: self.video_reference_ids.clone(),
+            audio_reference_ids: self.audio_reference_ids.clone(),
             video_mode: self.video_mode,
             size: self.size,
             seconds: self.seconds,
@@ -471,7 +489,7 @@ operations! {
     Create(Create) "node_create" Write "在画布上创建文字、图片、视频或音频节点，可选资产类别并连接已有输入。";
     Duplicate(One) "node_duplicate" Write "复制节点和输入连线，保留原素材。";
     CloneNodes(CloneNodes) "nodes_clone" Write "克隆多个节点并复制内部连线及完全选中的编组，不接受宿主机路径。";
-    Text(Text) "node_update" Write "修改标题、提示词、资产类别、颜色标签或文本背景色。省略的字段保持原值，不触发生成。";
+    Text(Text) "node_update" Write "修改标题、提示词、资产类别、颜色标签、文本背景色或 shot 镜头草稿。省略字段保持原值，不触发生成。";
     Move(Move) "nodes_move" Write "按画布坐标的相对位移移动一个或多个节点。";
     Delete(Many) "nodes_delete" Write "移除节点及关联线，同步从编组摘除，保留素材文件，可以撤销。";
     GroupNodes(GroupNodes) "nodes_group" Write "将 1 至 200 个节点编为一组，已在旧组中的节点会自动迁入。";
@@ -497,12 +515,12 @@ operations! {
     Scene(Scene) "panorama_create" Write "从当前图片创建可环视的 360 度场景。可载入已有全景、快速构图或外部 AI 扩景。";
     SetCamera(SetCamera) "panorama_view" Write "指定全景朝向、俯仰及水平视野角度。";
     Capture(Capture) "panorama_capture" Write "将指定相机视角拍成新的图片节点，可选横屏、竖屏或方形。";
-    Services(Empty) "generation_services" Generation "列出已授权的生成服务、支持能力和默认服务，不含地址、密钥和工作流。";
-    Plan(Plan) "generation_plan" Generation "预览选用的服务、参考节点和画幅，不向服务发送请求。";
+    Services(Empty) "generation_services" Generation "列出已授权的生成服务、模型、能力、标准创作参数和参考素材限制。";
+    Plan(Plan) "generation_plan" Generation "预览模型、参考素材、实际画幅、时长和费用，不上传素材或提交任务。返回 input_fingerprint 时，确认提交须回传为 if_input_fingerprint。";
     AudioPlan(AudioPlan) "audio_plan" Generation "预览独立音频生成选用的服务、模型、限制、音色与本地报价，不发送请求或参考文件。";
     AudioGenerate(AudioGenerate) "audio_generate" Generation "提交独立语音、音乐或音效生成，仅发送所选文本提示词与参数，返回任务号。已有音频会保留。";
     ImageGenerate(Generate) "image_generate" Generation "提交文生图或带参考的图片编辑。文字参考 text_reference_ids 仅从显式选择的直连文本读取。返回任务号，保留原图。";
-    Generate(Generate) "video_generate" Generation "提交文生视频、图生视频、首尾帧或全能多图参考视频。文字参考 text_reference_ids 与图片 reference_ids 分开选择，可选 video_mode（reference / first_last_frame）。追加候选，保留原选片。";
+    Generate(Generate) "video_generate" Generation "提交文生视频、图生视频、首尾帧或全能参考。视频仅发主候选画面，音频须另选。模型内部参数由服务应用。追加候选，保留原选片。";
     Recut(paida_core::video::Recut) "video_recut" Write "按指定帧区间在本机重剪定帧率 H.264 MP4，明确用项目环境声替换音轨。仅追加新候选，保留当前主片，返回任务号。";
     Choose(Choose) "video_choose" Write "选用已有视频候选，不会生成新片。";
     Task(Task) "task_get" Read "查询任务进度、输出节点与候选编号。";

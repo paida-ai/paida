@@ -144,7 +144,7 @@ fn check_generation_media(
 ) -> Result<()> {
     s.director_tick();
     if !access.read_media && s.director_generation_uses_media(thread_id, message_id, call_id)? {
-        return Err("生成提案使用图片或封面，需要同时授权 --read-media".into());
+        return Err("生成提案使用图片、封面、视频或音频，需要同时授权 --read-media".into());
     }
     Ok(())
 }

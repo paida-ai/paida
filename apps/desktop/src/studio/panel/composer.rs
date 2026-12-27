@@ -1,8 +1,8 @@
 //! Jimeng-style node bottom composer card (`edit-panel`) for Image (empty or
 //! populated), Video, Audio, and Text nodes with inline model/param triggers.
 use super::NodePopover;
-use crate::canvas::{Kind, Node};
-use crate::studio::services::{MediaConstraints, MediaTuple};
+use crate::canvas::{Id, Kind, Node};
+use crate::studio::services::{MediaConstraints, MediaTuple, shot_ui};
 use crate::studio::*;
 use paida_core::{audio::AudioCapability, render};
 use paida_feature_audio::AudioCapabilityKind;
@@ -17,13 +17,14 @@ use paida_ui::{
 use rune::{Cursor, TextStyle, row, text_input};
 
 pub(in crate::studio) mod keyframes;
+#[cfg(test)]
+mod keyframes_tests;
 mod media;
 pub(super) mod ref_picker;
 mod references;
 #[cfg(test)]
-mod keyframes_tests;
-#[cfg(test)]
 mod references_tests;
+pub(super) mod shot;
 
 pub(super) struct ResolvedMedia<'a> {
     pub cap: Capability,
@@ -32,6 +33,9 @@ pub(super) struct ResolvedMedia<'a> {
     pub constraints: Option<MediaConstraints>,
     pub tuple: MediaTuple,
     pub count: u32,
+    pub values: shot_ui::ShotParameters,
+    pub counts: shot_ui::Counts,
+    pub spec: Option<paida_generation::CreationSpec>,
 }
 
 pub(super) struct ResolvedAudio<'a> {
@@ -58,28 +62,56 @@ pub(super) fn provider_mark(
     glyph(fallback_icon, size, fallback_tone)
 }
 
-pub(super) fn node_media_capability(s: &Studio, n: &Node) -> Capability {
+/// Keep the editor's selected model contract and the approval's upload list
+/// in lockstep, including self-edit, ordered references and an empty selection.
+pub(in crate::studio) fn image_inputs(s: &Studio, n: &Node) -> (Vec<Id>, Vec<Id>) {
+    let id = n.id;
+    let prefs = s.draft.prefs_for(id);
+    let mut available = s.session.linked_images(id);
+    let ordered = s.draft.order_director_sources(id, &mut available);
+    let mut uploads = available.clone();
+    if n.image.is_some() {
+        available.insert(0, id);
+        let prompt = prompt_text(s, n);
+        uploads = if render::has_image_mentions(prompt) {
+            render::mentioned_images(prompt, &available)
+        } else if ordered && !uploads.is_empty() {
+            uploads
+        } else {
+            vec![id]
+        };
+    }
+    if n.kind == Kind::Video
+        && prefs.is_some_and(|p| p.video_mode == render::VideoMode::FirstLastFrame)
+    {
+        uploads = keyframes::keyframe_uploads(s, id);
+    } else if let Some(ids) = prefs.and_then(|p| p.image_reference_ids.as_ref()) {
+        uploads = ids.clone();
+    }
+    (available, uploads)
+}
+
+fn node_media_capability(s: &Studio, n: &Node, count: usize) -> Capability {
     if n.kind == Kind::Video {
         let prefs = s.draft.prefs_for(n.id);
         let mode = prefs.map(|p| p.video_mode).unwrap_or_default();
         let sid = prefs.and_then(|p| p.service_id.as_deref());
-        let count = match mode {
-            render::VideoMode::FirstLastFrame => keyframes::keyframe_uploads(s, n.id).len(),
-            render::VideoMode::Reference => s.session.linked_images(n.id).len(),
-        };
         if mode == render::VideoMode::FirstLastFrame && count == 0 {
             return Capability::FirstLastFrame;
         }
-        return render::capability_for_services(
+        return render::capability_for_request(
             &s.session.services,
             sid,
+            prefs.and_then(|p| p.model_id.as_deref()),
             Kind::Video,
             count,
+            prefs.map_or(0, |p| p.video_reference_ids.len()),
+            prefs.map_or(0, |p| p.audio_reference_ids.len()),
             Some(mode),
         )
         .unwrap_or(Capability::Video);
     }
-    let has_refs = !s.session.linked_images(n.id).is_empty() || n.image.is_some();
+    let has_refs = count > 0;
     render::capability(n.kind, has_refs).unwrap_or(Capability::Image)
 }
 
@@ -92,24 +124,28 @@ pub(super) fn prompt_text<'a>(s: &'a Studio, n: &'a Node) -> &'a str {
 }
 
 pub(super) fn resolve_media<'a>(s: &'a Studio, n: &Node) -> ResolvedMedia<'a> {
-    let cap = node_media_capability(s, n);
+    let images = image_inputs(s, n).1.len();
+    let cap = node_media_capability(s, n, images);
     let prefs = s.draft.prefs_for(n.id).cloned().unwrap_or_default();
-    let profile = s
-        .session
-        .services
-        .resolve(cap, prefs.service_id.as_deref())
-        .ok()
-        .or_else(|| s.session.services.resolve(cap, None).ok());
-    let model = profile.and_then(|p| {
-        if let Some(mid) = prefs.model_id.as_deref()
-            && let Ok(m) = p.select_model(cap, Some(mid))
-        {
-            return Some(m);
-        }
-        p.select_model(cap, None)
-            .ok()
-            .or_else(|| p.models_for(cap).into_iter().next())
-    });
+    let (profile, model) = shot::profile_model(s, &prefs, cap);
+    let typed = profile
+        .zip(model.as_ref())
+        .filter(|(p, m)| shot_ui::typed(p, &m.id));
+    let cap = if let Some((p, m)) = typed {
+        let requested = if cap == Capability::FirstLastFrame && images == 0 {
+            Capability::ImageToVideo
+        } else {
+            cap
+        };
+        shot_ui::editing_capability(
+            p,
+            &m.id,
+            (n.kind == Kind::Video).then_some(prefs.video_mode),
+            requested,
+        )
+    } else {
+        cap
+    };
     let constraints = profile
         .zip(model.as_ref())
         .map(|(p, m)| MediaConstraints::build(p, m, cap, None));
@@ -119,7 +155,21 @@ pub(super) fn resolve_media<'a>(s: &'a Studio, n: &Node) -> ResolvedMedia<'a> {
         aspect_ratio: prefs.aspect_ratio.clone(),
         generate_audio: prefs.generate_audio,
     };
+    let values = shot_ui::parameters(raw.clone(), prefs.seed);
+    let counts = if typed.is_some() {
+        shot_ui::Counts {
+            images,
+            videos: prefs.video_reference_ids.len(),
+            audios: prefs.audio_reference_ids.len(),
+        }
+    } else {
+        Default::default()
+    };
+    let spec = typed.and_then(|(p, m)| counts.spec(p, &m.id, cap));
     let tuple = match (profile, constraints.as_ref()) {
+        _ if typed.is_some() => spec
+            .as_ref()
+            .map_or_else(|| raw.clone(), |spec| shot_ui::effective(&values, spec)),
         (Some(p), Some(mc)) => mc.reconcile_tuple(raw, p.seconds, true),
         (Some(p), None) => MediaTuple {
             seconds: if cap.video() {
@@ -147,6 +197,9 @@ pub(super) fn resolve_media<'a>(s: &'a Studio, n: &Node) -> ResolvedMedia<'a> {
         constraints,
         tuple,
         count,
+        values,
+        counts,
+        spec,
     }
 }
 
@@ -349,6 +402,23 @@ pub(super) fn build_panel(
         field_h
     };
     let media_prompt = s.ordinary_media(n);
+    let mark_style = if media_prompt {
+        let mut images = shot::image_ids(s, id);
+        if n.image.is_some() {
+            images.push(id);
+        }
+        let existing = |kind| {
+            shot::selected(s, id, kind)
+                .iter()
+                .copied()
+                .filter(|source| s.board.has_link(*source, id))
+                .collect::<Vec<_>>()
+        };
+        images.retain(|&from| from == id || s.board.has_link(from, id));
+        shot_ui::marker_style(&images, &existing(Kind::Video), &existing(Kind::Audio))
+    } else {
+        shot_ui::marker_style(&[], &[], &[])
+    };
     let input = text_input(field, style)
         .on_edit(move |s: &mut Studio| {
             if separate {
@@ -366,7 +436,7 @@ pub(super) fn build_panel(
             "节点描述"
         })
         .key("node-prompt")
-        .pill_colors(c(tone::ACCENT_SOFT), Some(c(tone::BLUE)))
+        .pill_style(mark_style)
         .on_key_preview(move |s: &mut Studio, key, tx| {
             if media_prompt
                 && !is_fl2v

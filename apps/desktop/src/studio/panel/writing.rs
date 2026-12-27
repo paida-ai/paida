@@ -173,6 +173,7 @@ pub(super) fn paper_menu(n: &Node, x: f32, y: f32) -> El {
                 s.draft.close_popover();
                 if !selected {
                     s.edit(Operation::Text(Text {
+                        shot: None,
                         node_id,
                         title: None,
                         prompt: None,

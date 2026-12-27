@@ -46,6 +46,22 @@ pub(in crate::studio) fn resolve_keyframes(s: &Studio, id: Id) -> (Option<Id>, O
         let b = last.filter(|x| valid(x) && Some(*x) != a);
         return (a, b);
     }
+    if let Some(prefs) = s.draft.prefs_for(id)
+        && prefs.video_mode == VideoMode::FirstLastFrame
+        && prefs
+            .service_id
+            .as_deref()
+            .zip(prefs.model_id.as_deref())
+            .is_some_and(|(sid, model)| {
+                s.session
+                    .services
+                    .profiles()
+                    .iter()
+                    .any(|p| p.id == sid && p.has_model_routes(model))
+            })
+    {
+        return (None, None);
+    }
     let linked = s.session.linked_images(id);
     let first = linked.first().copied();
     let last = linked.get(1).copied().filter(|x| Some(*x) != first);
@@ -66,6 +82,22 @@ pub(in crate::studio) fn has_missing_first_frame(s: &Studio, id: Id) -> bool {
     matches!(resolve_keyframes(s, id), (None, _))
 }
 
+pub(in crate::studio) fn invalid_frame(s: &Studio, id: Id) -> Option<&'static str> {
+    let prefs = s.draft.prefs_for(id)?;
+    if prefs.video_mode != VideoMode::FirstLastFrame {
+        return None;
+    }
+    let expected = prefs.keyframes?;
+    let active = resolve_keyframes(s, id);
+    if expected.0 != active.0 {
+        Some("首帧连接已失效，请清除或重新选择首帧")
+    } else if expected.1 != active.1 {
+        Some("尾帧连接已失效，请清除或重新选择尾帧")
+    } else {
+        None
+    }
+}
+
 pub(in crate::studio) fn swap_keyframes(s: &mut Studio, id: Id) {
     let (a, b) = resolve_keyframes(s, id);
     if let (Some(first), Some(last)) = (a, b) {
@@ -73,12 +105,7 @@ pub(in crate::studio) fn swap_keyframes(s: &mut Studio, id: Id) {
     }
 }
 
-pub(in crate::studio) fn set_keyframe(
-    s: &mut Studio,
-    id: Id,
-    is_first: bool,
-    source: Option<Id>,
-) {
+pub(in crate::studio) fn set_keyframe(s: &mut Studio, id: Id, is_first: bool, source: Option<Id>) {
     if let Some(src) = source
         && !s.board.has_link(src, id)
     {
@@ -87,7 +114,11 @@ pub(in crate::studio) fn set_keyframe(
             return;
         }
     }
-    let (mut a, mut b) = resolve_keyframes(s, id);
+    let (mut a, mut b) = s
+        .draft
+        .prefs_for(id)
+        .and_then(|p| p.keyframes)
+        .unwrap_or_else(|| resolve_keyframes(s, id));
     if is_first {
         a = source;
         if a.is_some() && a == b {
@@ -100,6 +131,7 @@ pub(in crate::studio) fn set_keyframe(
         }
     }
     s.draft.prefs_mut(id).keyframes = Some((a, b));
+    s.pin_node_model(id);
 }
 
 fn open_keyframe_file(id: Id, is_first: bool, studio: &mut Studio, tx: &mut Tx) {
@@ -203,14 +235,15 @@ pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compa
             }))
             .hover(c(tone::TOOL.hover))
             .press(c(tone::TOOL.pressed))
-            .border(
-                space::HAIR,
-                c(if open { tone::BLUE } else { tone::SLOT }),
-            )
+            .border(space::HAIR, c(if open { tone::BLUE } else { tone::SLOT }))
             .center()
             .child(caption(
                 format!("+{hidden}"),
-                if side < 36. { font::DETAIL } else { font::CAPTION },
+                if side < 36. {
+                    font::DETAIL
+                } else {
+                    font::CAPTION
+                },
                 font::MEDIUM,
                 if open { tone::BLUE } else { tone::INK },
             ));
@@ -250,7 +283,7 @@ pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compa
 
 fn frame_slot(
     s: &Studio,
-    _target: Id,
+    target: Id,
     is_first: bool,
     assigned: Option<Id>,
     side: f32,
@@ -264,7 +297,31 @@ fn frame_slot(
     let tag = if is_first { "首" } else { "尾" };
     let name = if is_first { "首帧" } else { "尾帧" };
     let open = s.draft.popover == Some(NodePopover::FrameSlot(is_first));
+    let stored = s
+        .draft
+        .prefs_for(target)
+        .and_then(|p| p.keyframes)
+        .and_then(|pair| if is_first { pair.0 } else { pair.1 });
+    let enabled = stored.is_some()
+        || is_first
+        || s.board
+            .get(target)
+            .map(|n| super::resolve_media(s, n))
+            .is_none_or(|media| {
+                !media.typed()
+                    || media
+                        .profile
+                        .zip(media.model.as_ref())
+                        .is_some_and(|(p, m)| {
+                            p.supports_model_route(
+                                &m.id,
+                                paida_generation::Capability::FirstLastFrame,
+                            )
+                        })
+            });
     let tip = match assigned.and_then(|aid| s.session.board.get(aid)) {
+        None if !enabled => "当前模型不支持尾帧".into(),
+        None if stored.is_some() => format!("{name}素材失效 · 请点击清除或更换"),
         Some(node) if matches!(node.kind, Kind::Stage3D | Kind::Video) => {
             format!(
                 "{name} · {} · 封面参考，重新生成请换图或回导演台提案",
@@ -282,6 +339,7 @@ fn frame_slot(
     })
     .shrink_by(0.)
     .a11y_selected(open)
+    .disabled(!enabled)
     .radius(radius::ELEMENT)
     .clip_rounded(radius::ELEMENT)
     .border(
@@ -376,6 +434,19 @@ pub(in crate::studio::panel) fn mode_popover(
 
     for mode in VideoMode::ALL {
         let active = current == mode;
+        let media = super::resolve_media(s, n);
+        let enabled = s
+            .draft
+            .prefs_for(id)
+            .and_then(|p| p.alternate.as_ref())
+            .is_some_and(|other| other.settings.video_mode == mode)
+            || media
+                .profile
+                .zip(media.model.as_ref())
+                .is_none_or(|(p, m)| {
+                    !super::shot_ui::typed(p, &m.id)
+                        || super::shot_ui::mode_available(p, &m.id, mode)
+                });
         let (key, icon_name, sub) = match mode {
             VideoMode::FirstLastFrame => (
                 "video-mode-first_last_frame",
@@ -384,6 +455,11 @@ pub(in crate::studio::panel) fn mode_popover(
             ),
             VideoMode::Reference => ("video-mode-reference", "layers", "多图参考与 @ 标记"),
         };
+        let sub = if enabled {
+            sub
+        } else {
+            "当前模型不支持 · 请检查模型设置"
+        };
         let label_text = mode.label();
         let text_w = (inner_w - 58.).max(60.);
         let item = row()
@@ -391,6 +467,7 @@ pub(in crate::studio::panel) fn mode_popover(
             .button_role()
             .label(format!("{label_text} · {sub}"))
             .a11y_selected(active)
+            .disabled(!enabled)
             .size(inner_w, ROW_H)
             .px(space::XS)
             .gap(space::XS)
@@ -435,37 +512,7 @@ pub(in crate::studio::panel) fn mode_popover(
                     .shrink_by(0.)
             })
             .on_press(move |studio: &mut Studio, tx: &mut Tx| {
-                let changed = studio
-                    .draft
-                    .prefs_for(id)
-                    .map(|p| p.video_mode)
-                    .unwrap_or_default()
-                    != mode;
-                studio.draft.prefs_mut(id).video_mode = mode;
-                if changed {
-                    let cap = studio
-                        .board
-                        .get(id)
-                        .map(|node| super::node_media_capability(studio, node))
-                        .unwrap_or(paida_generation::Capability::Video);
-                    let sid = studio
-                        .draft
-                        .prefs_for(id)
-                        .and_then(|p| p.service_id.clone());
-                    let mid = studio.draft.prefs_for(id).and_then(|p| p.model_id.clone());
-                    let still_valid = sid.as_deref().is_some_and(|s_id| {
-                        studio
-                            .session
-                            .services
-                            .resolve_model(cap, Some(s_id), mid.as_deref())
-                            .is_ok()
-                    });
-                    if !still_valid {
-                        let prefs = studio.draft.prefs_mut(id);
-                        prefs.service_id = None;
-                        prefs.model_id = None;
-                    }
-                }
+                studio.node_mode(id, mode);
                 studio.draft.close_popover();
                 tx.instant();
             });
@@ -501,7 +548,12 @@ pub(in crate::studio::panel) fn slot_popover(
     let slot_name = if is_first { "首帧" } else { "尾帧" };
     let other_name = if is_first { "尾帧" } else { "首帧" };
     let (first, last) = resolve_keyframes(s, id);
-    let current = if is_first { first } else { last };
+    let current = if is_first { first } else { last }.or_else(|| {
+        s.draft
+            .prefs_for(id)
+            .and_then(|p| p.keyframes)
+            .and_then(|pair| if is_first { pair.0 } else { pair.1 })
+    });
     let opposite = if is_first { last } else { first };
     let blocked = downstream_ids(&s.board, id);
     let mut candidates: Vec<&Node> = s
@@ -572,11 +624,11 @@ pub(in crate::studio::panel) fn slot_popover(
 
     let mut scroll = col().gap(2.);
     if candidates.is_empty() {
-        scroll = scroll.child(
-            el().size(inner_w, 40.)
-                .center()
-                .child(label("当前画布暂无可用图片", font::CAPTION, tone::MUTED)),
-        );
+        scroll = scroll.child(el().size(inner_w, 40.).center().child(label(
+            "当前画布暂无可用图片",
+            font::CAPTION,
+            tone::MUTED,
+        )));
     } else {
         for other in candidates {
             let oid = other.id;

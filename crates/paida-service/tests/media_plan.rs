@@ -833,12 +833,15 @@ fn mcp_schema_permissions_consent_and_operation_count_regression() {
                         allowed && confirm
                     );
                     let typed = Generate {
+                        if_input_fingerprint: None,
                         node_id: 1,
                         prompt: "p".into(),
                         service_id: None,
                         model: None,
                         reference_ids: None,
                         text_reference_ids: Vec::new(),
+                        video_reference_ids: vec![],
+                        audio_reference_ids: vec![],
                         video_mode: None,
                         size: None,
                         seconds: None,

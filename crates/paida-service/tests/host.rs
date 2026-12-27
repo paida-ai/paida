@@ -85,12 +85,15 @@ fn native_and_wire_calls_require_a_grant_and_explicit_generation_consent() {
             let expected = grant && confirm;
             for key in ["image_generate", "video_generate"] {
                 let intent = Generate {
+                    if_input_fingerprint: None,
                     node_id: 1,
                     prompt: "窗边".into(),
                     service_id: None,
                     model: None,
                     reference_ids: None,
                     text_reference_ids: Vec::new(),
+                    video_reference_ids: Vec::new(),
+                    audio_reference_ids: Vec::new(),
                     video_mode: None,
                     size: None,
                     seconds: None,

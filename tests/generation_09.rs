@@ -273,8 +273,11 @@ fn standalone_creation_preflight_mock_http_handoff_and_no_auto_retry() {
     });
     let vid_posts = Arc::new(AtomicUsize::new(0));
     let vid_c = vid_posts.clone();
+    let video_request = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen = video_request.clone();
     let vid_url = mock_server(move |head| {
         if head.starts_with("POST /v1/videos") {
+            *seen.lock().unwrap() = head.to_owned();
             vid_c.fetch_add(1, Ordering::SeqCst);
             (500, "application/json", br#"{"error":"boom"}"#.to_vec())
         } else {
@@ -383,14 +386,23 @@ fn standalone_creation_preflight_mock_http_handoff_and_no_auto_retry() {
     assert!(rt.find("creation-tab-video").is_some());
     assert!(rt.find("create-audio-toggle").is_some());
     click(&mut rt, "create-audio-toggle");
+    // Image and video drafts are independent. Supply the motion prompt in
+    // the video editor and check that the image wording never leaks across.
+    click(&mut rt, "create-prompt");
+    rt.ime(Ime::Commit("Slow push-in over the road".into()));
+    rt.frame(0.02);
     click(&mut rt, "create-send-btn");
     assert!(rt.find("create-confirm-dialog").is_some());
+    assert_eq!(vid_posts.load(Ordering::SeqCst), 0);
     click(&mut rt, "create-confirm-send");
     step_until(&mut rt, Duration::from_secs(10), |rt| {
         rt.find("create-result-2").is_some()
     });
     // HTTP 500 -> Unknown error, strictly 1 POST (no auto-resend!).
     assert_eq!(vid_posts.load(Ordering::SeqCst), 1);
+    let body = video_request.lock().unwrap();
+    assert!(body.contains("Slow push-in over the road"));
+    assert!(!body.contains("雨夜霓虹街景"));
 
     drop(rt);
     let _ = fs::remove_dir_all(lib);

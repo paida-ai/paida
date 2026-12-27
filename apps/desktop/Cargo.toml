@@ -137,7 +137,7 @@ paida-service = { path = "../../crates/paida-service" }
 paida-kernel = { workspace = true }
 paida-feature-panels = { workspace = true }
 paida-feature-mcp = { workspace = true }
-rune = { workspace = true }
+rune = { workspace = true, features = ["native-file-dialog"] }
 paida-ui = { workspace = true }
 # SDR decoder frames for the optional CPU painter. Windows and Linux packages
 # enable this feature, including the Windows software-only adapter path.

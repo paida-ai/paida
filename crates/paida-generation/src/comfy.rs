@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Workflow {
     pub graph: Value,
@@ -42,7 +42,7 @@ impl Workflow {
         wf.check_graph()?;
         Ok(wf)
     }
-    fn check_graph(&self) -> Result<()> {
+    pub(crate) fn check_graph(&self) -> Result<()> {
         let nodes = self
             .graph
             .as_object()
@@ -192,7 +192,7 @@ fn keys(graph: &Value) -> BTreeSet<String> {
     k.into_iter().map(str::to_owned).collect()
 }
 
-fn safe_path(name: &str, subfolder: &str) -> Result<()> {
+pub(crate) fn safe_path(name: &str, subfolder: &str) -> Result<()> {
     if name.is_empty()
         || name.contains(['/', '\\', '\0'])
         || matches!(name, "." | "..")
@@ -226,7 +226,7 @@ pub(crate) fn fill(mut graph: Value, values: &Bindings<'_>) -> Result<Value> {
     }
     Ok(graph)
 }
-pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>, GenError> {
+async fn legacy_prompt(w: &Wire<'_>, input: &Input) -> std::result::Result<Value, GenError> {
     if !input.capability.picture() {
         return Err(GenError::rejected(
             "unsupported_capability",
@@ -259,7 +259,7 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
     } else {
         None
     };
-    let prompt = fill(
+    fill(
         graph,
         &Bindings {
             profile: w.p,
@@ -269,7 +269,19 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
             mask: mask.as_deref(),
         },
     )
-    .map_err(|m| GenError::rejected("workflow_error", m))?;
+    .map_err(|m| GenError::rejected("workflow_error", m))
+}
+pub async fn execute(
+    w: &Wire<'_>,
+    input: &Input,
+    plan: Option<&crate::WorkflowPlan>,
+) -> std::result::Result<Vec<u8>, GenError> {
+    let (prompt, output) = if let Some(plan) = plan {
+        let (graph, node) = crate::flow::build_prompt(w, input, plan).await?;
+        (graph, Some(node))
+    } else {
+        (legacy_prompt(w, input).await?, None)
+    };
     let cid = nonce().map_err(|m| GenError::rejected("nonce_error", m))?;
     let post = w
         .post("/prompt")
@@ -303,7 +315,9 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
         } else {
             MediaKind::Image
         };
-        if let Some(bytes) = result_from_history(w, &id, &value, Some(kind)).await? {
+        if let Some(bytes) =
+            result_from_history(w, &id, &value, Some(kind), output.as_deref()).await?
+        {
             return Ok(bytes);
         }
     }
@@ -345,11 +359,38 @@ pub(crate) async fn result_from_history(
     id: &str,
     history: &Value,
     expected: Option<MediaKind>,
+    output_node: Option<&str>,
 ) -> std::result::Result<Option<Vec<u8>>, GenError> {
-    let wf =
-        w.p.workflow
-            .as_ref()
-            .ok_or_else(|| GenError::rejected("missing_workflow", "没有指定工作流"))?;
+    let typed = w.p.workflows.iter().any(|f| f.model_id == w.active_model());
+    let allowed = if let Some(id) = output_node {
+        BTreeSet::from([id.to_owned()])
+    } else if typed {
+        // Reconciliation is GET-only. Historical versions may be disabled.
+        // Filter by the original model and media kind, then require exactly
+        // one matching node in this job's outputs, never today's default.
+        let ids =
+            w.p.workflows
+                .iter()
+                .filter(|f| {
+                    f.model_id == w.active_model()
+                        && expected.is_none_or(|k| f.capability.video() == (k == MediaKind::Video))
+                })
+                .filter_map(|f| crate::flow::output_id(f).ok())
+                .collect::<BTreeSet<_>>();
+        if ids.is_empty() {
+            return Err(GenError::rejected(
+                "missing_workflow",
+                "找不到原工作流输出，请保留历史版本后再恢复",
+            ));
+        }
+        ids
+    } else {
+        let wf =
+            w.p.workflow
+                .as_ref()
+                .ok_or_else(|| GenError::rejected("missing_workflow", "没有指定工作流"))?;
+        wf.output_node.iter().cloned().collect()
+    };
     let Some(job) = history.get(id) else {
         return Ok(None);
     };
@@ -372,7 +413,7 @@ pub(crate) async fn result_from_history(
         .ok_or_else(|| GenError::unknown("no_output", "ComfyUI 任务没有输出"))?;
     let mut files = Vec::new();
     for (node, out) in outputs {
-        if wf.output_node.as_ref().is_some_and(|v| v != node) {
+        if !allowed.is_empty() && !allowed.contains(node) {
             continue;
         }
         for field in ["videos", "gifs", "images"] {
@@ -384,7 +425,7 @@ pub(crate) async fn result_from_history(
                     continue;
                 };
                 let kind = asset["type"].as_str().unwrap_or("output");
-                if kind != "output" && !(kind == "temp" && wf.output_node.is_some()) {
+                if kind != "output" && !(kind == "temp" && !allowed.is_empty()) {
                     continue;
                 }
                 let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
@@ -421,7 +462,6 @@ pub(crate) async fn result_from_history(
         ));
     }
     safe_path(name, folder).map_err(|m| GenError::unknown("invalid_output_name", m))?;
-    w.mark_succeeded();
     let req = w
         .get("/view")
         .map_err(|m| GenError::unknown("invalid_path", m))?
@@ -430,5 +470,7 @@ pub(crate) async fn result_from_history(
         .fetch(req)
         .await
         .map_err(|m| GenError::unknown("download_failed", m))?;
+    // Keep the receipt pending through an interrupted asset transfer.
+    w.mark_succeeded();
     Ok(Some(bytes))
 }

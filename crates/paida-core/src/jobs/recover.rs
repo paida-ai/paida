@@ -34,6 +34,7 @@ pub(crate) struct RecoveryMeta {
     pub seed: Option<u32>,
     pub originals: Vec<(Id, PathBuf)>,
     pub text_sources: Vec<Id>,
+    pub workflow: Option<crate::render::WorkflowTrace>,
     pub prior: Option<PathBuf>,
     pub previous_prompt: String,
 }
@@ -155,17 +156,36 @@ impl Session {
         if !entry.has_relative_paths() {
             return Err("任务记录包含非法路径，已拒绝恢复".into());
         }
-        let profile = self
-            .services
-            .resolve(cap, Some(&entry.service_id))
-            .map_err(|_| {
-                format!(
-                    "找不到可用服务 {} 或该服务已停用/不支持{}",
-                    entry.service_id,
-                    cap.label()
-                )
-            })?
-            .clone();
+        let profile = if let Some(binding) = &entry.workflow {
+            // A retired version may still own an accepted task. Use the
+            // original connection only and never fall back to a new graph.
+            if self.services.issue.is_some()
+                || binding.plan.capability != cap
+                || Some(binding.plan.model_id.as_str()) != entry.model_id.as_deref()
+            {
+                return Err("原任务缺少可核对的模型或工作流，请先恢复原配置".into());
+            }
+            self.services
+                .profiles()
+                .iter()
+                .find(|p| {
+                    p.enabled
+                        && p.driver == crate::generation::Driver::Comfyui
+                        && p.id == entry.service_id
+                })
+                .ok_or("原任务的 ComfyUI 连接不可用，请先恢复原配置")?
+        } else {
+            self.services
+                .resolve(cap, Some(&entry.service_id))
+                .map_err(|_| {
+                    format!(
+                        "找不到可用服务 {} 或该服务已停用/不支持{}",
+                        entry.service_id,
+                        cap.label()
+                    )
+                })?
+        }
+        .clone();
         if cap.audio() && profile.driver != crate::generation::Driver::Plugin {
             return Err("该音频服务不支持只读任务恢复查询，请勿重复提交".into());
         }
@@ -175,6 +195,16 @@ impl Session {
             .get(&entry.service_id, &ext_id)
             .cloned()
             .ok_or("缺少本地任务凭据记录，无法校验账号归属，已拒绝恢复")?;
+        if entry.workflow.is_some()
+            && (entry.model_id.as_deref() != Some(gen_receipt.model.as_str())
+                || entry.idempotency_key.as_deref() != Some(gen_receipt.idempotency_key.as_str())
+                || gen_receipt.idempotency_key.is_empty()
+                || gen_receipt.driver != profile.driver
+                || entry.service_id != gen_receipt.service_id
+                || gen_receipt.external_id != ext_id)
+        {
+            return Err("工作流任务与原回执不一致，已拒绝恢复".into());
+        }
         if let Some(ref expected) = entry.account_hash
             && expected != &gen_receipt.account_hash
         {
@@ -196,6 +226,7 @@ impl Session {
             seed: entry.seed,
             originals: originals.clone(),
             text_sources: entry.text_sources.clone(),
+            workflow: entry.workflow.clone(),
             prior: entry.prior.clone(),
             previous_prompt: entry.previous_prompt.clone(),
         };
@@ -246,66 +277,83 @@ impl Session {
         };
         let wake = self.wake.clone();
         self.jobs.note("正在只读核对外部任务…");
-        self.jobs.start(
-            reconcile_task_id,
-            stop,
-            dest,
-            wake,
-            move || match recover_task(&profile, &gen_receipt, cap, &stop_flag) {
-                Ok(Some(bytes)) => {
-                    if let Some(binding) = audio_binding {
-                        let origin = crate::audio::AudioOrigin {
-                            service_id: binding.service_id.clone(),
-                            model: Some(binding.model_id.clone()),
-                            capability: binding.capability,
-                            references: vec![],
-                            seed: None,
+        self.jobs
+            .start(reconcile_task_id, stop, dest, wake, move || {
+                match if let Some(trace) = &meta.workflow {
+                    crate::generation::recover_receipt_for_workflow(
+                        &profile,
+                        &gen_receipt,
+                        cap,
+                        &trace.plan,
+                        &stop_flag,
+                    )
+                } else {
+                    recover_task(&profile, &gen_receipt, cap, &stop_flag)
+                } {
+                    Ok(Some(bytes)) => {
+                        if let Some(binding) = audio_binding {
+                            let origin = crate::audio::AudioOrigin {
+                                service_id: binding.service_id.clone(),
+                                model: Some(binding.model_id.clone()),
+                                capability: binding.capability,
+                                references: vec![],
+                                seed: None,
+                            };
+                            let asset = crate::audio::finalize_audio_bytes(
+                                &root,
+                                &bytes,
+                                reconcile_task_id,
+                                binding.capability,
+                                binding.prompt.clone(),
+                                origin,
+                                &stop_flag,
+                            )?;
+                            return Ok(ResultMedia::Recovery(Box::new(
+                                RecoveryOutcome::ReadyAudio(Box::new((asset, binding))),
+                            )));
+                        }
+                        let media =
+                            materialize_media(&root, cap, &bytes, reconcile_task_id, &stop_flag)?;
+                        let origin = Origin {
+                            service_id: meta.service_id,
+                            model: meta.model_id.filter(|m| !m.trim().is_empty()),
+                            capability: cap,
+                            references: meta
+                                .originals
+                                .iter()
+                                .filter(|(id, _)| {
+                                    meta.workflow
+                                        .as_ref()
+                                        .is_none_or(|w| !w.is_motion_or_sound(*id))
+                                })
+                                .map(|(id, _)| *id)
+                                .collect(),
+                            workflow: meta.workflow,
+                            text_reference_ids: meta.text_sources,
+                            seed: meta.seed,
                         };
-                        let asset = crate::audio::finalize_audio_bytes(
-                            &root,
-                            &bytes,
-                            reconcile_task_id,
-                            binding.capability,
-                            binding.prompt.clone(),
+                        let generated = Generated {
+                            node: node_id,
+                            originals: meta.originals,
+                            prior: meta.prior,
+                            previous_prompt: meta.previous_prompt,
                             origin,
-                            &stop_flag,
-                        )?;
-                        return Ok(ResultMedia::Recovery(Box::new(
-                            RecoveryOutcome::ReadyAudio(Box::new((asset, binding))),
-                        )));
+                            prompt: meta.prompt,
+                            media,
+                        };
+                        Ok(ResultMedia::Recovery(Box::new(RecoveryOutcome::Ready(
+                            Box::new(generated),
+                        ))))
                     }
-                    let media =
-                        materialize_media(&root, cap, &bytes, reconcile_task_id, &stop_flag)?;
-                    let origin = Origin {
-                        service_id: meta.service_id,
-                        model: meta.model_id.filter(|m| !m.trim().is_empty()),
-                        capability: cap,
-                        references: meta.originals.iter().map(|(id, _)| *id).collect(),
-                        text_reference_ids: meta.text_sources,
-                        seed: meta.seed,
-                    };
-                    let generated = Generated {
-                        node: node_id,
-                        originals: meta.originals,
-                        prior: meta.prior,
-                        previous_prompt: meta.previous_prompt,
-                        origin,
-                        prompt: meta.prompt,
-                        media,
-                    };
-                    Ok(ResultMedia::Recovery(Box::new(RecoveryOutcome::Ready(
-                        Box::new(generated),
-                    ))))
+                    Ok(None) => Ok(ResultMedia::Recovery(Box::new(
+                        RecoveryOutcome::StillRunning,
+                    ))),
+                    Err(err) => Ok(ResultMedia::Recovery(Box::new(RecoveryOutcome::Error {
+                        code: err.code,
+                        message: err.message,
+                    }))),
                 }
-                Ok(None) => Ok(ResultMedia::Recovery(Box::new(
-                    RecoveryOutcome::StillRunning,
-                ))),
-                Err(err) => Ok(ResultMedia::Recovery(Box::new(RecoveryOutcome::Error {
-                    code: err.code,
-                    message: err.message,
-                }))),
-            },
-        );
+            });
         if let Some(r) = self.jobs.receipts.back_mut() {
             r.service_id = Some(svc_id);
             r.external_id = Some(ext_copy);

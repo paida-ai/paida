@@ -40,6 +40,7 @@ impl Picker {
         let tag = CHOICES[i].0;
         if s.board.get(self.id).is_some_and(|node| node.tag != tag) {
             s.edit(Operation::Text(Text {
+                shot: None,
                 node_id: self.id,
                 title: None,
                 prompt: None,

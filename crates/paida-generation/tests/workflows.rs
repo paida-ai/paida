@@ -1,0 +1,16 @@
+//! Protocol and preflight invariants for typed ComfyUI models.
+#[path = "workflows/analysis.rs"]
+mod analysis;
+#[path = "workflows/fixtures.rs"]
+mod fixtures;
+#[path = "workflows/h3.rs"]
+mod h3;
+#[path = "workflows/media.rs"]
+mod media;
+#[path = "workflows/models.rs"]
+mod models;
+#[path = "workflows/plans.rs"]
+mod plans;
+#[path = "workflows/protocol.rs"]
+mod protocol;
+mod support;

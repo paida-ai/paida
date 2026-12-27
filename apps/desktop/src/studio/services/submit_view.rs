@@ -1,9 +1,11 @@
 //! Read-only confirmation dialog and canvas generate controls.
 //! Reads solely from cached `Review` metadata; never invokes QuickJS during draw.
+mod materials;
 use super::media_options::{MediaConstraints, format_quote_for_count};
 use super::submit::{Review, eligible_models};
 use super::submit_sources;
 use super::*;
+use materials::{references, shot_editor, shot_options};
 use paida_feature_connect::QuoteState;
 use paida_generation::{Catalogue, Profile};
 
@@ -117,137 +119,6 @@ fn provider_box(reg: &Catalogue, r: &Review, provider: Option<&Profile>, w: f32,
     boxx
 }
 
-fn references(s: &Studio, r: &Review, w: f32, compact: bool) -> El {
-    let title = match r.operation {
-        Some(Capability::Panorama) => "发送投影图与补全区域蒙版，原图保留".to_owned(),
-        Some(_) => "发送完整原图与修改区域蒙版，原图保留".to_owned(),
-        None if !r.text_choices.is_empty() => format!(
-            "已选 {} 条文字 · {} 张图片    点击切换，按编号发送，连线保持不变",
-            r.text_ids.len(),
-            r.uploads.len()
-        ),
-        None if r.available.is_empty() => "仅发送提示词与生成参数".into(),
-        None => format!(
-            "发送 {} 张参考图  ·  点击切换，按选择顺序发送",
-            r.uploads.len()
-        ),
-    };
-    let total = r.text_choices.len() + r.available.len();
-    let title = if total > 6 {
-        format!(
-            "{title}　·　第 {} / {} 页",
-            r.first / 6 + 1,
-            total.div_ceil(6)
-        )
-    } else {
-        title
-    };
-    let tile_y = if compact { 22. } else { 26. };
-    let tile_h = if compact { 52. } else { 57. };
-    let mut panel = el()
-        .size(w, tile_y + tile_h + 6.)
-        .child(label(title, 12.5, DIM).absolute(0., 0.));
-    let text_count = r.text_choices.len();
-    if r.available.is_empty() && text_count == 0 {
-        return panel.child(
-            el().absolute(0., tile_y)
-                .size(w, tile_h)
-                .radius(10.)
-                .fill(c(tone::SURF))
-                .center()
-                .child(label("要使用参考图，请返回画布连接图片节点。", 12.5, DIM)),
-        );
-    }
-    let sources = r.text_choices.iter().chain(&r.available);
-    for (i, &id) in sources.skip(r.first).take(6).enumerate() {
-        if i + r.first < text_count {
-            panel = panel.child(
-                submit_sources::text_tile(s, r, id, 71., tile_h).absolute(i as f32 * 81., tile_y),
-            );
-            continue;
-        }
-        let Some(n) = s.session.board.get(id) else {
-            continue;
-        };
-        let Some(path) = n.image.as_ref() else {
-            continue;
-        };
-        let idx = r.uploads.iter().position(|v| *v == id);
-        let mut tile = el()
-            .key(format!("ref-{id}"))
-            .label(n.title.clone())
-            .button_role()
-            .disabled(r.operation.is_some())
-            .size(71., tile_h)
-            .radius(10.)
-            .fill(c(tone::PAPER))
-            .absolute(i as f32 * 81., tile_y)
-            .child(
-                el().absolute(2., 2.)
-                    .size(67., tile_h - 4.)
-                    .clip_rounded(8.)
-                    .pixels_fit(&s.still_card(id, path, 360.), SurfaceFit::Fill),
-            );
-        if let Some(order) = idx {
-            let badge = if r.kind == Kind::Video
-                && r.video_mode == paida_core::render::VideoMode::FirstLastFrame
-            {
-                match order {
-                    0 => "首".to_owned(),
-                    1 => "尾".to_owned(),
-                    _ => (order + 1).to_string(),
-                }
-            } else {
-                (order + 1).to_string()
-            };
-            tile = tile.border(2., c(tone::BLUE)).child(
-                el().size(19., 19.)
-                    .radius(9.5)
-                    .center()
-                    .absolute(47., 5.)
-                    .fill(c(tone::BLUE))
-                    .child(label(badge, 12., tone::ON_PRIMARY)),
-            );
-        } else {
-            tile = tile.child(
-                el().size(71., tile_h)
-                    .radius(10.)
-                    .fill(c(tone::SHADE).alpha(0.45)),
-            );
-        }
-        if r.operation.is_none() {
-            tile = tile
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                    let services = s.session.services.clone();
-                    active(s).toggle(id, &services);
-                    s.refresh_review_plan();
-                    tx.instant();
-                });
-        }
-        panel = panel.child(tile);
-    }
-    if text_count + r.available.len() > 6 {
-        if r.first > 0 {
-            panel = panel.child(
-                icon("ref-back", "left", "上一组", false, |s, _| {
-                    active(s).first -= 6
-                })
-                .absolute(w - 77., tile_y + 10.),
-            );
-        }
-        if r.first + 6 < text_count + r.available.len() {
-            panel = panel.child(
-                icon("ref-more", "right", "下一组", false, |s, _| {
-                    active(s).first += 6
-                })
-                .absolute(w - 38., tile_y + 10.),
-            );
-        }
-    }
-    panel
-}
-
 fn pill_btn(
     key: String,
     text: String,
@@ -275,7 +146,7 @@ fn pill_btn(
         .on_press(on_press)
 }
 
-fn video_mode_row(r: &Review, w: f32) -> El {
+fn video_mode_row(s: &Studio, r: &Review, w: f32) -> El {
     let mut mode_row = row()
         .size(w, 28.)
         .gap(6.)
@@ -287,18 +158,21 @@ fn video_mode_row(r: &Review, w: f32) -> El {
             paida_core::render::VideoMode::FirstLastFrame => "review-mode-first_last_frame",
             paida_core::render::VideoMode::Reference => "review-mode-reference",
         };
-        mode_row = mode_row.child(pill_btn(
-            key.into(),
-            mode.label().into(),
-            format!("切换为{}模式", mode.label()),
-            on,
-            move |s, tx| {
-                let services = s.session.services.clone();
-                active(s).set_video_mode(mode, &services);
-                s.refresh_review_plan();
-                tx.instant();
-            },
-        ));
+        mode_row = mode_row.child(
+            pill_btn(
+                key.into(),
+                mode.label().into(),
+                format!("切换为{}模式", mode.label()),
+                on,
+                move |s, tx| {
+                    let services = s.session.services.clone();
+                    active(s).set_video_mode(mode, &services);
+                    s.refresh_review_plan();
+                    tx.instant();
+                },
+            )
+            .disabled(!r.mode_allowed(&s.session.services, mode)),
+        );
     }
     if r.video_mode == paida_core::render::VideoMode::FirstLastFrame && r.uploads.len() == 2 {
         mode_row = mode_row.child(pill_btn(
@@ -425,6 +299,9 @@ fn options_panel(
         return (el().size(w, 30.).child(model_bar.absolute(0., 0.)), 30.);
     }
 
+    if r.typed(&s.session.services) {
+        return shot_options(s, r, model_bar, w);
+    }
     let mut rows: Vec<El> = vec![model_bar];
     let is_video_batch = r.kind == Kind::Video;
     let legal_durs = constraints
@@ -439,7 +316,7 @@ fn options_panel(
     let show_audio = constraints.is_some_and(|c| c.supports_audio_toggle);
 
     if is_video_batch {
-        rows.push(video_mode_row(r, w));
+        rows.push(video_mode_row(s, r, w));
 
         let pending = s.session.jobs.generating_all(r.id).len() as u32;
         let remaining = 4u32.saturating_sub(pending);
@@ -616,7 +493,11 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
     if r.preview_open {
         return submit_sources::preview(s, r, w, h);
     }
+    if r.binding.editor {
+        return shot_editor(s, r, w, h);
+    }
     let reg = &s.session.services;
+    let typed = r.typed(reg);
     let cap = r.capability(reg);
     let provider = reg.resolve(cap, r.selected.as_deref()).ok();
     let active_model = r.resolve_active(reg).ok().map(|(_, m)| m);
@@ -633,7 +514,7 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
     } else if is_video_batch {
         (
             el().size(inner, 30.)
-                .child(video_mode_row(r, inner).absolute(0., 0.)),
+                .child(video_mode_row(s, r, inner).absolute(0., 0.)),
             30.,
         )
     } else {
@@ -684,9 +565,7 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
         .child(provider_box(reg, r, provider, inner, box_h).absolute(26., box_y))
         .child(label("提示词", 12.5, DIM).absolute(26., prompt_lbl_y))
         .child(references(s, r, inner, compact).absolute(26., ref_y));
-    if !r.text_choices.is_empty()
-        || (r.operation.is_none() && paida_core::render::has_image_mentions(&r.prompt.text))
-    {
+    if r.operation.is_none() {
         dialog = dialog
             .child(submit_sources::preview_trigger().absolute(width - 134., prompt_lbl_y - 10.));
     }
@@ -706,12 +585,18 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
     } else {
         text_input(&r.prompt, TextStyle::new(15., 400.))
             .key("review-prompt")
-            .pill_colors(c(tone::ACCENT_SOFT), Some(c(tone::BLUE)))
+            .pill_style(shot_ui::marker_style(
+                &r.uploads,
+                &r.binding.videos,
+                &r.binding.audios,
+            ))
             .label("生成提示词")
-            .on_edit_opt(|s: &mut Studio| {
+            .on_edit_opt(move |s: &mut Studio| {
                 s.gen_ui.review.as_mut().map(|r| {
                     r.error.clear();
-                    if let Some(cache) = r.plan_cache.as_mut() {
+                    if typed {
+                        r.invalidate_plan();
+                    } else if let Some(cache) = r.plan_cache.as_mut() {
                         cache.plan_error = None;
                     }
                     &mut r.prompt
@@ -743,20 +628,23 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
         .as_ref()
         .map(|c| c.max_inputs_for(r.aspect_ratio.as_deref(), r.resolution.as_deref()))
         .or_else(|| provider.map(Profile::reference_limit));
-    let over_limit = ref_limit.is_some_and(|limit| r.uploads.len() > limit);
+    let over_limit = !typed && ref_limit.is_some_and(|limit| r.uploads.len() > limit);
     let pending_v = s.session.jobs.generating_all(r.id).len() as u32;
     let over_batch = is_video_batch && pending_v + r.count > 4;
     let cached = r.cached_quote(reg);
-    let invalid_tuple = constraints
-        .as_ref()
-        .is_some_and(|c| !c.is_valid_tuple(&r.tuple()));
+    let invalid_tuple = !typed
+        && constraints
+            .as_ref()
+            .is_some_and(|c| !c.is_valid_tuple(&r.tuple()));
     let model_blocked = r.model_error.is_some();
     let prompt_error = r.prompt_error(s);
     let blocked_plan_error = cached
         .and_then(|c| c.plan_error.as_deref())
         .filter(|_| r.has_description());
 
-    let message = if !r.error.is_empty() {
+    let message = if r.waiting() {
+        "正在本机检查视频与音频参考…".into()
+    } else if !r.error.is_empty() {
         r.error.clone()
     } else if let Some(ref err) = r.model_error {
         err.clone()
@@ -776,6 +664,15 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
         err.clone()
     } else if let Some(err) = blocked_plan_error {
         err.to_owned()
+    } else if typed {
+        if let Some(plan) = cached.and_then(|c| c.workflow.as_ref()) {
+            format!(
+                "{} · 费用未知，异常不自动重发",
+                shot_ui::plan_lines(plan).join(" · ")
+            )
+        } else {
+            "提示词或参数已更改，请重新预检".into()
+        }
     } else if let Some(p) = provider {
         let mut parts = Vec::new();
         if cap.mask() {
@@ -837,14 +734,17 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
             )
             .absolute(26., btn_y),
         );
-    let blocked = over_limit
+    let blocked = r.waiting()
+        || over_limit
         || over_batch
         || invalid_tuple
         || model_blocked
         || prompt_error.is_some()
         || blocked_plan_error.is_some();
     if blocked {
-        let block_label = if over_limit {
+        let block_label = if r.waiting() {
+            "正在预检"
+        } else if over_limit {
             "请调整参考图"
         } else if over_batch {
             "并发已满"
@@ -866,6 +766,21 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
                 .fill(c(tone::SLOT))
                 .child(label(block_label, 14., DIM))
                 .absolute(width - 178., btn_y - 2.),
+        );
+    } else if typed && cached.and_then(|c| c.workflow.as_ref()).is_none() {
+        dialog = dialog.child(
+            primary(
+                "review-refresh-plan",
+                "重新预检",
+                "check",
+                152.,
+                |s, tx| {
+                    active(s).invalidate_plan();
+                    s.refresh_review_plan();
+                    tx.instant();
+                },
+            )
+            .absolute(width - 178., btn_y - 2.),
         );
     } else if provider.is_some() {
         let send_label = if is_video_batch && r.count > 1 {

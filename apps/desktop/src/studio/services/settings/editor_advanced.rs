@@ -16,6 +16,10 @@ fn change(s: &mut Studio) -> &mut Form {
     s.gen_ui.editor.as_mut().expect("service editor open")
 }
 
+fn show_defaults(f: &Form) -> bool {
+    f.shows_media_fallback() && (f.profile.driver != Driver::Comfyui || f.show_shared_graph)
+}
+
 pub(super) fn render_advanced_collapse(
     f: &Form,
     w: f32,
@@ -24,7 +28,8 @@ pub(super) fn render_advanced_collapse(
 ) -> El {
     let summary_hint = match f.domain {
         ProviderKind::Text => "自定义鉴权请求头",
-        ProviderKind::Media if f.shows_media_fallback() => "鉴权头、域名白名单、默认规格与能力",
+        ProviderKind::Media if show_defaults(f) => "鉴权头、域名白名单、默认规格与能力",
+        ProviderKind::Media if f.profile.driver == Driver::Comfyui => "鉴权头与下载白名单",
         ProviderKind::Media => "鉴权头、下载白名单与扩展参数",
     };
     let toggle = row()
@@ -201,7 +206,7 @@ pub(super) fn render_advanced_collapse(
         }
 
         // 4. Model-less fallback specs & capabilities (Custom / ComfyUI / Tela with 0 models only)
-        if f.shows_media_fallback() {
+        if show_defaults(f) {
             let quarter = ((inner - 24.) / 4.).max(40.);
             section = section
                 .child(

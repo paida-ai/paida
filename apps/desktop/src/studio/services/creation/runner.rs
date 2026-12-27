@@ -1,13 +1,12 @@
 //! Background worker for standalone generation. Stores results only in the
 //! controlled temporary cache outside any project folder; never auto-resends.
 use super::super::CreateMode;
-use super::{ActiveJob, HistoryEntry, HistoryStatus, StandaloneRecoverable, resolve_selection};
+use super::{ActiveJob, HistoryEntry, HistoryStatus, RefKind, StandaloneRecoverable};
 use crate::studio::{Studio, tasks::sanitize_text};
 use paida_core::jobs::{JournalEntry, TaskJournal, TaskScope, task_journal_path};
 use paida_generation::{
-    AudioControl, ErrorKind, GenParams, Input, ReceiptStatus, ReceiptStore, RequestExtras,
-    generate_with, idempotency_key_with_extras, receipts_path,
-    recover_receipt_for_capability as recover_task,
+    ErrorKind, ReceiptStatus, ReceiptStore, generate_with, idempotency_key_with_extras,
+    receipts_path, recover_receipt_for_capability as recover_task, workflow_idempotency_key,
 };
 use rune::Tx;
 use std::{
@@ -26,6 +25,7 @@ pub(in crate::studio) enum RecoverEvent {
     Ready {
         temp_path: PathBuf,
         poster_path: Option<PathBuf>,
+        playback: Option<super::preview::VideoSource>,
         ext: &'static str,
         byte_len: usize,
     },
@@ -74,6 +74,7 @@ pub(super) enum JobEvent {
     Done {
         temp_path: std::path::PathBuf,
         poster_path: Option<std::path::PathBuf>,
+        playback: Option<super::preview::VideoSource>,
         ext: &'static str,
         byte_len: usize,
     },
@@ -105,89 +106,78 @@ pub(super) fn detect_extension(bytes: &[u8], video: bool) -> &'static str {
 }
 
 pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
-    if s.gen_ui.creation.active_job.is_some() {
+    if s.gen_ui.creation.active_job.is_some() || s.gen_ui.creation.wire_open {
         return;
     }
-    let frozen = s.gen_ui.creation.frozen_review.take();
-    let (profile, model, prompt, cap, params, frozen_seed) = if let Some(fr) = frozen {
-        let Some(profile) = s
-            .session
-            .services
-            .profiles()
-            .iter()
-            .find(|p| p.id == fr.service_id && p.enabled)
-            .cloned()
-        else {
-            s.gen_ui.creation.confirm_open = false;
-            s.gen_ui.creation.error = Some("所选服务已变更或停用，请重新确认".into());
-            return;
-        };
-        let Ok(model) = profile.select_model(fr.capability, Some(&fr.model_id)) else {
-            s.gen_ui.creation.confirm_open = false;
-            s.gen_ui.creation.error = Some("所选模型已变更或不可用，请重新确认".into());
-            return;
-        };
-        (profile, model, fr.prompt, fr.capability, fr.params, fr.seed)
-    } else {
-        let Some((profile, model)) = resolve_selection(s) else {
-            s.gen_ui.creation.confirm_open = false;
-            s.gen_ui.creation.error = Some("没有可用的生成服务".into());
-            return;
-        };
-        let cs = &s.gen_ui.creation;
-        (
-            profile.clone(),
-            model,
-            cs.prompt.text.trim().to_owned(),
-            cs.params.capability,
-            cs.params.clone(),
-            None,
-        )
-    };
     let cs = &mut s.gen_ui.creation;
-    let mode = cs.mode;
-    let images: Vec<Vec<u8>> = cs.refs.iter().map(|r| r.bytes.clone()).collect();
-    let last_frame = cs.last_frame.as_ref().map(|r| r.bytes.clone());
-    let generate_audio = if cap.video() && model.audio_control == AudioControl::Toggle {
-        params.generate_audio
-    } else {
-        None
+    cs.confirm_open = false;
+    let Some(fr) = cs.frozen_review.take() else {
+        cs.error = Some("创作内容已变化，请重新预检".into());
+        return;
     };
-    let model_id = model.id.clone();
+    if !fr.unchanged(cs) {
+        cs.error = Some("素材、提示词或参数已变更，请重新预检".into());
+        return;
+    }
+    let Some(profile) = s
+        .session
+        .services
+        .profiles()
+        .iter()
+        .find(|p| p.id == fr.service_id && p.enabled)
+        .cloned()
+    else {
+        cs.error = Some("所选服务已变更或停用，请重新确认".into());
+        return;
+    };
+    let prepared = match fr.request(&profile) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            cs.error = Some(error);
+            cs.error_kind = Some(ErrorKind::Rejected);
+            return;
+        }
+    };
+    let mut extras = prepared.extras;
+    let actual = prepared.request;
+    let cap = fr.capability;
+    let prompt = fr.prompt;
+    let params = fr.params;
+    let seed = fr.seed;
+    let mode = fr.mode;
+    let model_id = fr.model_id;
     let journal_id = paida_core::project::uid();
-    // Match canvas submissions. Bind the seed once at confirmation and reuse it
-    // across the request, idempotency key, and recovery journal.
-    let seed = frozen_seed.or_else(|| {
-        (profile.driver != paida_generation::Driver::Openai)
-            .then_some((journal_id % 2_147_483_647) as u32)
-    });
-    let effective_seconds = if cap.video() {
-        params.seconds.or(profile.seconds)
-    } else {
-        None
-    };
-    let idem = idempotency_key_with_extras(
+    let mut images = fr.shot.bytes(RefKind::Image);
+    // Include the distinct tail in the key, then return it to its own slot.
+    let tail = extras.last_frame.take();
+    let has_tail = tail.is_some();
+    images.extend(tail);
+    let base = idempotency_key_with_extras(
         &profile.id,
         &model_id,
         cap,
         &prompt,
-        params.dimensions.or(profile.size),
-        effective_seconds,
+        actual.size.or(profile.size),
+        if cap.video() {
+            actual.seconds.or(profile.seconds)
+        } else {
+            None
+        },
         seed,
         &images,
-        params.aspect_ratio.as_deref(),
-        params.resolution.as_deref(),
-        generate_audio,
+        actual.aspect_ratio.as_deref(),
+        actual.resolution.as_deref(),
+        actual.generate_audio,
     );
-    let model_override = super::super::submit::explicit_model_id(&profile, &model_id);
-    let extras = RequestExtras {
-        model_override,
-        aspect_ratio: params.aspect_ratio.clone(),
-        resolution: params.resolution.clone(),
-        generate_audio,
-        last_frame,
-        idempotency_key: Some(idem),
-    };
+    if has_tail {
+        extras.last_frame = images.pop();
+    }
+    extras.idempotency_key = Some(workflow_idempotency_key(
+        &base,
+        fr.workflow.as_ref(),
+        &extras.videos,
+        &extras.audios,
+    ));
     let id = cs.next_id;
     cs.next_id += 1;
     cs.confirm_open = false;
@@ -208,6 +198,16 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
             node_id: None,
             kind: Some(kind_str.into()),
             capability: Some(cap),
+            workflow: fr
+                .workflow
+                .clone()
+                .map(|plan| paida_core::render::WorkflowTrace {
+                    source_fingerprints: Default::default(),
+                    requested: Some(fr.shot.requested(&params)),
+                    plan,
+                    video_reference_ids: Vec::new(),
+                    audio_reference_ids: Vec::new(),
+                }),
             service_id: profile.id.clone(),
             model_id: Some(model_id.clone()),
             external_id: None,
@@ -233,15 +233,7 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
     let stop_worker = stop.clone();
     let (send, rx) = mpsc::channel();
     let wake = s.waker.clone();
-    let input = Input {
-        capability: cap,
-        prompt: prompt.clone(),
-        dimensions: params.dimensions,
-        seconds: params.seconds,
-        seed,
-        images,
-        mask: None,
-    };
+    let input = actual.into_input(images);
     let service_id = profile.id.clone();
     let temp_dir = cs.temp_dir.clone();
     std::thread::spawn(move || {
@@ -262,18 +254,15 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
                 let byte_len = bytes.len();
                 match store_temp(&temp_dir, id, ext, &bytes) {
                     Ok(temp_path) => {
-                        let poster_path = if is_video {
-                            let rel = std::path::PathBuf::from(format!("gen-{id}.{ext}"));
-                            crate::media::inspect_video(&temp_dir, rel, id)
-                                .ok()
-                                .map(|clip| temp_dir.join(clip.poster()))
-                                .filter(|p| p.is_file())
+                        let (poster_path, playback) = if is_video {
+                            super::preview::inspect(&temp_dir, &temp_path, id)
                         } else {
-                            None
+                            (None, None)
                         };
                         JobEvent::Done {
                             temp_path,
                             poster_path,
+                            playback,
                             ext,
                             byte_len,
                         }
@@ -303,6 +292,8 @@ pub(super) fn start(s: &mut Studio, tx: &mut Tx) {
         service_id,
         model_id,
         params,
+        shot: fr.shot,
+        workflow: fr.workflow,
         stop,
         rx,
         stage: "准备提交".into(),
@@ -358,6 +349,9 @@ pub(super) fn load_standalone_journal(s: &mut Studio) {
             });
             recovered.push(StandaloneRecoverable {
                 task_id: entry.task_id,
+                workflow: entry.workflow.as_ref().map(|w| w.plan.clone()),
+                requested: entry.workflow.as_ref().and_then(|w| w.requested.clone()),
+                shot: None,
                 mode,
                 capability,
                 prompt: entry.prompt.clone(),
@@ -398,10 +392,12 @@ pub(super) fn start_standalone_reconcile(s: &mut Studio, task_id: u64) {
         s.session.jobs.note("找不到独立生成任务记录");
         return;
     };
-    let Ok(profile) = s
+    let Some(profile) = s
         .session
         .services
-        .resolve(item.capability, Some(&entry.service_id))
+        .profiles()
+        .iter()
+        .find(|profile| profile.id == entry.service_id && profile.enabled)
         .cloned()
     else {
         s.session
@@ -438,24 +434,32 @@ pub(super) fn start_standalone_reconcile(s: &mut Studio, task_id: u64) {
     let is_video = item.mode == CreateMode::Video;
     s.session.jobs.note("正在只读核对独立生成任务…");
     std::thread::spawn(move || {
-        let ev = match recover_task(&profile, &receipt, item.capability, &stop_worker) {
+        let result = if let Some(trace) = &entry.workflow {
+            paida_generation::recover_receipt_for_workflow(
+                &profile,
+                &receipt,
+                item.capability,
+                &trace.plan,
+                &stop_worker,
+            )
+        } else {
+            recover_task(&profile, &receipt, item.capability, &stop_worker)
+        };
+        let ev = match result {
             Ok(Some(bytes)) => {
                 let ext = detect_extension(&bytes, is_video);
                 let byte_len = bytes.len();
                 match store_temp(&temp_dir, task_id, ext, &bytes) {
                     Ok(temp_path) => {
-                        let poster_path = if is_video {
-                            let rel = PathBuf::from(format!("gen-{task_id}.{ext}"));
-                            crate::media::inspect_video(&temp_dir, rel, task_id)
-                                .ok()
-                                .map(|clip| temp_dir.join(clip.poster()))
-                                .filter(|p| p.is_file())
+                        let (poster_path, playback) = if is_video {
+                            super::preview::inspect(&temp_dir, &temp_path, task_id)
                         } else {
-                            None
+                            (None, None)
                         };
                         RecoverEvent::Ready {
                             temp_path,
                             poster_path,
+                            playback,
                             ext,
                             byte_len,
                         }
@@ -529,7 +533,7 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                     external_id,
                 }) => {
                     job.stage = stage.to_owned();
-                    job.percent = percent;
+                    job.percent = percent.filter(|p| *p > 0);
                     if let Some(ext) = external_id {
                         let newly = job.external_id.as_deref() != Some(ext.as_str());
                         job.external_id = Some(ext.clone());
@@ -542,10 +546,11 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                 Ok(JobEvent::Done {
                     temp_path,
                     poster_path,
+                    playback,
                     ext,
                     byte_len,
                 }) => {
-                    finished = Some(Ok((temp_path, poster_path, ext, byte_len)));
+                    finished = Some(Ok((temp_path, poster_path, playback, ext, byte_len)));
                     break;
                 }
                 Ok(JobEvent::Failed { kind, message }) => {
@@ -584,7 +589,7 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
         let stopped = job.stop.load(Ordering::Acquire);
         let now = now_epoch_s();
         let entry = match outcome {
-            Ok((temp_path, poster_path, ext, byte_len)) => {
+            Ok((temp_path, poster_path, playback, ext, byte_len)) => {
                 s.gen_ui.creation.status = "生成完成，已暂存临时目录（未写入项目）".into();
                 s.gen_ui.creation.error = None;
                 s.gen_ui.creation.error_kind = None;
@@ -605,8 +610,10 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                     service_id: job.service_id,
                     model_id: job.model_id,
                     params: job.params,
+                    shot: Some(job.shot),
                     temp_path: Some(temp_path),
                     poster_path,
+                    playback,
                     extension: ext,
                     byte_len,
                     status: HistoryStatus::Succeeded,
@@ -659,6 +666,9 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                         0,
                         StandaloneRecoverable {
                             task_id: job.journal_id,
+                            workflow: job.workflow.clone(),
+                            requested: Some(job.shot.requested(&job.params)),
+                            shot: Some(job.shot.clone()),
                             mode: job.mode,
                             capability: job.params.capability,
                             prompt: job.prompt.clone(),
@@ -685,8 +695,10 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                     service_id: job.service_id,
                     model_id: job.model_id,
                     params: job.params,
+                    shot: Some(job.shot),
                     temp_path: None,
                     poster_path: None,
+                    playback: None,
                     extension: if job.mode == CreateMode::Video {
                         "mp4"
                     } else {
@@ -709,6 +721,9 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
             if let Some(old) = s.gen_ui.creation.history.pop() {
                 if let Some(p) = old.temp_path {
                     let _ = fs::remove_file(p);
+                }
+                if let Some(video) = old.playback {
+                    let _ = fs::remove_file(video.path);
                 }
                 if let Some(p) = old.poster_path {
                     let _ = fs::remove_file(p);
@@ -744,6 +759,7 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
             RecoverEvent::Ready {
                 temp_path,
                 poster_path,
+                playback,
                 ext,
                 byte_len,
             } => {
@@ -755,11 +771,7 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                     .position(|r| r.task_id == tid)
                 {
                     let item = s.gen_ui.creation.recoverable.remove(pos);
-                    let params = if item.mode == CreateMode::Video {
-                        GenParams::video_default()
-                    } else {
-                        GenParams::image_default()
-                    };
+                    let (params, shot) = item.recovered_draft();
                     s.gen_ui.creation.history.insert(
                         0,
                         HistoryEntry {
@@ -769,8 +781,10 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                             service_id: item.service_id,
                             model_id: item.model_id,
                             params,
+                            shot,
                             temp_path: Some(temp_path),
                             poster_path,
+                            playback,
                             extension: ext,
                             byte_len,
                             status: HistoryStatus::Succeeded,
@@ -779,7 +793,9 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                             handed_off_node: None,
                         },
                     );
-                    s.gen_ui.creation.selected_history = Some(tid);
+                    if s.gen_ui.creation.mode == item.mode {
+                        s.gen_ui.creation.selected_history = Some(tid);
+                    }
                 }
                 mutate_journal(|j| {
                     if let Some(e) = j.get_mut(tid) {

@@ -133,6 +133,13 @@ pub fn generate_with_local_receipt(
     }
     if input.images.iter().map(Vec::len).sum::<usize>()
         + input.mask.as_ref().map_or(0, Vec::len)
+        + extras.map_or(0, |e| {
+            e.videos
+                .iter()
+                .chain(&e.audios)
+                .map(Vec::len)
+                .sum::<usize>()
+        })
         + extras
             .and_then(|e| e.last_frame.as_ref())
             .map_or(0, Vec::len)
@@ -149,6 +156,25 @@ pub fn generate_with_local_receipt(
             extras.and_then(|e| e.model_override.as_deref()),
         )
         .map_err(|m| GenError::rejected("preflight_failed", m))?;
+    let default_extras = RequestExtras::default();
+    let opts = extras.unwrap_or(&default_extras);
+    let plan = if profile.workflows.is_empty() {
+        None
+    } else {
+        super::resolve_plan(
+            profile,
+            input.capability,
+            input.images.len(),
+            input.dimensions,
+            input.seconds,
+            opts,
+        )
+        .map_err(|m| GenError::rejected("preflight_failed", m))?
+    };
+    if let Some(ref plan) = plan {
+        plan.resolve_seed(input.seed)
+            .map_err(|m| GenError::rejected("preflight_failed", m))?;
+    }
     let model_id = if !profile.models.is_empty()
         || extras.and_then(|e| e.model_override.as_deref()).is_some()
     {
@@ -163,7 +189,7 @@ pub fn generate_with_local_receipt(
             if let Some(last) = extras.and_then(|e| e.last_frame.as_ref()) {
                 key_images.push(last.clone());
             }
-            idempotency_key_with_extras(
+            let base = idempotency_key_with_extras(
                 &profile.id,
                 model_id,
                 input.capability,
@@ -175,7 +201,8 @@ pub fn generate_with_local_receipt(
                 extras.and_then(|e| e.aspect_ratio.as_deref()),
                 extras.and_then(|e| e.resolution.as_deref()),
                 extras.and_then(|e| e.generate_audio),
-            )
+            );
+            super::workflow_idempotency_key(&base, plan.as_ref(), &opts.videos, &opts.audios)
         });
     let receipt_file = receipts_path().ok();
     event_loop()?.block_on(async {
@@ -195,7 +222,7 @@ pub fn generate_with_local_receipt(
         wire.note("提交到生成服务", None);
         let run = async {
             match profile.driver {
-                Driver::Comfyui => super::comfy::execute(&wire, &input).await,
+                Driver::Comfyui => super::comfy::execute(&wire, &input, plan.as_ref()).await,
                 Driver::Custom => super::custom::execute(&wire, &input).await,
                 Driver::Openai | Driver::Tela => super::compatible::execute(&wire, &input).await,
                 Driver::Plugin => {
@@ -278,7 +305,7 @@ pub fn recover_receipt(
     receipt: &Receipt,
     stop: &AtomicBool,
 ) -> std::result::Result<Option<Vec<u8>>, GenError> {
-    recover_receipt_inner(profile, receipt, None, stop)
+    recover_receipt_inner(profile, receipt, None, None, stop)
 }
 
 /// Reconcile with the original journal capability so a ComfyUI preview image
@@ -289,13 +316,27 @@ pub fn recover_receipt_for_capability(
     capability: Capability,
     stop: &AtomicBool,
 ) -> std::result::Result<Option<Vec<u8>>, GenError> {
-    recover_receipt_inner(profile, receipt, Some(capability), stop)
+    recover_receipt_inner(profile, receipt, Some(capability), None, stop)
+}
+
+/// GET-only recovery for an approved, versioned workflow. A retired version
+/// may finish its pending tasks, but cannot submit another one. Never switch
+/// a historical job to the current preset or to a legacy graph.
+pub fn recover_receipt_for_workflow(
+    profile: &Profile,
+    receipt: &Receipt,
+    capability: Capability,
+    workflow: &crate::WorkflowPlan,
+    stop: &AtomicBool,
+) -> std::result::Result<Option<Vec<u8>>, GenError> {
+    recover_receipt_inner(profile, receipt, Some(capability), Some(workflow), stop)
 }
 
 fn recover_receipt_inner(
     profile: &Profile,
     receipt: &Receipt,
     capability: Option<Capability>,
+    workflow: Option<&crate::WorkflowPlan>,
     stop: &AtomicBool,
 ) -> std::result::Result<Option<Vec<u8>>, GenError> {
     check_stop(stop).map_err(|m| GenError::rejected("cancelled", m))?;
@@ -334,8 +375,36 @@ fn recover_receipt_inner(
             "默认模型已变更且与任务记录不符，跳过恢复查询",
         ));
     }
+    let output = workflow
+        .map(|plan| {
+            if profile.driver != Driver::Comfyui
+                || Some(plan.capability) != capability
+                || !plan.capability.picture()
+                || receipt.model != plan.model_id
+                || receipt.external_id.is_empty()
+                || receipt.external_id.len() > 240
+                || matches!(receipt.external_id.as_str(), "." | "..")
+                || !receipt
+                    .external_id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".-_:".contains(&c))
+            {
+                return Err(GenError::rejected(
+                    "workflow_mismatch",
+                    "原工作流与任务的模型、能力或任务标识不匹配，未查询",
+                ));
+            }
+            crate::flow::recovery_output(profile, plan)
+                .map_err(|m| GenError::rejected("workflow_mismatch", m))
+        })
+        .transpose()?;
     let receipt_file = receipts_path().ok();
     let expected = match profile.driver {
+        Driver::Comfyui if output.is_some() => Some(if capability.is_some_and(Capability::video) {
+            MediaKind::Video
+        } else {
+            MediaKind::Image
+        }),
         Driver::Plugin => Some(super::plugin::media_kind_for_model(profile, &receipt.model)),
         Driver::Comfyui => super::comfy::recovery_kind(profile, &receipt.model, capability)?,
         _ => Some(MediaKind::Video),
@@ -395,8 +464,14 @@ fn recover_receipt_inner(
                 }
                 Driver::Custom => super::custom::recover(&wire, &receipt.external_id, &state).await,
                 Driver::Comfyui => {
-                    super::comfy::result_from_history(&wire, &receipt.external_id, &state, expected)
-                        .await
+                    super::comfy::result_from_history(
+                        &wire,
+                        &receipt.external_id,
+                        &state,
+                        expected,
+                        output.as_deref(),
+                    )
+                    .await
                 }
                 Driver::Plugin => unreachable!(),
             },

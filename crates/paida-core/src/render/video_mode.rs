@@ -97,17 +97,77 @@ pub fn capability_for_services(
     Ok(cap)
 }
 
+/// The two anchor positions and the three independent reference lists have
+/// different meanings even if there happens to be exactly one picture.
+/// Keep the legacy implicit image-to-video path for callers without a mode.
+#[allow(clippy::too_many_arguments)]
+pub fn capability_for_request(
+    services: &Catalogue,
+    service_id: Option<&str>,
+    model: Option<&str>,
+    kind: Kind,
+    image_count: usize,
+    video_count: usize,
+    audio_count: usize,
+    video_mode: Option<VideoMode>,
+) -> Result<Capability> {
+    let has_av = video_count != 0 || audio_count != 0;
+    if has_av {
+        if kind != Kind::Video || video_mode == Some(VideoMode::FirstLastFrame) {
+            return Err("视频或音频素材仅用于全能参考，请清空这些引用或切换模式".into());
+        }
+        if video_count > 3 || audio_count > 3 {
+            return Err("全能参考最多使用 3 段视频和 3 段音频".into());
+        }
+        return Ok(Capability::ReferenceToVideo);
+    }
+    let cap = capability_for(kind, image_count, video_mode)?;
+    if kind == Kind::Video && image_count > 0 && video_mode != Some(VideoMode::FirstLastFrame) {
+        let refs = services.resolve_model(Capability::ReferenceToVideo, service_id, model);
+        if image_count == 1 && video_mode == Some(VideoMode::Reference) {
+            let typed = |cap| {
+                services
+                    .resolve_model(cap, service_id, model)
+                    .is_ok_and(|(p, m)| p.has_model_routes(&m.id))
+            };
+            if typed(Capability::ReferenceToVideo) || typed(Capability::ImageToVideo) {
+                // A disabled reference workflow must not silently become a first frame.
+                return Ok(Capability::ReferenceToVideo);
+            }
+        }
+        if image_count > 1
+            && refs.is_err()
+            && let Ok((profile, entry)) =
+                services.resolve_model(Capability::ImageToVideo, service_id, model)
+            && !profile.has_model_routes(&entry.id)
+        {
+            // Older catalogue entries advertised a single multi-image ability.
+            return Ok(Capability::ImageToVideo);
+        }
+    }
+    Ok(cap)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn capability_resolution_covers_reference_and_first_last_frame() {
-        assert_eq!(capability_for(Kind::Image, 0, None).unwrap(), Capability::Image);
-        assert_eq!(capability_for(Kind::Image, 2, None).unwrap(), Capability::Edit);
+        assert_eq!(
+            capability_for(Kind::Image, 0, None).unwrap(),
+            Capability::Image
+        );
+        assert_eq!(
+            capability_for(Kind::Image, 2, None).unwrap(),
+            Capability::Edit
+        );
         assert!(capability_for(Kind::Image, 1, Some(VideoMode::FirstLastFrame)).is_err());
 
-        assert_eq!(capability_for(Kind::Video, 0, None).unwrap(), Capability::Video);
+        assert_eq!(
+            capability_for(Kind::Video, 0, None).unwrap(),
+            Capability::Video
+        );
         assert_eq!(
             capability_for(Kind::Video, 1, Some(VideoMode::Reference)).unwrap(),
             Capability::ImageToVideo

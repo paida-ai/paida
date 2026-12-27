@@ -1,10 +1,10 @@
 //! Main layout for the standalone Image/Video generation page.
 //! 1:1 restoration of the 05 prototype with real `paida-generation` preflight and handoff.
-use super::super::media_options::format_quote_for_count;
-use super::super::{CreateMode, SettingsSection, widgets};
-use super::{CreatePopover, HistoryEntry, HistoryStatus, history, input, resolve_selection};
+use super::super::{CreateMode, widgets};
+use super::review::confirm_modal;
+use super::{CreatePopover, HistoryEntry, HistoryStatus, history, input, references, shot_ui};
 use crate::studio::Studio;
-use paida_generation::ErrorKind;
+use paida_generation::{Capability, ErrorKind};
 use paida_ui::{appearance::Elevation, controls, glyph::icon, paint::*, tokens::*};
 use rune::{El, SurfaceFit, el, row};
 
@@ -138,11 +138,13 @@ pub(super) fn render(s: &Studio, w: f32, h: f32) -> El {
             controls::tool(
                 "create-settings-btn",
                 "settings",
-                "模型设置",
+                "设置当前模型",
                 38.,
                 metrics::ROW,
                 controls::Style::Plain,
-                |s: &mut Studio, _| s.open_settings(SettingsSection::MediaModels),
+                |s: &mut Studio, _| {
+                    s.open_creation_model_settings();
+                },
             )
             .fill(c(PANEL))
             .border(space::HAIR, c(EDGE))
@@ -379,7 +381,11 @@ fn active_job_stage(job: &super::ActiveJob, w: f32, h: f32) -> El {
     let stage_w = (stage_h * 16. / 9.).min(w);
     let top = ((h - stage_h - 110.) * 0.5).max(58.);
     let sx = (w - stage_w) * 0.5;
-    let prog = job.percent.map(|p| format!(" {p}%")).unwrap_or_default();
+    let prog = job
+        .percent
+        .filter(|v| *v > 0)
+        .map(|p| format!(" {p}%"))
+        .unwrap_or_default();
     let meta = format!(
         "{}  ·  {}  ·  {}",
         job.model_id,
@@ -444,6 +450,16 @@ fn active_job_stage(job: &super::ActiveJob, w: f32, h: f32) -> El {
 fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
     let mut body = box_at(0., 0., w, h).clip_rounded(0.);
     if h < 265. {
+        if entry.status == HistoryStatus::Succeeded {
+            let x = (w - 316.) * 0.5;
+            let y = h * 0.55;
+            return body
+                .child(
+                    center("收起输入区可查看候选", font::BODY, LESS, 200., metrics::ROW)
+                        .absolute(x, y),
+                )
+                .child(super::save::button(s, entry, 116.).absolute(x + 200., y));
+        }
         return body.child(
             center("收起输入区可查看候选", font::BODY, LESS, w, 34.).absolute(0., h * 0.49),
         );
@@ -518,66 +534,7 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
             box_el
         }
         HistoryStatus::Succeeded => {
-            let kb = (entry.byte_len as f32 / 1024.).max(0.1);
-            let mut box_el = el()
-                .key(format!("create-result-{eid}"))
-                .size(stage_w, stage_h)
-                .absolute(sx, y)
-                .radius(radius::MENU)
-                .clip_rounded(radius::MENU)
-                .fill(c(MEDIA));
-            if let Some(poster) = &entry.poster_path
-                && poster.is_file()
-            {
-                let handle = s.pictures.file_resized(
-                    poster,
-                    [
-                        (stage_w * 2.).clamp(128., 1536.),
-                        (stage_h * 2.).clamp(128., 864.),
-                    ],
-                    1.,
-                    SurfaceFit::Fill,
-                );
-                if s.snapshot {
-                    let _ = handle.wait();
-                }
-                box_el = box_el.pixels_fit(handle.pixels(), SurfaceFit::Fill);
-            } else {
-                box_el = box_el.child(
-                    paida_ui::scenes::inspiration(true, 1, stage_w, stage_h).layer_opacity(0.65),
-                );
-            }
-            box_el
-                .child(
-                    box_at(0., stage_h * 0.68, stage_w, stage_h * 0.32).linear_gradient(
-                        std::f32::consts::PI,
-                        [(0., c(MEDIA).alpha(0.)), (1., c(MEDIA).alpha(0.62))],
-                    ),
-                )
-                .child(
-                    rect(
-                        (stage_w - 42.) * 0.5,
-                        (stage_h - 42.) * 0.5,
-                        42.,
-                        42.,
-                        21.,
-                        MEDIA,
-                    )
-                    .fill(c(MEDIA).alpha(0.55))
-                    .center()
-                    .child(icon("play", 20., ON_MEDIA)),
-                )
-                .child(
-                    label(
-                        format!(
-                            "{kb:.1} KiB · {} · 已暂存临时目录",
-                            entry.extension.to_ascii_uppercase()
-                        ),
-                        font::MICRO,
-                        ON_MEDIA_SECONDARY,
-                    )
-                    .absolute(14., stage_h - 28.),
-                )
+            super::preview::video(s, entry, stage_w, stage_h).absolute(sx, y)
         }
         HistoryStatus::Failed | HistoryStatus::Cancelled => {
             let rejected = entry.error_kind == Some(ErrorKind::Rejected);
@@ -672,12 +629,99 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
             .center()
             .child(icon("warning", 14., MUTED)),
     });
-    body = body.child(thumb_tile.absolute(sx, footer));
+    let use_image =
+        entry.mode == CreateMode::Image && entry.status == HistoryStatus::Succeeded && w >= 530.;
+    let actions = super::save::footer(w, stage_w, use_image);
+    let start = if entry.status == HistoryStatus::Succeeded {
+        actions.left
+    } else {
+        sx
+    };
+    body = body.child(thumb_tile.absolute(start, footer));
+    if use_image {
+        for (idx, (role, key, label, cap)) in [
+            (
+                CreatePopover::First,
+                "create-use-first",
+                "用作首帧",
+                Capability::ImageToVideo,
+            ),
+            (
+                CreatePopover::Last,
+                "create-use-last",
+                "设为尾帧",
+                Capability::FirstLastFrame,
+            ),
+            (
+                CreatePopover::CanvasRef,
+                "create-use-reference",
+                "全能参考",
+                Capability::ReferenceToVideo,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let available = s
+                .session
+                .services
+                .profiles()
+                .iter()
+                .filter(|p| p.enabled)
+                .any(|p| {
+                    let supports = |cap| {
+                        p.models_for(cap).iter().any(|m| {
+                            !shot_ui::typed(p, &m.id)
+                                || (p.supports_model_route(&m.id, cap)
+                                    && (cap != Capability::ReferenceToVideo
+                                        || p.model_slot_limit(
+                                            &m.id,
+                                            cap,
+                                            paida_generation::SlotKind::Image,
+                                        ) > 0))
+                        })
+                    };
+                    supports(cap)
+                        || (role == CreatePopover::First && supports(Capability::FirstLastFrame))
+                });
+            let item =
+                controls::action(key, label, 72., metrics::ROW, move |s: &mut Studio, tx| {
+                    references::reuse_result(s, eid, role, tx)
+                })
+                .disabled(!available)
+                .radius(radius::ELEMENT)
+                .hover_fill(c(if available { ROW.hover } else { CANVAS }))
+                .press_fill(c(if available { ROW.pressed } else { CANVAS }))
+                .center()
+                .child(caption(
+                    label,
+                    font::CAPTION,
+                    font::MEDIUM,
+                    if available { INK } else { DISABLED },
+                ));
+            body = body.child(
+                paida_ui::hint::<Studio>(
+                    item,
+                    key,
+                    if available {
+                        "引用图片并打开视频草稿"
+                    } else {
+                        "暂无支持此模式的视频模型"
+                    },
+                )
+                .absolute(start + 66. + idx as f32 * 73., footer + 1.),
+            );
+        }
+    }
 
     let reuse = controls::button(
         "reuse-generation",
         "复用参数",
-        91.,
+        if entry.status == HistoryStatus::Succeeded {
+            actions.reuse_width
+        } else {
+            91.
+        },
         metrics::ROW,
         false,
         true,
@@ -695,11 +739,14 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
             }
         },
     );
-    let right_edge = sx + stage_w;
     if entry.status == HistoryStatus::Succeeded {
         let already = entry.handed_off_node.is_some();
         body = body
-            .child(reuse.absolute(right_edge - 230., footer + 1.))
+            .child(reuse.absolute(actions.reuse_x, footer + 1.))
+            .child(
+                super::save::button(s, entry, actions.save_width)
+                    .absolute(actions.save_x, footer + 1.),
+            )
             .child(
                 controls::button(
                     format!("create-to-canvas-{eid}"),
@@ -708,159 +755,17 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
                     } else {
                         "添加到画布"
                     },
-                    126.,
+                    actions.canvas_width,
                     metrics::ROW,
-                    true,
+                    s.session.storage.project.is_some(),
                     true,
                     move |s: &mut Studio, _| s.send_creation_to_canvas(eid),
                 )
-                .absolute(right_edge - 126., footer + 1.),
+                .absolute(actions.canvas_x, footer + 1.),
             );
     } else {
+        let right_edge = (sx + stage_w).max(315.).min(w);
         body = body.child(reuse.absolute(right_edge - 91., footer + 1.));
     }
     body
-}
-
-fn confirm_modal(s: &Studio, w: f32, h: f32) -> El {
-    let cs = &s.gen_ui.creation;
-    let frozen = cs.frozen_review.as_ref();
-    let (svc_name, model_id) = if let Some(fr) = frozen {
-        (fr.service_name.clone(), fr.model_id.clone())
-    } else {
-        resolve_selection(s)
-            .map(|(p, m)| (p.name.clone(), m.id))
-            .unwrap_or_else(|| ("未配置".into(), "未知".into()))
-    };
-    let params = frozen.map(|fr| &fr.params).unwrap_or(&cs.params);
-    let quote = frozen.map(|fr| &fr.quote).unwrap_or(&cs.quote);
-    let prompt_text = frozen
-        .map(|fr| fr.prompt.as_str())
-        .unwrap_or(cs.prompt.text.as_str());
-    let ref_count = frozen.map(|fr| fr.ref_count).unwrap_or(cs.refs.len());
-    let has_last_frame = frozen
-        .map(|fr| fr.has_last_frame)
-        .unwrap_or(cs.last_frame.is_some());
-    let mw = 480_f32.min(w - 40.);
-    let mh = 342_f32.min(h - 40.);
-    let output_summary = if cs.mode == CreateMode::Video {
-        let mut parts = vec![
-            params.aspect_ratio.as_deref().unwrap_or("默认").to_owned(),
-            params
-                .resolution
-                .as_deref()
-                .unwrap_or("默认清晰度")
-                .to_owned(),
-            format!("{} 秒", params.seconds.unwrap_or(5)),
-        ];
-        if let Some(on) = params.generate_audio {
-            parts.push(if on { "有声" } else { "静音" }.to_owned());
-        }
-        parts.join(" · ")
-    } else {
-        format!(
-            "{} · {} · {} 张",
-            params.aspect_ratio.as_deref().unwrap_or("默认"),
-            params.resolution.as_deref().unwrap_or("默认清晰度"),
-            params.count,
-        )
-    };
-    let ref_summary = if has_last_frame {
-        format!("{ref_count} 张参考图 + 尾帧")
-    } else {
-        format!("{ref_count} 张图片")
-    };
-    let mut dialog = el()
-        .key("create-confirm-dialog")
-        .role("dialog")
-        .label("确认发送生成请求")
-        .size(mw, mh)
-        .radius(radius::PANEL)
-        .fill(c(MENU))
-        .border(space::HAIR, c(OUTLINE))
-        .elevation(WINDOW_SHADOW)
-        .child(title("确认发送生成请求", font::TITLE, 24., 22.))
-        .child(
-            controls::tool(
-                "create-confirm-close",
-                "close",
-                "取消",
-                metrics::HIT,
-                metrics::HIT,
-                controls::Style::Plain,
-                |s: &mut Studio, _| {
-                    s.gen_ui.creation.confirm_open = false;
-                    s.gen_ui.creation.frozen_review = None;
-                },
-            )
-            .absolute(mw - 48., 16.),
-        )
-        .child(
-            label(prompt_text, font::CONTROL, INK)
-                .w(mw - 48.)
-                .wrap()
-                .single_line()
-                .truncate_fade()
-                .absolute(24., 62.),
-        );
-
-    let quote_text = format!(
-        "{}；异常不会自动重发",
-        format_quote_for_count(quote, params.count, false)
-    );
-    for (i, (k, v)) in [
-        ("服务", format!("{svc_name} · {model_id}")),
-        ("输出", output_summary),
-        ("参考", ref_summary),
-        ("费用", quote_text),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let ry = 104. + 42. * i as f32;
-        dialog = dialog
-            .child(border(24., ry - 8., mw - 48., space::HAIR))
-            .child(txt(k, font::BODY, MUTED, 24., ry + 4.))
-            .child(
-                txt(v, font::BODY, INK, 98., ry + 4.)
-                    .max_w(mw - 122.)
-                    .single_line()
-                    .truncate_fade(),
-            );
-    }
-
-    dialog = dialog
-        .child(
-            controls::button(
-                "create-confirm-cancel",
-                "返回调整",
-                102.,
-                metrics::ROW,
-                false,
-                true,
-                |s: &mut Studio, _| {
-                    s.gen_ui.creation.confirm_open = false;
-                    s.gen_ui.creation.frozen_review = None;
-                },
-            )
-            .absolute(24., mh - 56.),
-        )
-        .child(
-            controls::button(
-                "create-confirm-send",
-                "确认发送",
-                133.,
-                metrics::ROW,
-                true,
-                true,
-                |s: &mut Studio, tx| s.confirm_creation_submit(tx),
-            )
-            .absolute(mw - 157., mh - 56.),
-        );
-
-    el().size(w, h)
-        .absolute(0., 0.)
-        .fill(c(SCRIM).alpha(0.55))
-        .center()
-        .child(dialog)
 }

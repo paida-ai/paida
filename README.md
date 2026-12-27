@@ -1,4 +1,4 @@
-# 拍嗒 Paida · 桌面工作台 12.6
+# 拍嗒 Paida · 桌面工作台 12.7
 
 拍嗒是面向 AI 导演的单人桌面工作台。这个分支验证可替换的 Rune 界面、局部修改、全景场景、原生视频和独立项目服务。完整产品约定见[工作仓库](https://github.com/paida-ai/wrokspace)，首版发布要求见[视频节点 V1–V5](https://github.com/paida-ai/wrokspace/blob/main/docs/video-node.md)。
 
@@ -7,6 +7,13 @@
 [桌面外壳评审样板 05](examples/studio/README.md)使用独立的 Rune 窗口，可从空画布双击创建节点、拉线添加视频、配置试拍、切换标签和比较回片，再进入短剧、分镜和剪辑。支持独立的图片和视频生成页、资产侧栏和[日夜主题](ui/tokens/README.md)。样板只保存外观选择，其他演示操作只在本次运行期间保留。
 
 12 为工作台迭代编号，包版本沿用 0.1.4。建议先用副本打开旧项目。独立音频节点需要本版客户端，旧客户端可能拒绝打开或丢弃新增字段。
+
+## 12.7 · 在模型中配好工作流，按镜头创作
+
+1. 在「设置 → 媒体模型」添加 ComfyUI 连接。点「添加模型」，填写创作时要看到的模型名称和标识，选择用途并导入工作流。在「模型参数」里设好步数、引导强度等固定值，核对输入绑定和依赖，校验并启用。详见[模型设置与请求示例](examples/generation/comfy-models.md)。
+2. 在画布或独立生成页选模型、填提示词、放素材、选规格。首尾帧按位置区分首帧与尾帧。全能参考按图片、视频、音频分别排序。只用一张图时，两种模式的含义依然不同。生成页的图片可直接用作视频首帧。
+3. 预检会显示实际尺寸、时长、声音和费用提示。确认前可查看外发内容。同一模型按镜头用途和素材组合选择匹配的执行方式。如果同一组合有多个匹配项，可在模型设置中指定默认项。
+4. 生成路径只收标准字段。采样值、工作流版本、节点编号、接口映射和凭据均由服务侧管理。修改模型设置后需要重新预检。已接单任务保留原始回执，恢复只查原任务。
 
 ## 12.6 · 先重剪，再选片
 
@@ -38,7 +45,7 @@
 
 1. 从 3D 导演台点「生成提案」，选择图片、视频或首尾帧视频。按需要的顺序点选机位照片、深度图、片场封面或预演主候选的封面。「加入草稿」仅准备本地文字和引用。
 2. 在导演助手「对话偏好」开启「修改建议」，使用支持工具调用的文本模型。检查是否要在对话中附图，确认发送。文本模型可能单独计费。收到生成提案后，可展开或拒绝。
-3. 点「查看费用」。核对服务、模型、画幅、分辨率、发送内容、首尾帧顺序和结果去向。可修改提示词及适用的生成参数，改动后点「重新预检」。预检读取本地能力与报价，不发出生成请求。外发的是勾选的图片或封面，原始视频和场景文件保留在项目中。
+3. 点「查看费用」。核对服务、模型、画幅、分辨率、发送内容、首尾帧顺序和结果去向。可修改提示词及适用的生成参数，改动后点「重新预检」。预检读取本地能力与报价，不发出生成请求。仅选择图片或封面时只发静帧。全能参考中显式选择视频会发送该主候选的无声画面，显式选择音频才会发送声音。场景文件始终留在本机。
 4. 只有确认发送生成任务后才会入队。没有报价时，必须明确接受未知费用。实际费用以服务商账单为准，停止接收仍可能计费。通过提案卡跟踪任务、定位结果，已有视频节点保留当前主候选。
 
 本分支独立预览，程序包沿用 0.1.4。未接入模型时仍可离线排演和准备草稿。[从预演到确认的实测](https://github.com/paida-ai/wrokspace/blob/codex/studio-12-3-generation/docs/studio/studio-12-3.md)
@@ -111,8 +118,8 @@
 
 ## 第一次接入生成服务
 
-1. 打开画布右上角「生成服务」，选择「添加供应商」。可接入 OpenAI 兼容的图片或视频接口、自定义 HTTP、ComfyUI 和 Tela。输入服务名、基础地址和对应的模型 ID。只勾选该接口实际支持的能力。
-2. 按需选择系统凭据、环境变量、密钥文件或无鉴权。配置保存在当前设备。使用自定义 HTTP 可在「接口映射」填写请求与返回字段，ComfyUI 请导入 API 格式工作流。先「测试连接」，再「保存」。连接测试不会提交生成。
+1. 打开「设置 → 媒体模型」，选择「添加供应商」。可接入 OpenAI 兼容的图片或视频接口、自定义 HTTP、ComfyUI 和 Tela。输入服务名、基础地址和对应的模型 ID。只勾选该接口实际支持的能力。
+2. 按需选择系统凭据、环境变量、密钥文件或无鉴权。配置保存在当前设备。使用自定义 HTTP 可在「接口映射」填写请求与返回字段，ComfyUI 在「添加模型」中配置每个模型的工作流及参数，可选导入已审核的模型包。连接测试不会提交生成。
 3. 新建图片或视频节点，点输入框里的加号选择上游文字或图片。连接已有正文的文本卡后，可以把本地提示词留空。点图片缩略图插入图片标记。点上箭头核对服务、文字和图片，点参考卡取消或重新加入，点「预览发送内容」看合并后的提示词。确认可能产生的费用后点「确认发送」。上方工具条的 @ 仍用于交给导演助手。
 4. 空白图片节点直接接收图片。在已有图上点「生成新图」会得到独立节点。视频回到原节点的候选区，保留已选版本。停止接收结果后应到原服务核对执行和计费状态。
 
@@ -137,9 +144,10 @@
 右上角的 MCP 开关默认关闭。打开后将地址和令牌分别配置到可信客户端，使用 Streamable HTTP。勾选的写入、素材读取、复制项目及外部生成权限只针对当前项目。关闭连接后令牌失效。
 
 - `--mcp --project <目录>` 启动无窗口标准输入输出服务。`--mcp-window` 使用同一个桌面窗口接收命令。
+- `generation_plan` 和 `image_generate`、`video_generate` 共用镜头字段，按服务与模型自动匹配。预检返回 `input_fingerprint` 时，确认提交必须带上 `if_input_fingerprint`。视频和音频引用额外要求 `--read-media`。`node_update.shot` 只改草稿。
 - 默认只读。可单独开启 `--write` 与 `--read-media`，允许生成时使用 `--write --allow-generation`，每次发起生成需再传 `confirm: true`。桌面 MCP 开关可直接连接已经打开的项目，不要在另一个进程重复打开同一个目录。
 - 只有附加 `--write --allow-generation --allow-director` 后，MCP 和 HTTP 才允许读对话、发送、停止和审批。`director_send` 每次都需要 `confirm: true`。发送引用图片同时要求 `--read-media` 和 `include_images: true`。对话与模型凭据分开存放，设置与连接测试仅由操作者执行。
-- 模型工具 `propose_generation` 只能建议一次图片或视频任务。`director_decide` 可拒绝这类提案。用 `director_generation_plan` 在本机预检，人确认后再以同一组 `thread_id`、`message_id`、`call_id` 和一次性 `plan_id` 调用 `director_generation_submit`，必须带 `confirm: true`。没有报价时还需 `accept_unknown_cost: true`。含图片或封面的提案在这两步都需要 `--read-media`。预检有效期为 5 分钟，提交返回 `task_id`，用 `task_get` 查询。详见[字段定义](crates/paida-service/src/operations/director.rs)和[授权测试](crates/paida-service/tests/director_generation.rs)。
+- 模型工具 `propose_generation` 只能建议一次图片或视频任务。`director_decide` 可拒绝这类提案。用 `director_generation_plan` 在本机预检，人确认后再以同一组 `thread_id`、`message_id`、`call_id` 和一次性 `plan_id` 调用 `director_generation_submit`，必须带 `confirm: true`。没有报价时还需 `accept_unknown_cost: true`。含图片、封面、视频或音频的提案在这两步都需要 `--read-media`。预检有效期为 5 分钟，提交返回 `task_id`，用 `task_get` 查询。详见[字段定义](crates/paida-service/src/operations/director.rs)和[授权测试](crates/paida-service/tests/director_generation.rs)。
 - `canvas_state` 返回 `project_kind`、`active_canvas`、按显示顺序排列的 `canvases`、`deleted_canvases` 和 `cut_node_ids`。短剧写入工具有 `canvas_create`、`canvas_switch`、`canvas_rename`、`canvas_pin`、`canvas_move`、`canvas_delete`、`canvas_restore` 和 `project_set_cut`。删除需要准确的 `confirm_name`，改名其他画布需要 `expected_name`。编号只在当前项目中有效。
 - 增加第二张画布后，项目使用多画布格式。保存非默认顺序、置顶、已删除画布或剪辑序列时使用 `paida.canvases.v2`。旧版无法读写这种格式，需要兼容旧版时请提前备份。
 - `canvas_state.project_title` 是保存的显示名。旧工程没有该字段时返回 null。只有写连接可用 `project_rename`，参数是 `title` 和可选的 `if_revision`。复制还需允许读素材，并由宿主预先指定目标库，例如 `--write --read-media --copy-to /absolute/library`。随后可调用 `project_duplicate`，传入可选的 `title`，用 `task_get` 轮询任务。工具不能传入目录、切换工程或枚举本机最近项目。

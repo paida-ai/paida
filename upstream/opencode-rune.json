@@ -172,7 +172,7 @@
     },
     {
       "local": "crates/paida-runtime",
-      "responsibility": "导演会话状态、生成提案与其他工具的输入校验、终止",
+      "responsibility": "导演会话状态、分类型素材引用与生成提案校验、工具输入校验和终止",
       "archive": {
         "path": "crates/opencode-runtime",
         "tree": "f70ed606760ba4a99277c15f7b13e2cb45a70d01"
@@ -232,17 +232,17 @@
     },
     {
       "local": "crates/paida-core",
-      "responsibility": "项目画布、素材归属、按帧重剪、起幅与环境声核验、任务账本、图文映射、文本节点生成、导演上下文与生成预检和确认",
+      "responsibility": "项目画布、镜头草稿、素材归属与规范化、按帧重剪、起幅与环境声核验、任务账本、图文映射、文本节点生成、导演上下文与生成预检和确认",
       "paida_specific": true
     },
     {
       "local": "crates/paida-generation",
-      "responsibility": "外部模型认证、文本模型能力与推荐参数、媒体任务调度",
+      "responsibility": "外部模型认证、文本模型能力与推荐参数、ComfyUI 模型工作流版本与参数绑定、多媒体任务调度与恢复",
       "paida_specific": true
     },
     {
       "local": "crates/paida-service",
-      "responsibility": "项目宿主、画布与本地重剪、图文引用、文本生成、预演导出及生成提案的 MCP 和 HTTP 契约与权限",
+      "responsibility": "项目宿主、画布与本地重剪、分类素材引用、文本生成、预演导出、工作流预检及生成提案的 MCP 和 HTTP 契约与权限",
       "paida_specific": true
     },
     {
@@ -252,7 +252,7 @@
     },
     {
       "local": "apps/desktop",
-      "responsibility": "桌面入口、模型设置与节点写作、3D 预演引用、生成审核、项目画布与素材导航、分镜与选片、平台适配",
+      "responsibility": "桌面入口、模型工作流与参数设置、节点写作、3D 预演引用、独立页与画布的生成审核、项目画布与素材导航、分镜与选片、平台适配",
       "archive": {
         "path": "apps/desktop",
         "tree": "059785b19a7f1020d2110ac1e95bb6ebec4ba1c3"

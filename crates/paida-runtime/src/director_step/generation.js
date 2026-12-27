@@ -4,7 +4,8 @@
   const { validateObjectKeys, validateNodeId, validatePrompt, hasForbiddenTitleChar, utf8ByteLength } = helpers;
   const name = "propose_generation";
   const required = ["kind", "title", "prompt", "reference_ids"];
-  const videoOnly = ["video_mode", "seconds", "generate_audio"];
+  const tracks = ["video_reference_ids", "audio_reference_ids"];
+  const videoOnly = ["video_mode", "seconds", "generate_audio", ...tracks];
   const allowed = new Set([
     ...required, ...videoOnly, "text_reference_ids", "target_node_id", "aspect_ratio", "resolution",
   ]);
@@ -50,6 +51,13 @@
     const seen = new Set();
     references(args.reference_ids, "reference_ids", seen);
     if (has("text_reference_ids")) references(args.text_reference_ids, "text_reference_ids", seen);
+    for (const key of tracks) {
+      if (!has(key)) continue;
+      references(args[key], key, seen);
+      if (args[key].length > 3 || (args[key].length && args.video_mode === "first_last_frame")) {
+        throw new Error("use at most 3 videos or audios in reference mode only");
+      }
+    }
     if (has("target_node_id") && seen.has(validateNodeId(args.target_node_id, "target_node_id"))) {
       throw new Error("target_node_id must be distinct from every input");
     }

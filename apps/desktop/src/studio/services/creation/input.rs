@@ -1,9 +1,9 @@
 //! Bottom floating creation dock restoring the 05 prototype with 09 capabilities.
 use super::super::CreateMode;
 use super::super::media_options::{MediaConstraints, format_quote_badge};
-use super::{CreatePopover, popovers, resolve_selection};
+use super::{CreatePopover, RefKind, popovers, references, resolve_selection, shot_ui};
 use crate::studio::Studio;
-use paida_generation::{AudioControl, Capability, Driver};
+use paida_generation::{AudioControl, Driver};
 use paida_ui::{appearance::Elevation, controls, glyph::icon, paint::*, tokens::*};
 use rune::{Color, El, Key, TextStyle, Tx, el, row, text_input};
 
@@ -14,6 +14,7 @@ pub(super) struct Anchors {
     pub count: f32,
     pub duration: f32,
     pub refs: f32,
+    pub video_mode: f32,
 }
 
 pub(super) fn dock(
@@ -28,7 +29,7 @@ pub(super) fn dock(
     let cs = &s.gen_ui.creation;
     let expanded = cs.expanded_input;
     let busy = cs.active_job.is_some();
-    let ready = !cs.prompt.text.trim().is_empty();
+    let ready = !cs.prompt.text.trim().is_empty() && cs.loading_reference.is_none();
     let wide = dock_w >= 741.;
     let bar_y = dock_h - 48.;
 
@@ -37,12 +38,14 @@ pub(super) fn dock(
         .as_ref()
         .map(|(_, m)| m.display_name().to_owned())
         .unwrap_or_else(|| "未配置模型".into());
-    let model_short = trim(&model_full, 10);
     let active_constraints = selected.as_ref().map(|(prof, m)| {
         let cap = if m.capabilities.contains(&cs.active_capability()) {
             cs.active_capability()
         } else {
-            m.capabilities[0]
+            m.capabilities
+                .first()
+                .copied()
+                .unwrap_or_else(|| cs.active_capability())
         };
         let dyn_lim = cs.dynamic_cache.get(prof, &m.id, cap);
         MediaConstraints::build(prof, m, cap, dyn_lim)
@@ -55,10 +58,12 @@ pub(super) fn dock(
                 .as_ref()
                 .is_some_and(|(_, m)| m.audio_control == AudioControl::Toggle)
         });
-    let supports_first_last = selected
+    let typed = selected
         .as_ref()
-        .is_some_and(|(_, m)| m.capabilities.contains(&Capability::FirstLastFrame));
-
+        .is_some_and(|(p, m)| shot_ui::typed(p, &m.id))
+        || cs.model_managed;
+    let spec = selected.as_ref().and_then(|(p, m)| cs.spec(p, &m.id));
+    let compact = cs.mode == CreateMode::Video && !wide;
     let mut shell = rect(0., 0., dock_w, dock_h, radius::WINDOW, PANEL)
         .key("creation-input-dock")
         .elevation(POPOVER_SHADOW)
@@ -82,6 +87,7 @@ pub(super) fn dock(
             (0usize, format!("全部 {count}")),
             (1, "图片".into()),
             (2, "视频".into()),
+            (3, "音频".into()),
         ] {
             let active = cs.ref_filter == fi;
             strip = strip.child(
@@ -110,6 +116,7 @@ pub(super) fn dock(
                 92.,
                 24.,
                 |s: &mut Studio, _| {
+                    s.gen_ui.creation.loading_reference = None;
                     s.gen_ui.creation.refs.clear();
                     s.gen_ui.creation.last_frame = None;
                     s.on_creation_refs_changed();
@@ -146,119 +153,33 @@ pub(super) fn dock(
                 30.,
                 30.,
                 controls::Style::Plain,
-                |s: &mut Studio, _| s.gen_ui.creation.expanded_input = true,
+                |s: &mut Studio, _| {
+                    s.gen_ui.creation.stop_preview();
+                    s.gen_ui.creation.expanded_input = true;
+                },
             )
             .absolute(dock_w - 46., 15.),
         );
         19.
     };
 
-    // Left reference thumbnails & tilted `+` slot matching 05 day-gimg.png.
-    let mut left = 21.;
-    let ref_anchor = left;
-    for (i, item) in cs.refs.iter().take(4).enumerate() {
-        let chip = controls::action(
-            format!("create-ref-remove-{i}"),
-            format!("移除 {}", item.label),
-            47.,
-            61.,
-            move |s: &mut Studio, _| {
-                if i < s.gen_ui.creation.refs.len() {
-                    s.gen_ui.creation.refs.remove(i);
-                    s.on_creation_refs_changed();
-                }
-            },
-        )
-        .radius(radius::SMALL)
-        .fill(c(LAYER))
-        .border(space::HAIR, c(EDGE))
-        .hover_fill(c(ROW.hover))
-        .child(icon("image", 18., LESS).absolute(14.5, 16.))
-        .child(center(format!("图 {}", i + 1), font::DETAIL, MUTED, 47., 16.).absolute(0., 38.))
-        .child(
-            rect(29., 3., 15., 15., 7.5, MEDIA)
-                .fill(c(MEDIA).alpha(0.67))
-                .center()
-                .child(icon("close", 10., ON_MEDIA)),
-        );
-        shell = shell.child(chip.absolute(left, content_top + 1.));
-        left += 55.;
-    }
-
-    if cs.refs.len() < 4 {
-        let empty = cs.refs.is_empty();
-        let slot = controls::action(
-            "create-ref-slot",
-            "添加参考图",
-            48.,
-            64.,
-            |s: &mut Studio, _| toggle_popover(s, CreatePopover::CanvasRef),
-        )
-        .radius(radius::CHIP)
-        .center()
-        .fill(c(LAYER))
-        .hover_fill(c(ROW.hover))
-        .border(1., c(EDGE))
-        .rotate(if empty && !expanded { -0.136 } else { 0. })
-        .hover_scale(if s.shell.reduce_motion() { 1. } else { 1.06 })
-        .child(icon("add", 17., MUTED));
-        shell = shell.child(
-            paida_ui::hint::<Studio>(slot, "create-ref-slot", "添加参考图")
-                .absolute(left + 3., content_top),
-        );
-        left += 66.;
-    }
-
-    if cs.mode == CreateMode::Video && supports_first_last {
-        let has_last = cs.last_frame.is_some();
-        let can_toggle_last = has_last || !cs.refs.is_empty();
-        let mut last_slot = controls::action(
-            "create-last-frame",
-            "尾帧参考",
-            48.,
-            64.,
-            |s: &mut Studio, _| {
-                if s.gen_ui.creation.last_frame.is_some() {
-                    s.gen_ui.creation.last_frame = None;
-                    s.on_creation_refs_changed();
-                } else if let Some(first) = s.gen_ui.creation.refs.first().cloned() {
-                    s.gen_ui.creation.last_frame = Some(first);
-                    s.on_creation_refs_changed();
-                }
-            },
-        )
-        .radius(radius::CHIP)
-        .center()
-        .fill(c(if has_last { ACCENT_SOFT } else { LAYER }))
-        .hover_fill(c(if !can_toggle_last {
-            LAYER
-        } else if has_last {
-            ACCENT_ACTIVE
-        } else {
-            ROW.hover
-        }))
-        .border(1., c(if has_last { BLUE } else { EDGE }))
-        .child(label(
-            if has_last { "尾帧✓" } else { "+ 尾帧" },
-            font::DETAIL,
-            if !can_toggle_last {
-                DISABLED
-            } else if has_last {
-                BLUE
-            } else {
-                MUTED
-            },
-        ));
-        if !can_toggle_last {
-            last_slot = last_slot.disabled(true);
-        }
-        shell = shell.child(last_slot.absolute(left, content_top));
-        left += 58.;
-    }
-
+    let ref_anchor = 21.;
+    let (mut shell, left) = references::strip(s, shell, content_top, dock_w);
     // Borderless prompt input placed straight beside the ref slot (no floating @ chip).
+    let markers = |kind| {
+        cs.refs
+            .iter()
+            .filter(|r| r.kind == kind)
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    };
     let brief = text_input(&cs.prompt, TextStyle::new(font::CONTROL, font::NORMAL))
         .key("create-prompt")
+        .pill_style(shot_ui::marker_style(
+            &markers(RefKind::Image),
+            &markers(RefKind::Video),
+            &markers(RefKind::Audio),
+        ))
         .label(if cs.mode == CreateMode::Video {
             "视频提示词"
         } else {
@@ -269,7 +190,11 @@ pub(super) fn dock(
         .caret(c(BLUE), c(SELECTION))
         .color(c(INK))
         .placeholder(
-            if cs.mode == CreateMode::Video {
+            if cs.keyframes() {
+                "描述从首帧到尾帧的动作和镜头变化。"
+            } else if typed && cs.mode == CreateMode::Video {
+                "描述短片内容，输入 @ 引用素材。"
+            } else if cs.mode == CreateMode::Video {
                 "上传参考图，描述人物动作、镜头运动和场景变化。"
             } else {
                 "上传参考图，输入文字或 @ 主体，描述你想生成的图片。"
@@ -280,7 +205,7 @@ pub(super) fn dock(
             s.gen_ui.creation.frozen_review = None;
             &mut s.gen_ui.creation.prompt
         })
-        .on_key_preview(|s: &mut Studio, k, tx| {
+        .on_key_preview(move |s: &mut Studio, k, tx| {
             if s.gen_ui.creation.prompt.is_composing() {
                 return false;
             }
@@ -288,7 +213,14 @@ pub(super) fn dock(
                 && !k.mods.ctrl
                 && !k.mods.cmd
             {
-                s.gen_ui.creation.popover = Some(CreatePopover::CanvasRef);
+                if s.gen_ui.creation.keyframes() {
+                    return false;
+                }
+                s.gen_ui.creation.popover = Some(if typed {
+                    CreatePopover::Mentions
+                } else {
+                    CreatePopover::CanvasRef
+                });
                 tx.instant();
                 return true;
             }
@@ -308,15 +240,24 @@ pub(super) fn dock(
     // Bottom borderless toolbar row matching 05 day-gimg.png.
     let mut bx = space::MD;
     let mode_x = bx;
-    let mode_w = if wide { 112. } else { 104. };
+    let mode_w = if compact {
+        66.
+    } else if wide {
+        112.
+    } else {
+        104.
+    };
     let mode_text = match cs.mode {
         CreateMode::Image => "图片生成",
+        CreateMode::Video if compact => "视频",
         CreateMode::Video => "视频生成",
     };
     shell = shell.child(
         toolbar_item(
             "create-mode-btn",
-            if cs.mode == CreateMode::Video {
+            if compact {
+                ""
+            } else if cs.mode == CreateMode::Video {
                 "video"
             } else {
                 "image"
@@ -333,127 +274,242 @@ pub(super) fn dock(
     bx += mode_w + space::XXS;
 
     let model_x = bx;
-    let model_w = if wide { 138. } else { 120. };
+    let model_icon = if compact { "" } else { "model" };
+    let model_chrome = if compact { 16. } else { 37. };
+    let reserved = if cs.mode == CreateMode::Image {
+        if typed {
+            170. + space::XXS
+        } else {
+            116. + 72. + 2. * space::XXS
+        }
+    } else if typed {
+        if compact {
+            131. + 85. + 57. + 3. * space::XXS
+        } else {
+            170. + 98. + 94. + 3. * space::XXS
+        }
+    } else if compact {
+        82. + 50. + 52. + 58. + 85. + 5. * space::XXS
+    } else {
+        116. + 72. + 60. + 64. + 98. + 5. * space::XXS
+    };
+    let max_model = (dock_w - bx - space::XXS - reserved - 55.).max(68.);
+    let model_w = (paida_ui::tabs::measure(&model_full) + model_chrome + 5.)
+        .max(if compact { 97. } else { 138. })
+        .min(max_model)
+        .min(272.);
+    let model_short = model_caption(&model_full, (model_w - model_chrome).max(42.));
     let model_btn = toolbar_item(
         "create-model-btn",
-        "model",
+        model_icon,
         &model_short,
         model_w,
         INK,
         cs.popover == Some(CreatePopover::Model),
         false,
         |s| toggle_popover(s, CreatePopover::Model),
-    );
+    )
+    .label(&model_full);
     shell = shell.child(
         paida_ui::hint::<Studio>(model_btn, "create-model-btn", &model_full).absolute(bx, bar_y),
     );
     bx += model_w + space::XXS;
 
     let ratio_x = bx;
-    let ratio_text = format!(
-        "{}{}",
-        cs.params.aspect_ratio.as_deref().unwrap_or("智能"),
-        cs.params
-            .resolution
-            .as_deref()
-            .map(|r| format!(" · {r}"))
-            .unwrap_or_default()
-    );
-    let ratio_w = if cs.params.resolution.is_some() {
-        if wide { 116. } else { 104. }
-    } else if wide {
-        86.
+    let count_x;
+    let dur_x;
+    if typed {
+        let label = spec
+            .as_ref()
+            .map(|f| shot_ui::compact(&cs.values(), f))
+            .unwrap_or_else(|| "检查素材".into());
+        let width = if compact { 131. } else { 170. };
+        shell = shell.child(
+            toolbar_item(
+                "create-ratio-btn",
+                if compact { "" } else { "fit" },
+                &label,
+                width,
+                INK,
+                cs.popover == Some(CreatePopover::Parameters),
+                true,
+                |s| toggle_popover(s, CreatePopover::Parameters),
+            )
+            .label(format!("{label} · 镜头参数"))
+            .absolute(bx, bar_y),
+        );
+        bx += width + space::XXS;
+        count_x = ratio_x;
+        dur_x = ratio_x;
     } else {
-        76.
-    };
-    shell = shell.child(
-        toolbar_item(
-            "create-ratio-btn",
-            "fit",
-            &ratio_text,
-            ratio_w,
-            INK,
-            cs.popover == Some(CreatePopover::Ratio),
-            false,
-            |s| toggle_popover(s, CreatePopover::Ratio),
-        )
-        .absolute(bx, bar_y),
-    );
-    bx += ratio_w + space::XXS;
+        let ratio_text = format!(
+            "{}{}",
+            cs.params.aspect_ratio.as_deref().unwrap_or("智能"),
+            cs.params
+                .resolution
+                .as_deref()
+                .map(|r| format!(" · {r}"))
+                .unwrap_or_default()
+        );
+        let ratio_w = if compact {
+            82.
+        } else if cs.params.resolution.is_some() {
+            if wide { 116. } else { 104. }
+        } else if wide {
+            86.
+        } else {
+            76.
+        };
+        shell = shell.child(
+            toolbar_item(
+                "create-ratio-btn",
+                "fit",
+                &ratio_text,
+                ratio_w,
+                INK,
+                cs.popover == Some(CreatePopover::Ratio),
+                false,
+                |s| toggle_popover(s, CreatePopover::Ratio),
+            )
+            .absolute(bx, bar_y),
+        );
+        bx += ratio_w + space::XXS;
 
-    let count_x = bx;
-    let count_text = if cs.mode == CreateMode::Video {
-        format!("{} 条", cs.params.count)
-    } else {
-        format!("{} 张", cs.params.count)
-    };
-    let count_w = if wide { 72. } else { 60. };
-    shell = shell.child(
-        toolbar_item(
-            "create-count-btn",
-            "layers",
-            &count_text,
-            count_w,
-            INK,
-            cs.popover == Some(CreatePopover::Count),
-            false,
-            |s| toggle_popover(s, CreatePopover::Count),
-        )
-        .absolute(bx, bar_y),
-    );
-    bx += count_w + space::XXS;
+        count_x = bx;
+        let count_text = if cs.mode == CreateMode::Video {
+            format!("{} 条", cs.params.count)
+        } else {
+            format!("{} 张", cs.params.count)
+        };
+        let count_w = if wide {
+            72.
+        } else if compact {
+            50.
+        } else {
+            60.
+        };
+        shell = shell.child(
+            toolbar_item(
+                "create-count-btn",
+                "layers",
+                &count_text,
+                count_w,
+                INK,
+                cs.popover == Some(CreatePopover::Count),
+                false,
+                |s| toggle_popover(s, CreatePopover::Count),
+            )
+            .absolute(bx, bar_y),
+        );
+        bx += count_w + space::XXS;
 
-    let dur_x = bx;
-    if cs.mode == CreateMode::Video {
-        let hide_dur = selected.as_ref().is_some_and(|(prof, _)| {
-            prof.driver == Driver::Plugin
-                && active_constraints
-                    .as_ref()
-                    .is_some_and(|c| c.legal_durations().is_empty())
-        });
-        if !hide_dur {
-            let secs = cs
-                .params
-                .seconds
-                .or_else(|| selected.as_ref().and_then(|(p, _)| p.seconds))
-                .unwrap_or(5);
-            let dur_w = if wide { 60. } else { 52. };
-            shell = shell.child(
-                toolbar_item(
-                    "create-duration-btn",
-                    "clock",
-                    &format!("{secs}s"),
-                    dur_w,
-                    INK,
-                    cs.popover == Some(CreatePopover::Duration),
-                    false,
-                    |s| toggle_popover(s, CreatePopover::Duration),
-                )
-                .absolute(bx, bar_y),
-            );
-            bx += dur_w + space::XXS;
-        }
+        dur_x = bx;
+        if cs.mode == CreateMode::Video {
+            let hide_dur = selected.as_ref().is_some_and(|(prof, _)| {
+                prof.driver == Driver::Plugin
+                    && active_constraints
+                        .as_ref()
+                        .is_some_and(|c| c.legal_durations().is_empty())
+            });
+            if !hide_dur {
+                let secs = cs
+                    .params
+                    .seconds
+                    .or_else(|| selected.as_ref().and_then(|(p, _)| p.seconds))
+                    .unwrap_or(5);
+                let dur_w = if wide { 60. } else { 52. };
+                shell = shell.child(
+                    toolbar_item(
+                        "create-duration-btn",
+                        "clock",
+                        &format!("{secs}s"),
+                        dur_w,
+                        INK,
+                        cs.popover == Some(CreatePopover::Duration),
+                        false,
+                        |s| toggle_popover(s, CreatePopover::Duration),
+                    )
+                    .absolute(bx, bar_y),
+                );
+                bx += dur_w + space::XXS;
+            }
 
-        if supports_audio_toggle {
-            let on = cs.params.generate_audio.unwrap_or(false);
-            let audio_w = 64.;
-            shell = shell.child(
-                toolbar_item(
-                    "create-audio-toggle",
-                    if on { "volume" } else { "mute" },
-                    if on { "有声" } else { "静音" },
-                    audio_w,
-                    if on { BLUE } else { INK },
-                    on,
-                    false,
-                    |s| s.toggle_creation_audio(),
-                )
-                .absolute(bx, bar_y),
-            );
-            bx += audio_w + space::XXS;
+            if supports_audio_toggle {
+                let on = cs.params.generate_audio.unwrap_or(false);
+                let audio_w = if compact { 58. } else { 64. };
+                shell = shell.child(
+                    toolbar_item(
+                        "create-audio-toggle",
+                        if on { "volume" } else { "mute" },
+                        if on { "有声" } else { "静音" },
+                        audio_w,
+                        if on { BLUE } else { INK },
+                        on,
+                        false,
+                        |s| s.toggle_creation_audio(),
+                    )
+                    .absolute(bx, bar_y),
+                );
+                bx += audio_w + space::XXS;
+            }
         }
     }
-
+    let video_mode_x = bx;
+    if cs.mode == CreateMode::Video {
+        let mode_w = if compact { 85. } else { 98. };
+        shell = shell.child(
+            toolbar_item(
+                "create-video-mode-btn",
+                "",
+                cs.video_mode.label(),
+                mode_w,
+                INK,
+                cs.popover == Some(CreatePopover::VideoMode),
+                true,
+                |s| toggle_popover(s, CreatePopover::VideoMode),
+            )
+            .absolute(bx, bar_y),
+        );
+        bx += mode_w + space::XXS;
+        if let Some(f) = spec.as_ref()
+            && f.audio != AudioControl::Unknown
+        {
+            let effective = shot_ui::effective(&cs.values(), f);
+            let on = effective.generate_audio.unwrap_or(false);
+            let toggle = f.audio == AudioControl::Toggle && shot_ui::editable(f, "generate_audio");
+            let title = shot_ui::audio_label(f, effective.generate_audio);
+            let width = if compact { 57. } else { 94. };
+            let item = toolbar_item(
+                "create-audio-toggle",
+                if on { "volume" } else { "mute" },
+                if compact {
+                    if on { "有声" } else { "静音" }
+                } else {
+                    title
+                },
+                width,
+                if on { BLUE } else { LESS },
+                on,
+                false,
+                move |s| {
+                    if toggle {
+                        let mut values = s.gen_ui.creation.values();
+                        values.generate_audio = Some(!on);
+                        s.set_creation_values(values);
+                    }
+                },
+            );
+            shell = shell.child(
+                paida_ui::hint::<Studio>(
+                    item.label(title).disabled(!toggle),
+                    "create-audio-toggle",
+                    title,
+                )
+                .absolute(bx, bar_y),
+            );
+            bx += width + space::XXS;
+        }
+    }
     if dock_w - bx > 125. {
         let footer_tag = if let Some((prof, ref m)) = selected
             && prof.driver == Driver::Plugin
@@ -461,7 +517,10 @@ pub(super) fn dock(
             let cap = if m.capabilities.contains(&cs.active_capability()) {
                 cs.active_capability()
             } else {
-                m.capabilities[0]
+                m.capabilities
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| cs.active_capability())
             };
             let img_count = cs.refs.len() + usize::from(cs.last_frame.is_some());
             let cached = cs.cached_quote_for(prof, &m.id, cap, img_count);
@@ -521,6 +580,7 @@ pub(super) fn dock(
             tx.instant();
         },
     )
+    .disabled(!ready && !busy)
     .radius(17.)
     .center()
     .fill(c(send_bg))
@@ -541,12 +601,35 @@ pub(super) fn dock(
             count: count_x,
             duration: dur_x,
             refs: ref_anchor,
+            video_mode: video_mode_x,
         };
         wrapper = wrapper.child(popovers::popover_layer(
             s, pop, dx, dy, dock_w, win_w, win_h, anchors,
         ));
     }
     wrapper
+}
+
+fn model_caption(name: &str, width: f32) -> String {
+    use paida_ui::tabs::measure;
+    if measure(name) <= width {
+        return name.to_owned();
+    }
+    let end = name
+        .rsplit_once(' ')
+        .map(|(_, part)| format!(" {part}"))
+        .filter(|s| s.chars().any(|ch| ch.is_ascii_digit()) && measure(s) <= width * 0.48)
+        .unwrap_or_default();
+    let mut room = width - measure("…") - measure(&end);
+    let mut short = String::new();
+    for ch in name.chars() {
+        room -= measure(&ch.to_string());
+        if room < 0. {
+            break;
+        }
+        short.push(ch);
+    }
+    format!("{}…{end}", short.trim_end())
 }
 
 fn toggle_popover(s: &mut Studio, target: CreatePopover) {
@@ -569,17 +652,15 @@ fn toolbar_item(
     chevron: bool,
     act: impl Fn(&mut Studio) + 'static,
 ) -> El {
-    let mut inner = row()
-        .size(w, metrics::HIT)
-        .px(7.)
-        .gap(4.)
-        .items_center()
-        .child(icon(ic, 16., tone))
-        .child(
-            caption(text, font::CAPTION, font::MEDIUM, tone)
-                .single_line()
-                .truncate_fade(),
-        );
+    let mut inner = row().size(w, metrics::HIT).px(7.).gap(4.).items_center();
+    if !ic.is_empty() {
+        inner = inner.child(icon(ic, 16., tone));
+    }
+    inner = inner.child(
+        caption(text, font::CAPTION, font::MEDIUM, tone)
+            .single_line()
+            .truncate_fade(),
+    );
     if chevron {
         inner = inner.child(el().grow(1.)).child(icon("drop", 13., tone));
     }

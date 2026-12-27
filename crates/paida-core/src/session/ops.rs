@@ -177,9 +177,11 @@ impl Session {
                 if matches!(
                     node.kind,
                     crate::canvas::Kind::Image | crate::canvas::Kind::Video
-                ) && crate::render::has_image_mentions(&node.prompt)
-                {
+                ) {
                     node.prompt = crate::render::mentions::remap(&node.prompt, &map);
+                    if let Some(shot) = &mut node.shot {
+                        shot.remap(&map);
+                    }
                 }
             }
             let links_to_add: Vec<(Id, Id)> = s

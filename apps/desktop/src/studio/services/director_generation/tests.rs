@@ -8,6 +8,9 @@ fn preview() -> GenerationPreview {
         prompt: "镜头缓慢推进".into(),
         reference_ids: vec![7, 4],
         text_reference_ids: vec![9],
+        video_reference_ids: Vec::new(),
+        audio_reference_ids: Vec::new(),
+        seed: None,
         target_node_id: None,
         target_title: None,
         sources: vec![
@@ -161,12 +164,18 @@ fn generation_seeds_only_new_targets_and_never_drops_an_approved_poster() {
         preview: preview(),
         service_name: "样例".into(),
         estimate: render::Estimate {
+            input_fingerprint: "test".into(),
             node_id: target,
             capability: paida_generation::Capability::FirstLastFrame,
             service_id: "creative".into(),
             model: Some("generic-video-v1".into()),
             reference_ids: vec![3, 1],
             text_reference_ids: vec![],
+            video_reference_ids: Vec::new(),
+            audio_reference_ids: Vec::new(),
+            workflow: None,
+            frames: None,
+            fps: None,
             text_reference_chars: 0,
             size: None,
             seconds: Some(5),
@@ -182,10 +191,10 @@ fn generation_seeds_only_new_targets_and_never_drops_an_approved_poster() {
         wire_prompt: "缓慢推进".into(),
     };
     review.preview.target_node_id = Some(target);
-    s.seed_director_draft(target, &review);
+    s.seed_director_draft(target, &review, None);
     assert!(s.draft.prefs_for(target).is_none());
     review.preview.target_node_id = None;
-    s.seed_director_draft(target, &review);
+    s.seed_director_draft(target, &review, None);
     let prefs = s.draft.prefs_for(target).unwrap();
     assert_eq!(prefs.service_id.as_deref(), Some("creative"));
     assert_eq!(prefs.model_id.as_deref(), Some("generic-video-v1"));
@@ -204,7 +213,7 @@ fn generation_seeds_only_new_targets_and_never_drops_an_approved_poster() {
     assert_eq!(order, [3, 1]);
     s.draft.prefs_mut(target).seconds = Some(9);
     review.preview.target_node_id = Some(target);
-    s.seed_director_draft(target, &review);
+    s.seed_director_draft(target, &review, None);
     assert_eq!(s.draft.prefs_for(target).unwrap().seconds, Some(9));
     s.draft.prefs_mut(target).video_mode = VideoMode::Reference;
     assert!(s.director_reuse_issue(target).is_some());
@@ -213,4 +222,72 @@ fn generation_seeds_only_new_targets_and_never_drops_an_approved_poster() {
     keyframes::set_keyframe(&mut s, target, true, Some(2));
     assert!(s.director_reuse_issue(target).is_none());
     assert_eq!(keyframes::keyframe_uploads(&s, target), [2, 1]);
+}
+
+#[test]
+fn director_shot_picker_keeps_the_proposed_media_scope_and_requires_another_review() {
+    use rune::{Env, Runtime};
+    let mut p = preview();
+    p.video_mode = Some(VideoMode::Reference);
+    p.reference_ids = vec![7];
+    p.video_reference_ids = vec![4];
+    p.audio_reference_ids = vec![10];
+    p.sources[1].label = "3D 预演动作".into();
+    p.sources.insert(
+        2,
+        GenerationSource {
+            node_id: 10,
+            title: "屋外雨声".into(),
+            kind: "audio".into(),
+            label: "参考音频".into(),
+            take_id: None,
+        },
+    );
+    assert_eq!(
+        generation_sources(&p),
+        [
+            "参考 1 · 3D 机位照片 · 主机位",
+            "视频 1 · 仅画面 · 3D 预演动作 · 预演 · 候选 #3",
+            "音频 1 · 参考音频 · 屋外雨声",
+            "文字 1 · 文本正文 · 对白",
+        ]
+    );
+    let mut s = Studio::demo();
+    s.session.services = super::super::creation::workflow_catalogue();
+    let mut dialog = Dialog::new(ProposalKey::new(1, 2, "native"), p, &s.session.services);
+    dialog.sync_constraints(&s.session.services);
+    s.gen_ui.generation = Some(dialog);
+    let mut rt = Runtime::new(s, crate::studio::view, (840., 560.), Env::new(true, 1.));
+    rt.frame(0.);
+    let click = |rt: &mut Runtime<Studio>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.02);
+    };
+    click(&mut rt, "director-generation-parameters");
+    assert!(rt.find("shot-param-steps").is_none());
+    assert!(rt.find("shot-workflow-config").is_none());
+    assert!(rt.find("shot-workflow-0").is_none());
+    assert!(rt.find("shot-model-settings").is_none());
+    click(&mut rt, "shot-seconds-10");
+    click(&mut rt, "director-parameters-back");
+    let d = rt.state.gen_ui.generation.as_ref().unwrap();
+    let options = d.parameter_override().unwrap();
+    assert_eq!(options.seconds, Some(10));
+    assert!(
+        options.generate_audio.is_none()
+            && options.aspect_ratio.is_none()
+            && options.resolution.is_none()
+    );
+    let fields = serde_json::to_value(&options).unwrap();
+    for key in ["flow", "workflow", "variant_id", "steps", "overrides"] {
+        assert!(fields.get(key).is_none());
+    }
+    assert!(d.review.is_none());
+    assert_eq!(d.preview.video_reference_ids, [4]);
+    assert_eq!(d.preview.audio_reference_ids, [10]);
+    assert_eq!(d.preview.reference_ids, [7]);
+    assert_eq!(d.preview.seconds, Some(5));
 }

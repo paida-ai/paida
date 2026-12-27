@@ -82,6 +82,59 @@ impl Session {
             .wire)
     }
 
+    pub fn preview_workflow_prompt(
+        &self,
+        target: Id,
+        local: &str,
+        sources: &[Id],
+        images: &[Id],
+        videos: &[Id],
+        audios: &[Id],
+    ) -> Result<String> {
+        Ok(self
+            .workflow_media_prompt(target, local, sources, images, videos, audios)?
+            .wire)
+    }
+
+    pub(super) fn workflow_media_prompt(
+        &self,
+        target: Id,
+        local: &str,
+        sources: &[Id],
+        images: &[Id],
+        videos: &[Id],
+        audios: &[Id],
+    ) -> Result<MediaPrompt> {
+        let mut seen = BTreeSet::new();
+        for (ids, kind) in [
+            (images, Kind::Image),
+            (videos, Kind::Video),
+            (audios, Kind::Audio),
+        ] {
+            for &id in ids {
+                if !seen.insert(id) {
+                    return Err("请勿重复引用同一个素材节点".into());
+                }
+                let own_image = id == target && kind == Kind::Image;
+                if !own_image && (id == target || !self.board.has_link(id, target)) {
+                    return Err("请先将所选参考素材直接连入当前节点".into());
+                }
+                let item = self.node(id)?;
+                let ready = match kind {
+                    Kind::Image => item.image.is_some(),
+                    Kind::Video => item.kind == kind && item.roll.main().is_some(),
+                    Kind::Audio => item.kind == kind && item.audio.is_some(),
+                    _ => false,
+                };
+                if !ready {
+                    return Err(format!("参考节点 {id} 为空或类型不符，请重新选择"));
+                }
+            }
+        }
+        let wire = super::workflow_prompt(local, images, videos, audios)?;
+        self.compose_media_prompt(target, &wire, sources)
+    }
+
     pub(super) fn media_prompt(
         &self,
         target: Id,
@@ -93,10 +146,20 @@ impl Session {
         if local.len() > MAX_MEDIA_PROMPT_BYTES {
             return Err(format!("生成提示词不能超过 {MAX_MEDIA_PROMPT_BYTES} 字节"));
         }
-        let local = self.expand_image_mentions(target, local, uploads, driver)?;
+        if super::mentions::has_av_mentions(local) {
+            return Err("当前模型不支持视频或音频标记，请选择全能参考工作流".into());
+        }
+        let expanded = self.expand_image_mentions(target, local, uploads, driver)?;
+        self.compose_media_prompt(target, &expanded, sources)
+    }
+
+    fn compose_media_prompt(&self, target: Id, local: &str, sources: &[Id]) -> Result<MediaPrompt> {
+        if local.len() > MAX_MEDIA_PROMPT_BYTES {
+            return Err(format!("生成提示词不能超过 {MAX_MEDIA_PROMPT_BYTES} 字节"));
+        }
         if sources.is_empty() {
             return Ok(MediaPrompt {
-                wire: local.into_owned(),
+                wire: local.to_owned(),
                 source_chars: 0,
             });
         }

@@ -2,7 +2,7 @@
 //! No provider sees a submission before the separate, bound confirmation.
 use super::{
     Catalogue, MediaConstraints, MediaTuple, Studio, TextEdit, Tx,
-    media_options::DynamicLimitsCache,
+    media_options::DynamicLimitsCache, shot_ui,
 };
 use paida_core::{
     canvas::{Id, Kind},
@@ -31,12 +31,24 @@ pub(in crate::studio) fn generation_destination(p: &GenerationPreview) -> String
 }
 
 pub(in crate::studio) fn generation_sources(p: &GenerationPreview) -> Vec<String> {
-    let ordered = p.reference_ids.iter().chain(&p.text_reference_ids);
+    let ordered = p
+        .reference_ids
+        .iter()
+        .chain(&p.video_reference_ids)
+        .chain(&p.audio_reference_ids)
+        .chain(&p.text_reference_ids);
     ordered
         .enumerate()
         .map(|(i, id)| {
-            let order = if i >= p.reference_ids.len() {
-                format!("文字 {}", i - p.reference_ids.len() + 1)
+            let start_video = p.reference_ids.len();
+            let start_audio = start_video + p.video_reference_ids.len();
+            let start_text = start_audio + p.audio_reference_ids.len();
+            let order = if i >= start_text {
+                format!("文字 {}", i - start_text + 1)
+            } else if i >= start_audio {
+                format!("音频 {}", i - start_audio + 1)
+            } else if i >= start_video {
+                format!("视频 {} · 仅画面", i - start_video + 1)
             } else if p.video_mode == Some(VideoMode::FirstLastFrame) {
                 if i == 0 {
                     "首帧".to_owned()
@@ -84,11 +96,14 @@ fn providers(catalogue: &Catalogue, preview: &GenerationPreview) -> Vec<Provider
         .profiles()
         .iter()
         .filter_map(|p| {
-            let capability = render::capability_for_services(
+            let capability = render::capability_for_request(
                 catalogue,
                 Some(&p.id),
+                None,
                 kind,
                 preview.reference_ids.len(),
+                preview.video_reference_ids.len(),
+                preview.audio_reference_ids.len(),
                 preview.video_mode,
             )
             .ok()?;
@@ -114,6 +129,9 @@ pub(in crate::studio) struct Dialog {
     providers: Vec<Provider>,
     parameters: MediaTuple,
     original: MediaTuple,
+    seed: Option<u32>,
+    parameters_open: bool,
+    wire_open: bool,
     limits: DynamicLimitsCache,
     constraints: Option<MediaConstraints>,
     service: Option<String>,
@@ -142,6 +160,9 @@ impl Dialog {
             key,
             parameters: original.clone(),
             original,
+            seed: preview.seed,
+            parameters_open: false,
+            wire_open: false,
             limits: DynamicLimitsCache::default(),
             constraints: None,
             providers: providers(catalogue, &preview),
@@ -168,8 +189,12 @@ impl Dialog {
             Menu::Services if self.service.as_deref() != Some(&id) => {
                 self.service = Some(id);
                 self.model = None;
+                self.seed = None;
             }
-            Menu::Models if self.model.as_deref() != Some(&id) => self.model = Some(id),
+            Menu::Models if self.model.as_deref() != Some(&id) => {
+                self.model = Some(id);
+                self.seed = None;
+            }
             Menu::Parameter(field) => {
                 if !field.set(&mut self.parameters, &id) {
                     return;
@@ -182,6 +207,7 @@ impl Dialog {
     }
 
     pub(super) fn invalidate(&mut self, session: &mut paida_core::Session) {
+        self.wire_open = false;
         if let Some(review) = self.review.take() {
             session.director_generation_discard(&review.plan_id);
         }
@@ -233,6 +259,7 @@ impl Dialog {
             return Some("预检已过期，请重新核对费用。");
         }
         if self.prompt.text != r.preview.prompt
+            || self.seed.is_some_and(|v| r.preview.seed != Some(v))
             || self.parameters.aspect_ratio != r.preview.aspect_ratio
             || self.parameters.resolution != r.preview.resolution
             || self.parameters.seconds != r.preview.seconds
@@ -257,7 +284,12 @@ impl Dialog {
 impl Studio {
     /// A newly created node should open with the exact choices the operator
     /// accepted. Existing targets may have their own unsent local edits.
-    fn seed_director_draft(&mut self, id: Id, review: &GenerationReview) {
+    fn seed_director_draft(
+        &mut self,
+        id: Id,
+        review: &GenerationReview,
+        requested_seed: Option<u32>,
+    ) {
         let estimate = &review.estimate;
         if review.preview.target_node_id.is_some()
             || estimate.node_id != id
@@ -268,15 +300,32 @@ impl Studio {
         let prefs = self.draft.prefs_mut(id);
         prefs.service_id = Some(estimate.service_id.clone());
         prefs.model_id = estimate.model.clone();
-        prefs.aspect_ratio = estimate.aspect_ratio.clone();
-        prefs.resolution = estimate.resolution.clone();
-        prefs.seconds = estimate.seconds;
-        prefs.generate_audio = estimate.generate_audio;
+        if estimate.workflow.is_some() {
+            // A resolved size/seed belongs to this result. The reusable draft
+            // retains only the standard fields requested in the proposal.
+            prefs.aspect_ratio = review.preview.aspect_ratio.clone();
+            prefs.resolution = review.preview.resolution.clone();
+            prefs.seconds = review.preview.seconds;
+            prefs.generate_audio = review.preview.generate_audio;
+            prefs.seed = requested_seed;
+        } else {
+            prefs.aspect_ratio = estimate.aspect_ratio.clone();
+            prefs.resolution = estimate.resolution.clone();
+            prefs.seconds = estimate.seconds;
+            prefs.generate_audio = estimate.generate_audio;
+        }
         prefs.count = 1;
+        prefs.video_reference_ids = estimate.video_reference_ids.clone();
+        prefs.audio_reference_ids = estimate.audio_reference_ids.clone();
+        if estimate.workflow.is_some() && review.preview.video_mode == Some(VideoMode::Reference) {
+            prefs.image_reference_ids = Some(estimate.reference_ids.clone());
+        }
         prefs.video_mode = review.preview.video_mode.unwrap_or_default();
         prefs.director_sources = estimate
             .reference_ids
             .iter()
+            .chain(&estimate.video_reference_ids)
+            .chain(&estimate.audio_reference_ids)
             .chain(&estimate.text_reference_ids)
             .copied()
             .collect();
@@ -316,7 +365,11 @@ impl Studio {
         prefs
             .director_sources
             .iter()
-            .any(|&source| self.board.has_link(source, id) && uses_cover(source))
+            .any(|&source| {
+                self.board.has_link(source, id)
+                    && uses_cover(source)
+                    && !prefs.video_reference_ids.contains(&source)
+            })
             .then_some("参考含封面，请回导演台重新提案，或将封面连接换为图片。")
     }
 
@@ -345,6 +398,8 @@ impl Studio {
             .as_ref()
             .is_some_and(|r| r.plan_id == plan_id && Dialog::unknown_cost(r) == accept_unknown);
         if !valid
+            || dialog.parameters_open
+            || dialog.wire_open
             || dialog.menu.is_some()
             || dialog.prompt.is_composing()
             || dialog.conflict().is_some()
@@ -369,7 +424,7 @@ impl Studio {
         ) {
             Ok(sent) => {
                 if let Some(review) = &dialog.review {
-                    self.seed_director_draft(sent.node_id, review);
+                    self.seed_director_draft(sent.node_id, review, dialog.seed);
                 }
                 self.director_generation_sent(dialog.key, sent.task_id);
             }
@@ -408,7 +463,12 @@ impl Studio {
         if e.key != Key::Escape || dialog.prompt.is_composing() {
             return false;
         }
-        if dialog.menu.take().is_none() {
+        if dialog.wire_open {
+            dialog.wire_open = false;
+            tx.focus("director-generation-wire-heading", true);
+        } else if dialog.parameters_open {
+            dialog.parameters_open = false;
+        } else if dialog.menu.take().is_none() {
             self.close_service_dialog();
         }
         tx.instant();

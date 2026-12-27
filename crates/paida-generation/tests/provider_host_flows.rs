@@ -320,6 +320,7 @@ fn plugin_models_probe_and_full_image_video_audio_flows() {
             generate_audio: Some(true),
             last_frame: Some(b"FRAME_1".to_vec()),
             idempotency_key: Some("idem-vid-01".into()),
+            ..RequestExtras::default()
         }),
         &stop,
         &move |ev| prog_cb.lock().unwrap().push(ev.percent),

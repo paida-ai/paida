@@ -20,6 +20,7 @@ mod media_options;
 #[cfg(test)]
 mod media_tests;
 mod settings;
+pub(in crate::studio) mod shot_ui;
 mod submit;
 mod submit_sources;
 mod submit_view;
@@ -131,6 +132,7 @@ impl Services {
         &self.open_tabs
     }
     pub fn open_page(&mut self, mode: CreateMode) {
+        self.creation.set_mode(mode);
         self.page = Some(mode);
         if !self.open_tabs.contains(&mode) {
             self.open_tabs.push(mode);
@@ -139,13 +141,19 @@ impl Services {
     pub fn close_tab(&mut self, mode: CreateMode) {
         self.open_tabs.retain(|m| *m != mode);
         if self.page == Some(mode) {
+            self.creation.stop_preview();
             self.page = self.open_tabs.last().copied();
+            if let Some(next) = self.page {
+                self.creation.set_mode(next);
+            }
         }
     }
     pub fn close_page(&mut self) {
+        self.creation.stop_preview();
         self.page = None;
     }
     pub fn handoff_on_switch(&mut self, next: &mut Self) {
+        self.creation.stop_preview();
         std::mem::swap(&mut self.creation, &mut next.creation);
         std::mem::swap(&mut self.open_tabs, &mut next.open_tabs);
         next.page = None;
@@ -267,6 +275,14 @@ impl Studio {
         if self.gen_ui.visible() {
             if e.key == Key::Escape {
                 if let Some(r) = self.gen_ui.review.as_mut()
+                    && r.binding.editor
+                {
+                    r.binding.editor = false;
+                    tx.focus("review-workflow-open", true);
+                    tx.instant();
+                    return Some(true);
+                }
+                if let Some(r) = self.gen_ui.review.as_mut()
                     && r.preview_open
                 {
                     r.preview_open = false;
@@ -290,6 +306,9 @@ impl Studio {
             return None;
         }
         if self.gen_ui.page().is_some() {
+            if self.gen_ui.creation.handle_key(e, tx) {
+                return Some(true);
+            }
             if e.is_command('0')
                 || e.is_command('t')
                 || e.is_command('w')
@@ -301,8 +320,15 @@ impl Studio {
             }
             if e.key == Key::Escape {
                 let cs = &mut self.gen_ui.creation;
+                if cs.wire_open {
+                    cs.wire_open = false;
+                    tx.focus("create-confirm-preview", true);
+                    tx.instant();
+                    return Some(true);
+                }
                 if cs.confirm_open {
                     cs.confirm_open = false;
+                    cs.frozen_review = None;
                     tx.instant();
                     return Some(true);
                 } else if cs.popover.is_some() {
@@ -314,6 +340,9 @@ impl Studio {
             }
             return Some(false);
         }
+        if self.reorder_node_source(e, tx) {
+            return Some(true);
+        }
         None
     }
 
@@ -321,7 +350,12 @@ impl Studio {
         let a = self.services_tick(tx);
         let b = self.creation_tick(tx);
         let review = self.generation_review_tick(tx);
-        a || b || review
+        let media = self
+            .gen_ui
+            .review
+            .as_mut()
+            .is_some_and(|r| r.poll_probe(tx));
+        a || b || review || media
     }
 
     pub(super) fn creation_page(&self, w: f32, h: f32) -> El {
@@ -538,6 +572,9 @@ impl Studio {
     }
 
     fn import_binding(&mut self, tx: &mut Tx) {
+        if self.session.services.managed || self.session.services.issue.is_some() {
+            return;
+        }
         let Some(edit) = &self.gen_ui.editor else {
             return;
         };
@@ -548,7 +585,9 @@ impl Studio {
                 ..Default::default()
             },
             move |s: &mut Studio, reply, tx| {
-                if let Some(editor) = s.gen_ui.editor.as_mut()
+                if !s.session.services.managed
+                    && s.session.services.issue.is_none()
+                    && let Some(editor) = s.gen_ui.editor.as_mut()
                     && editor.profile.id == id
                 {
                     let (ok, msg) = match reply {
@@ -771,6 +810,7 @@ impl Studio {
         {
             if let Some(modal) = editor.model_modal.as_mut() {
                 changed |= modal.poll_language();
+                changed |= modal.poll_workflow(tx);
             }
             let prev_err = editor.field_errors.get(&Field::Name).cloned();
             if editor.poll_blur() {

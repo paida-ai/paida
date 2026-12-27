@@ -439,7 +439,11 @@ fn running_card(
                 s.tasks_menu = false;
                 s.tasks_filter_node = None;
                 if standalone {
-                    s.gen_ui.open_page(s.gen_ui.creation.mode);
+                    if let Some(job) = s.gen_ui.creation.active_job.as_ref()
+                        && job.journal_id == task_id
+                    {
+                        s.show_creation_history(job.id, job.mode);
+                    }
                 } else if let Some(nid) = node_id {
                     s.focus_task_node(nid);
                 }
@@ -522,9 +526,7 @@ fn finished_card(
                 if let Some((eid, mode)) = standalone_entry {
                     s.tasks_menu = false;
                     s.tasks_filter_node = None;
-                    s.gen_ui.creation.selected_history = Some(eid);
-                    s.gen_ui.creation.set_mode(mode);
-                    s.gen_ui.open_page(mode);
+                    s.show_creation_history(eid, mode);
                 } else {
                     s.open_task_target(node_id, take_id);
                 }

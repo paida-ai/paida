@@ -411,6 +411,15 @@ impl<'a> Wire<'a> {
     pub fn post(&self, path: &str) -> Result<RequestBuilder> {
         Ok(self.request_url(Method::POST, self.route(path)?))
     }
+    /// File uploads and the final generation request are distinct operations.
+    /// Never reuse a single job key for all of its multipart submissions.
+    pub(crate) fn comfy_upload(&self, id: &str) -> Result<RequestBuilder> {
+        let mut r = self.client.post(self.route("/upload/image")?);
+        if let Some((k, v)) = &self.auth {
+            r = r.header(k, v);
+        }
+        Ok(r.header("Idempotency-Key", super::sha256_hex(id.as_bytes())))
+    }
     pub fn get(&self, path: &str) -> Result<RequestBuilder> {
         Ok(self.request_url(Method::GET, self.route(path)?))
     }

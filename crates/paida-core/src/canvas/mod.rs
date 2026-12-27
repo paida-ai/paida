@@ -153,6 +153,8 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<crate::render::Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot: Option<Box<crate::render::ShotSettings>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_role: Option<AssetRole>,
     #[serde(default, skip_serializing_if = "TextPaper::is_default")]
     pub paper: TextPaper,
@@ -259,6 +261,10 @@ impl Board {
             return Err(serde_json::Error::custom("invalid viewport or sequence"));
         }
         for (id, node) in std::mem::take(&mut doc.nodes) {
+            if let Some(shot) = &node.shot {
+                shot.validate(node.kind)
+                    .map_err(serde_json::Error::custom)?;
+            }
             if node
                 .recipe
                 .as_ref()
@@ -348,6 +354,7 @@ impl Board {
             stage: None,
             recipe: None,
             generation: None,
+            shot: None,
             asset_role: None,
             paper: TextPaper::Default,
             tag: NodeTag::None,

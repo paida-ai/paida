@@ -123,7 +123,12 @@ fn footer_confirm_btn(selected_n: usize, btn_w: f32) -> El {
             .radius(radius::ELEMENT)
             .fill(c(ACTION.disabled))
             .center()
-            .child(caption(label_txt, font::CAPTION, font::MEDIUM, LABEL.disabled))
+            .child(caption(
+                label_txt,
+                font::CAPTION,
+                font::MEDIUM,
+                LABEL.disabled,
+            ))
     } else {
         el().key("cfg-catalog-confirm")
             .label(label_txt.clone())
@@ -145,13 +150,22 @@ fn footer_confirm_btn(selected_n: usize, btn_w: f32) -> El {
                     .map_or(0, Form::commit_catalog_modal);
                 if added > 0 {
                     s.commit_models_feedback(format!("已添加 {added} 个模型"), tx);
+                } else if let Some(edit) = &s.gen_ui.editor
+                    && edit.catalog_modal.is_some()
+                    && !edit.status.is_empty()
+                {
+                    s.gen_ui.toasts.push_now(
+                        super::toast::ToastKind::Error,
+                        edit.status.clone(),
+                        None,
+                    );
                 }
                 tx.instant();
             })
     }
 }
 
-pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
+pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     let modal = f
         .catalog_modal
         .as_ref()
@@ -166,8 +180,9 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
     let row_inner_w = (content_w - PAD_X * 2.).max(160.);
     let id_col_w = ((row_inner_w - CHECK_COL_W) * 0.48).floor().max(80.);
     let name_col_w = (row_inner_w - CHECK_COL_W - id_col_w).max(60.);
-    let scroll_h = (content_h - HEADER_H - SEARCH_BLOCK_H - TABLE_HEAD_H - space::HAIR * 2. - FOOTER_H)
-        .max(60.);
+    let scroll_h =
+        (content_h - HEADER_H - SEARCH_BLOCK_H - TABLE_HEAD_H - space::HAIR * 2. - FOOTER_H)
+            .max(60.);
 
     let show_media_modality = f.domain == ProviderKind::Media;
     let filtered: Vec<(String, String, bool, bool, Vec<&'static str>)> = modal
@@ -196,6 +211,11 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
     let filtered_len = filtered.len();
     let selected_n = modal.selected_count();
 
+    let title = if modal.package.is_some() {
+        "导入 ComfyUI 模型包"
+    } else {
+        "选择要添加的模型"
+    };
     let header = row()
         .w(content_w)
         .h(HEADER_H)
@@ -204,7 +224,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
         .pt(16.)
         .pb(12.)
         .items_center()
-        .child(caption("选择要添加的模型", font::TITLE, font::BOLD, INK))
+        .child(caption(title, font::TITLE, font::BOLD, INK))
         .child(el().grow(1.))
         .child(ghost_close_btn());
 
@@ -276,11 +296,11 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
         .clip_rounded(0.);
 
     if filtered.is_empty() {
-        list = list.child(
-            el().size(content_w, scroll_h)
-                .center()
-                .child(label("没有匹配的模型", font::BODY, MUTED)),
-        );
+        list = list.child(el().size(content_w, scroll_h).center().child(label(
+            "没有匹配的模型",
+            font::BODY,
+            MUTED,
+        )));
     } else {
         for (ri, (id, display_name, already_added, checked, modalities)) in
             filtered.into_iter().enumerate()
@@ -360,23 +380,26 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
                 base.label(format!("{id}（已添加）")).disabled(true)
             } else {
                 let toggle_id = id.clone();
-                base.label(format!("{} {display_name}", if checked { "取消勾选" } else { "勾选" }))
-                    .button_role()
-                    .a11y_selected(checked)
-                    .hover(c(ROW.hover))
-                    .press(c(ROW.pressed))
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut Studio, tx: &mut Tx| {
-                        if let Some(m) = s
-                            .gen_ui
-                            .editor
-                            .as_mut()
-                            .and_then(|e| e.catalog_modal.as_mut())
-                        {
-                            m.toggle(&toggle_id);
-                        }
-                        tx.instant();
-                    })
+                base.label(format!(
+                    "{} {display_name}",
+                    if checked { "取消勾选" } else { "勾选" }
+                ))
+                .button_role()
+                .a11y_selected(checked)
+                .hover(c(ROW.hover))
+                .press(c(ROW.pressed))
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut Studio, tx: &mut Tx| {
+                    if let Some(m) = s
+                        .gen_ui
+                        .editor
+                        .as_mut()
+                        .and_then(|e| e.catalog_modal.as_mut())
+                    {
+                        m.toggle(&toggle_id);
+                    }
+                    tx.instant();
+                })
             };
             list = list.child(row_el);
         }
@@ -402,10 +425,28 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
         .child(footer_cancel_btn())
         .child(footer_confirm_btn(selected_n, confirm_w));
 
+    let mut content = col().size(content_w, content_h).child(header);
+    if let Some(package) = &modal.package {
+        content = content.child(package.content(
+            f,
+            content_w,
+            content_h - HEADER_H,
+            managed,
+            footer_cancel_btn(),
+        ));
+    } else {
+        content = content
+            .child(search_bar)
+            .child(table_head)
+            .child(widgets::hairline(content_w, HAIRLINE))
+            .child(list)
+            .child(widgets::hairline(content_w, HAIRLINE))
+            .child(footer);
+    }
     let dialog = el()
         .key("cfg-catalog-dialog")
         .role("dialog")
-        .label("选择要添加的模型")
+        .label(title)
         .modal(true, |s: &mut Studio| {
             if let Some(edit) = s.gen_ui.editor.as_mut() {
                 edit.cancel_catalog_modal();
@@ -420,17 +461,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32) -> El {
         .border(space::HAIR, c(OUTLINE))
         .elevation(WINDOW_SHADOW)
         .clip_rounded(radius::TILE)
-        .child(
-            col()
-                .size(content_w, content_h)
-                .child(header)
-                .child(search_bar)
-                .child(table_head)
-                .child(widgets::hairline(content_w, HAIRLINE))
-                .child(list)
-                .child(widgets::hairline(content_w, HAIRLINE))
-                .child(footer),
-        );
+        .child(content);
 
     let scrim = el()
         .key("cfg-catalog-scrim")

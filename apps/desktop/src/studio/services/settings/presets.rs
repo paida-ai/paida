@@ -227,7 +227,11 @@ pub(super) fn inline_picker(
                         lead,
                         preset.name,
                         preset.driver.label().to_owned(),
-                        preset.note,
+                        if preset.driver == Driver::Comfyui {
+                            "连接服务后添加模型，在模型里配置工作流和参数"
+                        } else {
+                            preset.note
+                        },
                         card_w,
                         move |s, tx| {
                             s.select_template(TemplateChoice::MediaPreset(id), tx);

@@ -4,6 +4,24 @@ use crate::{Session, canvas::Id, generation::Driver, session::Result};
 use std::{borrow::Cow, collections::BTreeMap};
 
 const PREFIX: &str = "@图片[";
+const VIDEO: &str = "@视频[";
+const AUDIO: &str = "@音频[";
+
+pub fn video_mention(id: Id) -> String {
+    format!("{VIDEO}{id}]")
+}
+
+pub fn audio_mention(id: Id) -> String {
+    format!("{AUDIO}{id}]")
+}
+
+pub fn video_mentions(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, Id)> + '_ {
+    markers(text, VIDEO)
+}
+
+pub fn audio_mentions(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, Id)> + '_ {
+    markers(text, AUDIO)
+}
 
 pub fn image_mention(id: Id) -> String {
     format!("{PREFIX}{id}]")
@@ -15,8 +33,15 @@ pub fn has_image_mentions(text: &str) -> bool {
 
 /// Byte ranges are also used to rebuild atomic chips when opening a project.
 pub fn image_mentions(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, Id)> + '_ {
-    text.match_indices(PREFIX).filter_map(|(start, _)| {
-        let value = &text[start + PREFIX.len()..];
+    markers(text, PREFIX)
+}
+
+fn markers<'a>(
+    text: &'a str,
+    prefix: &'static str,
+) -> impl Iterator<Item = (std::ops::Range<usize>, Id)> + 'a {
+    text.match_indices(prefix).filter_map(move |(start, _)| {
+        let value = &text[start + prefix.len()..];
         let len = value
             .as_bytes()
             .iter()
@@ -25,7 +50,7 @@ pub fn image_mentions(text: &str) -> impl Iterator<Item = (std::ops::Range<usize
         let raw = &value[..len];
         let id = raw.parse::<Id>().ok()?;
         (id != 0 && raw == id.to_string())
-            .then_some((start..start + PREFIX.len() + raw.len() + 1, id))
+            .then_some((start..start + prefix.len() + raw.len() + 1, id))
     })
 }
 
@@ -44,17 +69,66 @@ pub fn mentioned_images(local: &str, candidates: &[Id]) -> Vec<Id> {
 /// Rebind local markers during a multi-node copy. Omitted external
 /// inputs stay unresolved until the user explicitly connects them.
 pub(crate) fn remap(local: &str, ids: &BTreeMap<Id, Id>) -> String {
+    let mut result = local.to_owned();
+    for prefix in [PREFIX, VIDEO, AUDIO] {
+        result = remap_kind(&result, ids, prefix);
+    }
+    result
+}
+
+fn remap_kind(local: &str, ids: &BTreeMap<Id, Id>, prefix: &'static str) -> String {
     let mut rewritten = String::with_capacity(local.len());
     let mut prior = 0;
-    for (range, id) in image_mentions(local) {
+    for (range, id) in markers(local, prefix) {
         if let Some(&dest) = ids.get(&id) {
             rewritten.push_str(&local[prior..range.start]);
-            rewritten.push_str(&image_mention(dest));
+            rewritten.push_str(&format!("{prefix}{dest}]"));
             prior = range.end;
         }
     }
     rewritten.push_str(&local[prior..]);
     rewritten
+}
+
+/// Translate only local, explicit chips. The order of independent upload
+/// lists is authoritative, including when one source is mentioned twice.
+pub fn workflow_prompt(local: &str, images: &[Id], videos: &[Id], audios: &[Id]) -> Result<String> {
+    let mut result = local.to_owned();
+    for (prefix, label, ids) in [
+        (PREFIX, "Picture", images),
+        (VIDEO, "Video", videos),
+        (AUDIO, "Audio", audios),
+    ] {
+        if !result.contains(prefix) {
+            continue;
+        }
+        let mut text = String::with_capacity(result.len());
+        let mut prior = 0;
+        for (range, source) in markers(&result, prefix) {
+            let gap = &result[prior..range.start];
+            if gap.contains(prefix) {
+                return Err("素材标记不完整，请移除后重新插入".into());
+            }
+            let index = ids
+                .iter()
+                .position(|&id| id == source)
+                .ok_or_else(|| format!("请勾选 {prefix}{source}] 对应的素材，或移除标记"))?
+                + 1;
+            text.push_str(gap);
+            text.push_str(&format!("<{label} {index}>"));
+            prior = range.end;
+        }
+        if result[prior..].contains(prefix) {
+            return Err("素材标记不完整，请移除后重新插入".into());
+        }
+        text.push_str(&result[prior..]);
+        result = text;
+    }
+    Ok(result)
+}
+
+pub(super) fn has_av_mentions(text: &str) -> bool {
+    text.contains(VIDEO) || text.contains(AUDIO)
 }
 
 impl Session {

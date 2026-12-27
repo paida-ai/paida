@@ -1,0 +1,392 @@
+//! Resolve exactly one saved version. This module performs no I/O.
+use super::{compile::Layout, *};
+use crate::{Driver, ModelEntry, Profile, RequestExtras};
+use serde_json::json;
+
+pub fn select_workflow<'a>(
+    p: &'a Profile,
+    model_id: &str,
+    capability: Capability,
+    selection: Option<&WorkflowSelection>,
+) -> Result<Option<&'a WorkflowPreset>> {
+    route(p, model_id, capability, selection, None)
+}
+
+/// Resolve the newest enabled release of each alternative, then narrow by
+/// the real upload counts before considering a preferred route. An old
+/// release is never a fallback when today's one cannot consume the inputs.
+pub(super) fn route<'a>(
+    p: &'a Profile,
+    model_id: &str,
+    capability: Capability,
+    selection: Option<&WorkflowSelection>,
+    counts: Option<[usize; 3]>,
+) -> Result<Option<&'a WorkflowPreset>> {
+    let scoped = |wf: &&WorkflowPreset| wf.model_id == model_id;
+    if !p.workflows.iter().any(|wf| scoped(&wf)) {
+        if selection.is_some() {
+            return Err("模型配置已改变，请重新预检".into());
+        }
+        return Ok(None);
+    }
+    if p.driver != Driver::Comfyui {
+        return Err("当前服务不支持此模型配置".into());
+    }
+    let id = selection.map(|s| s.variant_id.as_str()).unwrap_or("");
+    let version = selection.map_or(0, |s| s.version);
+    if selection.is_some_and(|s| !s.overrides.is_empty()) {
+        return Err("生成请求不能改写模型内部参数，请在模型设置中调整".into());
+    }
+    if selection.is_some() && (id.is_empty() || version == 0) {
+        return Err("原预检信息不完整，请重新预检".into());
+    }
+    let mut latest = BTreeMap::<&str, &WorkflowPreset>::new();
+    for wf in p.workflows.iter().filter(scoped).filter(|wf| {
+        wf.ready()
+            && (id.is_empty() || wf.variant_id == id)
+            && (version == 0 || wf.version == version)
+    }) {
+        if let Some(other) = latest.get(wf.variant_id.as_str()) {
+            if wf.version == other.version {
+                return Err("模型配置重复，请检查模型设置".into());
+            }
+            if wf.version < other.version {
+                continue;
+            }
+        }
+        latest.insert(&wf.variant_id, wf);
+    }
+    latest.retain(|_, wf| wf.capability == capability && p.viable_inputs(wf));
+    if let Some(counts) = counts {
+        latest.retain(|_, wf| wf.accepts_counts(counts));
+    }
+    if latest.len() == 1 {
+        return Ok(latest.into_values().next());
+    }
+    if latest.is_empty() {
+        return Err(format!(
+            "所选模型的{}不支持当前素材组合，或原预检已失效，请检查模型设置",
+            capability.label()
+        ));
+    }
+    let mut defaults = latest.into_values().filter(|wf| wf.default);
+    let chosen = defaults
+        .next()
+        .ok_or("所选模型有多个匹配方案，请在模型设置中指定默认方案")?;
+    if defaults.next().is_some() {
+        return Err("模型设置中有多个默认方案，请先指定一个".into());
+    }
+    Ok(Some(chosen))
+}
+
+/// A version from a project, a service-wide default and a workflow setting
+/// are distinct. Only the workflow is authoritative for this model and mode.
+pub fn resolve_plan(
+    service: &Profile,
+    capability: Capability,
+    count: usize,
+    size: Option<Dimensions>,
+    seconds: Option<u32>,
+    extras: &RequestExtras,
+) -> Result<Option<WorkflowPlan>> {
+    let model = service.select_model(capability, extras.model_override.as_deref())?;
+    let all_images = count
+        .checked_add(usize::from(extras.last_frame.is_some()))
+        .ok_or("参考图数量超出限制")?;
+    let counts = [all_images, extras.videos.len(), extras.audios.len()];
+    let Some(wf) = route(
+        service,
+        &model.id,
+        capability,
+        extras.flow.as_ref(),
+        Some(counts),
+    )?
+    else {
+        if !extras.videos.is_empty() || !extras.audios.is_empty() {
+            return Err("所选服务或模型没有配置视频和音频参考槽位".into());
+        }
+        return Ok(None);
+    };
+    let layout = wf.validated_layout()?;
+    validate_counts(service, &model, wf, &layout, count, extras)?;
+    media::validate_extra(extras, layout.h3, false)?;
+    if let Some(data) = extras.last_frame.as_deref().filter(|d| !d.is_empty()) {
+        media::validate_reference_image(data)?;
+    }
+    let plan = wf.plan(size, seconds, extras, &layout)?;
+    if capability.video() {
+        model.validate_video_combo(
+            plan.seconds,
+            plan.resolution.as_deref(),
+            plan.aspect_ratio.as_deref(),
+        )?;
+    } else if (plan
+        .resolution
+        .as_ref()
+        .is_some_and(|v| !model.resolutions.is_empty() && !model.resolutions.contains(v)))
+        || (plan
+            .aspect_ratio
+            .as_ref()
+            .is_some_and(|v| !model.aspect_ratios.is_empty() && !model.aspect_ratios.contains(v)))
+    {
+        return Err("当前画幅规格不在模型允许范围内".into());
+    }
+    if capability == Capability::Panorama
+        && let Some(d) = plan.dimensions
+        && (!(256..=8192).contains(&d.width) || d.width != 2 * d.height)
+    {
+        return Err("全景服务需要 2∶1 画幅，宽度 256 到 8192 像素".into());
+    }
+    // Validate the exact set of slots and effective scalar values before any upload.
+    layout.dry_run(wf, &plan, count, extras)?;
+    Ok(Some(plan))
+}
+
+fn validate_counts(
+    service: &Profile,
+    model: &ModelEntry,
+    wf: &WorkflowPreset,
+    layout: &Layout,
+    count: usize,
+    extras: &RequestExtras,
+) -> Result<()> {
+    let cap = wf.capability;
+    if extras.last_frame.is_some() && cap != Capability::FirstLastFrame {
+        return Err("尾帧图片只可用于首尾帧模式".into());
+    }
+    let images = count
+        .checked_add(usize::from(extras.last_frame.is_some()))
+        .ok_or("参考图数量超出限制")?;
+    if images
+        > model
+            .max_input_images
+            .unwrap_or(16)
+            .min(service.max_references.unwrap_or(16))
+    {
+        return Err("参考图数量超出模型或服务允许的上限".into());
+    }
+    let videos = extras.videos.len();
+    let audios = extras.audios.len();
+    if videos > model.max_input_videos.unwrap_or(3) || videos > 3 || audios > 3 {
+        return Err("参考视频或参考音频数量超出模型允许的上限".into());
+    }
+    if cap != Capability::ReferenceToVideo && (videos > 0 || audios > 0) {
+        return Err("视频和音频素材只可用于全能参考模式".into());
+    }
+    let valid = match cap {
+        Capability::Video | Capability::Image => images == 0,
+        Capability::Inpaint | Capability::Panorama | Capability::ImageToVideo => images == 1,
+        Capability::FirstLastFrame => images == 2,
+        Capability::Edit => images > 0,
+        Capability::ReferenceToVideo => images + videos + audios > 0,
+        _ => false,
+    };
+    if !valid {
+        return Err(match cap {
+            Capability::ReferenceToVideo => "全能参考至少需要一张图片、一段视频或一段音频",
+            Capability::FirstLastFrame => "首尾帧模式需要分别指定一张首帧图和一张尾帧图",
+            _ => "参考图数量与生成方式不匹配",
+        }
+        .into());
+    }
+    layout.check_slots(images, videos, audios)
+}
+
+fn default_value<'a>(p: &'a WorkflowPreset, key: &str) -> Option<&'a Value> {
+    p.parameter(key).map(|param| &param.default)
+}
+fn standard(wf: &WorkflowPreset, key: &str, value: &Value) -> Result<()> {
+    if let Some(param) = wf.parameter(key) {
+        param.check_value(value, true)?;
+    }
+    Ok(())
+}
+pub(super) fn h3_frames(seconds: u32, fps: u32) -> u32 {
+    let requested = seconds * fps;
+    requested.saturating_sub(5).div_ceil(17) * 17 + 5
+}
+
+impl WorkflowPreset {
+    pub(super) fn choose_format(
+        &self,
+        size: Option<Dimensions>,
+        ratio: Option<&str>,
+        resolution: Option<&str>,
+    ) -> Result<Option<&WorkflowFormat>> {
+        if let Some(size) = size {
+            size.checked()?;
+        }
+        if self.formats.is_empty() {
+            if ratio.is_some() || resolution.is_some() || size.is_some() && size != self.dimensions
+            {
+                return Err("当前模型未提供所选画幅或尺寸，请检查模型设置".into());
+            }
+            return Ok(None);
+        }
+        let best = choose_row(&self.formats, &self.parameters, size, ratio, resolution);
+        best.map(Some)
+            .ok_or_else(|| "所选比例、尺寸或分辨率不匹配，或该规格已固定".into())
+    }
+
+    fn timing_plan(&self, requested: Option<u32>) -> Result<(Option<u32>, Option<u32>)> {
+        let default = default_value(self, "seconds")
+            .and_then(Value::as_u64)
+            .map(|n| n as u32);
+        let nominal = nominal_seconds(&self.durations, self.frames, self.fps);
+        let seconds = requested.or(default).or(nominal);
+        if let Some(s) = seconds {
+            if !self.capability.video()
+                || !(1..=600).contains(&s)
+                || if self.durations.is_empty() {
+                    nominal != Some(s)
+                } else {
+                    !self.durations.contains(&s)
+                }
+            {
+                return Err("当前模型不支持所选时长".into());
+            }
+            standard(self, "seconds", &json!(s))?;
+        }
+        let frames = match self.timing {
+            Timing::Fixed => self.frames,
+            Timing::H3 => Some(h3_frames(
+                seconds.ok_or("缺少 H3 时长")?,
+                self.fps.ok_or("缺少帧率")?,
+            )),
+            Timing::Seconds => seconds.zip(self.fps).map(|(s, f)| s * f),
+        };
+        Ok((seconds, frames))
+    }
+
+    fn audio_plan(&self, requested: Option<bool>) -> Result<Option<bool>> {
+        if !self.capability.video() {
+            return if requested.is_some() {
+                Err("仅视频模式支持音频开关".into())
+            } else {
+                Ok(None)
+            };
+        }
+        let audio = match self.audio {
+            AudioControl::Unknown => None,
+            AudioControl::Toggle => {
+                requested.or_else(|| default_value(self, "generate_audio").and_then(Value::as_bool))
+            }
+            AudioControl::AlwaysOn => Some(true),
+            AudioControl::Unsupported => Some(false),
+        };
+        if requested.is_some() && requested != audio {
+            return Err("当前模型不支持所选音频设置".into());
+        }
+        if let Some(value) = audio {
+            standard(self, "generate_audio", &json!(value))?;
+        }
+        Ok(audio)
+    }
+
+    fn plan(
+        &self,
+        size: Option<Dimensions>,
+        seconds: Option<u32>,
+        extras: &RequestExtras,
+        layout: &Layout,
+    ) -> Result<WorkflowPlan> {
+        let format = self.choose_format(
+            size,
+            extras.aspect_ratio.as_deref(),
+            extras.resolution.as_deref(),
+        )?;
+        let (seconds, frames) = self.timing_plan(seconds)?;
+        let generate_audio = self.audio_plan(extras.generate_audio)?;
+        let selection = self.selection();
+        // Kept for decoding historical receipts. Private values are taken
+        // directly from the approved catalogue entry only at dispatch.
+        let values = BTreeMap::new();
+        let mut defaults = BTreeMap::new();
+        let mut labels = BTreeMap::new();
+        if let Some(first) = self.formats.first() {
+            defaults.insert("aspect_ratio".into(), json!(first.ratio));
+            labels.insert("aspect_ratio".into(), "画幅比例".into());
+            defaults.insert("resolution".into(), json!(first.resolution));
+            labels.insert("resolution".into(), "分辨率".into());
+        }
+        if let Some(duration) = self.durations.first() {
+            defaults.insert("seconds".into(), json!(duration));
+            labels.insert("seconds".into(), "时长".into());
+        }
+        for param in self.parameters.iter().filter(|p| p.standard()) {
+            labels.insert(param.key.clone(), param.label.clone());
+            defaults.insert(param.key.clone(), param.default.clone());
+        }
+        let seed = default_value(self, "seed")
+            .and_then(Value::as_u64)
+            .map(|n| n as u32);
+        Ok(WorkflowPlan {
+            selection,
+            label: self.label.clone(),
+            model_id: self.model_id.clone(),
+            capability: self.capability,
+            dimensions: format.map(WorkflowFormat::dimensions).or(self.dimensions),
+            seconds,
+            frames,
+            fps: self.fps,
+            resolution: format.map(|f| f.resolution.clone()),
+            aspect_ratio: format.map(|f| f.ratio.clone()),
+            generate_audio,
+            seed,
+            seed_fixed: self
+                .parameter("seed")
+                .is_some_and(|p| p.placement == Placement::Fixed && p.default != "random")
+                || !layout.has("seed"),
+            fingerprint: self.fingerprint(),
+            values,
+            labels,
+            defaults,
+        })
+    }
+}
+
+pub(super) fn nominal_seconds(
+    durations: &[u32],
+    frames: Option<u32>,
+    fps: Option<u32>,
+) -> Option<u32> {
+    durations.first().copied().or_else(|| {
+        let (frames, fps) = (frames?, fps?);
+        (fps > 0)
+            .then(|| frames.saturating_add(fps / 2) / fps)
+            .filter(|n| (1..=600).contains(n))
+    })
+}
+
+pub(super) fn choose_row<'a>(
+    formats: &'a [WorkflowFormat],
+    parameters: &[WorkflowParameter],
+    size: Option<Dimensions>,
+    ratio: Option<&str>,
+    resolution: Option<&str>,
+) -> Option<&'a WorkflowFormat> {
+    let parameter = |k: &str| parameters.iter().find(|p| p.key == k);
+    let default_ratio = parameter("aspect_ratio").and_then(|p| p.default.as_str());
+    let default_res = parameter("resolution").and_then(|p| p.default.as_str());
+    let mut best = None;
+    let mut score = None;
+    for row in formats {
+        if ratio.is_some_and(|r| row.ratio != r)
+            || resolution.is_some_and(|r| row.resolution != r)
+            || size.is_some_and(|d| d != row.dimensions())
+            || parameter("resolution")
+                .is_some_and(|p| p.check_value(&json!(row.resolution), true).is_err())
+            || parameter("aspect_ratio")
+                .is_some_and(|p| p.check_value(&json!(row.ratio), true).is_err())
+        {
+            continue;
+        }
+        let n = usize::from(default_ratio == Some(&row.ratio))
+            + usize::from(default_res == Some(&row.resolution));
+        if score.is_none_or(|s| n > s) {
+            score = Some(n);
+            best = Some(row);
+        }
+    }
+    best
+}

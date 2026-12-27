@@ -83,7 +83,12 @@ fn tool_schemas_are_strict_and_minimal() {
         json!(["kind", "title", "prompt", "reference_ids"])
     );
     let props = &generation["properties"];
-    assert_eq!(props.as_object().unwrap().len(), 11);
+    assert_eq!(props.as_object().unwrap().len(), 13);
+    for key in ["video_reference_ids", "audio_reference_ids"] {
+        assert_eq!(props[key]["maxItems"], 3);
+        assert_eq!(props[key]["uniqueItems"], true);
+        assert_eq!(props[key]["items"]["maximum"], MAX_NODE_ID);
+    }
     assert_eq!(props["kind"]["enum"], json!(["image", "video"]));
     assert_eq!(props["title"]["maxLength"], 512);
     assert_eq!(props["prompt"]["maxLength"], 8192);
@@ -568,6 +573,10 @@ fn generation_host_and_step_agree_on_optional_and_excess_fields() {
         ("reference_ids", json!([1, 1])),
         ("seconds", json!(3)),
         ("video_mode", json!("reference")),
+        ("audio_reference_ids", json!([20])),
+        ("video_reference_ids", json!([21])),
+        ("flow", json!({"version":1})),
+        ("seed", json!(123)),
         ("generate_audio", json!(false)),
         ("resolution", Value::Null),
     ] {

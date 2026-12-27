@@ -27,23 +27,12 @@ pub struct GenerationChoice {
     pub service_id: Option<String>,
     pub model: Option<String>,
     pub prompt: Option<String>,
-    /// Omit to retain the proposal. A supplied set replaces all four values,
+    /// Omit to retain the proposal. A supplied set replaces the shot parameters,
     /// with omitted members using the provider's defaults.
     pub parameters: Option<GenerationParameters>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct GenerationParameters {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub aspect_ratio: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resolution: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub seconds: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub generate_audio: Option<bool>,
-}
+pub use crate::render::ShotParameters as GenerationParameters;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +52,10 @@ pub struct GenerationPreview {
     pub prompt: String,
     pub reference_ids: Vec<Id>,
     pub text_reference_ids: Vec<Id>,
+    #[serde(default)]
+    pub video_reference_ids: Vec<Id>,
+    #[serde(default)]
+    pub audio_reference_ids: Vec<Id>,
     pub target_node_id: Option<Id>,
     pub target_title: Option<String>,
     pub sources: Vec<GenerationSource>,
@@ -71,6 +64,8 @@ pub struct GenerationPreview {
     pub resolution: Option<String>,
     pub seconds: Option<u32>,
     pub generate_audio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
 }
 
 /// The wire prompt includes linked text. It is available to the native
@@ -107,6 +102,10 @@ pub(crate) struct Intent {
     reference_ids: Vec<Id>,
     #[serde(default)]
     text_reference_ids: Vec<Id>,
+    #[serde(default)]
+    video_reference_ids: Vec<Id>,
+    #[serde(default)]
+    audio_reference_ids: Vec<Id>,
     target_node_id: Option<Id>,
     video_mode: Option<VideoMode>,
     aspect_ratio: Option<String>,
@@ -125,6 +124,8 @@ impl Intent {
     fn inputs(&self) -> impl Iterator<Item = Id> + '_ {
         self.reference_ids
             .iter()
+            .chain(&self.video_reference_ids)
+            .chain(&self.audio_reference_ids)
             .chain(&self.text_reference_ids)
             .copied()
     }
@@ -170,6 +171,16 @@ impl Intent {
                 } else {
                     base
                 }
+            } else if self.video_reference_ids.contains(&id) {
+                if node.kind != Kind::Video || node.roll.main().is_none() {
+                    return Err(format!("节点 {id} 没有可发送的主候选视频"));
+                }
+                "视频主候选画面（无声）"
+            } else if self.audio_reference_ids.contains(&id) {
+                if node.kind != Kind::Audio || node.audio.is_none() {
+                    return Err(format!("节点 {id} 没有可发送的音频"));
+                }
+                "参考音频（完整声音）"
             } else if node.kind == Kind::Text && !node.prompt.trim().is_empty() {
                 "文本正文"
             } else {
@@ -189,6 +200,9 @@ impl Intent {
             prompt: self.prompt.clone(),
             reference_ids: self.reference_ids.clone(),
             text_reference_ids: self.text_reference_ids.clone(),
+            video_reference_ids: self.video_reference_ids.clone(),
+            audio_reference_ids: self.audio_reference_ids.clone(),
+            seed: None,
             target_node_id: self.target_node_id,
             target_title: target,
             sources,

@@ -125,6 +125,9 @@ fn dashed_empty_border(w: f32, h: f32, r: f32) -> El {
 fn empty_state(f: &Form, w: f32) -> El {
     let tip = match f.domain {
         ProviderKind::Text => "当前没有配置对话模型，添加或拉取模型后可在导演助手中使用。",
+        ProviderKind::Media if f.profile.driver == Driver::Comfyui => {
+            "添加模型，为它配置工作流和模型参数。"
+        }
         ProviderKind::Media if f.shows_media_fallback() => {
             "可按需添加模型条目；未添加模型时使用高级设置中的默认规格与能力。"
         }
@@ -322,7 +325,15 @@ fn render_row(
     let label_trimmed = m.label.trim();
     let has_distinct_label = !label_trimmed.is_empty() && label_trimmed != m.id;
     let row_inner_w = (row_w - ROW_PAD_X * 2.).max(0.);
-    let left_budget = (row_inner_w - ACTIONS_W - ROW_GAP * 2.).max(0.);
+    let comfy = f.profile.driver == Driver::Comfyui;
+    let edit_w = if !comfy {
+        ICON_BTN
+    } else if row_inner_w < 370. {
+        54.
+    } else {
+        100.
+    };
+    let left_budget = (row_inner_w - ACTIONS_W - (edit_w - ICON_BTN) - ROW_GAP * 2.).max(0.);
     let min_name_w = if left_budget >= 180. {
         68.
     } else {
@@ -414,7 +425,9 @@ fn render_row(
     } else {
         "测试连接（检查连通性与目录）"
     };
-    let edit_tip = if managed {
+    let edit_tip = if f.profile.driver == Driver::Comfyui && !managed {
+        "配置工作流与模型参数"
+    } else if managed {
         "查看模型参数"
     } else {
         "编辑模型参数"
@@ -445,7 +458,97 @@ fn render_row(
         switch_tip,
     );
 
+    let has_workflows = f.profile.workflows.iter().any(|wf| wf.model_id == m.id);
+    if !managed && has_workflows && f.confirm_remove_model.as_deref() == Some(&m.id) {
+        let inner = row_w - 2. * ROW_PAD_X;
+        return col()
+            .key(format!("cfg-model-row-{idx}"))
+            .px(ROW_PAD_X)
+            .py(space::XS)
+            .w(row_w)
+            .gap(space::XS)
+            .shrink_by(0.)
+            .child(
+                label(
+                    format!(
+                        "移除 {} 及其所有工作流版本？已保存的任务将无法再用这些版本。",
+                        m.display_name()
+                    ),
+                    font::CAPTION,
+                    WARNING,
+                )
+                .w(inner)
+                .wrap(),
+            )
+            .child(
+                row()
+                    .w(inner)
+                    .gap(space::XS)
+                    .child(widgets::soft_btn(
+                        "cfg-model-keep",
+                        "取消",
+                        None,
+                        70.,
+                        28.,
+                        |s, _| {
+                            change(s).confirm_remove_model = None;
+                        },
+                    ))
+                    .child(widgets::soft_btn(
+                        "cfg-model-confirm-remove",
+                        "确认移除",
+                        None,
+                        88.,
+                        28.,
+                        move |s, tx| {
+                            if s.session.services.managed || s.session.services.issue.is_some() {
+                                return;
+                            }
+                            let f = change(s);
+                            if f.profile
+                                .models
+                                .get(idx)
+                                .is_some_and(|m| Some(&m.id) == f.confirm_remove_model.as_ref())
+                            {
+                                f.remove_model(idx);
+                                s.maybe_autosave(tx);
+                            }
+                        },
+                    )),
+            );
+    }
     let test_model_id = m.id.clone();
+    let edit_key = format!("model-edit-{idx}");
+    let open = move |s: &mut Studio, _: &mut Tx| {
+        let edit = change(s);
+        edit.driver_menu = false;
+        edit.overflow_menu = false;
+        edit.deleting = false;
+        edit.open_model_modal_edit(idx);
+    };
+    let edit_button = if comfy {
+        let name = if managed {
+            "查看"
+        } else if edit_w < 80. {
+            "配置"
+        } else {
+            "工作流与参数"
+        };
+        paida_ui::hint::<Studio>(
+            controls::button(&edit_key, name, edit_w, ICON_BTN, false, true, open),
+            &edit_key,
+            edit_tip,
+        )
+    } else {
+        ghost_icon(
+            edit_key,
+            if managed { "eye" } else { "pencil" },
+            edit_tip,
+            false,
+            true,
+            open,
+        )
+    };
     let actions = row()
         .gap(4.)
         .items_center()
@@ -460,20 +563,7 @@ fn render_row(
                 s.apply_connection(SettingsAction::TestModel(test_model_id.clone()), tx);
             },
         ))
-        .child(ghost_icon(
-            format!("model-edit-{idx}"),
-            if managed { "eye" } else { "pencil" },
-            edit_tip,
-            false,
-            true,
-            move |s, _| {
-                let edit = change(s);
-                edit.driver_menu = false;
-                edit.overflow_menu = false;
-                edit.deleting = false;
-                edit.open_model_modal_edit(idx);
-            },
-        ))
+        .child(edit_button)
         .child(ghost_icon(
             format!("model-remove-{idx}"),
             "trash",
@@ -485,6 +575,14 @@ fn render_row(
             true,
             !managed,
             move |s, tx| {
+                if s.session.services.managed || s.session.services.issue.is_some() {
+                    return;
+                }
+                if has_workflows {
+                    let f = change(s);
+                    f.confirm_remove_model = f.profile.models.get(idx).map(|m| m.id.clone());
+                    return;
+                }
                 change(s).remove_model(idx);
                 s.maybe_autosave(tx);
             },
@@ -524,40 +622,68 @@ pub(super) fn render(f: &Form, w: f32, managed: bool, has_issue: bool) -> El {
     if managed {
         header = header.child(hints::read_only_badge("cfg-models-readonly"));
     }
-    header = header
-        .child(el().grow(1.))
-        .child(header_btn(
-            "cfg-fetch-models",
-            "拉取目录",
-            "refresh",
-            LESS,
-            PANEL,
-            managed,
-            "从外部服务拉取可用模型目录",
-            |s, tx| {
-                let edit = change(s);
-                edit.driver_menu = false;
-                edit.overflow_menu = false;
-                edit.deleting = false;
-                s.apply_connection(SettingsAction::Catalog, tx);
-            },
-        ))
-        .child(header_btn(
-            "cfg-add-model-open",
-            "添加模型",
-            "add",
-            INK,
-            CARD,
-            managed,
-            "手动添加模型",
-            |s, _| {
-                let edit = change(s);
-                edit.driver_menu = false;
-                edit.overflow_menu = false;
-                edit.deleting = false;
-                edit.open_model_modal_new();
-            },
-        ));
+    header = header.child(el().grow(1.));
+    let add = |s: &mut Studio, _: &mut Tx| {
+        if s.session.services.managed || s.session.services.issue.is_some() {
+            return;
+        }
+        let edit = change(s);
+        edit.driver_menu = false;
+        edit.overflow_menu = false;
+        edit.deleting = false;
+        edit.open_model_modal_new();
+    };
+    if f.profile.driver == Driver::Comfyui {
+        if !managed {
+            header = header
+                .child(header_btn(
+                    "cfg-pack-open",
+                    "导入模型包",
+                    "folder",
+                    LESS,
+                    PANEL,
+                    false,
+                    "批量导入已配置工作流的模型",
+                    super::workflow::open_package,
+                ))
+                .child(widgets::solid_action(
+                    "cfg-add-model-open",
+                    "添加模型",
+                    Some("add"),
+                    92.,
+                    HEADER_BTN_H,
+                    add,
+                ));
+        }
+    } else {
+        header = header
+            .child(header_btn(
+                "cfg-fetch-models",
+                "拉取目录",
+                "refresh",
+                LESS,
+                PANEL,
+                managed,
+                "从外部服务拉取可用模型目录",
+                |s, tx| {
+                    let edit = change(s);
+                    edit.driver_menu = false;
+                    edit.overflow_menu = false;
+                    edit.deleting = false;
+                    s.apply_connection(SettingsAction::Catalog, tx);
+                },
+            ))
+            .child(header_btn(
+                "cfg-add-model-open",
+                "添加模型",
+                "add",
+                INK,
+                CARD,
+                managed,
+                "手动添加模型",
+                add,
+            ));
+    }
 
     let body = if f.profile.models.is_empty() {
         empty_state(f, w)

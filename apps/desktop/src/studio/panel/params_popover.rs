@@ -4,6 +4,7 @@ use super::composer::{resolve_audio, resolve_media};
 use super::panel_backing;
 use crate::canvas::{Kind, Node};
 use crate::studio::controls::glyph;
+use crate::studio::services::shot_ui;
 use crate::studio::*;
 use paida_feature_audio::AudioCapabilityKind;
 use paida_ui::{appearance::Elevation, paint::caption};
@@ -122,6 +123,43 @@ pub(super) fn media_params_popover(
 ) -> El {
     let id = n.id;
     let rm = resolve_media(s, n);
+    if rm.typed()
+        && let Some((p, m)) = rm.profile.zip(rm.model.as_ref())
+    {
+        let width = 340_f32.min((w - left_safe - space::LG).max(192.));
+        let height = 416_f32
+            .min((anchor_y - top_safe - space::SM).max(184.))
+            .min((h - top_safe - space::LG).max(144.));
+        let x = px.clamp(left_safe, (w - width - space::SM).max(left_safe));
+        let y = pop_y(anchor_y, height, h, top_safe);
+        let body = shot_ui::panel(
+            p,
+            &m.id,
+            rm.cap,
+            rm.counts,
+            rm.values,
+            width - space::XL,
+            height - space::XL,
+            true,
+            move |s, v| {
+                s.pin_node_model(id);
+                s.set_node_values(id, v);
+            },
+        );
+        return el()
+            .key("node-params-popover")
+            .role("dialog")
+            .label("镜头参数")
+            .size(width, height)
+            .absolute(x, y)
+            .radius(radius::TILE)
+            .fill(c(tone::MENU))
+            .elevation(tone::POPOVER_SHADOW)
+            .on_wheel_any(|_, _| true)
+            .on_magnify(|_: &mut Studio, _, _| true)
+            .child(panel_backing(width, height))
+            .child(body.absolute(space::SM, space::SM));
+    }
     let (legal, constrained) = rm
         .constraints
         .as_ref()

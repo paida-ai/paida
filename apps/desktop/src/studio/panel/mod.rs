@@ -12,6 +12,7 @@ pub(in crate::studio) mod composer;
 mod duration;
 mod media;
 mod media_tools;
+mod persist;
 pub(in crate::studio) use duration::key as duration_key;
 mod multi;
 mod placement;
@@ -44,6 +45,12 @@ pub(in crate::studio) struct NodePrefs {
     pub model_id: Option<String>,
     pub reasoning_level: Option<String>,
     pub video_mode: paida_core::render::VideoMode,
+    pub alternate: Option<paida_core::render::AlternateShot>,
+    pub seed: Option<u32>,
+    /// Links do not by themselves grant permission to upload video or audio.
+    pub image_reference_ids: Option<Vec<Id>>,
+    pub video_reference_ids: Vec<Id>,
+    pub audio_reference_ids: Vec<Id>,
     pub keyframes: Option<(Option<Id>, Option<Id>)>,
     /// Local order on a result created by the director. Never grants access
     /// to an asset that's no longer an input on the current canvas.
@@ -72,18 +79,27 @@ pub(super) struct Draft {
     pub(super) model_search: TextEdit,
     pub(super) strength_open: bool,
     saved_prefs: HashMap<Id, NodePrefs>,
+    changed_prefs: std::collections::BTreeSet<Id>,
+    checked_shot: Option<(u64, Option<Id>)>,
 }
 /// Keep media tags atomic after an edit, a canvas switch or a project reopen.
 /// Text cards, scripts and audio prompts always retain plain text.
 pub(in crate::studio) fn media_editor(text: &str) -> TextEdit {
     let mut editor = TextEdit::new(text);
-    if paida_core::render::has_image_mentions(text) {
-        let marks = paida_core::render::image_mentions(text)
-            .map(|(range, id)| {
-                rune::MarkRange::new(range, rune::Mark::Pill(format!("picture-{id}")))
-            })
-            .collect();
-        editor.set_marks(marks);
+    use paida_core::render;
+    let mut marks: Vec<_> = render::image_mentions(text)
+        .map(|(range, id)| (range, format!("picture-{id}")))
+        .chain(render::video_mentions(text).map(|(range, id)| (range, format!("video-{id}"))))
+        .chain(render::audio_mentions(text).map(|(range, id)| (range, format!("audio-{id}"))))
+        .collect();
+    marks.sort_by_key(|(range, _)| range.start);
+    if !marks.is_empty() {
+        editor.set_marks(
+            marks
+                .into_iter()
+                .map(|(range, name)| rune::MarkRange::new(range, rune::Mark::Pill(name)))
+                .collect(),
+        );
     }
     editor
 }
@@ -116,10 +132,13 @@ impl Draft {
             popover: None,
             model_search: TextEdit::new(""),
             strength_open: false,
-            saved_prefs: HashMap::new(),
+            saved_prefs: persist::load(board),
+            changed_prefs: Default::default(),
+            checked_shot: None,
         }
     }
     pub fn rebind(&mut self, board: &Board, id: Option<Id>) {
+        self.load_selected_shot(board, id);
         if self.owner != id {
             self.expanded = false;
             self.preview = false;
@@ -140,6 +159,7 @@ impl Draft {
         self.saved_prefs.get(&id)
     }
     pub fn prefs_mut(&mut self, id: Id) -> &mut NodePrefs {
+        self.changed_prefs.insert(id);
         self.saved_prefs.entry(id).or_default()
     }
     pub fn order_director_sources(&self, id: Id, sources: &mut [Id]) -> bool {
@@ -180,7 +200,7 @@ pub(super) fn panel_backing(w: f32, h: f32) -> El {
 
 impl Studio {
     pub(super) fn sync_text(&mut self) -> bool {
-        let mut dirty = false;
+        let mut dirty = self.sync_shot_settings();
         // A completed job or a command can change the card between polls.
         // A stale editor must never overwrite a new, undoable document.
         if let Some(id) = self.draft.owner

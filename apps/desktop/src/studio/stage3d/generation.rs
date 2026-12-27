@@ -454,7 +454,7 @@ pub(super) fn draw(s: &Studio, picker: &Sources, w: f32, h: f32) -> El {
         .child(
             label(
                 if picker.output == Output::Guide {
-                    "按时间顺序选择同一机位的彩色照片，需匹配分帧绑定的工作流。"
+                    "按时间顺序选择同一机位的彩色照片，请使用支持分帧引导的模型。"
                 } else {
                     "按点击顺序引用。视频仅使用主候选封面，原片和 3D 场景文件留在本机。"
                 },
