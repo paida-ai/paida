@@ -54,9 +54,6 @@ impl Binding {
 
 impl Review {
     pub(in crate::studio::services) fn typed(&self, services: &Catalogue) -> bool {
-        if self.operation.is_some() {
-            return false;
-        }
         if let Some((service, model)) = self.selected.as_deref().zip(self.model.as_deref()) {
             return services
                 .profiles()

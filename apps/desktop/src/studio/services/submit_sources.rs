@@ -29,11 +29,12 @@ impl Review {
     }
 
     pub(super) fn prompt_error(&self, s: &Studio) -> Option<String> {
-        if self.operation.is_some() {
-            return None;
-        }
         if self.revision != s.session.revision {
             return Some("画布已变化，请返回重新核对参考内容".into());
+        }
+        if let Some(operation) = self.operation {
+            return (operation == Capability::Inpaint && self.prompt.text.trim().is_empty())
+                .then(|| "请返回编辑，填写局部重绘的修改要求".to_owned());
         }
         if self.kind == Kind::Video
             && self.video_mode == paida_core::render::VideoMode::FirstLastFrame

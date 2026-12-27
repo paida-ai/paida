@@ -1,6 +1,9 @@
 //! Snapshot project inputs before dispatch. Adapters never see a filesystem path.
 //! Returned bytes pass through the same validation as imported media.
 mod execute;
+mod picture;
+pub use picture::PictureOptions;
+pub(crate) use picture::{ApprovedPicture, picture_bytes};
 pub(crate) mod mentions;
 pub(crate) mod probe;
 mod references;
@@ -456,111 +459,6 @@ impl Plan {
 }
 
 impl Session {
-    /// Preview the exact original file or projected texture that a masked
-    /// operation will share. Only public service/model metadata leaves the session.
-    pub fn picture_plan(
-        &self,
-        id: Id,
-        cap: Capability,
-        prompt: &str,
-        service_id: Option<&str>,
-    ) -> Result<Estimate> {
-        self.picture_plan_with_model(id, cap, prompt, service_id, None)
-    }
-
-    /// Variant of [`Session::picture_plan`] that validates an explicit model ID
-    /// against `Profile::select_model` and quotes that exact model.
-    pub fn picture_plan_with_model(
-        &self,
-        id: Id,
-        cap: Capability,
-        prompt: &str,
-        service_id: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<Estimate> {
-        if !cap.mask() {
-            return Err("请指定局部重绘或全景扩展".into());
-        }
-        let n = self.node(id)?;
-        let path = n.image.as_ref().ok_or("此操作需要原图")?;
-        if n.camera().is_some() {
-            return Err("请使用普通图片作为原图".into());
-        }
-        let file = self.root.join(path);
-        if !file.is_file() {
-            return Err("原图缺失".into());
-        }
-        let (profile, active_model) =
-            resolve_media_model(&self.services, cap, service_id, model_id)?;
-        let size = if cap == Capability::Panorama {
-            profile.size.unwrap_or(Dimensions {
-                width: 2048,
-                height: 1024,
-            })
-        } else {
-            let (width, height) = ImageReader::open(file)
-                .and_then(|r| r.with_guessed_format())
-                .map_err(|_| "原图不可读")?
-                .into_dimensions()
-                .map_err(|_| "原图尺寸不可读")?;
-            Dimensions { width, height }
-        };
-        let prompt = if cap == Capability::Panorama {
-            crate::imagery::panorama_prompt(prompt)
-        } else {
-            prompt.to_owned()
-        };
-        let model_override = (!active_model.is_empty()).then(|| active_model.clone());
-        let extras = model_override.as_ref().map(|m| RequestExtras {
-            model_override: Some(m.clone()),
-            ..RequestExtras::default()
-        });
-        generation::validate_inputs_with(
-            profile,
-            cap,
-            &prompt,
-            1,
-            Some(size),
-            None,
-            extras.as_ref(),
-        )?;
-        let estimate = quote_for(profile, &active_model, cap, None, None, None, None, 1, true)?;
-        let charge = if estimate.is_some() {
-            "会发送图片和蒙版。预估费用仅供参考，由外部服务实际计费，停止接收可能仍会计费"
-        } else {
-            "会发送图片和蒙版。由外部服务计费，拍嗒无法预估金额"
-        };
-        Ok(Estimate {
-            node_id: id,
-            capability: cap,
-            service_id: profile.id.clone(),
-            model: model_override,
-            reference_ids: vec![id],
-            video_reference_ids: vec![],
-            audio_reference_ids: vec![],
-            frames: None,
-            fps: None,
-            workflow: generation::resolve_plan(
-                profile,
-                cap,
-                1,
-                Some(size),
-                None,
-                &extras.unwrap_or_default(),
-            )?,
-            text_reference_ids: vec![],
-            text_reference_chars: 0,
-            input_fingerprint: String::new(),
-            size: Some(size),
-            seconds: None,
-            aspect_ratio: None,
-            resolution: None,
-            generate_audio: None,
-            estimate,
-            charge,
-        })
-    }
-
     pub(crate) fn publish_generation(
         &mut self,
         data: Generated,
@@ -822,62 +720,4 @@ fn video(root: &Path, bytes: &[u8], take: Id, stop: &AtomicBool) -> Result<Clip>
         }
     }
     clip
-}
-pub(crate) fn remote_edit(
-    profile: &Profile,
-    model: Option<&str>,
-    (source, mask): (&RgbaImage, &image::GrayImage),
-    capability: Capability,
-    prompt: &str,
-    seed: u32,
-    stop: &AtomicBool,
-    observer: &Observer<'_>,
-) -> Result<RgbaImage> {
-    // White edits for luminance workflows. A transparent alpha channel marks
-    // the same pixels for APIs expecting a transparency mask.
-    let rgba = RgbaImage::from_fn(mask.width(), mask.height(), |x, y| {
-        let v = mask.get_pixel(x, y)[0];
-        image::Rgba([v, v, v, 255 - v])
-    });
-    let extras = model
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|m| RequestExtras {
-            model_override: Some(m.to_owned()),
-            ..RequestExtras::default()
-        });
-    let bytes = generation::generate_with(
-        profile,
-        Input {
-            capability,
-            prompt: prompt.into(),
-            dimensions: Some(Dimensions {
-                width: source.width(),
-                height: source.height(),
-            }),
-            seconds: None,
-            seed: Some(seed),
-            images: vec![encode(source)?],
-            mask: Some(encode(&rgba)?),
-        },
-        extras.as_ref(),
-        stop,
-        observer,
-    )
-    .map_err(|e| e.message)?;
-    let output = decode(&bytes)?;
-    if output.dimensions() != source.dimensions() {
-        if u64::from(output.width()) * u64::from(source.height())
-            != u64::from(source.width()) * u64::from(output.height())
-        {
-            return Err("返回画幅比例与输入不同，未覆盖原图".into());
-        }
-        return Ok(image::imageops::resize(
-            &output,
-            source.width(),
-            source.height(),
-            image::imageops::FilterType::CatmullRom,
-        ));
-    }
-    Ok(output)
 }

@@ -1,6 +1,7 @@
 //! Explicit consent hand-off for canvas image/video/masked generation.
 //! Freezes revision, parameters, and seed when review opens, caches plugin
 //! parameter/quote metadata off the draw path, and never sends on open/switch.
+mod picture;
 mod probe;
 mod shot;
 use super::media_options::{DynamicLimitsCache, MediaConstraints, MediaTuple, QuoteKey};
@@ -32,6 +33,7 @@ pub(in crate::studio) struct Review {
     pub(super) kind: Kind,
     pub(super) revision: u64,
     pub(super) operation: Option<Capability>,
+    picture: Option<crate::studio::lab::FrozenPicture>,
     pub(in crate::studio) video_mode: render::VideoMode,
     pub(super) prompt: TextEdit,
     pub(super) binding: Binding,
@@ -150,8 +152,6 @@ impl Review {
     }
 
     /// Resolves `(profile, model)` strictly without hidden model substitution.
-    /// Masked operations (`Retouch` / `Scene`) cannot carry a model override, so
-    /// they must use `profile.select_model(cap, None)` to match `derive_with`.
     pub(super) fn resolve_active<'a>(
         &self,
         services: &'a Catalogue,
@@ -160,20 +160,8 @@ impl Review {
         let profile = services
             .resolve(cap, self.selected.as_deref())
             .map_err(|_| None)?;
-        if self.operation.is_some() {
-            return profile
-                .select_model(cap, None)
-                .map(|m| (profile, m))
-                .map_err(|err| Some(err));
-        }
-        if let Some(chosen) = self.model.as_deref() {
-            return profile
-                .select_model(cap, Some(chosen))
-                .map(|m| (profile, m))
-                .map_err(|err| Some(err));
-        }
         profile
-            .select_model(cap, None)
+            .select_model(cap, self.model.as_deref())
             .map(|m| (profile, m))
             .map_err(|err| Some(err))
     }
@@ -193,44 +181,42 @@ impl Review {
             }
             return;
         };
-        let model_entry = if self.operation.is_some() {
-            match profile.select_model(cap, None) {
-                Ok(m) => {
-                    self.model = Some(m.id.clone());
-                    m
-                }
-                Err(err) => {
-                    self.model = None;
+        let masked = self.operation.is_some();
+        if masked {
+            // Even when the provider came from a default, keep the exact
+            // connection visible and pinned for the lifetime of this review.
+            self.selected = Some(profile.id.clone());
+            self.set_tuple(MediaTuple::default());
+        }
+        let chosen = if pick_default_model {
+            None
+        } else {
+            self.model.as_deref()
+        };
+        let model_entry = match profile.select_model(cap, chosen) {
+            Ok(m) => m,
+            Err(err) if chosen.is_none() => {
+                let mut models = profile.models_for(cap).into_iter();
+                let Some(first) = models.next() else {
                     self.model_error = Some(err);
-                    self.set_tuple(MediaTuple::default());
+                    return;
+                };
+                if masked && models.next().is_some() {
+                    self.model = None;
+                    self.model_error = Some(format!("有多个{}模型，请显式选择模型", cap.label()));
                     return;
                 }
+                first
             }
-        } else {
-            let chosen = if pick_default_model {
-                None
-            } else {
-                self.model.as_deref()
-            };
-            match profile.select_model(cap, chosen) {
-                Ok(m) => {
-                    self.model = Some(m.id.clone());
-                    m
-                }
-                Err(err) => {
-                    if let Some(first) = profile.models_for(cap).into_iter().next()
-                        && (chosen.is_none() || pick_default_model)
-                    {
-                        self.model = Some(first.id.clone());
-                        first
-                    } else {
-                        self.model_error = Some(err);
-                        return;
-                    }
-                }
+            Err(err) => {
+                // A previously selected model was removed or disabled.
+                // Only a new, explicit selection can replace it.
+                self.model_error = Some(err);
+                return;
             }
         };
-        if self.operation.is_none() && shot_ui::typed(&profile, &model_entry.id) {
+        self.model = Some(model_entry.id.clone());
+        if shot_ui::typed(&profile, &model_entry.id) {
             self.selected = Some(profile.id.clone());
             self.reconcile_spec(&profile, &model_entry.id, cap);
             return;
@@ -299,8 +285,9 @@ impl Review {
     }
 
     pub(super) fn select_model(&mut self, model_id: String, services: &Catalogue) {
-        if self.operation.is_some()
-            || (self.model.as_ref() == Some(&model_id) && self.typed(services))
+        if self.operation.is_none()
+            && self.model.as_ref() == Some(&model_id)
+            && self.typed(services)
         {
             return;
         }
@@ -359,7 +346,7 @@ impl Review {
     }
 
     /// Computes and caches metadata-only quote/preflight via `Session::generation_plan`
-    /// or `Session::picture_plan_with_model`. Never runs during draw.
+    /// or `Session::picture_plan_with_seed`. Never runs during draw.
     pub(super) fn refresh_plan(&mut self, session: &paida_core::Session) {
         let cap = self.capability(&session.services);
         let Ok((profile, model)) = self.resolve_active(&session.services) else {
@@ -378,23 +365,18 @@ impl Review {
             self.uploads.len(),
             self.operation.is_some(),
         );
-        if self.plan_cache.as_ref().is_some_and(|c| c.key == key) {
+        if self.operation.is_none() && self.plan_cache.as_ref().is_some_and(|c| c.key == key) {
             return;
         }
         let is_plugin = profile.driver == Driver::Plugin;
         let model_opt = explicit_model_id(&profile, &model_id);
+        let mut seed = self.request_seed(&session.services);
         let plan_res = if let Some(op) = self.operation {
-            if prompt_non_empty || op == Capability::Panorama {
-                session.picture_plan_with_model(
-                    self.id,
-                    op,
-                    &self.prompt.text,
-                    Some(&profile.id),
-                    None,
-                )
-            } else {
-                Err(String::new())
-            }
+            self.plan_picture(session, &profile, &model_id, op)
+                .map(|(estimate, effective_seed)| {
+                    seed = effective_seed;
+                    estimate
+                })
         } else if prompt_non_empty && session.storage.project.is_some() {
             let options = render::Options {
                 service_id: Some(profile.id.clone()),
@@ -406,7 +388,7 @@ impl Review {
                 video_mode: (self.kind == Kind::Video).then_some(self.video_mode),
                 size: None,
                 seconds: if cap.video() { self.seconds } else { None },
-                seed: self.request_seed(&session.services),
+                seed,
                 aspect_ratio: self.aspect_ratio.clone(),
                 resolution: self.resolution.clone(),
                 generate_audio: self.generate_audio,
@@ -441,8 +423,8 @@ impl Review {
                     quote,
                     plan_size: est.size,
                     workflow: est.workflow.clone(),
-                    seed: self.request_seed(&session.services),
-                    provider_digest: if est.workflow.is_some() {
+                    seed,
+                    provider_digest: if est.workflow.is_some() || self.operation.is_some() {
                         shot_ui::profile_digest(&profile).ok()
                     } else {
                         None
@@ -584,6 +566,7 @@ impl Studio {
             kind,
             revision: self.session.revision,
             operation: None,
+            picture: None,
             video_mode,
             prompt: crate::studio::panel::media_editor(&prompt),
             binding: Binding::new(self, id, prefs.as_ref(), video_mode),
@@ -621,12 +604,16 @@ impl Studio {
     }
 
     pub(in crate::studio) fn review_picture(&mut self, id: Id, op: Capability, prompt: String) {
+        self.sync_text();
         let frozen_seed = (paida_core::project::uid() % 2_000_000_000) as u32;
+        let (selected, model) = self.picture_model(id, op);
+        let pick_default = model.is_none();
         let mut review = Review {
             id,
             kind: Kind::Image,
             revision: self.session.revision,
             operation: Some(op),
+            picture: self.freeze_picture(),
             video_mode: render::VideoMode::Reference,
             prompt: TextEdit::new(&prompt),
             binding: Binding::default(),
@@ -636,8 +623,8 @@ impl Studio {
             text_ids: vec![],
             preview_open: false,
             first: 0,
-            selected: None,
-            model: None,
+            selected,
+            model,
             seconds: None,
             aspect_ratio: None,
             inherited_ratio: None,
@@ -652,7 +639,7 @@ impl Studio {
             probe: Default::default(),
             quote_evals: 0,
         };
-        review.reconcile_with(&self.session.services, true);
+        review.reconcile_with(&self.session.services, pick_default);
         review.refresh_plan(&self.session);
         self.gen_ui.review = Some(review);
     }
@@ -678,11 +665,8 @@ impl Studio {
                 .resolve(cap, review.selected.as_deref())?
                 .clone();
             if let Some(op) = review.operation {
-                let _ = provider.select_model(op, None)?;
-                let service = provider.id.clone();
-                let seed = (provider.driver != Driver::Openai).then_some(review.frozen_seed);
-                self.submit_picture_via(false, Some((&service, review.revision, seed)))?;
-                return Ok(());
+                let approval = review.approve_picture(&self.session, &provider, op)?;
+                return self.submit_picture_via(false, Some(approval));
             }
             if let Some(error) = review.prompt_error(self) {
                 return Err(error);
@@ -850,6 +834,9 @@ impl Studio {
         match outcome {
             Ok(()) => Ok(()),
             Err(err) => {
+                if review.operation.is_some() {
+                    review.invalidate_plan();
+                }
                 review.error = err.clone();
                 self.gen_ui.review = Some(review);
                 Err(err)

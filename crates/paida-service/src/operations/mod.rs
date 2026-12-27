@@ -419,6 +419,10 @@ args!(Read{
 });
 args!(Retouch{
     pub service_id:Option<String>,
+    /// Model chosen within the selected service. Only for remote image edits.
+    pub model:Option<String>,
+    /// Required for a model workflow. Use the matching generation_plan result.
+    pub if_input_fingerprint:Option<String>,
     /// Required for operations that send an image to a generation service.
     #[serde(default)]
     pub confirm:bool,
@@ -437,6 +441,10 @@ args!(Retouch{
 });
 args!(Scene{
     pub service_id:Option<String>,
+    /// Model chosen within the selected service. Only for remote image edits.
+    pub model:Option<String>,
+    /// Required for a model workflow. Use the matching generation_plan result.
+    pub if_input_fingerprint:Option<String>,
     /// Required for operations that send an image to a generation service.
     #[serde(default)]
     pub confirm:bool,

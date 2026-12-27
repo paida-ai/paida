@@ -832,13 +832,15 @@ impl Studio {
             } else {
                 self.seed_provider_editor_for(self.gen_ui.active_kind);
             }
-            let had_review = if let Some(review) = &mut self.gen_ui.review {
+            let refresh_review = if let Some(review) = &mut self.gen_ui.review {
                 review.on_services_changed(&self.session.services);
-                true
+                // A mask or projection was approved against a specific
+                // connection, model and original. Require a new user preview.
+                review.operation.is_none()
             } else {
                 false
             };
-            if had_review {
+            if refresh_review {
                 self.refresh_review_plan();
             }
             self.gen_ui

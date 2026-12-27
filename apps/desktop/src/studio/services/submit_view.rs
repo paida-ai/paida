@@ -56,7 +56,9 @@ fn provider_box(reg: &Catalogue, r: &Review, provider: Option<&Profile>, w: f32,
         .filter(|s| !s.is_empty())
         .or_else(|| (!profile.model.trim().is_empty()).then(|| profile.model.clone()))
         .unwrap_or_else(|| profile.driver.label().to_owned());
-    let details = if r.model_error.is_some() {
+    let details = if r.operation.is_some() && active_model.is_none() {
+        format!("请选择可用模型   ·   {}", profile.driver.label())
+    } else if r.model_error.is_some() {
         format!("需确认默认模型   ·   {}", profile.driver.label())
     } else if model_name == profile.driver.label() {
         model_name
@@ -200,13 +202,23 @@ fn options_panel(
     let cap = r.capability(&s.session.services);
     let models = eligible_models(provider, cap);
     let active_entry = r.resolve_active(&s.session.services).ok().map(|(_, m)| m);
+    let choose = r.operation.is_some() && active_entry.is_none();
     let current_idx = active_entry
         .as_ref()
         .and_then(|am| models.iter().position(|m| m.id == am.id))
         .unwrap_or(0);
     let model_text = active_entry
         .as_ref()
-        .map(|m| m.display_name().to_owned())
+        .map(|m| {
+            if models
+                .iter()
+                .any(|other| other.id != m.id && other.display_name() == m.display_name())
+            {
+                format!("{} · {}", m.id, m.display_name())
+            } else {
+                m.display_name().to_owned()
+            }
+        })
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| {
             if !provider.model.trim().is_empty() {
@@ -225,12 +237,17 @@ fn options_panel(
         .gap(7.)
         .items_center()
         .child(label("模型", 12., DIM));
-    // Masked operations cannot carry model overrides; never offer a hidden switch.
-    if r.operation.is_none() && models.len() > 1 {
+    if models.len() > 1 || (choose && !models.is_empty()) {
         let prev_id = models[(current_idx + models.len() - 1) % models.len()]
             .id
             .clone();
-        let next_id = models[(current_idx + 1) % models.len()].id.clone();
+        let next_id = models[if choose {
+            0
+        } else {
+            (current_idx + 1) % models.len()
+        }]
+        .id
+        .clone();
         model_bar = model_bar
             .child(icon(
                 "review-model-prev",
@@ -245,7 +262,13 @@ fn options_panel(
             ))
             .child(
                 label(
-                    if model_tags.is_empty() {
+                    if choose {
+                        format!(
+                            "左右切换，选择{}模型（{} 个可用）",
+                            cap.label(),
+                            models.len()
+                        )
+                    } else if model_tags.is_empty() {
                         format!("{model_text} ({}/{})", current_idx + 1, models.len())
                     } else {
                         format!(
@@ -255,8 +278,9 @@ fn options_panel(
                         )
                     },
                     12.5,
-                    PAPER,
+                    if choose { tone::WARNING } else { PAPER },
                 )
+                .key("review-model-label")
                 .max_w((w - 134.).max(80.))
                 .single_line()
                 .truncate_fade(),
@@ -632,7 +656,8 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
     let pending_v = s.session.jobs.generating_all(r.id).len() as u32;
     let over_batch = is_video_batch && pending_v + r.count > 4;
     let cached = r.cached_quote(reg);
-    let invalid_tuple = !typed
+    let invalid_tuple = r.operation.is_none()
+        && !typed
         && constraints
             .as_ref()
             .is_some_and(|c| !c.is_valid_tuple(&r.tuple()));
@@ -640,7 +665,8 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
     let prompt_error = r.prompt_error(s);
     let blocked_plan_error = cached
         .and_then(|c| c.plan_error.as_deref())
-        .filter(|_| r.has_description());
+        .filter(|_| r.operation.is_some() || r.has_description());
+    let refresh_picture = r.operation.is_some() && provider.is_some() && cached.is_none();
 
     let message = if r.waiting() {
         "正在本机检查视频与音频参考…".into()
@@ -664,12 +690,25 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
         err.clone()
     } else if let Some(err) = blocked_plan_error {
         err.to_owned()
+    } else if refresh_picture {
+        "请重新预检当前模型和原图".into()
     } else if typed {
         if let Some(plan) = cached.and_then(|c| c.workflow.as_ref()) {
-            format!(
-                "{} · 费用未知，异常不自动重发",
-                shot_ui::plan_lines(plan).join(" · ")
-            )
+            let mut lines = shot_ui::plan_lines(plan);
+            if lines.is_empty()
+                && let Some(d) = cached.and_then(|p| p.plan_size)
+            {
+                lines.push(format!("{} × {}", d.width, d.height));
+            }
+            if cap.mask() {
+                lines.push(match (plan.seed_fixed, plan.seed) {
+                    (true, Some(seed)) => format!("固定种子 {seed}"),
+                    (false, Some(seed)) => format!("本次种子 {seed}"),
+                    (_, None) => "不传种子".into(),
+                });
+            }
+            lines.push("费用未知，异常不自动重发".into());
+            lines.join(" · ")
         } else {
             "提示词或参数已更改，请重新预检".into()
         }
@@ -715,6 +754,7 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
     dialog = dialog
         .child(
             label(message, 12., tone::WARNING)
+                .key("review-summary")
                 .size(inner, warn_h)
                 .wrap()
                 .absolute(26., warn_y),
@@ -748,6 +788,8 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
             "请调整参考图"
         } else if over_batch {
             "并发已满"
+        } else if model_blocked && r.operation.is_some() {
+            "请选择模型"
         } else if model_blocked {
             "请配置默认模型"
         } else if prompt_error.is_some() {
@@ -767,7 +809,7 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
                 .child(label(block_label, 14., DIM))
                 .absolute(width - 178., btn_y - 2.),
         );
-    } else if typed && cached.and_then(|c| c.workflow.as_ref()).is_none() {
+    } else if refresh_picture || typed && cached.and_then(|c| c.workflow.as_ref()).is_none() {
         dialog = dialog.child(
             primary(
                 "review-refresh-plan",
@@ -776,6 +818,7 @@ pub(in crate::studio) fn confirmation_view(s: &Studio, w: f32, h: f32) -> El {
                 152.,
                 |s, tx| {
                     active(s).invalidate_plan();
+                    active(s).error.clear();
                     s.refresh_review_plan();
                     tx.instant();
                 },

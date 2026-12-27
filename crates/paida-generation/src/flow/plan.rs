@@ -217,7 +217,12 @@ impl WorkflowPreset {
             size.checked()?;
         }
         if self.formats.is_empty() {
-            if ratio.is_some() || resolution.is_some() || size.is_some() && size != self.dimensions
+            // A mask workflow may derive its canvas from the actual input
+            // image. Only that case can inherit a concrete input size.
+            let inherited = self.capability.mask() && self.dimensions.is_none();
+            if ratio.is_some()
+                || resolution.is_some()
+                || size.is_some() && size != self.dimensions && !inherited
             {
                 return Err("当前模型未提供所选画幅或尺寸，请检查模型设置".into());
             }
@@ -325,7 +330,10 @@ impl WorkflowPreset {
             label: self.label.clone(),
             model_id: self.model_id.clone(),
             capability: self.capability,
-            dimensions: format.map(WorkflowFormat::dimensions).or(self.dimensions),
+            dimensions: format
+                .map(WorkflowFormat::dimensions)
+                .or(self.dimensions)
+                .or_else(|| size.filter(|_| self.capability.mask())),
             seconds,
             frames,
             fps: self.fps,
@@ -389,4 +397,61 @@ pub(super) fn choose_row<'a>(
         }
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preset(cap: Capability) -> WorkflowPreset {
+        serde_json::from_value(json!({
+            "variant_id": "test",
+            "model_id": "editor",
+            "label": "test",
+            "capability": cap
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn implicit_canvas_size_is_reserved_for_mask_inputs() {
+        let source = Dimensions {
+            width: 832,
+            height: 544,
+        };
+        for cap in [Capability::Inpaint, Capability::Panorama] {
+            let mut wf = preset(cap);
+            assert!(
+                wf.choose_format(Some(source), None, None)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(wf.choose_format(Some(source), Some("16:9"), None).is_err());
+            assert!(wf.choose_format(Some(source), None, Some("720P")).is_err());
+            wf.dimensions = Some(Dimensions {
+                width: 1024,
+                height: 512,
+            });
+            assert!(wf.choose_format(Some(source), None, None).is_err());
+            assert!(wf.choose_format(wf.dimensions, None, None).is_ok());
+        }
+        for cap in [
+            Capability::Image,
+            Capability::Edit,
+            Capability::ImageToVideo,
+            Capability::FirstLastFrame,
+            Capability::ReferenceToVideo,
+        ] {
+            assert!(preset(cap).choose_format(Some(source), None, None).is_err());
+        }
+    }
+
+    #[test]
+    fn a_mask_inheriting_size_still_obeys_pixel_limits() {
+        let wf = preset(Capability::Inpaint);
+        for (width, height) in [(512, 0), (31, 320), (16385, 512), (8192, 8192)] {
+            let size = Dimensions { width, height };
+            assert!(wf.choose_format(Some(size), None, None).is_err());
+        }
+    }
 }

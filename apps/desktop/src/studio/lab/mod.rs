@@ -8,10 +8,12 @@ use crate::canvas::{Id, Point};
 use paida_core::imagery::{self, Aspect, Edit, Lens, Method, Operation, RgbaImage, Work, panorama};
 use rune::{Drag, Pixels, PointerButton, TextEdit, row, text_input};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+mod approval;
 mod covers;
 mod paint;
 mod stage;
 mod ui;
+pub(super) use approval::{FrozenPicture, PictureApproval};
 use paint::{Paint, Tool};
 use stage::Projector;
 pub(super) use ui::{card, status, view};
@@ -349,63 +351,11 @@ impl Studio {
     pub(super) fn submit_picture_via(
         &mut self,
         export: bool,
-        approval: Option<(&str, u64, Option<u32>)>,
+        approval: Option<PictureApproval<'_>>,
     ) -> Result<(), String> {
         self.commit_camera();
-        let sheet = self.lab.sheet.as_ref().ok_or("请重新打开原图")?;
-        if !Lab::valid(sheet, &self.session) {
-            return Err("图片已经更换，请重新选择".into());
-        }
-        if let Stage::Edit(p) = &sheet.view
-            && p.mask.as_raw().iter().all(|v| *v == 0)
-        {
-            return Err("请先在图片上涂抹需要修改的区域".into());
-        }
-        use paida_service::{
-            Operation as Command,
-            operations::{Capture, Retouch, Scene},
-        };
-        let node_id = sheet.id;
-        let service_id = approval.map(|(id, _, _)| id.to_owned());
-        let prompt = Some(sheet.prompt.text.clone());
-        let confirm = approval.is_some();
-        let seed = approval.and_then(|(_, _, s)| s);
-        let command = match sheet.work(export) {
-            Work::Retouch {
-                mode,
-                strokes,
-                color,
-                amount,
-                base: None,
-            } => Command::Retouch(Retouch {
-                node_id,
-                mode,
-                strokes,
-                color: Some(color),
-                amount: Some(amount),
-                mask_node_id: None,
-                service_id,
-                prompt,
-                confirm,
-                seed,
-            }),
-            Work::Retouch { base: Some(_), .. } => return Err("请通过项目节点引用蒙版".into()),
-            Work::Scene { placement, method } => Command::Scene(Scene {
-                node_id,
-                method,
-                placement: Some(placement),
-                service_id,
-                prompt,
-                confirm,
-                seed,
-            }),
-            Work::Photo { camera, aspect } => Command::Capture(Capture {
-                node_id,
-                camera: Some(camera),
-                aspect: Some(aspect),
-            }),
-        };
-        let task = self.enqueue(command, approval.map(|(_, rev, _)| rev))?;
+        let command = self.picture_command(export, approval.as_ref())?;
+        let task = self.enqueue(command, approval.map(|a| a.revision))?;
         let mut sheet = self.lab.sheet.take().unwrap();
         sheet.prompt.focused = false;
         self.lab.task = Some((task, sheet));

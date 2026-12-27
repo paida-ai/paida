@@ -232,7 +232,7 @@
     },
     {
       "local": "crates/paida-core",
-      "responsibility": "项目画布、镜头草稿、素材归属与规范化、按帧重剪、起幅与环境声核验、任务账本、图文映射、文本节点生成、导演上下文与生成预检和确认",
+      "responsibility": "项目画布、镜头草稿、素材归属与规范化、蒙版与全景编辑预检、按帧重剪、起幅与环境声核验、任务账本、图文映射、文本节点生成、导演上下文与生成预检和确认",
       "paida_specific": true
     },
     {
@@ -242,7 +242,7 @@
     },
     {
       "local": "crates/paida-service",
-      "responsibility": "项目宿主、画布与本地重剪、分类素材引用、文本生成、预演导出、工作流预检及生成提案的 MCP 和 HTTP 契约与权限",
+      "responsibility": "项目宿主、画布与本地重剪、分类素材引用、文本生成、预演导出、图像与视频工作流预检及生成提案的 MCP 和 HTTP 契约与权限",
       "paida_specific": true
     },
     {

@@ -4,6 +4,8 @@
 mod contract;
 #[path = "workflow_generation/fixture.rs"]
 mod fixture;
+#[path = "workflow_generation/masked.rs"]
+mod masked;
 #[allow(dead_code)]
 #[path = "media_plan/support.rs"]
 mod media;

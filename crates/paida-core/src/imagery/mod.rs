@@ -1,5 +1,5 @@
 //! Image tools consume project assets and publish new immutable PNGs.
-use crate::generation::{Capability, Observer, Profile, Progress};
+use crate::generation::{Capability, Observer, Progress};
 pub mod mask;
 pub mod panorama;
 use crate::{
@@ -250,16 +250,21 @@ pub fn write(image: DynamicImage, path: &Path) -> Result<()> {
     result
 }
 
-pub struct Request {
+pub(crate) struct Request {
     pub source: PathBuf,
     pub prompt: String,
     pub seed: u32,
     pub work: Work,
-    pub profile: Option<Profile>,
-    pub model: Option<String>,
+    pub remote: Option<crate::render::ApprovedPicture>,
+    pub base_mask: Option<Vec<u8>>,
 }
 impl Request {
-    pub fn run(self, root: &Path, stop: &AtomicBool, observer: &Observer<'_>) -> Result<Output> {
+    pub fn run(
+        mut self,
+        root: &Path,
+        stop: &AtomicBool,
+        observer: &Observer<'_>,
+    ) -> Result<Output> {
         let progress = |stage| {
             observer(Progress {
                 stage,
@@ -267,7 +272,10 @@ impl Request {
             })
         };
         check(stop)?;
-        let mut src = load(&root.join(&self.source))?;
+        let mut src = match &mut self.remote {
+            Some(approved) => load_bytes(&std::mem::take(&mut approved.source))?,
+            None => load(&root.join(&self.source))?,
+        };
         let (w, h) = src.dimensions();
         let name = format!("image-{}", project::uid());
         let file = |suffix: &str| Path::new(MEDIA).join(format!("{name}{suffix}.png"));
@@ -287,7 +295,10 @@ impl Request {
                 }
                 let initial = match base {
                     None => GrayImage::new(w, h),
-                    Some(m) => DynamicImage::ImageRgba8(load(&root.join(m))?).into_luma8(),
+                    Some(_) => {
+                        let bytes = self.base_mask.ok_or("蒙版不可用，请重新选取")?;
+                        DynamicImage::ImageRgba8(load_bytes(&bytes)?).into_luma8()
+                    }
                 };
                 let mask = mask::render(w, h, &strokes, initial)?;
                 let rel = if mode == Edit::Mask {
@@ -328,16 +339,8 @@ impl Request {
                             }
                             Edit::Inpaint => {
                                 progress("正在局部重绘");
-                                let patch = crate::render::remote_edit(
-                                    self.profile.as_ref().ok_or("请先配置局部重绘服务")?,
-                                    self.model.as_deref(),
-                                    (&src, &mask),
-                                    Capability::Inpaint,
-                                    &self.prompt,
-                                    seed,
-                                    stop,
-                                    observer,
-                                )?;
+                                let approved = self.remote.ok_or("请先核对局部重绘服务")?;
+                                let patch = approved.run(&src, &mask, stop, observer)?;
                                 let soft = mask::feather(&mask);
                                 mask::composite(&mut src, &soft, &patch, 0, 0, amount);
                             }
@@ -388,27 +391,11 @@ impl Request {
                         (DynamicImage::ImageRgba8(frame), op)
                     }
                     Method::Extend => {
-                        let service = self.profile.as_ref().ok_or("请先配置全景扩展服务")?;
-                        let width = service.size.map_or(2048, |s| s.width);
-                        if !(256..=8192).contains(&width)
-                            || !width.is_multiple_of(2)
-                            || service.size.is_some_and(|v| v.height != width / 2)
-                        {
-                            return Err("全景服务需要 2∶1 画幅，宽度 256 到 8192 像素".into());
-                        }
+                        let approved = self.remote.ok_or("请先核对全景扩展服务")?;
+                        let width = approved.width()?;
                         progress("准备全景选区");
                         let (seed_image, unknown) = panorama::place(&src, placement, width, false);
-                        let prompt = panorama_prompt(&self.prompt);
-                        let mut texture = crate::render::remote_edit(
-                            service,
-                            self.model.as_deref(),
-                            (&seed_image, &unknown),
-                            Capability::Panorama,
-                            &prompt,
-                            seed,
-                            stop,
-                            observer,
-                        )?;
+                        let mut texture = approved.run(&seed_image, &unknown, stop, observer)?;
                         check(stop)?;
                         panorama::blend_original(&mut texture, &src, placement);
                         panorama::finish(&mut texture);

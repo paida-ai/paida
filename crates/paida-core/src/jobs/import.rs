@@ -431,7 +431,11 @@ impl Session {
             let n = self
                 .node(source)
                 .map_err(|_| "来源节点已删除，文件保留在项目素材中")?;
-            if n.image.as_ref() != Some(&data.recipe.source) {
+            if n.image.as_ref() != Some(&data.recipe.source)
+                || origin
+                    .as_ref()
+                    .is_some_and(|o| !o.source_matches(n, &self.root, &data.recipe.source))
+            {
                 return Err("原图已更换，结果保存在项目素材中，未连接到新图".into());
             }
             let pos = self.beside(source, data.size)?;

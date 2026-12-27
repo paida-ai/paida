@@ -581,7 +581,7 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             } else {
                 None
             };
-            queued(s.derive_with(
+            queued(s.derive_picture(
                 a.node_id,
                 Work::Retouch {
                     mode: a.mode,
@@ -591,19 +591,27 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                     amount: a.amount.unwrap_or(1.),
                 },
                 a.prompt.unwrap_or_default(),
-                a.seed,
-                a.service_id.as_deref(),
+                paida_core::render::PictureOptions {
+                    service_id: a.service_id.as_deref(),
+                    model: a.model.as_deref(),
+                    seed: a.seed,
+                    if_input_fingerprint: a.if_input_fingerprint.as_deref(),
+                },
             )?)
         }
-        Op::Scene(a) => queued(s.derive_with(
+        Op::Scene(a) => queued(s.derive_picture(
             a.node_id,
             Work::Scene {
                 method: a.method,
                 placement: a.placement.unwrap_or_default(),
             },
             a.prompt.unwrap_or_default(),
-            a.seed,
-            a.service_id.as_deref(),
+            paida_core::render::PictureOptions {
+                service_id: a.service_id.as_deref(),
+                model: a.model.as_deref(),
+                seed: a.seed,
+                if_input_fingerprint: a.if_input_fingerprint.as_deref(),
+            },
         )?),
         Op::SetCamera(a) => {
             s.set_camera(a.node_id, a.camera)?;
@@ -653,12 +661,13 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                 {
                     return Err("蒙版操作只发送原图或投影图，尺寸由原图或全景配置决定".into());
                 }
-                s.picture_plan_with_model(
+                s.picture_plan_with_seed(
                     a.node_id,
                     cap,
                     &a.prompt,
                     a.service_id.as_deref(),
                     a.model.as_deref(),
+                    a.seed,
                 )?
             } else {
                 let video_mode = a.video_mode.or_else(|| match a.capability {

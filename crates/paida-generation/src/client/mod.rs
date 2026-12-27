@@ -189,6 +189,13 @@ pub fn generate_with_local_receipt(
             if let Some(last) = extras.and_then(|e| e.last_frame.as_ref()) {
                 key_images.push(last.clone());
             }
+            // Two selections on the same photo can share the prompt and a
+            // model-locked seed. They are distinct masked workflow requests.
+            if plan.is_some()
+                && let Some(mask) = &input.mask
+            {
+                key_images.push(sha256_hex(mask).into_bytes());
+            }
             let base = idempotency_key_with_extras(
                 &profile.id,
                 model_id,

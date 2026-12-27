@@ -58,7 +58,7 @@ fn selected_digest(node: &Node, video: bool, digest: &str) -> Option<String> {
 }
 
 impl super::Origin {
-    pub(super) fn source_matches(&self, node: &Node, root: &Path, path: &Path) -> bool {
+    pub(crate) fn source_matches(&self, node: &Node, root: &Path, path: &Path) -> bool {
         if let Some(binding) = &self.workflow {
             if let Some(expected) = binding.source_fingerprints.get(&node.id) {
                 let Some(file) = check_safe_existing_file(root, path).ok().flatten() else {

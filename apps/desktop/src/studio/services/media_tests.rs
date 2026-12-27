@@ -18,6 +18,8 @@ use paida_generation::{
 };
 use rune::{Env, Ime, Runtime};
 
+mod picture;
+
 const CREATIVE_PROVIDER_JS: &str =
     include_str!("../../../../../plugins/creative-provider/provider.js");
 
@@ -495,7 +497,7 @@ fn canvas_review_caches_js_evals_reaches_controls_both_themes_and_blocks_invalid
 }
 
 #[test]
-fn masked_review_forbids_hidden_model_switch_and_audio_node_keeps_early_return() {
+fn masked_review_needs_an_explicit_choice_when_ambiguous_and_audio_keeps_early_return() {
     let mut p = plugin_profile(CREATIVE_PROVIDER_JS, "creative", "generic-image-v1");
     let mut second = p.find_model("generic-image-v1").unwrap();
     second.id = "generic-image-v2".into();
@@ -512,7 +514,22 @@ fn masked_review_forbids_hidden_model_switch_and_audio_node_keeps_early_return()
     let err = studio.submit_review().unwrap_err();
     assert!(err.contains("显式选择模型") || err.contains("默认模型"));
 
-    // Valid explicit default inpaint model previews exact model & 1K quote, hides switcher.
+    // Ambiguity is resolved in this review, without editing the connection.
+    let mut picker = Runtime::new(studio, view, (840., 560.), Env::new(true, 1.));
+    picker.frame(0.02);
+    assert!(picker.find("confirm-generation").is_none());
+    for key in ["review-model-prev", "review-model-next", "confirm-disabled"] {
+        assert_inside(&picker, key, (840., 560.));
+    }
+    click(&mut picker, "review-model-next");
+    let chosen = picker.state.gen_ui.review.as_ref().unwrap();
+    assert_eq!(chosen.model.as_deref(), Some("generic-image-v1"));
+    assert!(chosen.model_error.is_none());
+    assert_inside(&picker, "confirm-generation", (840., 560.));
+    assert!(picker.state.session.services.profiles()[0].model.is_empty());
+    assert_eq!(picker.state.session.jobs.receipts().count(), 0);
+
+    // The only compatible model shows its exact quote without redundant arrows.
     let p_ok = plugin_profile(CREATIVE_PROVIDER_JS, "creative-ok", "generic-image-v1");
     let mut rt_mask = Runtime::new(
         demo_with_services(catalogue_with(vec![p_ok])),
@@ -543,6 +560,7 @@ fn masked_review_forbids_hidden_model_switch_and_audio_node_keeps_early_return()
     assert!(lim.error.is_some());
 
     // Audio early return stays intact.
+    let studio = &mut picker.state;
     studio.gen_ui.review = None;
     let audio_id = studio
         .session

@@ -712,6 +712,25 @@ impl Session {
         seed: Option<u32>,
         service_id: Option<&str>,
     ) -> Result<Id, String> {
+        self.derive_picture(
+            source_id,
+            work,
+            prompt,
+            crate::render::PictureOptions {
+                service_id,
+                seed,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn derive_picture(
+        &mut self,
+        source_id: Id,
+        work: crate::imagery::Work,
+        prompt: String,
+        options: crate::render::PictureOptions<'_>,
+    ) -> Result<Id, String> {
         use crate::imagery::{Edit, Work, mask};
         if self.storage.project.is_none() {
             return Err("请先打开可写项目".into());
@@ -761,43 +780,46 @@ impl Session {
                 mask::validate(strokes)?;
             }
         }
-        let (profile, model_id) = match work.service_capability() {
-            Some(cap) => {
-                let est = self.picture_plan(source_id, cap, &prompt, service_id)?;
-                let profile = self
-                    .services
-                    .resolve_model(cap, service_id, None)?
-                    .0
-                    .clone();
-                (Some(profile), est.model)
-            }
-            None => (None, None),
-        };
-        if service_id.is_some() && profile.is_none() {
-            return Err("离线操作不需要生成服务".into());
-        }
-        let service = profile.as_ref().map(|p| p.id.clone());
-        let id = uid();
-        let seed = seed.unwrap_or((id % 2_147_483_647) as u32);
-        let origin = profile
-            .as_ref()
-            .zip(work.service_capability())
-            .map(|(p, capability)| crate::render::Origin {
-                service_id: p.id.clone(),
-                model: model_id.clone(),
-                capability,
-                references: vec![source_id],
-                text_reference_ids: Vec::new(),
-                workflow: None,
-                seed: (p.driver != crate::generation::Driver::Openai).then_some(seed),
-            });
         let cap_opt = work.service_capability();
+        let id = uid();
+        let remote = match cap_opt {
+            Some(cap) => Some(self.approve_picture(source_id, cap, &prompt, options, id)?),
+            None => {
+                if options.service_id.is_some()
+                    || options.model.is_some()
+                    || options.if_input_fingerprint.is_some()
+                {
+                    return Err("离线操作不需要生成服务".into());
+                }
+                None
+            }
+        };
+        let base_mask = if let Work::Retouch {
+            base: Some(rel), ..
+        } = &work
+        {
+            Some(crate::render::picture_bytes(&self.root, rel)?)
+        } else {
+            None
+        };
+        let origin = remote.as_ref().map(|r| r.origin.clone());
+        let service = origin.as_ref().map(|o| o.service_id.clone());
+        let model_id = origin.as_ref().and_then(|o| o.model.clone());
+        let workflow = origin.as_ref().and_then(|o| o.workflow.clone());
+        let actual_seed = origin.as_ref().and_then(|o| o.seed);
+        // The old project recipe has a required u32 field. The optional
+        // seed in the result origin is authoritative for remote requests.
+        let seed = if remote.is_some() {
+            actual_seed.unwrap_or_default()
+        } else {
+            options.seed.unwrap_or((id % 2_147_483_647) as u32)
+        };
         let previous_prompt = node.prompt.clone();
         let prompt_for_journal = prompt.clone();
         let source_for_journal = source.clone();
         let req = crate::imagery::Request {
-            profile,
-            model: model_id.clone(),
+            remote,
+            base_mask,
             source,
             work,
             prompt,
@@ -854,8 +876,8 @@ impl Session {
                     account_hash: None,
                     idempotency_key: None,
                     prompt: prompt_for_journal,
-                    seed: Some(seed),
-                    workflow: None,
+                    seed: actual_seed,
+                    workflow,
                     text_sources: Vec::new(),
                     originals: vec![OriginalRef {
                         node_id: source_id,
