@@ -159,6 +159,17 @@ def exercise_recut(wire, receipt):
            "local recut changed the selection")
     expect(all(row["available"] for row in checked["takes"]), "missing recut")
 
+    timeline = wire.call("node_create", kind="timeline", position=[850, 510],
+                         inputs=[receipt["node_id"], track["node_id"]])["node_id"]
+    wire.denied("timeline_export", node_id=timeline, destination="external.mp4")
+    wire.denied("timeline_export", node_id=timeline, if_revision=0)
+    exported = wire.task("timeline_export", node_id=timeline)
+    expect(exported["node_id"] not in (timeline, receipt["node_id"]), "overwrote source")
+    expect(not exported.get("external_id") and not exported.get("service_id"), "external export")
+    source = wire.call("node_get", node_id=receipt["node_id"])
+    expect(source["main_take"] == receipt["take_id"], "export changed the selection")
+    return exported
+
 
 def exercise_stage(command, parent, live, media):
     project = parent / "两集预演"
@@ -217,7 +228,7 @@ def exercise_stage(command, parent, live, media):
                                 opening_node_id=local["created_nodes"][0], fps=24)
             vid = wire.call("node_get", node_id=receipt["node_id"])
             expect(vid["takes"][0]["available"] and fork in vid["inputs"], vid)
-            exercise_recut(wire, receipt)
+            exported = exercise_recut(wire, receipt)
         wire.call("canvas_switch", canvas_id=0)
         original = wire.call("stage_get", node_id=sid)["scene"]
         expect(not any(p["id"] == "board" for p in original["props"]), "fork changed original")
@@ -227,6 +238,11 @@ def exercise_stage(command, parent, live, media):
     with start(command, project, [], env) as wire:
         expect(wire.initialize() == READ_ONLY_TOOLS, "stage grants after reopen")
         wire.send("tools/call", {"name": "video_recut", "arguments": {}}, unlisted=True)
+        if media:
+            output = wire.call("node_get", node_id=exported["node_id"])
+            expect(output["kind"] == "video" and output["main_take"] == exported["take_id"],
+                   "wrong timeline result")
+            expect(len(output["takes"]) == 1 and output["takes"][0]["available"], "missing export")
         info = wire.call("stage_get", node_id=fork)
         expect(info["scene"]["id"] == copy["stage_id"], "wrong restored scene")
         expect(len(info["models"]) == 1, "model not shared")
@@ -258,11 +274,30 @@ def exercise_drama(command, parent):
         wire.denied("canvas_switch", canvas_id=0, if_revision=main["revision"])
         wire.call("canvas_rename", canvas_id=target, name="车站")
         item = wire.call("node_create", kind="text", position=[180, 200], title="镜头")
+        size = [432, 216]
+        revision = wire.call("canvas_state")["revision"]
+        resized = wire.call("node_resize", node_id=item["node_id"], size=size, if_revision=revision)
+        expect(resized["size"] == size, "text resize failed")
+        wire.denied("node_resize", node_id=item["node_id"], size=[320, 240], if_revision=revision)
         wire.call("canvas_switch", canvas_id=0)
         expect(wire.call("canvas_state")["total"] == 0, "main canvas changed")
         wire.denied("node_get", node_id=item["node_id"])
         wire.call("canvas_switch", canvas_id=target)
-        clip = wire.call("node_create", kind="video", position=[510, 200], title="试拍")["node_id"]
+        clip = wire.call("node_create", kind="video", position=[510, 200],
+                         title="试拍", inputs=[item["node_id"]])["node_id"]
+        copy = dict(node_ids=[clip], target_canvas_id=0)
+        wire.denied("nodes_copy_to_canvas", **copy)
+        copied = wire.call("nodes_copy_to_canvas", **copy, include_upstream=True)
+        expect(copied["included_upstream"] == [item["node_id"]], "unexpected copied dependencies")
+        expect(wire.call("canvas_state")["active_canvas"] == target, "copy changed canvas")
+        wire.call("canvas_switch", canvas_id=0)
+        mapping = copied["node_map"]
+        text_id, video_id = mapping[str(item["node_id"])], mapping[str(clip)]
+        expect(wire.call("node_get", node_id=text_id)["size"] == size, "copy lost dimensions")
+        expect(wire.call("node_get", node_id=video_id)["inputs"] == [text_id], "copy lost wire")
+        wire.call("canvas_undo")
+        expect(wire.call("canvas_state")["total"] == 0, "copy not undone in one step")
+        wire.call("canvas_switch", canvas_id=target)
         wire.call("project_set_cut", node_ids=[clip])
         wire.call("canvas_pin", canvas_id=target, pinned=True)
         wire.denied("canvas_move", canvas_id=0, target_id=target, after=False)
@@ -289,11 +324,16 @@ def exercise_drama(command, parent):
             ("canvas_delete", {"canvas_id": target, "confirm_name": "车站"}),
             ("canvas_restore", {"canvas_id": target}),
             ("project_set_cut", {"node_ids": []}),
+            ("node_resize", {"node_id": item["node_id"], "size": [320, 240]}),
+            ("nodes_copy_to_canvas", copy),
+            ("timeline_export", {"node_id": clip}),
         ]:
             wire.send("tools/call", {"name": name, "arguments": args}, unlisted=True)
         saved = wire.call("canvas_state")
         expect([p["name"] for p in saved["canvases"]] == ["主画布", "车站"], "lost page")
         expect(saved["total"] == 2 and saved["active_canvas"] == target, "lost selection")
+        expect(wire.call("node_get", node_id=item["node_id"])["size"] == size, "lost dimensions")
+        expect(wire.call("node_get", node_id=clip)["inputs"] == [item["node_id"]], "lost input")
         expect(saved["cut_node_ids"] == [clip] and not saved["deleted_canvases"], "lost cut")
     return successful
 
