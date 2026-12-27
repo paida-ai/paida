@@ -76,11 +76,12 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Check the exact preview source
         run: |
-          test "$(git rev-parse HEAD^)" = "$REFERENCE"
+          test "$(git rev-parse HEAD^^)" = "$REFERENCE"
+          test "$(git rev-parse HEAD^)" = "bae07e6c1561fb812a1db5e387902864747834af"
           git diff --exit-code "$REFERENCE" HEAD -- . \
             ':!.github/workflows/verify.yml' ':!tools/check-studio126-desktop.py' \
             ':!tools/check-studio126-pictures.py' ':!tools/studio126-display.sh'

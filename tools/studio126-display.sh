@@ -5,7 +5,8 @@ export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/paida-visual-XXXXXX")"
 export GST_AUDIO_SINK=pulsesink LIBGL_ALWAYS_SOFTWARE=1
 export RUNE_UNIX_BACKEND=x11 XDG_SESSION_TYPE=x11
 mkdir -p evidence
-git rev-parse HEAD HEAD^ > evidence/revisions.txt
+git rev-parse HEAD "$REFERENCE" > evidence/revisions.txt
+git rev-parse HEAD^ > evidence/virtual-clock-reference.txt
 sha256sum target/release/paida > evidence/binary.txt
 pulseaudio --daemonize --exit-idle-time=-1 --log-target="file:$XDG_RUNTIME_DIR/pulse.log"
 trap 'pulseaudio --kill || true' EXIT
