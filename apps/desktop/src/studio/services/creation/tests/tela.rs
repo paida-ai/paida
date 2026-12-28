@@ -76,6 +76,47 @@ fn check_output(rt: &Runtime<Studio>, key: &str, sections: &[&str]) {
 }
 
 #[test]
+fn long_tagged_prompts_scroll_inside_generation_options_without_moving_the_canvas() {
+    for (size, dark) in [((840., 560.), true), ((1370., 932.), false)] {
+        let (listener, p) = endpoint();
+        let (_tmp, mut rt, first, _, _) = canvas::scene(size, dark);
+        setup(&mut rt, p);
+        let text = format!(
+            "沿用@图片[{first}]，{}镜头结束。",
+            "电车驶过，车灯倒映在积水中。".repeat(28)
+        );
+        rt.state.draft.input = crate::studio::panel::media_editor(&text);
+        rt.invalidate();
+        rt.frame(0.02);
+        click(&mut rt, "node-params-trigger");
+        click(&mut rt, "node-generation-options");
+        let [bx, by, bw, bh] = inside(&rt, "review-prompt-box", size);
+        let [x, y, w, h] = inside(&rt, "review-prompt-scroll", size);
+        let mode = inside(&rt, "review-mode-reference", size);
+        assert!(x > bx && y > by && x + w < bx + bw && y + h < by + bh);
+        assert!(mode[1] >= by + bh);
+        let button = inside(&rt, "generation-options-submit", size);
+        let view = rt.state.session.board.view;
+        let scroll_y =
+            |rt: &Runtime<Studio>| rt.scroll_offset_f64("review-prompt-scroll").unwrap().1;
+        let start = scroll_y(&rt);
+        rt.wheel(x + w * 0.5, y + h * 0.5, -80.);
+        for _ in 0..6 {
+            rt.frame(0.02);
+        }
+        assert!(scroll_y(&rt) > start);
+        assert_eq!(rt.state.session.board.view, view);
+        assert_eq!(rt.state.gen_ui.review.as_ref().unwrap().prompt.text, text);
+        assert_eq!(inside(&rt, "generation-options-submit", size), button);
+        click(&mut rt, "review-preview");
+        check_output(&rt, "review-preview-body", &["<Picture 1>", "镜头结束。"]);
+        click(&mut rt, "review-preview-back");
+        click(&mut rt, "back-canvas");
+        silent(&listener);
+    }
+}
+
+#[test]
 fn canvas_keeps_role_when_a_single_picture_moves_between_reference_and_anchor() {
     let (listener, p) = endpoint();
     let size = (1370., 932.);

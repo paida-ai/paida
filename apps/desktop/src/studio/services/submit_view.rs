@@ -1,4 +1,4 @@
-//! Read-only confirmation dialog and canvas generate controls.
+//! Optional generation parameters and canvas generate controls.
 //! Reads solely from cached `Review` metadata; never invokes QuickJS during draw.
 mod materials;
 use super::media_options::{MediaConstraints, format_quote_for_count};
@@ -8,6 +8,7 @@ use super::*;
 use materials::{references, shot_editor, shot_options};
 use paida_feature_connect::QuoteState;
 use paida_generation::{Catalogue, Profile};
+use paida_ui::tokens::{font, radius, space};
 
 const PAPER: tone::Swatch = tone::INK;
 const DIM: tone::Swatch = tone::LESS;
@@ -559,7 +560,15 @@ pub(in crate::studio) fn generation_options_view(s: &Studio, w: f32, h: f32) -> 
     let box_h = if compact { 66. } else { 74. };
     let prompt_lbl_y = box_y + box_h + if compact { 8. } else { 14. };
     let prompt_y = prompt_lbl_y + 19.;
-    let prompt_h = if compact { 40. } else { 44. };
+    // Text with reference chips can wrap even on the first line. Keep a
+    // stable viewport so editing never pushes controls out of the dialog.
+    let prompt_pad = if compact { space::XXS } else { space::XS };
+    let editor_h = if compact { 2. } else { 3. } * space::LG;
+    let prompt_h = if r.operation.is_some() {
+        if compact { 40. } else { 44. }
+    } else {
+        editor_h + 2. * prompt_pad
+    };
     let opts_y = prompt_y + prompt_h + if compact { 8. } else { 14. };
     let ref_y = if opts_h > 0. {
         opts_y + opts_h + if compact { 6. } else { 12. }
@@ -607,7 +616,7 @@ pub(in crate::studio) fn generation_options_view(s: &Studio, w: f32, h: f32) -> 
             .absolute(15., (prompt_h - 24.) * 0.5)
             .truncate()
     } else {
-        text_input(&r.prompt, TextStyle::new(15., 400.))
+        let field = text_input(&r.prompt, TextStyle::new(font::LEAD, font::NORMAL))
             .key("review-prompt")
             .pill_style(shot_ui::marker_style(
                 &r.uploads,
@@ -635,16 +644,23 @@ pub(in crate::studio) fn generation_options_view(s: &Studio, w: f32, h: f32) -> 
                 },
                 c(tone::PLACEHOLDER),
             )
-            .caret(c(tone::BLUE), c(tone::SELECTION))
-            .size(inner - 30., 30.)
-            .absolute(15., (prompt_h - 30.) * 0.5)
+            .caret(c(tone::BLUE), c(tone::SELECTION));
+        paida_ui::paint::text_viewport(
+            "review-prompt-scroll",
+            field,
+            inner - 2. * space::MD,
+            editor_h,
+        )
+        .absolute(space::MD, prompt_pad)
     };
     dialog = dialog.child(
         el().absolute(26., prompt_y)
+            .key("review-prompt-box")
             .size(inner, prompt_h)
             .fill(c(tone::INPUT))
-            .radius(10.)
-            .border(1., c(tone::EDGE))
+            .radius(radius::CONTROL)
+            .clip_rounded(radius::CONTROL)
+            .border(space::HAIR, c(tone::EDGE))
             .child(prompt),
     );
 
