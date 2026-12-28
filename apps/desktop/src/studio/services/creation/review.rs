@@ -123,7 +123,9 @@ impl Studio {
         let shot = cs.snapshot();
         let prompt = shot.outbound_prompt(typed)?;
         let params = cs.params.clone();
-        let frozen = (paida_core::project::uid() % 2_147_483_647) as u32;
+        // Some providers reserve zero as a random-seed sentinel. Keep a
+        // generated seed replayable without changing an explicit user value.
+        let frozen = (paida_core::project::uid() % 2_147_483_646) as u32 + 1;
         let requested_seed = if typed {
             cs.spec(&profile, &model.id)
                 .and_then(|spec| shot_ui::local_seed(&cs.values(), &spec, frozen))

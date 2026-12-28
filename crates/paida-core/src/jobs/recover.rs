@@ -12,7 +12,8 @@ use crate::{
     Session,
     canvas::Id,
     generation::{
-        Capability, ReceiptStore, receipts_path, recover_receipt_for_capability as recover_task,
+        Capability, Driver, ReceiptStore, receipts_path,
+        recover_receipt_for_capability as recover_task,
     },
     project::uid,
     render::{Generated, Origin, cleanup_returned, materialize_media},
@@ -157,8 +158,10 @@ impl Session {
             return Err("任务记录包含非法路径，已拒绝恢复".into());
         }
         let profile = if let Some(binding) = &entry.workflow {
-            // A retired version may still own an accepted task. Use the
-            // original connection only and never fall back to a new graph.
+            // A retired route may still own an accepted task. Never choose a
+            // replacement service or infer a driver from the workflow label.
+            // The saved receipt and the adapter below verify the original
+            // driver, account, model and route before issuing any GET.
             if self.services.issue.is_some()
                 || binding.plan.capability != cap
                 || Some(binding.plan.model_id.as_str()) != entry.model_id.as_deref()
@@ -170,10 +173,11 @@ impl Session {
                 .iter()
                 .find(|p| {
                     p.enabled
-                        && p.driver == crate::generation::Driver::Comfyui
                         && p.id == entry.service_id
+                        && (p.driver == Driver::Comfyui
+                            || (p.driver == Driver::Tela && cap.video()))
                 })
-                .ok_or("原任务的 ComfyUI 连接不可用，请先恢复原配置")?
+                .ok_or("原任务的生成服务连接不可用，请先恢复原配置")?
         } else {
             self.services
                 .resolve(cap, Some(&entry.service_id))
@@ -186,7 +190,7 @@ impl Session {
                 })?
         }
         .clone();
-        if cap.audio() && profile.driver != crate::generation::Driver::Plugin {
+        if cap.audio() && profile.driver != Driver::Plugin {
             return Err("该音频服务不支持只读任务恢复查询，请勿重复提交".into());
         }
         let rpath = receipts_path()?;

@@ -7,7 +7,10 @@ use crate::{
 use reqwest::multipart::Form;
 use serde_json::{Map, Value, json};
 
-pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>, GenError> {
+fn legacy_request(
+    w: &Wire<'_>,
+    input: &Input,
+) -> std::result::Result<reqwest::RequestBuilder, GenError> {
     let tela = w.p.driver == Driver::Tela;
     let mode = input.capability;
     if !mode.picture() {
@@ -198,6 +201,30 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
         }
         req.multipart(form)
     };
+    Ok(req)
+}
+
+pub async fn execute(
+    w: &Wire<'_>,
+    input: &Input,
+    plan: Option<&crate::WorkflowPlan>,
+) -> std::result::Result<Vec<u8>, GenError> {
+    let mode = input.capability;
+    let req = if let Some(plan) = plan {
+        let fallback = crate::RequestExtras::default();
+        let fields = crate::flow::tela::fields(w.p, input, w.extras.unwrap_or(&fallback), plan)
+            .map_err(|s| GenError::rejected("preflight_failed", s))?;
+        let path = if mode.video() {
+            "/v1/videos"
+        } else {
+            "/v1/images/generations"
+        };
+        w.post(path)
+            .map_err(|m| GenError::rejected("invalid_path", m))?
+            .json(&fields)
+    } else {
+        legacy_request(w, input)?
+    };
     let data = match w.response_checked(req).await? {
         Reply::Bytes(b) => return Ok(b),
         Reply::Json(v) => v,
@@ -224,6 +251,9 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
             "completed" | "succeeded" | "success" | "done" => {
                 // Persist `Succeeded` BEFORE downloading media bytes.
                 w.mark_succeeded();
+                if w.p.driver == Driver::Tela {
+                    w.note("接收视频", Some(100));
+                }
                 if has_media(&state) {
                     return extract(w, &state)
                         .await
@@ -239,14 +269,19 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
             }
             "error" | "failed" | "canceled" | "cancelled" | "expired" | "rejected" => {
                 w.mark_failed();
-                return Err(GenError::unknown(
-                    "remote_failed",
-                    "视频任务失败或已取消，请在外部服务核对",
-                ));
+                return Err(video_failure(w, &state));
             }
             _ => {}
         }
-        w.note("外部服务制作视频", custom::percent(&state["progress"]));
+        let stage = if w.p.driver == Driver::Tela {
+            match state["status"].as_str() {
+                Some("queued" | "pending") => "等待服务排队",
+                _ => "正在生成视频",
+            }
+        } else {
+            "外部服务制作视频"
+        };
+        w.note(stage, custom::percent(&state["progress"]));
         w.pause().await;
         state = match w.poll_get(&path).await? {
             Reply::Bytes(b) => {
@@ -259,6 +294,33 @@ pub async fn execute(w: &Wire<'_>, input: &Input) -> std::result::Result<Vec<u8>
             return Err(GenError::unknown("missing_status", "轮询结果缺少视频状态"));
         }
     }
+}
+
+// Classify failures without returning arbitrary provider text, paths or task IDs.
+fn video_failure(w: &Wire<'_>, state: &Value) -> GenError {
+    if w.p.driver != Driver::Tela {
+        return GenError::unknown("remote_failed", "视频任务失败或已取消，请在外部服务核对");
+    }
+    let raw = state
+        .pointer("/error/message")
+        .or_else(|| state.get("error"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let message = if raw.contains("cannot upgrade shared ledger gate") {
+        "Tela 读取参考素材失败，请检查服务端的参考解码版本"
+    } else if raw.contains("out of memory") || raw.contains("allocation failed") {
+        "Tela 显存或内存不足，请降低分辨率或缩短片段"
+    } else if raw.contains("audio") {
+        "Tela 音频处理失败，请检查声音参考和音轨设置"
+    } else if raw.contains("guide") || raw.contains("decode") || raw.contains("reference") {
+        "Tela 参考素材处理失败，请检查视频帧率、时长与素材格式"
+    } else if matches!(state["status"].as_str(), Some("cancelled" | "canceled")) {
+        "Tela 视频任务已取消"
+    } else {
+        "Tela 制作视频失败，请在服务端查看原任务"
+    };
+    GenError::unknown("remote_failed", message)
 }
 
 fn first(v: &Value) -> &Value {
@@ -306,7 +368,7 @@ pub async fn recover(
         }
         "failed" | "error" | "canceled" | "cancelled" | "expired" | "rejected" => {
             w.mark_failed();
-            Err(GenError::unknown("remote_failed", "外部任务已失败或取消"))
+            Err(video_failure(w, state))
         }
         _ if has_media(state) => {
             w.mark_succeeded();

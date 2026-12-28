@@ -5,6 +5,7 @@ mod contract;
 mod fixtures;
 mod loopback;
 mod progress;
+mod tela;
 use super::*;
 use fixtures::{boot, profile};
 use rune::{Ime, Runtime};
@@ -212,6 +213,7 @@ fn image_result_to_first_frame_pins_video_draft_without_copying_the_still_prompt
         service_id: "flow-local".into(),
         model_id: "z".into(),
         params: cs.params.clone(),
+        planned_output: None,
         shot: Some(cs.snapshot()),
         temp_path: Some(path),
         poster_path: None,

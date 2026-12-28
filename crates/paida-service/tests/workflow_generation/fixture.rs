@@ -3,7 +3,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use paida_core::{
     Session,
     generation::{
-        Capability, Catalogue, Driver, ModelEntry, ModelModality, Profile, Settings, WorkflowPreset,
+        Capability, Catalogue, Dimensions, Driver, ModelEntry, ModelModality, Profile, Settings,
+        WorkflowPreset,
     },
     media,
 };
@@ -62,6 +63,24 @@ pub fn catalogue(base: &str) -> Catalogue {
         defaults: Default::default(),
     })
     .unwrap()
+}
+
+pub fn tela(base: &str) -> Profile {
+    let mut profile = Profile::new(Driver::Tela, "local-tela".into());
+    profile.name = "Local H3".into();
+    profile.base_url = base.into();
+    // Legacy device defaults must not override an explicit model/shot choice.
+    profile.size = Some(Dimensions {
+        width: 640,
+        height: 384,
+    });
+    profile.seconds = Some(2);
+    let mut entry = ModelEntry::new("movie".into(), ModelModality::Video);
+    entry.enable_tela_h3();
+    profile.models = vec![entry];
+    profile.poll_ms = 100;
+    profile.sync_capabilities_from_models();
+    profile
 }
 
 pub fn track(dir: &Path, video: bool) -> Vec<u8> {

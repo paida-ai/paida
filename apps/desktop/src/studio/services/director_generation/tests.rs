@@ -291,3 +291,61 @@ fn director_shot_picker_keeps_the_proposed_media_scope_and_requires_another_revi
     assert_eq!(d.preview.reference_ids, [7]);
     assert_eq!(d.preview.seconds, Some(5));
 }
+
+#[test]
+fn tela_proposal_exposes_actual_output_but_edits_only_standard_shot_values() {
+    use rune::{Env, Runtime};
+    let mut s = Studio::demo();
+    s.session.services = shot_ui::fixtures::tela_catalogue();
+    let mut preview = preview();
+    preview.reference_ids.truncate(1);
+    preview.sources.remove(1);
+    preview.video_mode = Some(VideoMode::Reference);
+    let mut d = Dialog::new(ProposalKey::new(1, 2, "native"), preview, &s.session);
+    d.sync_constraints(&s.session.services);
+    s.gen_ui.generation = Some(d);
+    let mut rt = Runtime::new(s, crate::studio::view, (840., 560.), Env::new(false, 1.));
+    rt.frame(0.);
+    let click = |rt: &mut Runtime<Studio>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.02);
+    };
+    click(&mut rt, "director-generation-parameters");
+    click(&mut rt, "shot-ratio-9:16");
+    click(&mut rt, "shot-resolution-720P");
+    for (key, value) in [
+        ("shot-output-size", "736 × 1280"),
+        ("shot-output-timing", "124 帧"),
+    ] {
+        assert!(
+            rt.elements().iter().any(|e| !e.exiting
+                && e.path.contains(key)
+                && e.text.as_deref().is_some_and(|text| text.contains(value))),
+            "{key} {value}"
+        );
+    }
+    click(&mut rt, "director-parameters-back");
+    let d = rt.state.gen_ui.generation.as_ref().unwrap();
+    assert_eq!(d.preview.video_mode, Some(VideoMode::Reference));
+    assert_eq!(d.preview.reference_ids, [7]);
+    let changes = d.parameter_override().unwrap();
+    assert_eq!(changes.aspect_ratio.as_deref(), Some("9:16"));
+    assert_eq!(changes.resolution.as_deref(), Some("720P"));
+    assert_eq!(changes.seconds, Some(5));
+    let fields = serde_json::to_value(&changes).unwrap();
+    for key in [
+        "tela",
+        "size",
+        "frames",
+        "first_frame",
+        "refs",
+        "audio",
+        "workflow",
+    ] {
+        assert!(fields.get(key).is_none(), "{key}");
+    }
+    assert!(rt.state.jobs.receipts().next().is_none());
+}

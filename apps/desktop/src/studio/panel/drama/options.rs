@@ -12,7 +12,19 @@ const PAD: f32 = 15.;
 fn title(name: &str, width: f32) -> El {
     el().size(width, 16.)
         .items_center()
-        .child(item_text(name, font::CAPTION, ink::CHOICE_LABEL))
+        .child(item_text(name, font::CAPTION, ink::CHOICE_LABEL).max_w(width))
+}
+fn output_title(key: &'static str, name: &str, value: Option<String>, width: f32) -> El {
+    let Some(value) = value else {
+        return title(name, width);
+    };
+    let full = format!("{name} · {value}");
+    let short = if paida_ui::tabs::measure(&full) <= width {
+        &full
+    } else {
+        &value
+    };
+    title(short, width).key(key).role("text").label(full)
 }
 fn glyph(name: &str, color: tone::Swatch) -> El {
     if name == "自动" {
@@ -36,6 +48,15 @@ fn segment(width: f32, height: f32) -> El {
     el().size(width, height)
         .radius(radius::MENU)
         .fill(c(ink::SEGMENTS))
+}
+
+/// Distribute the leftover options across rows instead of stretching a
+/// single orphan segment to the entire width of the popover.
+fn grid_cell(index: usize, count: usize, rows: usize, width: f32) -> (usize, usize, f32) {
+    let row = index * rows / count;
+    let start = (row * count).div_ceil(rows);
+    let end = ((row + 1) * count).div_ceil(rows);
+    (row, index - start, (width - 4.) / (end - start) as f32)
 }
 fn format_choices(m: &ResolvedMedia<'_>) -> (Vec<String>, Vec<String>) {
     if let Some(spec) = &m.spec {
@@ -80,15 +101,13 @@ pub(in crate::studio::panel) fn panel(
             ratios.push(value.clone());
         }
     }
-    let columns = ratios.len().min(7);
+    let columns = ((inner - 4.) / 48.).floor().clamp(1., 8.) as usize;
     let ratio_rows = ratios.len().div_ceil(columns);
     let rh = ratio_rows as f32 * 56. + space::XXS;
     let mut grid = segment(inner, rh).key("shot-ratios");
     let selected = m.values.aspect_ratio.as_deref().or(m.inherited_ratio);
     for (i, name) in ratios.iter().enumerate() {
-        let row = i / columns;
-        let len = columns.min(ratios.len() - row * columns);
-        let cell = (inner - 4.) / len as f32;
+        let (row, column, cell) = grid_cell(i, ratios.len(), ratio_rows, inner);
         let value = (i != 0).then(|| name.clone());
         let active = value.as_deref() == selected;
         let enabled = if i == 0 {
@@ -143,7 +162,7 @@ pub(in crate::studio::panel) fn panel(
                     color,
                 )),
         );
-        grid = grid.child(item.absolute(2. + (i % columns) as f32 * cell, 2. + row as f32 * 56.));
+        grid = grid.child(item.absolute(2. + column as f32 * cell, 2. + row as f32 * 56.));
     }
     // Display numeric P/K tiers from low to high. The model keeps its
     // declared default independently of the order of the segmented control.
@@ -168,15 +187,13 @@ pub(in crate::studio::panel) fn panel(
             resolutions.extend(["480P".into(), "720P".into()]);
         }
     }
-    let cols = resolutions
-        .len()
-        .min((inner / 76.).floor().max(1.) as usize);
-    let res_h = resolutions.len().div_ceil(cols) as f32 * 36. + 4.;
+    let columns = ((inner - 4.) / 64.).floor().max(1.) as usize;
+    let resolution_rows = resolutions.len().div_ceil(columns);
+    let res_h = resolution_rows as f32 * 36. + 4.;
     let res_y = 87. + rh;
     let mut res = segment(inner, res_h).key("shot-resolutions");
     for (i, choice) in resolutions.iter().enumerate() {
-        let len = cols.min(resolutions.len() - i / cols * cols);
-        let cell = (inner - 4.) / len as f32;
+        let (row, column, cell) = grid_cell(i, resolutions.len(), resolution_rows, inner);
         let on = m.tuple.resolution.as_ref() == Some(choice) || (fixed && m.model.is_some());
         let enabled = !fixed
             && m.spec.as_ref().is_none_or(|f| {
@@ -217,8 +234,7 @@ pub(in crate::studio::panel) fn panel(
         .radius(radius::CONTROL)
         .center()
         .child(item_text(choice.to_uppercase(), font::CAPTION, color));
-        res =
-            res.child(option.absolute(2. + (i % cols) as f32 * cell, 2. + (i / cols) as f32 * 36.));
+        res = res.child(option.absolute(2. + column as f32 * cell, 2. + row as f32 * 36.));
     }
     let dur_y = res_y + res_h + 21.;
     let natural = if video {
@@ -232,7 +248,18 @@ pub(in crate::studio::panel) fn panel(
         .shrink_by(0.)
         .child(title("选择比例", inner).absolute(PAD, 13.))
         .child(grid.absolute(PAD, 39.))
-        .child(title("选择分辨率", inner - 104.).absolute(PAD, res_y - 26.))
+        .child(
+            output_title(
+                "shot-output-size",
+                "选择分辨率",
+                m.spec
+                    .as_ref()
+                    .filter(|_| !fixed)
+                    .and_then(|spec| shot_ui::output_size(spec, &m.tuple)),
+                inner - 104.,
+            )
+            .absolute(PAD, res_y - 26.),
+        )
         .child(
             action(
                 "node-generation-options",
@@ -255,7 +282,17 @@ pub(in crate::studio::panel) fn panel(
         .child(res.absolute(PAD, res_y));
     if video {
         body = body
-            .child(title("片段时长", inner).absolute(PAD, dur_y))
+            .child(
+                output_title(
+                    "shot-output-timing",
+                    "片段时长",
+                    m.spec
+                        .as_ref()
+                        .and_then(|spec| shot_ui::output_timing(spec, &m.tuple)),
+                    inner,
+                )
+                .absolute(PAD, dur_y),
+            )
             .child(duration::section(s, n, inner).absolute(PAD, dur_y + 27.));
     }
     if m.values != Default::default() {

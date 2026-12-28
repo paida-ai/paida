@@ -164,6 +164,7 @@ impl CatalogModalState {
 
 pub(in crate::studio::services) struct ModelModalState {
     pub flow: Option<super::workflow::Editor>,
+    pub(super) tela: Option<Box<super::tela::Editor>>,
     pub domain: ProviderKind,
     pub editing_index: Option<usize>,
     pub id_edit: TextEdit,
@@ -246,6 +247,7 @@ impl ModelModalState {
             domain,
             editing_index: None,
             flow: super::workflow::Editor::new(profile, None),
+            tela: super::tela::Editor::new(profile, None),
             id_edit: TextEdit::new(""),
             label_edit: TextEdit::new(""),
             modality,
@@ -290,6 +292,7 @@ impl ModelModalState {
             domain,
             editing_index: Some(idx),
             flow: super::workflow::Editor::new(profile, Some(m)),
+            tela: super::tela::Editor::new(profile, Some(m)),
             id_edit: TextEdit::new(m.id.clone()),
             // The catalog may have copied the ID into the optional label.
             // Treat it as an inherited name, just like the model list does.
@@ -462,6 +465,11 @@ impl ModelModalState {
     }
 
     pub fn reset_defaults(&mut self) {
+        if let Some(editor) = self.active_tela_mut() {
+            editor.reset();
+            self.error = None;
+            return;
+        }
         self.capabilities = if self.has_image_caps() && self.has_video_caps() {
             vec![Capability::Image, Capability::Video]
         } else {
@@ -540,6 +548,9 @@ impl ModelModalState {
         {
             return flow.model_entry(id, label);
         }
+        if let Some(editor) = self.active_tela() {
+            return editor.model_entry(id, label);
+        }
         let effective_modality = if self.modality.is_picture() {
             if self.capabilities.iter().any(|c| c.video()) {
                 ModelModality::Video
@@ -601,9 +612,12 @@ impl Form {
     pub fn open_model_modal_new(&mut self) {
         self.confirm_remove_model = None;
         self.clear_blur_tracking();
+        // A recent blur may not have been autosaved before opening the first
+        // model. Read the visible fallback fields without changing the form.
+        let preview = super::tela::pending_profile(self);
         self.model_modal = Some(ModelModalState::for_new(
             self.domain,
-            &self.profile,
+            preview.as_ref().unwrap_or(&self.profile),
             self.settings_state.discovery_protocol,
         ));
         self.set_dialog_endpoint();
@@ -717,6 +731,7 @@ impl Form {
         let mut changed = false;
         for existing in &mut self.profile.models {
             if existing.source != ModelSource::Catalog
+                || existing.tela.is_some()
                 || self
                     .profile
                     .workflows
@@ -732,7 +747,7 @@ impl Form {
             else {
                 continue;
             };
-            if disc.modality == ModelModality::Text {
+            if disc.modality == ModelModality::Text || disc.tela.is_some() {
                 continue;
             }
             let mut next = disc.clone();

@@ -118,7 +118,24 @@ fn mp4_box<'a>(mut buf: &'a [u8], key: &[u8; 4]) -> Result<&'a [u8]> {
     }
     hit.ok_or_else(|| MP4_ERROR.into())
 }
+enum VideoCheck {
+    PictureOnly,
+    SelfLift,
+    TelaH3,
+}
+
 pub fn validate_reference_video(bytes: &[u8], h3: bool) -> Result<()> {
+    video_track(
+        bytes,
+        if h3 {
+            VideoCheck::SelfLift
+        } else {
+            VideoCheck::PictureOnly
+        },
+    )
+}
+
+fn video_track(bytes: &[u8], contract: VideoCheck) -> Result<()> {
     if bytes.len() > TOTAL_LIMIT || mp4_box(bytes, b"ftyp")?.len() < 8 {
         return Err(MP4_ERROR.into());
     }
@@ -200,7 +217,16 @@ pub fn validate_reference_video(bytes: &[u8], h3: bool) -> Result<()> {
     if total > payload.len() as u64 {
         return Err(MP4_ERROR.into());
     }
-    if h3
+    // Native H3 accepts clips of five frames or more. SelfLift's declared
+    // workflow interval is a different constraint and must not leak across.
+    if matches!(contract, VideoCheck::TelaH3)
+        && (samples < 5
+            || (u128::from(samples) * u128::from(scale)).abs_diff(24 * u128::from(duration))
+                > u128::from(duration) / 1000)
+    {
+        return Err("Tela H3 参考视频需要至少 5 帧、24 帧/秒的纯画面 MP4".into());
+    }
+    if matches!(contract, VideoCheck::SelfLift)
         && (!(2 * scale..=15 * scale).contains(&duration)
             || (u128::from(samples) * u128::from(scale)).abs_diff(24 * u128::from(duration))
                 > u128::from(scale) / 20)
@@ -210,6 +236,21 @@ pub fn validate_reference_video(bytes: &[u8], h3: bool) -> Result<()> {
     Ok(())
 }
 pub(super) fn validate_extra(extras: &RequestExtras, h3: bool, final_run: bool) -> Result<()> {
+    check_tracks(extras, final_run, |bytes| {
+        validate_reference_video(bytes, h3)
+    })
+}
+pub(super) fn validate_tela_media(extras: &RequestExtras, final_run: bool) -> Result<()> {
+    check_tracks(extras, final_run, |bytes| {
+        video_track(bytes, VideoCheck::TelaH3)
+    })
+}
+
+fn check_tracks(
+    extras: &RequestExtras,
+    final_run: bool,
+    check_video: impl Fn(&[u8]) -> Result<()>,
+) -> Result<()> {
     let size = extras
         .videos
         .iter()
@@ -224,7 +265,7 @@ pub(super) fn validate_extra(extras: &RequestExtras, h3: bool, final_run: bool) 
     }
     for bytes in &extras.videos {
         if final_run || !bytes.is_empty() {
-            validate_reference_video(bytes, h3)?;
+            check_video(bytes)?;
         }
     }
     for bytes in &extras.audios {

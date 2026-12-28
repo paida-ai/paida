@@ -16,3 +16,5 @@ mod plans;
 #[path = "workflows/protocol.rs"]
 mod protocol;
 mod support;
+#[path = "workflows/tela.rs"]
+mod tela;

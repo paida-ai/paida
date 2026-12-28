@@ -45,7 +45,17 @@ impl CreationSpec {
         if self.timing == Timing::Fixed {
             return self.frames;
         }
-        let seconds = self.seconds_default().filter(|s| (1..=600).contains(s))?;
+        self.frames_for_seconds(self.seconds_default()?)
+    }
+
+    /// Use the same alignment for the editor and the submitted plan.
+    pub fn frames_for_seconds(&self, seconds: u32) -> Option<u32> {
+        if self.timing == Timing::Fixed {
+            return self.frames;
+        }
+        if !(1..=600).contains(&seconds) {
+            return None;
+        }
         let fps = self.fps.filter(|s| (1..=240).contains(s))?;
         Some(if self.timing == Timing::H3 {
             plan::h3_frames(seconds, fps)
@@ -169,10 +179,18 @@ impl WorkflowPreset {
 
 impl Profile {
     pub fn has_model_routes(&self, model: &str) -> bool {
-        self.driver == crate::Driver::Comfyui
-            && self.workflows.iter().any(|wf| wf.model_id == model)
+        self.tela_model(model).is_some()
+            || (self.driver == crate::Driver::Comfyui
+                && self.workflows.iter().any(|wf| wf.model_id == model))
     }
     pub fn supports_model_route(&self, model: &str, cap: Capability) -> bool {
+        if let Some((m, tela)) = self.tela_model(model) {
+            return self.enabled
+                && m.enabled
+                && m.capabilities.contains(&cap)
+                && self.capabilities.contains(&cap)
+                && tela.advertised(self, m, cap);
+        }
         self.has_model_routes(model)
             && self.enabled
             && self.capabilities.contains(&cap)
@@ -232,6 +250,9 @@ impl Profile {
     pub fn model_slot_limit(&self, model: &str, cap: Capability, kind: SlotKind) -> usize {
         if !self.supports_model_route(model, cap) {
             return 0;
+        }
+        if let Some((m, tela)) = self.tela_model(model) {
+            return tela.limit_for(self, m, cap, kind);
         }
         let limits = self.asset_limits(model);
         let ceiling = match kind {
@@ -297,6 +318,12 @@ impl Profile {
         if (0..3).any(|i| counts[i] > limits[i]) {
             return Err("所选素材数量超出模型限制".into());
         }
+        if let Some((m, tela)) = self.tela_model(model) {
+            if counts != [0, 0, 0] {
+                tela.counts(self, m, capability, counts)?;
+            }
+            return tela.spec(self, m, capability).map(Some);
+        }
         let mut filter = Some(counts);
         if counts == [0, 0, 0] && capability.reference() {
             // An unfilled composer may have several disjoint routes. Start
@@ -324,6 +351,12 @@ impl Profile {
         let mut result = Vec::new();
         for &cap in capabilities {
             if !self.supports_model_route(id, cap) {
+                continue;
+            }
+            if let Some((m, tela)) = self.tela_model(id) {
+                if let Ok(spec) = tela.spec(self, m, cap) {
+                    result.push(spec.summary());
+                }
                 continue;
             }
             let preferred = self

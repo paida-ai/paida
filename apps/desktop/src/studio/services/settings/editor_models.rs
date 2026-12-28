@@ -333,6 +333,9 @@ pub(super) fn media_summary(f: &Form, m: &ModelEntry) -> String {
             "待添加工作流"
         });
     }
+    if profile.driver == Driver::Tela && m.tela.is_some() {
+        labels.push("H3 转换");
+    }
     if active && (profile.driver != Driver::Comfyui || routed || profile.workflow.is_some()) {
         for &cap in &m.capabilities {
             if !profile.capabilities.contains(&cap)
@@ -383,10 +386,13 @@ fn render_row(
     let has_distinct_label = !label_trimmed.is_empty() && label_trimmed != m.id;
     let row_inner_w = (row_w - ROW_PAD_X * 2.).max(0.);
     let comfy = f.profile.driver == Driver::Comfyui;
-    let edit_w = if !comfy {
+    let tela = f.profile.driver == Driver::Tela && m.modality.is_picture();
+    let edit_w = if !comfy && !tela {
         ICON_BTN
     } else if row_inner_w < 370. {
         54.
+    } else if tela {
+        76.
     } else {
         100.
     };
@@ -505,6 +511,8 @@ fn render_row(
     };
     let edit_tip = if f.profile.driver == Driver::Comfyui && !managed {
         "配置工作流与模型参数"
+    } else if tela && !managed {
+        "配置 Tela 转换、输入与输出规格"
     } else if managed {
         "查看模型参数"
     } else {
@@ -604,11 +612,13 @@ fn render_row(
         edit.deleting = false;
         edit.open_model_modal_edit(idx);
     };
-    let edit_button = if comfy {
+    let edit_button = if comfy || tela {
         let name = if managed {
             "查看"
-        } else if edit_w < 80. {
+        } else if edit_w < 70. {
             "配置"
+        } else if tela {
+            "模型参数"
         } else {
             "工作流与参数"
         };

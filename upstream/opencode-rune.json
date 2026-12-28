@@ -66,7 +66,7 @@
     },
     {
       "local": "features/composer-input",
-      "responsibility": "输入与草稿、默认模型、推理等级和发送确认",
+      "responsibility": "输入与草稿、默认模型、推理等级与发送操作",
       "archive": {
         "path": "features/composer-input",
         "tree": "a764bae446ad7d19d5cae9d0134b18b2d599ad6d"
@@ -237,7 +237,7 @@
     },
     {
       "local": "crates/paida-generation",
-      "responsibility": "外部模型认证、文本模型能力与推荐参数、ComfyUI 模型工作流版本与参数绑定、多媒体任务调度与恢复",
+      "responsibility": "外部模型认证、文本模型能力与推荐参数、镜头规格、ComfyUI 工作流与 Tela 模型参数转换、多媒体任务调度与恢复",
       "paida_specific": true
     },
     {
@@ -252,7 +252,7 @@
     },
     {
       "local": "apps/desktop",
-      "responsibility": "桌面入口、模型工作流与参数设置、节点写作、3D 预演引用、独立页与画布的生成审核、项目画布与素材导航、分镜与选片、平台适配",
+      "responsibility": "桌面入口、媒体模型与参数设置、节点写作、3D 预演引用、独立页与画布共用的镜头参数和生成进度、项目画布与素材导航、分镜与选片、平台适配",
       "archive": {
         "path": "apps/desktop",
         "tree": "059785b19a7f1020d2110ac1e95bb6ebec4ba1c3"

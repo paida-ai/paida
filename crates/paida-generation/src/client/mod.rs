@@ -158,7 +158,7 @@ pub fn generate_with_local_receipt(
         .map_err(|m| GenError::rejected("preflight_failed", m))?;
     let default_extras = RequestExtras::default();
     let opts = extras.unwrap_or(&default_extras);
-    let plan = if profile.workflows.is_empty() {
+    let plan = if profile.workflows.is_empty() && selected.tela.is_none() {
         None
     } else {
         super::resolve_plan(
@@ -231,7 +231,9 @@ pub fn generate_with_local_receipt(
             match profile.driver {
                 Driver::Comfyui => super::comfy::execute(&wire, &input, plan.as_ref()).await,
                 Driver::Custom => super::custom::execute(&wire, &input).await,
-                Driver::Openai | Driver::Tela => super::compatible::execute(&wire, &input).await,
+                Driver::Openai | Driver::Tela => {
+                    super::compatible::execute(&wire, &input, plan.as_ref()).await
+                }
                 Driver::Plugin => {
                     let mut scoped_images = input.images.clone();
                     if input.capability == Capability::FirstLastFrame
@@ -384,7 +386,7 @@ fn recover_receipt_inner(
     }
     let output = workflow
         .map(|plan| {
-            if profile.driver != Driver::Comfyui
+            if !matches!(profile.driver, Driver::Comfyui | Driver::Tela)
                 || Some(plan.capability) != capability
                 || !plan.capability.picture()
                 || receipt.model != plan.model_id
@@ -401,10 +403,18 @@ fn recover_receipt_inner(
                     "原工作流与任务的模型、能力或任务标识不匹配，未查询",
                 ));
             }
-            crate::flow::recovery_output(profile, plan)
-                .map_err(|m| GenError::rejected("workflow_mismatch", m))
+            if profile.driver == Driver::Tela {
+                crate::flow::tela::verify_recovery(profile, plan)
+                    .map_err(|m| GenError::rejected("workflow_mismatch", m))?;
+                Ok(None)
+            } else {
+                crate::flow::recovery_output(profile, plan)
+                    .map(Some)
+                    .map_err(|m| GenError::rejected("workflow_mismatch", m))
+            }
         })
-        .transpose()?;
+        .transpose()?
+        .flatten();
     let receipt_file = receipts_path().ok();
     let expected = match profile.driver {
         Driver::Comfyui if output.is_some() => Some(if capability.is_some_and(Capability::video) {

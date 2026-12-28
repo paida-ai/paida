@@ -936,11 +936,18 @@ fn tela_boolean_capabilities_map_and_probe_catalog_preserve_video_modality() {
         ]
     );
     assert_eq!(h3.media_modality_labels(), vec!["图片", "视频"]);
-    assert_eq!(h3.audio_control, AudioControl::AlwaysOn);
+    // Only the explicitly selected driver can interpret the H3 family declaration.
+    // Its audio mode is configurable even when the raw directory only says true.
+    assert_eq!(h3.audio_control, AudioControl::Toggle);
+    let mapping = h3.tela.as_ref().unwrap();
+    assert_eq!(mapping.default_seconds, 2);
+    assert!(mapping.generate_audio);
+    assert_eq!(mapping.max_input_audios, 3);
 
     let img = probe.models[1].discovered.as_ref().unwrap();
     assert_eq!(img.modality, ModelModality::Image);
     assert_eq!(img.capabilities, vec![Capability::Image]);
+    assert!(img.tela.is_none());
 
     assert!(probe.models[2].discovered.is_none());
     assert!(probe.models[3].discovered.is_none());

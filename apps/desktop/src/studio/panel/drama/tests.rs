@@ -399,6 +399,63 @@ fn style_camera_and_standard_choices_can_be_previewed_without_sending() {
 }
 
 #[test]
+fn tela_model_changes_actual_pixels_and_frames_without_freezing_the_draft() {
+    use crate::studio::services::shot_ui::fixtures::tela_catalogue;
+    for (size, dark, x, y) in [
+        ((840., 560.), false, 162., 150.),
+        ((1370., 932.), true, 424., 292.),
+    ] {
+        let (_tmp, mut ui, id) = fixture(Kind::Video, None, size, dark, x, y);
+        ui.state.session.services = tela_catalogue();
+        frame(&mut ui);
+        click(&mut ui, "node-params-trigger");
+        let check = |ui: &Ui, key: &str, needle: &str| {
+            inside(ui, key, size);
+            assert!(
+                ui.elements().iter().any(|e| !e.exiting
+                    && e.path.contains(key)
+                    && e.text.as_deref().is_some_and(|v| v.contains(needle))),
+                "{key} missing {needle}"
+            );
+        };
+        check(&ui, "shot-output-size", "672 × 384");
+        check(&ui, "shot-output-timing", "56 帧");
+        check(&ui, "shot-output-timing", "2.33 秒");
+        for (prefix, count) in [("node-ratio", 8), ("node-res", 6)] {
+            let origin = rect(&ui, &format!("{prefix}-0"));
+            for i in 1..count {
+                let key = format!("{prefix}-{i}");
+                inside(&ui, &key, size);
+                apart(&ui, &format!("{prefix}-{}", i - 1), &key);
+                let cell = rect(&ui, &key);
+                assert_eq!(cell[1], origin[1], "{key} wrapped to a separate row");
+                assert!((cell[2] - origin[2]).abs() < 1.);
+            }
+        }
+        apart(&ui, "shot-output-size", "node-generation-options");
+        apart(&ui, "shot-output-timing", "node-duration-input");
+        click(&mut ui, "node-ratio-6");
+        click(&mut ui, "node-res-4");
+        check(&ui, "shot-output-size", "736 × 1280");
+        assert!(ui.state.draft.prefs_for(id).unwrap().seconds.is_none());
+        click(&mut ui, "node-duration-add");
+        assert_eq!(ui.state.draft.prefs_for(id).unwrap().seconds, Some(3));
+        check(&ui, "shot-output-timing", "73 帧");
+        click(&mut ui, "shot-defaults");
+        check(&ui, "shot-output-size", "672 × 384");
+        check(&ui, "shot-output-timing", "56 帧");
+        close(&mut ui);
+        click(&mut ui, "node-audio-toggle");
+        assert_eq!(
+            ui.state.draft.prefs_for(id).unwrap().generate_audio,
+            Some(false)
+        );
+        assert!(ui.state.jobs.generating_all(id).is_empty());
+        assert!(ui.state.gen_ui.review.is_none());
+    }
+}
+
+#[test]
 fn the_duration_slider_stepper_and_text_entry_only_accept_supported_values() {
     let (_tmp, mut ui, id) = fixture(Kind::Video, None, (1370., 932.), true, 424., 292.);
     provider(&mut ui);

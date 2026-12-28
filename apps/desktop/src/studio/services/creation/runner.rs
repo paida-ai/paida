@@ -1,7 +1,7 @@
 //! Background worker for standalone generation. Stores results only in the
 //! controlled temporary cache outside any project folder; never auto-resends.
 use super::super::CreateMode;
-use super::{ActiveJob, HistoryEntry, HistoryStatus, RefKind, StandaloneRecoverable};
+use super::{ActiveJob, HistoryEntry, HistoryStatus, RefKind, StandaloneRecoverable, shot_ui};
 use crate::studio::{Studio, tasks::sanitize_text};
 use paida_core::jobs::{JournalEntry, TaskJournal, TaskScope, task_journal_path};
 use paida_generation::{
@@ -601,6 +601,7 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                     service_id: job.service_id,
                     model_id: job.model_id,
                     params: job.params,
+                    planned_output: job.workflow.as_ref().and_then(shot_ui::planned_output),
                     shot: Some(job.shot),
                     temp_path: Some(temp_path),
                     poster_path,
@@ -674,6 +675,8 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                 s.gen_ui.creation.error_kind = Some(kind);
                 s.gen_ui.creation.status = if stopped {
                     "已停止等待，不会自动重发".into()
+                } else if remote_failed {
+                    "服务已报告任务失败，不会自动重发".into()
                 } else if kind == ErrorKind::Rejected {
                     "请求被拒绝，可修正参数后重试".into()
                 } else {
@@ -686,6 +689,7 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                     service_id: job.service_id,
                     model_id: job.model_id,
                     params: job.params,
+                    planned_output: job.workflow.as_ref().and_then(shot_ui::planned_output),
                     shot: Some(job.shot),
                     temp_path: None,
                     poster_path: None,
@@ -698,6 +702,8 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                     byte_len: 0,
                     status: if stopped {
                         HistoryStatus::Cancelled
+                    } else if remote_failed {
+                        HistoryStatus::RemoteFailed
                     } else {
                         HistoryStatus::Failed
                     },
@@ -772,6 +778,10 @@ pub(super) fn poll_now(s: &mut Studio) -> bool {
                             service_id: item.service_id,
                             model_id: item.model_id,
                             params,
+                            planned_output: item
+                                .workflow
+                                .as_ref()
+                                .and_then(shot_ui::planned_output),
                             shot,
                             temp_path: Some(temp_path),
                             poster_path,

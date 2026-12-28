@@ -252,6 +252,9 @@ impl Profile {
             && self.workflow.is_none()
     }
     pub(crate) fn has_route(&self, id: &str, cap: Capability) -> bool {
+        if let Some((m, tela)) = self.tela_model(id) {
+            return tela.advertised(self, m, cap);
+        }
         if self.workflows.is_empty() {
             return !self.empty_connection();
         }

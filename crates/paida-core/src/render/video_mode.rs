@@ -69,11 +69,9 @@ pub fn capability_for(
     }
 }
 
-/// Resolve capability against the configured service catalogue: in `Reference`
-/// mode with 2+ images, prefer `ReferenceToVideo`, falling back to `ImageToVideo`
-/// only when no matching `ReferenceToVideo` service is configured (preserving
-/// compatibility with legacy `[Video, ImageToVideo]` profiles). `FirstLastFrame`
-/// never falls back silently.
+/// Resolve still-image inputs against a service's selected model. Use the
+/// same route lookup as the canvas, including explicit single-image intent
+/// and compatibility with legacy image-only catalogue entries.
 pub fn capability_for_services(
     services: &Catalogue,
     service_id: Option<&str>,
@@ -81,18 +79,16 @@ pub fn capability_for_services(
     image_count: usize,
     video_mode: Option<VideoMode>,
 ) -> Result<Capability> {
-    let cap = capability_for(kind, image_count, video_mode)?;
-    if cap == Capability::ReferenceToVideo
-        && services
-            .resolve(Capability::ReferenceToVideo, service_id)
-            .is_err()
-        && services
-            .resolve(Capability::ImageToVideo, service_id)
-            .is_ok()
-    {
-        return Ok(Capability::ImageToVideo);
-    }
-    Ok(cap)
+    capability_for_request(
+        services,
+        service_id,
+        None,
+        kind,
+        image_count,
+        0,
+        0,
+        video_mode,
+    )
 }
 
 /// The two anchor positions and the three independent reference lists have

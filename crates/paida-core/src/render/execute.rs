@@ -23,8 +23,14 @@ impl Plan {
             return plan.seed;
         }
         self.options.seed.or_else(|| {
+            // Some models reserve zero for server-side randomization. Keep
+            // the automatic value in the job identical to the submitted seed.
+            let minimum = self.workflow.as_ref().and_then(|p| p.seed_min).unwrap_or(0);
+            // Shift the whole range. Clamping zero to one would give
+            // consecutive take IDs identical seeds at the wrap boundary.
+            let span = (u64::from(u32::MAX - minimum) + 1).min(2_147_483_647);
             (self.profile.driver != generation::Driver::Openai)
-                .then_some((take % 2_147_483_647) as u32)
+                .then_some(minimum + (take % span) as u32)
         })
     }
 
@@ -207,5 +213,34 @@ impl Plan {
             prompt: self.prompt,
             media,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_id_at_the_modulus_boundary_cannot_choose_a_reserved_seed() {
+        let mut entry =
+            generation::ModelEntry::new("film".into(), generation::ModelModality::Video);
+        entry.enable_tela_h3();
+        let mut provider = Profile::new(generation::Driver::Tela, "local".into());
+        provider.name = "Local studio".into();
+        provider.models = vec![entry];
+        provider.sync_capabilities_from_models();
+        let mut s = Session::default();
+        s.services = generation::Catalogue::new(generation::Settings {
+            version: 1,
+            services: vec![provider],
+            defaults: [(Capability::Video, "local".into())].into(),
+        })
+        .unwrap();
+        let id = s.create(Kind::Video, [0., 0.], "片段", "").unwrap();
+        let plan = s
+            .plan_from_inputs(id, Kind::Video, "推镜", Options::default())
+            .unwrap();
+        assert_eq!(plan.seed_for(2_147_483_647), Some(1));
+        assert_eq!(plan.seed_for(2_147_483_648), Some(2));
     }
 }

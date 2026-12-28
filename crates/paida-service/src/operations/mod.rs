@@ -217,11 +217,12 @@ args!(Plan{
     pub node_id:Id,
     /// Omit for text/image/video generation inferred from the node. Use inpaint or panorama for a masked operation.
     pub capability:Option<paida_core::generation::Capability>,
-    /// For media requests, @图片[ID] requires the corresponding selected image.
+    /// 素材标记 @图片[ID]、@视频[ID] 和 @音频[ID] 必须指向对应的已选素材。
     #[serde(default)]
     pub prompt:String,
     pub service_id:Option<String>,
     pub model:Option<String>,
+    /// 按发送顺序提供图片 ID。模型绑定的输入需要显式选图，无图请传 []。旧连接可按连线推断。
     pub reference_ids:Option<Vec<Id>>,
     /// Body text from directly connected text cards, in order. An omitted
     /// or empty list sends no text references. The local prompt comes last.
@@ -234,9 +235,12 @@ args!(Plan{
     #[serde(default)]
     pub audio_reference_ids:Vec<Id>,
     /// 仅视频节点可选。全能参考用 `reference`，首尾帧用 `first_last_frame`。
+    /// 只选一张图时也请明确模式，以区分普通参考与首帧。首尾帧模式按首帧、尾帧排序。
     #[serde(default)]
     pub video_mode:Option<paida_core::render::VideoMode>,
+    /// 可选尺寸。优先用画幅与分辨率档位，预检结果中的 size 是模型实际输出尺寸。
     pub size:Option<paida_core::generation::Dimensions>,
+    /// 申请的视频时长。模型补帧时，可用预检结果的 frames 和 fps 换算预计片长。
     pub seconds:Option<u32>,
     /// Optional aspect ratio label validated against the selected model.
     pub aspect_ratio:Option<String>,
@@ -251,14 +255,14 @@ args!(Generate{
     pub if_input_fingerprint:Option<String>,
     pub node_id:Id,
     /// Local instruction only. May be omitted if text_reference_ids supply the prompt.
-    /// @图片[ID] points to an already selected, linked image. It never adds uploads.
+    /// 素材标记 @图片[ID]、@视频[ID] 和 @音频[ID] 必须指向对应的已选素材。
     #[serde(default)]
     pub prompt:String,
     /// An existing service ID from generation_services. Omit for the default.
     pub service_id:Option<String>,
     /// Optional model ID declared on the selected service.
     pub model:Option<String>,
-    /// Image IDs only. Omit to use linked images. Send [] to upload no image.
+    /// 按发送顺序提供图片 ID。模型绑定的输入需要显式选图，无图请传 []。旧连接可按连线推断。
     pub reference_ids:Option<Vec<Id>>,
     /// Body text from directly connected text cards, in order. An omitted
     /// or empty list sends no text references. The local prompt comes last.
@@ -271,9 +275,12 @@ args!(Generate{
     #[serde(default)]
     pub audio_reference_ids:Vec<Id>,
     /// 仅视频节点可选。全能参考用 `reference`，首尾帧用 `first_last_frame`。
+    /// 只选一张图时也请明确模式，以区分普通参考与首帧。首尾帧模式按首帧、尾帧排序。
     #[serde(default)]
     pub video_mode:Option<paida_core::render::VideoMode>,
+    /// 可选尺寸。优先用画幅与分辨率档位，预检结果中的 size 是模型实际输出尺寸。
     pub size:Option<paida_core::generation::Dimensions>,
+    /// 申请的视频时长。模型补帧时，可用预检结果的 frames 和 fps 换算预计片长。
     pub seconds:Option<u32>,
     /// Optional aspect ratio label validated against the selected model.
     pub aspect_ratio:Option<String>,

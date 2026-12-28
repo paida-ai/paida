@@ -141,7 +141,7 @@ impl Fixture {
     }
 }
 
-fn wait_for(rt: &mut Runtime<Studio>, condition: impl Fn(&Studio) -> bool) {
+pub(super) fn wait_for(rt: &mut Runtime<Studio>, condition: impl Fn(&Studio) -> bool) {
     let start = Instant::now();
     while !condition(&rt.state) {
         assert!(
@@ -162,7 +162,7 @@ fn wait_for(rt: &mut Runtime<Studio>, condition: impl Fn(&Studio) -> bool) {
     rt.frame(1. + start.elapsed().as_secs_f64());
 }
 
-fn stage_text(rt: &Runtime<Studio>, key: &str) -> String {
+pub(super) fn stage_text(rt: &Runtime<Studio>, key: &str) -> String {
     rt.elements()
         .into_iter()
         .find(|item| item.path.ends_with(key))
@@ -172,7 +172,7 @@ fn stage_text(rt: &Runtime<Studio>, key: &str) -> String {
 
 // Each invocation owns a journal and a receipt file: parallel scenarios
 // cannot claim the other fixture's external id or mutate a user's projects.
-fn isolated(case: fn()) {
+pub(super) fn isolated(case: fn()) {
     let name = thread::current().name().unwrap().to_owned();
     if std::env::var("PAIDA_PROGRESS_TEST").as_deref() == Ok(&name) {
         case();
@@ -247,6 +247,9 @@ fn canvas_and_task_center_follow_measured_steps_and_clear_them_during_save() {
             !el.path.contains("toast") || !el.text.as_deref().unwrap_or("").contains("采样")
         }));
         inside(&rt, &format!("working-percent-{node}"), size);
+        let [_, top, _, height] = inside(&rt, &format!("working-{node}"), size);
+        let [_, prompt, _, _] = inside(&rt, &format!("node-content-{node}"), size);
+        assert!(prompt > top + height);
         let [x, _, width, _] = inside(&rt, &key, size);
         let [stop_x, _, _, _] = inside(&rt, &format!("stop-work-{node}"), size);
         assert!(x + width <= stop_x);

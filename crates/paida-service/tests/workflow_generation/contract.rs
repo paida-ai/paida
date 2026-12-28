@@ -1,4 +1,4 @@
-//! One front-end request, two independently configured transports. Both
+//! One front-end request, three independently configured transports. All
 //! providers run on loopback. Nothing in the client chooses an adapter.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -69,17 +69,18 @@ fn services(base: &str) -> Catalogue {
         "noise":"{{seed}}","private_option":"cinema"
     });
     http.http = Some(mapping);
+    let tela = fixture::tela(base);
     Catalogue::new(Settings {
         version: 1,
-        services: vec![graph, http],
+        services: vec![graph, http, tela],
         defaults: Default::default(),
     })
     .unwrap()
 }
 
 #[test]
-fn one_anchor_request_routes_to_graph_or_http_without_private_caller_fields() {
-    let env = IsolatedEnv::new("two-adapters");
+fn one_anchor_request_routes_to_graph_http_or_tela_without_private_caller_fields() {
+    let env = IsolatedEnv::new("three-adapters");
     let output = synth_mp4(&env.base, "finish.mp4");
     let log = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
     let wire = log.clone();
@@ -106,6 +107,10 @@ fn one_anchor_request_routes_to_graph_or_http_without_private_caller_fields() {
                 log.push(("custom".into(), body.to_vec()));
                 json!({"data":[{"b64_json":STANDARD.encode(&output)}]})
             }
+            ("POST", "/v1/videos") => {
+                log.push(("tela".into(), body.to_vec()));
+                return (200, "video/mp4", output.clone());
+            }
             _ => return (404, "application/json", b"{}".to_vec()),
         };
         (
@@ -127,7 +132,7 @@ fn one_anchor_request_routes_to_graph_or_http_without_private_caller_fields() {
         "video_mode":"first_last_frame","aspect_ratio":"16:9","resolution":"720P",
         "seconds":5,"seed":431
     });
-    for service in ["local-film", "cloud-film"] {
+    for service in ["local-film", "cloud-film", "local-tela"] {
         let mut submit = creative.clone();
         submit["service_id"] = json!(service);
         let review = call(&mut s, full_access(), "generation_plan", submit.clone()).unwrap();
@@ -145,7 +150,11 @@ fn one_anchor_request_routes_to_graph_or_http_without_private_caller_fields() {
         if let Some(digest) = review.get("input_fingerprint") {
             submit["if_input_fingerprint"] = digest.clone();
         }
-        submit["confirm"] = json!(true);
+        if service != "cloud-film" {
+            assert_eq!(review["frames"], 124);
+            assert_eq!(review["fps"], 24);
+            assert_eq!(review["size"], json!({"width":1280, "height":736}));
+        }
         let receipt = call(&mut s, full_access(), "video_generate", submit).unwrap();
         let response = wait_task(&mut s, receipt["task_id"].as_u64().unwrap());
         assert_eq!(response["status"], "completed", "{service} {response}");
@@ -156,7 +165,7 @@ fn one_anchor_request_routes_to_graph_or_http_without_private_caller_fields() {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
-        ["0.png", "1.png", "comfy", "custom"]
+        ["0.png", "1.png", "comfy", "custom", "tela"]
     );
     let graph: Value = serde_json::from_slice(&events[2].1).unwrap();
     let nodes = &graph["prompt"];
@@ -187,6 +196,28 @@ fn one_anchor_request_routes_to_graph_or_http_without_private_caller_fields() {
         );
     }
     assert_ne!(custom["start"], custom["end"]);
+    let tela: Value = serde_json::from_slice(&events[4].1).unwrap();
+    assert_eq!(tela["model"], custom["lens"]);
+    assert_eq!(tela["prompt"], custom["direction"]);
+    assert_eq!(tela["seed"], custom["noise"]);
+    assert_eq!(tela["first_frame"], custom["start"]);
+    assert_eq!(tela["last_frame"], custom["end"]);
+    assert_eq!(tela["frames"], 124);
+    assert_eq!(tela["size"], "1280x736");
+    assert_eq!(tela["audio"], "generate");
+    for key in [
+        "seconds",
+        "aspect_ratio",
+        "resolution",
+        "generate_audio",
+        "refs",
+        "input_reference",
+    ] {
+        assert!(
+            !tela.as_object().unwrap().contains_key(key),
+            "unexpected {key}"
+        );
+    }
 }
 
 #[test]
@@ -204,6 +235,14 @@ fn creation_boundary_has_no_provider_extensions() {
         "inputs",
         "extra",
         "overrides",
+        "tela",
+        "first_frame",
+        "last_frame",
+        "frames",
+        "refs",
+        "videos",
+        "audios",
+        "audio",
         "steps",
         "url",
     ] {

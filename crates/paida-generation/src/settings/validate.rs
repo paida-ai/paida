@@ -98,6 +98,9 @@ fn validate_settings(p: &Profile) -> Result<()> {
     let mut model_ids = HashSet::new();
     for m in &p.models {
         m.validate()?;
+        if m.tela.is_some() {
+            p.check_tela_options(m)?;
+        }
         if !model_ids.insert(&m.id) {
             return Err(format!("模型编号 {} 重复", m.id));
         }

@@ -554,7 +554,7 @@ impl Studio {
         } else {
             render::VideoMode::Reference
         };
-        let frozen_seed = (paida_core::project::uid() % 2_000_000_000) as u32;
+        let frozen_seed = (paida_core::project::uid() % 2_000_000_000) as u32 + 1;
         let has_explicit_model = prefs.as_ref().and_then(|p| p.model_id.as_ref()).is_some();
         let mut review = Review {
             id,
@@ -600,7 +600,7 @@ impl Studio {
 
     pub(in crate::studio) fn review_picture(&mut self, id: Id, op: Capability, prompt: String) {
         self.sync_text();
-        let frozen_seed = (paida_core::project::uid() % 2_000_000_000) as u32;
+        let frozen_seed = (paida_core::project::uid() % 2_000_000_000) as u32 + 1;
         let (selected, model) = self.picture_model(id, op);
         let pick_default = model.is_none();
         let mut review = Review {

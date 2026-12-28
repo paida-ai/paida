@@ -16,6 +16,9 @@ impl Form {
             Ok(e) => e,
             Err(err) => {
                 if let Some(m) = self.model_modal.as_mut() {
+                    if let Some(editor) = m.active_tela_mut() {
+                        editor.reveal_issue();
+                    }
                     m.error = Some(err.clone());
                 }
                 return Err(err);
@@ -41,6 +44,7 @@ impl Form {
         }
         let staged = self.stage_workflows(&mut entry).and_then(|workflows| {
             self.capture_media_defaults()?;
+            super::tela::check_entry(self, &entry)?;
             Ok(workflows)
         });
         match staged {
@@ -66,11 +70,15 @@ impl Form {
                 {
                     entry.label = prev.label;
                 }
-            } else if self.domain == ProviderKind::Text {
+            } else if self.domain == ProviderKind::Text || entry.tela.is_some() {
                 // A manually renamed ID is no longer the original catalog row.
                 entry.source = ModelSource::Manual;
             }
-            if prev.modality.is_picture() && entry.supports_image() {
+            if prev.tela.is_some() && entry.tela.is_none() {
+                // Declining an existing H3 mapping is an explicit manual choice.
+                entry.source = ModelSource::Manual;
+            }
+            if prev.modality.is_picture() && entry.supports_image() && entry.tela.is_none() {
                 entry.image_profiles = prev.image_profiles;
                 entry.edit_profiles = prev.edit_profiles;
             }

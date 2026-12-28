@@ -218,6 +218,9 @@ pub struct ModelEntry {
     pub voices: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub video_profiles: Vec<VideoProfile>,
+    /// Optional per-model HTTP translation policy, local to a Tela provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tela: Option<crate::TelaModel>,
 }
 
 impl ModelEntry {
@@ -249,6 +252,7 @@ impl ModelEntry {
             text_model,
             voices: vec![],
             video_profiles: vec![],
+            tela: None,
         }
     }
 
@@ -313,6 +317,9 @@ impl ModelEntry {
                     cap.label()
                 ));
             }
+        }
+        if let Some(tela) = &self.tela {
+            tela.validate(self)?;
         }
         let has_image = self.capabilities.iter().any(|c| c.image());
         let has_video = self.capabilities.iter().any(|c| c.video());

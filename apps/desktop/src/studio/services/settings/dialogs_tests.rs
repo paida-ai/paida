@@ -1,6 +1,7 @@
 //! Geometry and interaction tests for Task 7 modal dialogs:
 //! 「选择要添加的模型」 (`cfg-catalog-dialog`) and 「添加 / 编辑模型」 (`cfg-model-dialog`)
 //! across Day/Night appearances and 840x560 / 1370x932 viewports.
+mod tela;
 mod text;
 
 use super::super::{Field, Form, SettingsSection, Studio};

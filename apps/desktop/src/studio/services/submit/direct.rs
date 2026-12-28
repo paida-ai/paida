@@ -5,6 +5,8 @@ use paida_generation::Capability;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+const CHECKING_MEDIA: &str = "正在检查参考素材";
+
 struct Pending {
     root: PathBuf,
     review: Review,
@@ -23,7 +25,7 @@ impl Studio {
 
     pub(in crate::studio) fn open_generation_options(&mut self, id: Id) {
         if self.checking_media(id) {
-            self.session.jobs.note("正在检查参考素材");
+            self.session.jobs.note(CHECKING_MEDIA);
             return;
         }
         if let Some(review) = self.prepare_canvas(id) {
@@ -56,7 +58,7 @@ impl Studio {
             return;
         }
         if self.checking_media(id) {
-            self.session.jobs.note("正在检查参考素材");
+            self.session.jobs.note(CHECKING_MEDIA);
             return;
         }
         // Video permits explicit concurrent takes. A double click on a single send target
@@ -78,7 +80,7 @@ impl Studio {
                 root: self.session.root.clone(),
                 review,
             });
-            self.session.jobs.note("正在检查参考素材");
+            self.session.jobs.note(CHECKING_MEDIA);
         } else {
             self.send_once(review);
         }
@@ -141,6 +143,11 @@ impl Studio {
             } else {
                 self.gen_ui.direct.pending.push(item);
             }
+        }
+        // A submitted task owns its own progress indicator. Retire only the
+        // probe's notice, never an error or a newer message from another task.
+        if self.gen_ui.direct.pending.is_empty() && self.session.jobs.message == CHECKING_MEDIA {
+            self.session.jobs.note("");
         }
         changed
     }

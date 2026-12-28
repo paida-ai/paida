@@ -867,7 +867,8 @@ pub(super) fn overlay(s: &Studio, w: f32, h: f32, header_y: f32, right: f32, roo
                 let st = match e.status {
                     super::services::HistoryStatus::Succeeded => "completed",
                     super::services::HistoryStatus::Cancelled => "cancelled",
-                    super::services::HistoryStatus::Failed => "failed",
+                    super::services::HistoryStatus::Failed
+                    | super::services::HistoryStatus::RemoteFailed => "failed",
                 };
                 list = list.child(finished_card(
                     1_000_000_000 + e.id,

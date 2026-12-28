@@ -380,6 +380,41 @@ fn examples(s: &Studio, video: bool, w: f32, h: f32) -> El {
     body
 }
 
+fn output_meta(
+    model: &str,
+    mode: CreateMode,
+    params: &super::GenParams,
+    planned: Option<&str>,
+    width: f32,
+) -> String {
+    if let Some(output) = planned {
+        let room = width - paida_ui::tabs::measure(output) - space::XL;
+        if room < 48. {
+            return output.to_owned();
+        }
+        return format!("{}  ·  {output}", shot_ui::model_caption(model, room));
+    }
+    let mut parts = vec![model.to_owned()];
+    if let Some(ratio) = &params.aspect_ratio {
+        parts.push(ratio.clone());
+    }
+    if let Some(res) = &params.resolution {
+        parts.push(res.clone());
+    }
+    if let Some(size) = params.dimensions {
+        parts.push(format!("{} × {}", size.width, size.height));
+    }
+    parts.push(if mode == CreateMode::Video {
+        params
+            .seconds
+            .map(|s| format!("{s} 秒"))
+            .unwrap_or_else(|| "时长随模型".into())
+    } else {
+        format!("{} 张", params.count)
+    });
+    parts.join("  ·  ")
+}
+
 fn active_job_stage(job: &super::ActiveJob, w: f32, h: f32) -> El {
     let mut body = box_at(0., 0., w, h).clip_rounded(0.);
     let progress = crate::studio::tasks::LiveProgress::new(&job.stage, job.percent);
@@ -417,15 +452,15 @@ fn active_job_stage(job: &super::ActiveJob, w: f32, h: f32) -> El {
     let track = progress
         .meter("create-stage-progress".into(), (stage_w - 48.).min(212.))
         .unwrap_or_else(|| widgets::status_dot(10., BLUE));
-    let meta = format!(
-        "{}  ·  {}  ·  {}",
-        job.model_id,
-        job.params.aspect_ratio.as_deref().unwrap_or("默认"),
-        if job.mode == CreateMode::Video {
-            format!("{}s", job.params.seconds.unwrap_or(5))
-        } else {
-            format!("{} 张", job.params.count)
-        }
+    let meta = output_meta(
+        &job.model_id,
+        job.mode,
+        &job.params,
+        job.workflow
+            .as_ref()
+            .and_then(shot_ui::planned_output)
+            .as_deref(),
+        w,
     );
 
     body = body
@@ -438,6 +473,7 @@ fn active_job_stage(job: &super::ActiveJob, w: f32, h: f32) -> El {
         )
         .child(
             txt(meta, font::CAPTION, LESS, 0., top + 27.)
+                .key("create-stage-spec")
                 .max_w(w)
                 .single_line()
                 .truncate_fade(),
@@ -504,19 +540,13 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
         .find(|p| p.id == entry.service_id)
         .map(|p| p.name.as_str())
         .unwrap_or("外部服务");
-    let ratio = entry.params.aspect_ratio.as_deref().unwrap_or("默认比例");
-    let res = entry
-        .params
-        .resolution
-        .as_deref()
-        .map(|r| format!(" · {r}"))
-        .unwrap_or_default();
-    let tail = if entry.mode == CreateMode::Video {
-        format!(" · {} 秒", entry.params.seconds.unwrap_or(5))
-    } else {
-        format!(" · {} 张", entry.params.count)
-    };
-    let meta = format!("{svc_name}  ·  {}  ·  {ratio}{res}{tail}", entry.model_id);
+    let meta = output_meta(
+        &format!("{svc_name}  ·  {}", entry.model_id),
+        entry.mode,
+        &entry.params,
+        entry.planned_output.as_deref(),
+        w,
+    );
 
     body = body
         .child(
@@ -528,6 +558,7 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
         )
         .child(
             txt(meta, font::CAPTION, LESS, 0., top + 27.)
+                .key("create-result-spec")
                 .single_line()
                 .max_w(w)
                 .truncate_fade(),
@@ -564,10 +595,11 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
         HistoryStatus::Succeeded => {
             super::preview::video(s, entry, stage_w, stage_h).absolute(sx, y)
         }
-        HistoryStatus::Failed | HistoryStatus::Cancelled => {
+        HistoryStatus::Failed | HistoryStatus::RemoteFailed | HistoryStatus::Cancelled => {
             let rejected = entry.error_kind == Some(ErrorKind::Rejected);
             let (badge, fg, bg) = match entry.status {
                 HistoryStatus::Cancelled => ("已停止等待", WARNING, WARNING_BG),
+                HistoryStatus::RemoteFailed => ("服务已报告生成失败", DANGER, DANGER_BG),
                 HistoryStatus::Failed if rejected => ("请求被拒绝 · 可重试", WARNING, WARNING_BG),
                 _ => ("状态不明 · 请核对勿重发", DANGER, DANGER_BG),
             };

@@ -473,6 +473,7 @@ fn history_preserves_prompts_and_temporary_playback_stops_on_tab_change() {
         service_id: "flow-local".into(),
         model_id: "h3".into(),
         params: recorded,
+        planned_output: None,
         shot: Some(cs.snapshot()),
         temp_path: Some(file.clone()),
         poster_path: poster,

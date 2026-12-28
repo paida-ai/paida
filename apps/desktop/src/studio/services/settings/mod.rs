@@ -16,6 +16,7 @@ mod model_dialog;
 mod model_dialog_media;
 mod presets;
 pub(super) mod state;
+mod tela;
 mod text_dialog;
 mod text_state;
 pub(super) mod toast;

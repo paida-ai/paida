@@ -277,11 +277,15 @@ fn parse_boolean_capabilities_map(
     let has_chat = flag("chat");
     let audio_bool = cap_map.get("audio").and_then(Value::as_bool);
     if is_tela && video_caps == [Capability::Video] && flag("image") {
-        video_caps.extend([
-            Capability::ImageToVideo,
-            Capability::FirstLastFrame,
-            Capability::ReferenceToVideo,
-        ]);
+        for (key, cap) in [
+            ("image_to_video", Capability::ImageToVideo),
+            ("first_last_frame", Capability::FirstLastFrame),
+            ("reference_to_video", Capability::ReferenceToVideo),
+        ] {
+            if !cap_map.contains_key(key) {
+                video_caps.push(cap);
+            }
+        }
     }
     let video_audio_ctrl = match audio_bool {
         Some(true) => Some(AudioControl::AlwaysOn),
@@ -592,7 +596,11 @@ pub(crate) fn parse_catalog_media_entry(item: &Value, driver: crate::Driver) -> 
     let obj = item.as_object()?;
     let discovered =
         parse_single_media_object(obj, None, driver == crate::Driver::Tela, true).ok()?;
-    merge_discovered_model(None, &discovered).ok().flatten()
+    let mut entry = merge_discovered_model(None, &discovered).ok().flatten()?;
+    if driver == crate::Driver::Tela {
+        crate::flow::tela::from_catalogue(&mut entry, item);
+    }
+    Some(entry)
 }
 
 /// Parse a `{ "data": [...] }` media directory JSON payload conservatively.
@@ -707,6 +715,10 @@ pub fn merge_discovered_model(
         }
         let mut merged = prev.clone();
         merged.unlisted = false;
+        // An existing adapter may contain deliberately narrowed upload permissions.
+        if prev.tela.is_some() {
+            return Ok(Some(merged));
+        }
         let has_video = merged.capabilities.iter().any(|c| c.video());
         let is_picture = merged.modality.is_picture();
         let is_manual = prev.source == ModelSource::Manual;

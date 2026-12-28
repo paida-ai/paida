@@ -449,6 +449,10 @@ impl Form {
             self.status = "此连接已配置模型工作流。请添加另一条连接使用其他协议。".into();
             return;
         }
+        if driver != Driver::Tela && self.profile.models.iter().any(|m| m.tela.is_some()) {
+            self.status = "此连接已配置 H3 转换。请添加另一条连接，或先将这些模型切回通用。".into();
+            return;
+        }
         self.profile.driver = driver;
         if let Some(proto) = fmt.chat_protocol() {
             self.profile.set_chat_protocol(proto);
@@ -575,9 +579,23 @@ impl Form {
     /// Read the model-less fields before the model list hides them.
     /// Check all four first, so an incomplete edit cannot partially apply.
     pub fn capture_media_defaults(&mut self) -> Result<(), String> {
+        let (size, seconds, limit) = self.media_defaults()?;
+        self.profile.size = size;
+        self.profile.seconds = seconds;
+        self.profile.max_references = limit;
+        Ok(())
+    }
+
+    pub(super) fn media_defaults(
+        &self,
+    ) -> Result<(Option<Dimensions>, Option<u32>, Option<usize>), String> {
         use Field::*;
         if !self.shows_media_fallback() {
-            return Ok(());
+            return Ok((
+                self.profile.size,
+                self.profile.seconds,
+                self.profile.max_references,
+            ));
         }
         if self.value(Width).is_empty() != self.value(Height).is_empty() {
             return Err("请同时指定宽和高".into());
@@ -607,10 +625,7 @@ impl Form {
         if limit.is_some_and(|n| !(1..=16).contains(&n)) {
             return Err("请填写 1 至 16 的参考图上限".into());
         }
-        self.profile.size = size;
-        self.profile.seconds = seconds;
-        self.profile.max_references = limit;
-        Ok(())
+        Ok((size, seconds, limit))
     }
 
     pub fn build(&mut self) -> std::result::Result<Profile, String> {

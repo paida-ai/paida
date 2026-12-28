@@ -32,6 +32,13 @@ fn section(title: impl Into<String>, w: f32) -> El {
         .child(caption(title.into(), font::DETAIL, font::MEDIUM, LESS).truncate())
 }
 
+fn output_header(key: &'static str, text: String, width: f32) -> El {
+    section(text.clone(), width)
+        .key(key)
+        .role("text")
+        .label(text)
+}
+
 /// Every editor passes the same sparse fields. Choosing a single field leaves
 /// the others unset so a subsequent model adjustment still applies to them.
 #[allow(clippy::too_many_arguments)]
@@ -140,15 +147,26 @@ pub(in crate::studio) fn panel(
                 choices.push(value);
             }
         }
+        let label = if is_ratio {
+            title.to_owned()
+        } else {
+            output_size(&spec, &display)
+                .map(|pixels| format!("{title} · {pixels}"))
+                .unwrap_or_else(|| title.to_owned())
+        };
+        let heading = |text: String| {
+            if is_ratio {
+                section(text, w)
+            } else {
+                output_header("shot-output-size", text, w)
+            }
+        };
         if !editable(&spec, key) || choices.len() <= 1 {
             let active = choices.first().map(|v| v.as_str()).or(active);
-            list = list.child(section(
-                format!("{title} · {}", active.unwrap_or("随模型")),
-                w,
-            ));
+            list = list.child(heading(format!("{label} · {}", active.unwrap_or("随模型"))));
             continue;
         }
-        list = list.child(section(title, w));
+        list = list.child(heading(label));
         let prefix = if is_ratio { "ratio" } else { "resolution" };
         let cols = if w >= 300. { 4 } else { 3 };
         let width = (w - space::XS * (cols - 1) as f32) / cols as f32;
@@ -180,10 +198,20 @@ pub(in crate::studio) fn panel(
     if spec.formats.is_empty()
         && let Some(dim) = spec.dimensions
     {
-        list = list.child(section(format!("尺寸 · {} × {}", dim.width, dim.height), w));
+        list = list.child(output_header(
+            "shot-output-size",
+            format!("尺寸 · {} × {}", dim.width, dim.height),
+            w,
+        ));
     }
+    let timing = |title: &str| {
+        let text = output_timing(&spec, &display)
+            .map(|t| format!("{title} · {t}"))
+            .unwrap_or_else(|| title.to_owned());
+        output_header("shot-output-timing", text, w)
+    };
     if editable(&spec, "seconds") && spec.durations.len() > 1 {
-        list = list.child(section("目标时长 · 预检显示实际帧数", w));
+        list = list.child(timing("目标时长"));
         for chunk in spec.durations.chunks(4) {
             let mut options = row().size(w, HEIGHT).gap(space::XS).shrink_by(0.);
             let width = (w - space::XS * (chunk.len() - 1) as f32) / chunk.len() as f32;
@@ -206,7 +234,7 @@ pub(in crate::studio) fn panel(
             list = list.child(options);
         }
     } else if let Some(seconds) = spec.seconds_default().or(display.seconds) {
-        list = list.child(section(format!("目标时长 · {seconds} 秒"), w));
+        list = list.child(timing(&format!("目标时长 · {seconds} 秒")));
     }
     if cap.video() {
         if spec.audio == AudioControl::Toggle && editable(&spec, "generate_audio") {

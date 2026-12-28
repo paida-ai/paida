@@ -464,6 +464,7 @@ impl Profile {
                 text_model: None,
                 voices: vec![],
                 video_profiles: vec![],
+                tela: None,
             });
         }
         if !chat_caps.is_empty() {
@@ -489,6 +490,7 @@ impl Profile {
                 }),
                 voices: vec![],
                 video_profiles: vec![],
+                tela: None,
             });
         }
         if !audio_caps.is_empty() {
@@ -511,6 +513,7 @@ impl Profile {
                 text_model: None,
                 voices: vec![],
                 video_profiles: vec![],
+                tela: None,
             });
         }
         out
@@ -774,7 +777,14 @@ impl Profile {
                 .max(1);
         }
         self.max_references.unwrap_or(match self.driver {
-            Driver::Tela => 8,
+            Driver::Tela => self
+                .models
+                .iter()
+                .filter(|m| m.tela.is_some() && m.enabled)
+                .map(|m| m.max_input_images.unwrap_or(9))
+                .max()
+                .unwrap_or(8)
+                .max(1),
             Driver::Openai
                 if !self.capabilities.contains(&Capability::ImageToVideo)
                     || self.capabilities.contains(&Capability::ReferenceToVideo) =>

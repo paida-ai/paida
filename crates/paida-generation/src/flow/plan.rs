@@ -90,6 +90,12 @@ pub fn resolve_plan(
     extras: &RequestExtras,
 ) -> Result<Option<WorkflowPlan>> {
     let model = service.select_model(capability, extras.model_override.as_deref())?;
+    if let Some(mapping) = &model.tela {
+        return tela::resolve(
+            service, &model, mapping, capability, count, size, seconds, extras,
+        )
+        .map(Some);
+    }
     let all_images = count
         .checked_add(usize::from(extras.last_frame.is_some()))
         .ok_or("参考图数量超出限制")?;
@@ -351,6 +357,7 @@ impl WorkflowPreset {
             aspect_ratio: format.map(|f| f.ratio.clone()),
             generate_audio,
             seed,
+            seed_min: None,
             seed_fixed: self
                 .parameter("seed")
                 .is_some_and(|p| p.placement == Placement::Fixed && p.default != "random")

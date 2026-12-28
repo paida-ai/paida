@@ -447,3 +447,5 @@ fn two_step_review_checks_each_connection_and_submits_each_proposal_once() {
 
 #[path = "motion.rs"]
 mod motion;
+#[path = "tela.rs"]
+mod tela;

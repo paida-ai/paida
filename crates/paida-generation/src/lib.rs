@@ -35,6 +35,7 @@ pub use client::{
 };
 pub use comfy::Workflow;
 pub use custom::{Encoding, HttpMapping};
+pub use flow::tela::TelaModel;
 pub use flow::{
     CreationSlot, CreationSpec, Placement, SlotKind, Timing, WorkflowAnalysis, WorkflowChange,
     WorkflowFormat, WorkflowParameter, WorkflowPlan, WorkflowPreset, WorkflowSelection,
@@ -187,6 +188,7 @@ pub fn validate_inputs_with(
         return Err("视频时长应在 1 到 600 秒之间".into());
     }
     if !service.workflows.is_empty()
+        || model.tela.is_some()
         || extras.is_some_and(|e| e.flow.is_some() || !e.videos.is_empty() || !e.audios.is_empty())
     {
         let default_extras = RequestExtras::default();
@@ -289,9 +291,14 @@ pub fn validate_inputs_with(
             return Err("仅首尾帧视频模式可传递尾帧图片".into());
         }
     }
-    let limit = model
-        .max_input_images
-        .unwrap_or_else(|| service.reference_limit());
+    let limit = model.max_input_images.unwrap_or_else(|| {
+        if service.driver == Driver::Tela {
+            // Legacy entries never inherit another model's reference budget.
+            service.max_references.unwrap_or(8)
+        } else {
+            service.reference_limit()
+        }
+    });
     let has_last_frame = extras.is_some_and(|e| e.last_frame.is_some());
     let effective_count = count + usize::from(has_last_frame);
     if effective_count > limit {

@@ -147,6 +147,7 @@ fn test_catalogue(img_url: String, vid_url: String) -> Catalogue {
         max_input_videos: Some(0),
         text_model: None,
         voices: vec![],
+        tela: None,
         video_profiles: vec![],
         unlisted: false,
     }];
@@ -181,6 +182,7 @@ fn test_catalogue(img_url: String, vid_url: String) -> Catalogue {
         max_input_videos: Some(0),
         text_model: None,
         voices: vec![],
+        tela: None,
         video_profiles: vec![],
         unlisted: true,
     }];

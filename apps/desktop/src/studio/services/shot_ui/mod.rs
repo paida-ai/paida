@@ -2,6 +2,8 @@
 //! Editors keep *only* explicit shot overrides. Model defaults are read at
 //! display and preparation time and never materialized in the editable draft.
 mod controls;
+#[cfg(test)]
+pub(in crate::studio) mod fixtures;
 mod wire;
 pub(in crate::studio) use controls::panel;
 pub(in crate::studio::services) use wire::wire_sheet;
@@ -169,7 +171,10 @@ pub(in crate::studio) fn effective(values: &ShotParameters, spec: &CreationSpec)
         tuple.resolution = Some(f.resolution.clone());
     }
     tuple.seconds = tuple.seconds.or_else(|| spec.seconds_default());
-    if tuple.generate_audio.is_none() {
+    if !spec.capability.video() {
+        tuple.generate_audio = None;
+        tuple.seconds = None;
+    } else if tuple.generate_audio.is_none() {
         tuple.generate_audio = match spec.audio {
             AudioControl::AlwaysOn => Some(true),
             AudioControl::Unsupported => Some(false),
@@ -180,6 +185,37 @@ pub(in crate::studio) fn effective(values: &ShotParameters, spec: &CreationSpec)
         };
     }
     tuple
+}
+
+/// Resolve the actual pixels through the same model table as the planner.
+/// The editor still keeps a sparse ratio and resolution, never a baked size.
+pub(in crate::studio) fn output_size(spec: &CreationSpec, display: &MediaTuple) -> Option<String> {
+    if spec.formats.is_empty() {
+        return spec
+            .dimensions
+            .map(|d| format!("{} × {}", d.width, d.height));
+    }
+    let format = spec.choose_format(
+        display.aspect_ratio.as_deref(),
+        display.resolution.as_deref(),
+    )?;
+    Some(format!("{} × {}", format.width, format.height))
+}
+
+/// Surface alignment before the one-click send without encoding backend
+/// frame-group rules or adding a frame field to a shot.
+pub(in crate::studio) fn output_timing(
+    spec: &CreationSpec,
+    display: &MediaTuple,
+) -> Option<String> {
+    if !spec.capability.video() {
+        return None;
+    }
+    let seconds = display.seconds?;
+    let frames = spec.frames_for_seconds(seconds)?;
+    let fps = spec.fps.filter(|fps| *fps > 0)?;
+    let actual = f64::from(frames) / f64::from(fps);
+    Some(format!("{frames} 帧 · {fps} fps · 约 {actual:.2} 秒"))
 }
 
 pub(in crate::studio) fn compact(values: &ShotParameters, spec: &CreationSpec) -> String {
@@ -251,8 +287,8 @@ fn limits(spec: &CreationSpec) -> String {
     }
 }
 
-/// Never render raw provider metadata on a consent sheet. Include the effective
-/// format and actual duration, which may be rounded up to whole frame groups.
+/// Show only public shot fields. Selected duration and aligned duration may
+/// differ, including on results restored from a previous session.
 pub(in crate::studio) fn plan_lines(plan: &WorkflowPlan) -> Vec<String> {
     let mut lines = Vec::new();
     let mut output = Vec::new();
@@ -268,11 +304,21 @@ pub(in crate::studio) fn plan_lines(plan: &WorkflowPlan) -> Vec<String> {
     if !output.is_empty() {
         lines.push(output.join("  ·  "));
     }
+    if !plan.capability.video() {
+        return lines;
+    }
     if let (Some(frames), Some(fps)) = (plan.frames, plan.fps)
         && fps > 0
     {
         let actual = frames as f64 / fps as f64;
-        lines.push(format!("{frames} 帧 · {fps} fps · 实际 {actual:.2} 秒"));
+        let target = plan
+            .seconds
+            .filter(|&s| f64::from(s) != actual)
+            .map(|s| format!("目标 {s} 秒 · "))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{target}{frames} 帧 · {fps} fps · 实际 {actual:.2} 秒"
+        ));
     } else if let Some(n) = plan.seconds {
         lines.push(format!("{n} 秒"));
     }
@@ -280,6 +326,11 @@ pub(in crate::studio) fn plan_lines(plan: &WorkflowPlan) -> Vec<String> {
         lines.push(format!("成片音轨{}", if on { "开启" } else { "关闭" }));
     }
     lines
+}
+
+pub(in crate::studio::services) fn planned_output(plan: &WorkflowPlan) -> Option<String> {
+    let lines = plan_lines(plan);
+    (!lines.is_empty()).then(|| lines.join(" · "))
 }
 
 /// Keep only a local digest on the consent page. Neither the serialized graph

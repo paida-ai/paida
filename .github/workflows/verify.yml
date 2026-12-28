@@ -408,6 +408,14 @@ jobs:
         if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
         timeout-minutes: 15
         run: python -X utf8 tools/record-workflows128.py --app target/release/paida.exe --output evidence/drama-nodes/workflows128
+      - name: Verify Tela model settings, shot controls and translated requests on Windows
+        if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -eo pipefail
+          python -X utf8 tools/record-tela129-settings.py --app target/release/paida.exe --output evidence/tela129/settings
+          python -X utf8 tools/record-tela129.py --app target/release/paida.exe --output evidence/tela129/creation
       - name: Capture production and Studio 12 on shipped software-preview fallback
         if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
         shell: bash
@@ -787,6 +795,13 @@ jobs:
           suffix=.exe
           if [[ "$RUNNER_OS" == Linux ]]; then py=python3; suffix=; fi
           "$py" -X utf8 tools/record-workflows128.py --app "target/release/paida$suffix" --output evidence/drama-nodes/workflows128
+      - name: Verify Tela model settings, shot controls and translated requests on Linux
+        if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"
+        timeout-minutes: 20
+        run: |
+          set -eo pipefail
+          python3 -X utf8 tools/record-tela129-settings.py --app target/release/paida --output evidence/drama-nodes/tela129/settings
+          python3 -X utf8 tools/record-tela129.py --app target/release/paida --output evidence/drama-nodes/tela129/creation
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always() && steps.drama_nodes.outcome != 'skipped'
         with:

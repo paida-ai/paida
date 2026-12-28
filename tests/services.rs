@@ -462,6 +462,7 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
                 advanced: None,
             }),
             voices: vec![],
+            tela: None,
             video_profiles: vec![],
         },
         ModelEntry {
@@ -482,6 +483,7 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
             unlisted: false,
             text_model: None,
             voices: vec!["bright".into(), "calm".into()],
+            tela: None,
             video_profiles: vec![],
         },
         ModelEntry::new("img-only".into(), ModelModality::Image),
@@ -503,6 +505,7 @@ fn chat_presets_mixed_catalog_plugin_preview_and_video_cascade() {
             unlisted: false,
             text_model: None,
             voices: vec![],
+            tela: None,
             video_profiles: vec![
                 VideoProfile {
                     seconds: 5,

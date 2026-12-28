@@ -21,6 +21,7 @@ mod params;
 mod plan;
 mod run;
 mod selflift;
+pub(crate) mod tela;
 mod validate;
 
 pub use creation::{CreationSlot, CreationSpec, editable_scalar_target};
@@ -387,6 +388,9 @@ pub struct WorkflowPlan {
     pub generate_audio: Option<bool>,
     pub seed: Option<u32>,
     pub seed_fixed: bool,
+    /// A provider may reserve zero for "random" even for reproducible shots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_min: Option<u32>,
     pub fingerprint: String,
     #[serde(deserialize_with = "params::read_overrides")]
     pub values: BTreeMap<String, Value>,
@@ -457,6 +461,12 @@ impl WorkflowPlan {
         items.join(" · ")
     }
     pub fn resolve_seed(&self, requested: Option<u32>) -> Result<Option<u32>> {
+        if requested
+            .zip(self.seed_min)
+            .is_some_and(|(seed, min)| seed < min)
+        {
+            return Err("该模型会将种子 0 改为随机值，请留空或选择非零种子".into());
+        }
         if self.seed_fixed && requested.is_some() && requested != self.seed {
             return Err("所选模型不支持指定此种子，请重新预检".into());
         }

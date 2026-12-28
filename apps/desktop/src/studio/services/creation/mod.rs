@@ -71,6 +71,9 @@ pub(in crate::studio) struct HistoryEntry {
     pub service_id: String,
     pub model_id: String,
     pub params: GenParams,
+    /// Public, resolved output fields at send time. Restoring a draft still
+    /// uses only explicit overrides from `params` and `shot`.
+    planned_output: Option<String>,
     shot: Option<Shot>,
     pub temp_path: Option<PathBuf>,
     pub poster_path: Option<PathBuf>,
@@ -87,6 +90,8 @@ pub(in crate::studio) struct HistoryEntry {
 pub(in crate::studio) enum HistoryStatus {
     Succeeded,
     Failed,
+    /// The service returned an explicit failure for the accepted job.
+    RemoteFailed,
     Cancelled,
 }
 

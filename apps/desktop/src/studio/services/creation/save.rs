@@ -420,6 +420,7 @@ mod tests {
             model_id: "local-model".into(),
             service_id: "local-service".into(),
             params: cs.params.clone(),
+            planned_output: None,
             temp_path: Some(path),
             poster_path,
             playback,

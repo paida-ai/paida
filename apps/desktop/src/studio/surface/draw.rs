@@ -231,6 +231,11 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         let failed_gen = (!is_waiting)
             .then(|| s.session.jobs.latest_failed_generation(id))
             .flatten();
+        let task_row = is_waiting || failed_gen.is_some();
+        let badge_busy = nw > 154. && (task_row || rec_count > 0);
+        let task_top = 10.;
+        let task_height = 27.;
+        let recovery_top = if task_row { 42. } else { task_top };
         let body = if n.kind == Kind::Timeline {
             let mut preview;
             let timeline = if s.editor.resize.is_some_and(|r| r.id == id) {
@@ -369,6 +374,17 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                 if text && s.shell.enabled {
                     s.text_card_content(card, id, [nw, nh], pad, size, &n.prompt)
                 } else {
+                    // Task badges stay at screen scale even when the canvas zooms out.
+                    let top = if !drama && !text && badge_busy {
+                        let last_row = if rec_count > 0 {
+                            recovery_top
+                        } else {
+                            task_top
+                        };
+                        pad.max(last_row + task_height + tone::space::XS)
+                    } else {
+                        pad
+                    };
                     card.child(
                         label(
                             if blank {
@@ -382,7 +398,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                         .key(format!("node-content-{id}"))
                         .max_w((nw - 2. * pad).max(1.))
                         .wrap()
-                        .absolute(pad, pad),
+                        .absolute(pad, top),
                     )
                 }
             } else {
@@ -416,7 +432,6 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         canvas_layer = canvas_layer.child(body.absolute(x, y));
         canvas_layer = drop::draw_node_badge(s, id, n.kind, x, y, nw, nh, canvas_layer);
 
-        let badge_busy = nw > 154. && (is_waiting || failed_gen.is_some() || rec_count > 0);
         if n.camera().is_some() && nw > 126. && !(drama && badge_busy) {
             canvas_layer = canvas_layer.child(
                 rune::row()
@@ -462,9 +477,9 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
             let mut badge = rune::row()
                 .key(format!("working-{id}"))
                 .label(progress.text())
-                .size(bw, 27.)
+                .size(bw, task_height)
                 .radius(13.5)
-                .absolute(x + 10., status_y + 10.)
+                .absolute(x + 10., status_y + task_top)
                 .fill(c(tone::MEDIA).alpha(0.91))
                 .center()
                 .gap(6.)
@@ -565,7 +580,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                     .key(format!("failed-work-{id}"))
                     .size(bw, 26.)
                     .radius(13.)
-                    .absolute(x + 10., status_y + 10.)
+                    .absolute(x + 10., status_y + task_top)
                     .fill(c(tone::DANGER_BG))
                     .border(1., c(tone::DANGER))
                     .items_center()
@@ -581,12 +596,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
         if nw > 154. && rec_count > 0 {
             let rtext = format!("待核对 {rec_count}");
             let rw = (rtext.chars().count() as f32 * 10.5 + 26.).max(86.);
-            let ry = status_y
-                + if is_waiting || failed_gen.is_some() {
-                    42.
-                } else {
-                    10.
-                };
+            let ry = status_y + recovery_top;
             canvas_layer = canvas_layer.child(
                 rune::row()
                     .key(format!("reconcile-badge-{id}"))

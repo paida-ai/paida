@@ -1,5 +1,5 @@
-//! Exercise the project host with real imported media, a bounded local
-//! ComfyUI protocol fixture, and no network access beyond loopback.
+//! Exercise the project host with real imported media, bounded protocol
+//! fixtures and no network access beyond loopback.
 #[path = "workflow_generation/contract.rs"]
 mod contract;
 #[path = "workflow_generation/fixture.rs"]
@@ -9,6 +9,8 @@ mod masked;
 #[allow(dead_code)]
 #[path = "media_plan/support.rs"]
 mod media;
+#[path = "workflow_generation/tela.rs"]
+mod tela;
 use fixture::{catalogue, import, track};
 use media::*;
 use paida_core::{

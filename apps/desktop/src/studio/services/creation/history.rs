@@ -269,6 +269,7 @@ fn entry_caption(entry: &HistoryEntry) -> String {
         HistoryStatus::Failed if entry.error_kind == Some(ErrorKind::Rejected) => {
             "请求被拒绝".into()
         }
+        HistoryStatus::RemoteFailed => "生成失败".into(),
         HistoryStatus::Failed => "状态不明".into(),
         HistoryStatus::Cancelled => "已停止".into(),
     }
@@ -318,7 +319,7 @@ fn thumb(s: &Studio, entry: &HistoryEntry) -> El {
             .fill(c(WARNING_BG))
             .center()
             .child(icon("warning", 14., WARNING)),
-        HistoryStatus::Failed => base
+        HistoryStatus::Failed | HistoryStatus::RemoteFailed => base
             .fill(c(DANGER_BG))
             .center()
             .child(icon("warning", 14., DANGER)),

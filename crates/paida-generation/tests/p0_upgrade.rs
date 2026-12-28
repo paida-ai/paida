@@ -180,6 +180,7 @@ fn sha256_and_presets_and_multimodel_compatibility() {
         unlisted: true,
         text_model: None,
         voices: vec![],
+        tela: None,
         video_profiles: vec![],
     };
     multi.models = vec![model.clone()];

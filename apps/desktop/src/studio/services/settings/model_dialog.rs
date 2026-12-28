@@ -451,8 +451,11 @@ fn estimate_error_h(err: &str, text_w: f32) -> f32 {
 
 pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     let modal = f.model_modal.as_ref().expect("model modal must be present");
+    let tela = modal.active_tela();
     let is_add = modal.editing_index.is_none();
-    let title = if is_add && modal.flow.is_some() {
+    let title = if is_add && modal.tela.is_some() {
+        "添加 Tela 模型"
+    } else if is_add && modal.flow.is_some() {
         "添加 ComfyUI 模型"
     } else if is_add {
         "添加模型"
@@ -464,7 +467,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
         "编辑模型"
     };
 
-    let title = if modal.flow.is_some() && !is_add {
+    let title = if (modal.flow.is_some() || tela.is_some()) && !is_add {
         let label = modal.label_edit.text.trim();
         let name = if label.is_empty() {
             modal.id_edit.text.trim()
@@ -482,7 +485,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     let language = modal.domain == ProviderKind::Text;
     let max_w = if language {
         metrics::MODEL_DIALOG_WIDTH
-    } else if modal.flow.is_some() {
+    } else if modal.flow.is_some() || tela.is_some() {
         744.
     } else {
         640.
@@ -491,7 +494,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     let max_dh = match modal.domain {
         ProviderKind::Text if modal.show_advanced => metrics::MODEL_DIALOG_EXPANDED,
         ProviderKind::Text => metrics::MODEL_DIALOG_COMPACT,
-        ProviderKind::Media if modal.flow.is_some() => 716.,
+        ProviderKind::Media if modal.flow.is_some() || tela.is_some() => 716.,
         ProviderKind::Media => 600.,
     };
     let dh = (h - 32.).clamp(280., max_dh);
@@ -508,6 +511,8 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
         .map_or(0., |e| estimate_error_h(e, err_txt_w));
     let smart_h = if language {
         metrics::HIT
+    } else if tela.is_some() {
+        super::tela::TABS_H
     } else if modal.flow.is_some() {
         super::workflow::TABS_H
     } else {
@@ -540,6 +545,7 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
 
     let id_placeholder = match modal.domain {
         ProviderKind::Text => "如 deepseek-v4.1-flash",
+        ProviderKind::Media if modal.tela.is_some() => "填写 Tela 目录中的模型 ID",
         ProviderKind::Media if modal.flow.is_some() => "如 h3-singularity-v3",
         ProviderKind::Media => "如 flux-pro-1.1 或 kling-v2",
     };
@@ -557,6 +563,8 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     let flow = modal.flow.as_ref();
     if let Some(editor) = flow.filter(|flow| !flow.show_basic()) {
         body_col = body_col.child(super::workflow::page(f, editor, inner_w, managed));
+    } else if let Some(editor) = tela.filter(|editor| !editor.show_basic()) {
+        body_col = body_col.child(super::tela::page(f, editor, inner_w, managed));
     } else {
         if let Some(help) = super::text_dialog::smart_help(modal, inner_w) {
             body_col = body_col.child(help);
@@ -610,7 +618,14 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
         if let Some(editor) = flow {
             body_col = body_col.child(super::workflow::basic_summary(f, editor, inner_w, managed));
         }
-        if flow.is_none_or(|flow| !is_add && !flow.has_variants() && f.profile.workflow.is_some()) {
+        if modal.tela.is_some() && modal.modality.is_picture() {
+            body_col = body_col.child(super::tela::picker(tela.is_some(), inner_w, managed));
+        }
+        if let Some(editor) = tela {
+            body_col = body_col.child(super::tela::basic(f, editor, inner_w));
+        } else if flow
+            .is_none_or(|flow| !is_add && !flow.has_variants() && f.profile.workflow.is_some())
+        {
             if modal.domain == ProviderKind::Media {
                 let mod_w = ((inner_w - 16.) / 3.).max(64.);
                 let mut mod_row = row().w(inner_w).shrink_by(0.).gap(8.);
@@ -679,11 +694,16 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
         }
     }
 
-    let scroll_body = col()
-        .key(flow.map_or(
+    let scroll_key = if let Some(editor) = tela {
+        editor.scroll_key()
+    } else {
+        flow.map_or(
             "cfg-model-dialog-scroll",
             super::workflow::Editor::scroll_key,
-        ))
+        )
+    };
+    let scroll_body = col()
+        .key(scroll_key)
         .size(content_w, scroll_h)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
@@ -703,6 +723,9 @@ pub(super) fn render(f: &Form, w: f32, h: f32, managed: bool) -> El {
     }
     if let Some(editor) = flow {
         shell = shell.child(super::workflow::tabs(editor, content_w, pad));
+    }
+    if let Some(editor) = tela {
+        shell = shell.child(super::tela::tabs(editor, content_w, pad));
     }
     shell = shell.child(scroll_body);
 
