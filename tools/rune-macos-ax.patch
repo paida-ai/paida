@@ -1,0 +1,43 @@
+--- a/src/macos/node.rs
++++ b/src/macos/node.rs
+@@ -250,22 +250,21 @@
+     pub(super) fn role_description(&self) -> Option<NSString> {
+-        self.resolve(|node| {
+-            if let Some(role_description) = node
+-                .role_description()
++        let description = self.resolve(|node| {
++            node.role_description()
+                 .or_else(|| default_role_description(node.role()))
+-            {
+-                Some(NSString::from_str(role_description))
+-            } else {
+-                // SAFETY: Forwards to `NSAccessibilityElement`'s default role description (`+0`).
+-                let raw: *const AnyObject = unsafe {
+-                    msg_send_super![
+-                        self.as_objc_ptr(),
+-                        rune_objc::class!(NSAccessibilityElement),
+-                        accessibilityRoleDescription
+-                    ]
+-                };
+-                // SAFETY: `raw` is null or a valid `+0` `NSString *`.
+-                unsafe { NSString::retain_ptr(raw) }
+-            }
+-        })
+-        .flatten()
++                .map(NSString::from_str)
++        })?;
++        // AppKit can synchronously ask this node for its role or subrole.
++        // Drop the tree read guard first so a queued writer cannot block re-entry.
++        description.or_else(|| {
++            // SAFETY: Forwards to NSAccessibilityElement's default description (+0).
++            let raw: *const AnyObject = unsafe {
++                msg_send_super![
++                    self.as_objc_ptr(),
++                    rune_objc::class!(NSAccessibilityElement),
++                    accessibilityRoleDescription
++                ]
++            };
++            // SAFETY: raw is null or a valid +0 NSString pointer.
++            unsafe { NSString::retain_ptr(raw) }
++        })
+     }

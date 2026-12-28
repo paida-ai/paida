@@ -448,6 +448,10 @@ jobs:
           set -eo pipefail
           python -X utf8 tools/test_director_generation.py -v
           python -X utf8 tools/check-director-generation.py target/release/paida.exe evidence/director-generation
+      - name: Verify linked retakes, context playback and manual selection on Windows
+        if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
+        timeout-minutes: 20
+        run: python -X utf8 tools/record-retake1210.py --app target/release/paida.exe --output evidence/retake1210 --auto-renderer
       - name: Check manual local cuts with the Windows automatic renderer
         if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
         timeout-minutes: 12
@@ -795,6 +799,10 @@ jobs:
           suffix=.exe
           if [[ "$RUNNER_OS" == Linux ]]; then py=python3; suffix=; fi
           "$py" -X utf8 tools/record-workflows128.py --app "target/release/paida$suffix" --output evidence/drama-nodes/workflows128
+      - name: Verify linked retakes, context playback and manual selection on Linux
+        if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"
+        timeout-minutes: 20
+        run: python3 -X utf8 tools/record-retake1210.py --app target/release/paida --output evidence/drama-nodes/retake1210
       - name: Verify Tela model settings, shot controls and translated requests on Linux
         if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"
         timeout-minutes: 20

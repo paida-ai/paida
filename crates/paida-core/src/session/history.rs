@@ -55,6 +55,19 @@ impl Session {
         next.exchange_scenes(&self.root)?;
         let change = stack.pop().expect("history was non-empty");
         let inverse = self.apply(change);
+        // Announce the resulting take, never a remembered UI selection.
+        // A grouped edit may also change unrelated nodes, so only a direct
+        // and successful main-take change owns this shared notice.
+        if let Change::Main(id, previous) = &inverse
+            && let Some(node) = self.board.get(*id)
+            && let Some(main) = node.roll.main()
+            && main.id != *previous
+            && let Some(index) = node.roll.iter().position(|clip| clip.id == main.id)
+        {
+            let action = if redo { "重做" } else { "撤销" };
+            self.jobs
+                .note(format!("已{action}选片，主视频为 V{}", index + 1));
+        }
         if redo {
             self.undo.push(inverse);
         } else {

@@ -55,6 +55,8 @@ pub(crate) enum ResultMedia {
     Derived(Box<crate::imagery::Output>, Option<crate::render::Origin>),
     StageVideo(Box<crate::stage::StageVideoResult>),
     Recut(Box<crate::video::RecutResult>),
+    Retake(Box<crate::video::RetakeResult>),
+    RetakeDraft(Box<crate::retake_plan::Prepared>),
     Timeline(Box<crate::video::TimelineResult>),
     Recovery(Box<RecoveryOutcome>),
 }
@@ -71,6 +73,7 @@ pub(crate) enum Destination {
     Picture(Id),
     StageVideo(Id),
     Recut(Id),
+    Retake(Id),
     Timeline(Id),
     Recover {
         source_task_id: Id,
@@ -89,6 +92,7 @@ impl Destination {
             | Self::TextGenerate(n)
             | Self::StageVideo(n)
             | Self::Recut(n)
+            | Self::Retake(n)
             | Self::Timeline(n)
             | Self::Picture(n) => Some(*n),
             Self::Recover {
@@ -404,6 +408,7 @@ impl Jobs {
                     | Destination::Picture(_)
                     | Destination::StageVideo(_)
                     | Destination::Recut(_)
+                    | Destination::Retake(_)
                     | Destination::Timeline(_)
                     | Destination::Recover { .. }
             ) {

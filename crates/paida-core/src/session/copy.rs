@@ -106,6 +106,9 @@ fn sources(s: &Session, n: &Node) -> Result<BTreeSet<Id>> {
         if let Some(edit) = &take.recut {
             refs.insert(edit.ambience_node_id);
         }
+        if let Some(edit) = &take.retake {
+            refs.insert(edit.patch_node_id);
+        }
     }
     Ok(refs)
 }
@@ -131,6 +134,15 @@ fn rewrite_origin(origin: &mut Origin, map: &BTreeMap<Id, Id>) {
 
 fn remap(n: &mut Node, map: &BTreeMap<Id, Id>) -> Result<()> {
     n.id = map[&n.id];
+    // A copied draft remains usable without the original feature-length clip.
+    // A missing source must not accidentally address a like-numbered node.
+    if let Some(link) = &mut n.retake_plan {
+        if let Some(&dest) = map.get(&link.node_id) {
+            link.node_id = dest;
+        } else {
+            n.retake_plan = None;
+        }
+    }
     if matches!(n.kind, Kind::Image | Kind::Video) {
         n.prompt = mentions::remap(&n.prompt, map);
         if n.prompt.len() > 32768 {
@@ -159,6 +171,9 @@ fn remap(n: &mut Node, map: &BTreeMap<Id, Id>) -> Result<()> {
             }
             if let Some(edit) = &mut take.recut {
                 edit.ambience_node_id = map[&edit.ambience_node_id];
+            }
+            if let Some(edit) = &mut take.retake {
+                edit.patch_node_id = map[&edit.patch_node_id];
             }
             if !roll.receive(take) {
                 return Err("视频候选编号重复，无法复制".into());

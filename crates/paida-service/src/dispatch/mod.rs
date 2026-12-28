@@ -115,8 +115,26 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         .roll
         .iter()
         .map(|t| {
-            json!({"take_id":t.id,"duration":t.duration,"width":t.width,"height":t.height,
-        "available":session.root.join(&t.file).is_file(),"prompt":t.prompt,"generation":t.generation})
+            // A retake recipe names local candidates; file names and content
+            // binding hashes are intentionally never part of the public reply.
+            let mut item = json!({
+                "take_id":t.id,"duration":t.duration,"width":t.width,"height":t.height,
+                "available":session.root.join(&t.file).is_file(),
+                "prompt":t.prompt,"generation":t.generation
+            });
+            if t.is_local_retake()
+                && let Some(r) = t.retake.as_deref()
+            {
+                item["retake"] = json!({
+                    "source_take_id":r.source_take_id, "patch_node_id":r.patch_node_id,
+                    "patch_take_id":r.patch_take_id, "start":r.start, "end":r.end,
+                    "patch_start":r.patch_start, "patch_end":r.patch_end, "fps":r.fps,
+                    "source_frames":r.source_frames, "patch_frames":r.patch_frames,
+                    "patch_fps":r.patch_fps, "fit":r.fit, "kept_audio":r.kept_audio,
+                    "copied_surroundings":r.copied_surroundings
+                });
+            }
+            item
         })
         .collect();
     let recipe = n.recipe.as_ref().map(|r| &r.operation);
@@ -170,6 +188,10 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         "has_stage":n.stage.is_some(),"stage":stage,
         "timeline":session.board.timeline(id),
         "recipe":detail,"generation":n.generation,"shot":n.shot,"busy":session.jobs.waiting(id),
+        "retake_plan":n.retake_plan.as_ref().map(|p| json!({
+            "node_id":p.node_id, "take_id":p.take_id, "start":p.start, "end":p.end,
+            "fps":p.fps, "first_frame":p.first_frame, "last_frame":p.last_frame,
+        })),
         "pending_tasks":session.jobs.pending_count(id),"recoverable_tasks":session.jobs.recoverable_for(id).len()}),
     )
 }
@@ -632,6 +654,8 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                 None,
             )?)
         }
+        Op::RetakePrepare(a) => queued(s.video_retake_prepare(a)?),
+        Op::Retake(a) => queued(s.video_retake(a)?),
         Op::Recut(a) => queued(s.video_recut(a)?),
         Op::TimelineExport(a) => queued(s.timeline_export(a)?),
         Op::Choose(a) => {

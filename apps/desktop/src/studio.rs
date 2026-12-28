@@ -21,6 +21,7 @@ mod playback;
 mod posters;
 mod probe;
 mod recut;
+mod retake;
 mod services;
 mod shell;
 #[cfg(feature = "software-preview")]
@@ -75,6 +76,7 @@ pub struct Studio {
     waker: Option<Waker>,
     started: Instant,
     last_time: f64,
+    last_picture: Option<(Target, f64)>,
     last_state: Option<PlayerState>,
     scrub: Option<f64>,
     controls_active: Instant,
@@ -84,6 +86,9 @@ pub struct Studio {
     pub compare_grid: bool,
     pub compare_reference: Option<Target>,
     recut: Option<recut::Editor>,
+    retake: Option<retake::Editor>,
+    retake_sources: retake::SourceCache,
+    compare_context: Option<compare::ReviewRun>,
     pub tasks_menu: bool,
     pub tasks_filter_node: Option<u64>,
 }
@@ -279,6 +284,7 @@ impl Studio {
             waker: None,
             started: Instant::now(),
             last_time: 0.,
+            last_picture: None,
             last_state: None,
             scrub: None,
             controls_active: Instant::now(),
@@ -288,6 +294,9 @@ impl Studio {
             compare_grid: false,
             compare_reference: None,
             recut: None,
+            retake: None,
+            retake_sources: Default::default(),
+            compare_context: None,
             tasks_menu: false,
             tasks_filter_node: None,
         }
@@ -363,6 +372,7 @@ pub(in crate::studio) fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
     media_change |= s.editor_poll(clock, reduce, tx);
     media_change |= s.drain_bridge(tx);
     media_change |= s.poll_recut(tx);
+    media_change |= s.poll_retake(tx);
     media_change |= s.picture_tick(tx);
     media_change |= s.stage_poll(tx);
     if s.posters.collect() {
@@ -417,6 +427,9 @@ pub(in crate::studio) fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
         tx.instant();
         return true;
     }
+    if compare::tick(s, tx) {
+        return true;
+    }
     if let Some((target, p)) = s.player.as_ref() {
         let state = p.state();
         if let Some(began) = s.preroll {
@@ -457,19 +470,34 @@ pub(in crate::studio) fn poll(s: &mut Studio, clock: f64, tx: &mut Tx) -> bool {
             && s.scrub.is_none()
             && !s.pointer_on_controls
             && s.controls_active.elapsed() >= Duration::from_millis(1550);
+        // A seek can update the player clock before the new picture is visible.
+        // Refresh the paused frame number and the comparison readout on presentation.
+        let picture = if s.compare.is_some() && !p.is_seeking() {
+            p.presented_time()
+                .filter(|t| t.is_finite())
+                .map(|seconds| (*target, seconds))
+        } else {
+            None
+        };
         let update = s.controls_dimmed != dim
+            || s.last_picture != picture
             || s.last_state.as_ref() != Some(&state)
             || (now - s.last_time).abs() > 0.008;
         s.controls_dimmed = dim;
         s.last_state = Some(state);
         s.last_time = now;
+        s.last_picture = picture;
         return reviewed || update || changed || test_change || storage_change;
     }
+    s.last_picture = None;
     changed || test_change || storage_change
 }
 fn on_key(s: &mut Studio, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.project_transition_pending() {
         return true;
+    }
+    if s.retake.is_some() {
+        return s.retake_key(e, tx);
     }
     if s.recut.is_some() {
         return s.recut_key(e, tx);
@@ -658,6 +686,9 @@ fn workspace(s: &Studio, w: f32, h: f32, insets: rune::ChromeInsets) -> El {
         && let Some(t) = s.deck.active()
     {
         return root.child(movie(s, t, w, h, true).absolute(0., 0.));
+    }
+    if let Some(editor) = &s.retake {
+        return retake::view(s, editor, w, h, insets);
     }
     if let Some(editor) = &s.recut {
         return recut::view(s, editor, w, h, insets);

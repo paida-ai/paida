@@ -611,6 +611,7 @@ def check(command, root, server):
             stage_catalog stage_get stage_create stage_apply stage_import_model
             stage_snapshot_restore stage_capture stage_render_video
             task_dismiss task_get task_list task_reconcile timeline_export video_choose video_generate video_recut
+            video_retake video_retake_prepare
         """.split())
         if "--mcp-window" in command:
             expected.update({"video_player", "audio_player", "stage_viewport"})

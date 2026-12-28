@@ -44,7 +44,7 @@ WRITE = {
     "panorama_capture", "panorama_create", "panorama_view",
     "stage_create", "stage_apply", "stage_import_model", "stage_snapshot_restore",
     "stage_capture", "stage_render_video", "task_cancel", "task_dismiss",
-    "timeline_export", "video_choose", "video_recut",
+    "timeline_export", "video_choose", "video_recut", "video_retake", "video_retake_prepare",
 }
 GENERATION = {
     "generation_plan", "generation_services", "task_reconcile", "image_generate",

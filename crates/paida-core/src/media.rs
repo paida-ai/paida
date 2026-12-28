@@ -98,6 +98,17 @@ pub fn capture_bounded(
     timeout: Duration,
     stop: Option<&AtomicBool>,
 ) -> Result<Output, String> {
+    capture_with_limit(command, timeout, stop, 1024 * 1024)
+}
+
+/// A local PNG up to 2048² can be larger than the 1 MiB text/probe budget.
+/// The caller supplies a fixed ceiling, never a limit taken from a request.
+pub(crate) fn capture_with_limit(
+    command: &mut Command,
+    timeout: Duration,
+    stop: Option<&AtomicBool>,
+    stdout_limit: usize,
+) -> Result<Output, String> {
     command
         .env_remove("PAIDA_ACCESS_TOKEN")
         .env_remove("PAIDA_TOKEN_FILE")
@@ -124,7 +135,7 @@ pub fn capture_bounded(
     })?;
     let stdout = child.stdout.take().ok_or("无法读取媒体输出")?;
     let stderr = child.stderr.take().ok_or("无法读取媒体诊断")?;
-    let out_reader = thread::spawn(move || read_capped(stdout, 1024 * 1024));
+    let out_reader = thread::spawn(move || read_capped(stdout, stdout_limit));
     let err_reader = thread::spawn(move || read_capped(stderr, 256 * 1024));
     let started = Instant::now();
     let status = loop {

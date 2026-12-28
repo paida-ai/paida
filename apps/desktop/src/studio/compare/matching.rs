@@ -78,10 +78,13 @@ fn switch(s: &mut Studio, left: Target, right: Target, expected: Option<Target>)
     if Some(at.from) != expected {
         return;
     }
+    let linked = context::handoff(s, at.from, at.to, at.seconds);
+    let seek = linked.map_or(at.seconds, |run| run.seek_shown_frame(at.seconds));
     s.stop_audio_playback();
     s.deck.pause(at.to);
     s.reconcile();
-    s.seek_media(at.to, at.seconds, false);
+    s.seek_media(at.to, seek, false);
+    s.compare_context = linked;
     s.show_controls(false);
 }
 

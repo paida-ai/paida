@@ -157,6 +157,9 @@ pub struct Node {
     pub generation: Option<crate::render::Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shot: Option<Box<crate::render::ShotSettings>>,
+    /// Local edit destination. Never part of a provider's shot parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retake_plan: Option<Box<crate::retake_plan::RetakeLink>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_role: Option<AssetRole>,
     #[serde(default, skip_serializing_if = "TextPaper::is_default")]
@@ -370,6 +373,7 @@ impl Board {
             recipe: None,
             generation: None,
             shot: None,
+            retake_plan: None,
             asset_role: None,
             paper: TextPaper::Default,
             tag: NodeTag::None,

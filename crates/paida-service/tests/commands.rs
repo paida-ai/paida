@@ -26,7 +26,7 @@ fn call(session: &mut Session, tool: &str, params: Value) -> Result<Value, Strin
 #[test]
 fn access_and_discovery_match() {
     let all = catalogue(access());
-    assert_eq!(all.len(), 76);
+    assert_eq!(all.len(), 78);
     let restricted = catalogue(Access::default());
     assert_eq!(restricted.len(), 6);
     assert!(restricted.iter().all(|s| s.permission == Permission::Read));
@@ -50,7 +50,7 @@ fn access_and_discovery_match() {
             write: true,
             ..Default::default()
         }),
-        54
+        56
     );
     assert_eq!(
         count(Access {
@@ -58,47 +58,28 @@ fn access_and_discovery_match() {
             allow_director: true,
             ..Default::default()
         }),
-        54
-    );
-    assert_eq!(
-        count(Access {
-            write: true,
-            read_media: true,
-            ..Default::default()
-        }),
-        55
-    );
-    assert_eq!(
-        count(Access {
-            write: true,
-            read_media: true,
-            allow_copy: true,
-            ..Default::default()
-        }),
         56
     );
     assert_eq!(
         count(Access {
             write: true,
-            allow_generation: true,
-            ..Default::default()
-        }),
-        61
-    );
-    assert_eq!(
-        count(Access {
-            write: true,
             read_media: true,
-            allow_generation: true,
             ..Default::default()
         }),
-        62
+        57
     );
     assert_eq!(
         count(Access {
             write: true,
             read_media: true,
             allow_copy: true,
+            ..Default::default()
+        }),
+        58
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
             allow_generation: true,
             ..Default::default()
         }),
@@ -107,27 +88,25 @@ fn access_and_discovery_match() {
     assert_eq!(
         count(Access {
             write: true,
-            allow_generation: true,
-            allow_director: true,
-            ..Default::default()
-        }),
-        71
-    );
-    assert_eq!(
-        count(Access {
-            write: true,
             read_media: true,
             allow_generation: true,
-            allow_director: true,
             ..Default::default()
         }),
-        72
+        64
     );
     assert_eq!(
         count(Access {
             write: true,
             read_media: true,
             allow_copy: true,
+            allow_generation: true,
+            ..Default::default()
+        }),
+        65
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
             allow_generation: true,
             allow_director: true,
             ..Default::default()
@@ -138,14 +117,35 @@ fn access_and_discovery_match() {
         count(Access {
             write: true,
             read_media: true,
+            allow_generation: true,
+            allow_director: true,
+            ..Default::default()
+        }),
+        74
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            allow_copy: true,
+            allow_generation: true,
+            allow_director: true,
+            ..Default::default()
+        }),
+        75
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
             allow_copy: true,
             allow_generation: true,
             desktop: true,
             ..Default::default()
         }),
-        66
+        68
     );
-    assert_eq!(count(access()), 76);
+    assert_eq!(count(access()), 78);
     let mut names = std::collections::HashSet::new();
     for op in &all {
         assert!(names.insert(op.name));

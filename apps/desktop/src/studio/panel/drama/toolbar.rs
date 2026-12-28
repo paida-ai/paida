@@ -13,6 +13,7 @@ enum Command {
     Download,
     Attach,
     Takes,
+    Retake(u64),
     Edit,
     Scene,
     CopyPath,
@@ -105,6 +106,14 @@ impl Toolbar {
                     ),
                     Button::direct("shot-stage", Menu(M::Stage), "shot-3d", "3D 预演", 85.),
                 ]);
+                if !busy && let Some(main) = n.roll.main() {
+                    let (key, label) = if n.retake_plan.is_some() {
+                        ("shot-retake-apply", "补回原片")
+                    } else {
+                        ("shot-retake", "局部重拍")
+                    };
+                    buttons.push(Button::direct(key, Retake(main.id), "repeat", label, 92.));
+                }
                 if ready || busy {
                     buttons.retain(|b| !matches!(b.command, Disabled(_)));
                     buttons.push(Button::direct(
@@ -384,6 +393,7 @@ impl Toolbar {
                         }
                         Command::Preview => s.preview_media(id, tx),
                         Command::Download => s.download(id, tx),
+                        Command::Retake(take) => s.open_retake(id, take, tx),
                         Command::Takes => {
                             s.sync_text();
                             s.start_comparison(id, 0);

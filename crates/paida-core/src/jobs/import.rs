@@ -405,6 +405,12 @@ impl Session {
         if let ResultMedia::Recut(result) = media {
             return self.publish_recut(*result);
         }
+        if let ResultMedia::RetakeDraft(draft) = media {
+            return self.publish_retake_draft(*draft);
+        }
+        if let ResultMedia::Retake(result) = media {
+            return self.publish_retake(*result);
+        }
         if let ResultMedia::Timeline(result) = media {
             return self.publish_timeline(*result);
         }
@@ -419,6 +425,8 @@ impl Session {
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
             | ResultMedia::Recut(_)
+            | ResultMedia::RetakeDraft(_)
+            | ResultMedia::Retake(_)
             | ResultMedia::Timeline(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
@@ -492,6 +500,8 @@ impl Session {
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
             | ResultMedia::Recut(_)
+            | ResultMedia::RetakeDraft(_)
+            | ResultMedia::Retake(_)
             | ResultMedia::Timeline(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()
@@ -597,6 +607,7 @@ impl Session {
             | Destination::Picture(_)
             | Destination::StageVideo(_)
             | Destination::Recut(_)
+            | Destination::Retake(_)
             | Destination::Timeline(_)
             | Destination::Recover { .. } => Err("无效的音频导入目标".into()),
         };
@@ -617,6 +628,8 @@ impl Session {
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
             | ResultMedia::Recut(_)
+            | ResultMedia::RetakeDraft(_)
+            | ResultMedia::Retake(_)
             | ResultMedia::Timeline(_)
             | ResultMedia::AudioOutcome(_) => {
                 unreachable!()

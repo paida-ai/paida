@@ -686,7 +686,7 @@ pub(in crate::studio) fn draw(s: &Studio, w: f32, h: f32) -> El {
                             .shrink_by(0.),
                     )
                     .child(
-                        label(&n.title, size, title_ink)
+                        label(crate::studio::retake::node_label(n), size, title_ink)
                             .key(format!("node-title-{id}"))
                             .max_w((nw - tag_width - icon - 3. * gap).max(1.))
                             .single_line()

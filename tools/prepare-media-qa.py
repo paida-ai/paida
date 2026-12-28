@@ -1,6 +1,6 @@
-"""Prepare the pinned media dependency in the project's target directory.
+"""Prepare the pinned media and macOS accessibility overrides under target.
 
-The desktop configuration only changes SDR presentation, not the source media.
+The desktop configuration patches SDR presentation and macOS AX re-entry.
 The patched copy lives under target, not the original checkout or Cargo cache.
 Only the pinned source is accepted. No command writes a global Cargo config.
 """
@@ -22,6 +22,10 @@ UPSTREAM="https://github.com/anomalyco/rune"
 STILL_SHA="9d0e99c95be3a5d5251be8cea53ef391279d05b9a2f21c780578d0e42cdb195f"
 WIN_SHA="8dbedc6a105e87d1a8fbb663fb5525035539f5d1ff6ed24c6c01f2360c7c9f2d"
 
+AX_SOURCE_SHA="fd4c0d5391048bda898269d63746eaa9de159b8021c932144593eabe79e5c4dd"
+AX_FIXED_SHA="82c3637f0ed07a0ad888809cee0995421cea1960a54cff31dc2594bddb348bb5"
+
+
 def source(windows):
     metadata=json.loads(subprocess.check_output([
         "cargo","metadata","--locked","--format-version","1",
@@ -36,14 +40,14 @@ def source(windows):
     path="src/video/windows/decoder.rs" if windows else "src/video/linux/still.rs"
     if digest(src/path)!=(WIN_SHA if windows else STILL_SHA):
         raise SystemExit("Unknown Rune virtual decoder version")
-    return src
+    return src, metadata["packages"]
 
 def digest(path):
     return hashlib.sha256(path.read_bytes().replace(b"\r\n",b"\n")).hexdigest()
 
 def standalone_manifest(src):
     # Keep the same features and Git source IDs for all sibling Rune crates.
-    # Only the media crate uses the patched local sources.
+    # Only the overridden crate uses the patched local sources.
     workspace=(src.parents[1]/"Cargo.toml").read_text(encoding="utf-8")
     crate=(src/"Cargo.toml").read_text(encoding="utf-8").split("[lints]")[0]
     lines=[crate,"[workspace]","[workspace.package]",'edition = "2024"',
@@ -55,6 +59,52 @@ def standalone_manifest(src):
         lines.append(re.sub(r'path = "[^"]+"',f'git = "{UPSTREAM}", rev = "{REV}"',entry.group(0)))
     return "\n".join(lines)+"\n"
 
+def tree_digest(root):
+    # Hash every relative name and full file digest, ignoring checkout CRLF.
+    h = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise SystemExit("Unexpected symlink in Rune accessibility sources")
+        if path.is_file():
+            h.update(path.relative_to(root).as_posix().encode() + b"\0")
+            h.update(bytes.fromhex(digest(path)))
+    return h.hexdigest()
+
+
+def prepare_macos_ax(packages, target):
+    # Rune's AXRoleDescription fallback enters AppKit again. Keep the fix
+    # scoped to macOS and never touch the pinned checkout in Cargo's cache.
+    package = next(p for p in packages if p["name"] == "rune-a11y")
+    src = Path(package["manifest_path"]).parent
+    if package["source"] != f"git+{UPSTREAM}?rev={REV}#{REV}":
+        raise SystemExit("Review the macOS accessibility override before updating Rune")
+    revision = subprocess.check_output(
+        ["git", "-C", str(src), "rev-parse", "HEAD"], text=True
+    ).strip()
+    if revision != REV or tree_digest(src) != AX_SOURCE_SHA:
+        raise SystemExit("Unexpected Rune accessibility revision or source hash")
+
+    patch = HERE / "rune-macos-ax.patch"
+    out = target / f"rune-a11y-{REV[:9]}-{digest(patch)[:12]}"
+    if not out.is_dir():
+        with tempfile.TemporaryDirectory(dir=target) as tmp:
+            stage = Path(tmp) / "a11y"
+            shutil.copytree(src, stage)
+            shutil.copyfile(src.parents[1] / "LICENSE", stage / "LICENSE")
+            (stage / "Cargo.toml").write_text(standalone_manifest(src), encoding="utf-8")
+            subprocess.run(
+                ["git", "apply", str(patch)], cwd=stage,
+                env={**os.environ, "GIT_CEILING_DIRECTORIES": str(stage.parent)},
+                check=True,
+            )
+            if digest(stage / "src/macos/node.rs") != AX_FIXED_SHA:
+                raise SystemExit("The macOS accessibility patch did not match the reviewed change")
+            stage.rename(out)
+    if digest(out / "src/macos/node.rs") != AX_FIXED_SHA:
+        raise SystemExit("Unexpected macOS accessibility override in target")
+    return out
+
+
 def prepare():
     parser=argparse.ArgumentParser()
     mode=parser.add_mutually_exclusive_group()
@@ -62,7 +112,7 @@ def prepare():
     mode.add_argument("--desktop",action="store_true")
     args=parser.parse_args()
     windows=args.windows_software or sys.platform == "win32"
-    src=source(windows)
+    src, packages = source(windows)
     target=ROOT/"target"/("desktop-media" if args.desktop else "windows-qa" if windows else "linux-qa")
     target.mkdir(parents=True,exist_ok=True)
     patches=[] if windows else [HERE/"rune-sdr.patch"]
@@ -99,8 +149,11 @@ def prepare():
                     cwd=stage, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(stage.parent)},
                     check=True)
             stage.rename(override)
+    paths = [str(override)]
+    if sys.platform == "darwin" and args.desktop and not windows:
+        paths.append(str(prepare_macos_ax(packages, target)))
     config=target/"paths.toml"
-    config.write_text("paths = ["+json.dumps(str(override),ensure_ascii=False)+"]\n",encoding="utf-8")
+    config.write_text("paths = "+json.dumps(paths,ensure_ascii=False)+"\n",encoding="utf-8")
     print(config)
 
 if __name__=="__main__":

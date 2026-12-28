@@ -257,7 +257,8 @@ def main():
             args.binary, project, ["--write"], env,
             lambda url: verify(url, token),
         )
-        expect("video_recut" in write_names, "missing local recut permission")
+        expect({"video_recut", "video_retake", "video_retake_prepare"} <= set(write_names),
+               "missing local frame edit permissions")
         expect("timeline_export" in write_names, "missing local timeline export permission")
         expect({"node_resize", "nodes_copy_to_canvas"} <= set(write_names), "missing canvas edits")
         expect("task_list" in write_names and "task_dismiss" in write_names, write_names)
@@ -265,7 +266,7 @@ def main():
         expect(all(not n.startswith("director_") for n in write_names), write_names)
         expect("text_generate" not in write_names and "text_generation_status" not in write_names, write_names)
         expect({"audio_player", "stage_viewport"}.isdisjoint(write_names), write_names)
-        expect(write_count == 54, f"unexpected write tool count: {write_count}")
+        expect(write_count == 56, f"unexpected write tool count: {write_count}")
 
         ro_count = run_server(
             args.binary, project, [], env,
@@ -286,12 +287,12 @@ def main():
         )
         expect(all(not n.startswith("director_") for n in gen_names), gen_names)
         expect("text_generate" not in gen_names and "text_generation_status" not in gen_names, gen_names)
-        expect(gen_count == 61, f"unexpected write+generation tool count: {gen_count}")
+        expect(gen_count == 63, f"unexpected write+generation tool count: {gen_count}")
 
         def verify_director(url):
             c = HTTP(url, token)
             schemas = c.initialize()
-            expect(len(schemas) == 71, f"unexpected director tool count: {len(schemas)}")
+            expect(len(schemas) == 73, f"unexpected director tool count: {len(schemas)}")
             expect(
                 {
                     "director_send",
@@ -345,12 +346,12 @@ def main():
 
         media_flags = ["--write", "--read-media", "--allow-generation", "--allow-director"]
         media_count = run_server(args.binary, project, media_flags, gen_env, verify_media_director)
-        expect(media_count == (72, False), "unexpected director+media catalogue")
+        expect(media_count == (74, False), "unexpected director+media catalogue")
         copies = root / "copies"
         copies.mkdir()
         full_count = run_server(args.binary, project, media_flags + ["--copy-to", str(copies)],
                                 gen_env, verify_media_director)
-        expect(full_count == (73, True), "unexpected fully authorized headless catalogue")
+        expect(full_count == (75, True), "unexpected fully authorized headless catalogue")
 
         print(
             "Shared MCP/HTTP verified: readonly=", ro_count,

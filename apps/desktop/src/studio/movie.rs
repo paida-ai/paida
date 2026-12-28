@@ -576,7 +576,8 @@ pub(super) fn movie(s: &Studio, t: Target, w: f32, h: f32, large: bool) -> El {
             });
         }
         if !large {
-            let allow_hover_preview = layout.clickable_body && s.recut.is_none();
+            let allow_hover_preview =
+                layout.clickable_body && s.recut.is_none() && s.retake.is_none();
             card = card.on_hover_change(move |s: &mut Studio, inside, tx| {
                 // Only the isolated color probe drives its own hover and click.
                 if s.probe.as_ref().is_some_and(probe::Probe::measuring) {

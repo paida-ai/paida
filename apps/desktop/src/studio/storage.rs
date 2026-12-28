@@ -285,6 +285,7 @@ impl Studio {
     }
     pub(super) fn on_close_request(&mut self, tx: &mut Tx) -> rune::CloseResponse {
         if self.defer_settings_exit(false, tx)
+            || self.defer_retake_exit(false, tx)
             || self.defer_recut_exit(false, tx)
             || self.save_open_stage().is_err()
         {
@@ -295,6 +296,7 @@ impl Studio {
     }
     pub(super) fn on_quit_request(&mut self, tx: &mut Tx) -> rune::QuitResponse {
         if self.defer_settings_exit(true, tx)
+            || self.defer_retake_exit(true, tx)
             || self.defer_recut_exit(true, tx)
             || self.save_open_stage().is_err()
         {

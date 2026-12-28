@@ -134,6 +134,33 @@ def stage_triangle():
     return base64.b64encode(struct.pack("<4sII", b"glTF", 2, len(chunks) + 12) + chunks).decode("ascii")
 
 
+def exercise_retake(wire, receipt, donor):
+    base = dict(node_id=receipt["node_id"], take_id=receipt["take_id"], start=1, end=6, fps=24)
+    fields = dict(**base, first_frame=0, last_frame=5, prompt="保持机位，只修改手势")
+    wire.denied("video_retake_prepare", **fields, if_revision=0)
+    wire.denied("video_retake_prepare", **fields, path="unapproved.mp4")
+    job = wire.task("video_retake_prepare", **fields)
+    expect(not job.get("service_id") and not job.get("external_id"), "prepared online")
+    plan = wire.call("node_get", node_id=job["node_id"])
+    expect(plan["retake_plan"]["take_id"] == base["take_id"], "missing original take")
+    expect(len(plan["inputs"]) == 2 and plan["kind"] == "video", "wrong draft")
+    keys = plan["shot"]["keyframes"]
+    expect(len(keys) == 2 and set(keys) == set(plan["inputs"]), "wrong frame inputs")
+    for ref in keys:
+        picture = wire.call("node_get", node_id=ref)
+        expect(picture["kind"] == "image", "missing retake frame")
+    inputs = dict(**base, patch_node_id=donor["node_id"], patch_take_id=donor["take_id"],
+                  patch_start=1, patch_end=8, fit="stretch")
+    wire.denied("video_retake", **inputs, if_revision=0)
+    wire.denied("video_retake", **inputs, source="wrong-file.mp4")
+    result = wire.task("video_retake", **inputs)
+    expect(result["node_id"] == base["node_id"] and not result.get("service_id"), "wrong retake target")
+    state = wire.call("node_get", node_id=base["node_id"])
+    expect(state["main_take"] == base["take_id"], "retake changed the primary version")
+    expect(len(state["takes"]) == 3 and result["take_id"] == state["takes"][-1]["take_id"],
+           "retake replaced a prior version")
+
+
 def exercise_recut(wire, receipt):
     # A bounded, local non-musical test signal. No file path or provider grant.
     import io
@@ -158,6 +185,7 @@ def exercise_recut(wire, receipt):
     expect(checked["main_take"] == receipt["take_id"] and len(checked["takes"]) == 2,
            "local recut changed the selection")
     expect(all(row["available"] for row in checked["takes"]), "missing recut")
+    exercise_retake(wire, receipt, extra)
 
     timeline = wire.call("node_create", kind="timeline", position=[850, 510],
                          inputs=[receipt["node_id"], track["node_id"]])["node_id"]
@@ -237,7 +265,8 @@ def exercise_stage(command, parent, live, media):
         successful = set(wire.successful)
     with start(command, project, [], env) as wire:
         expect(wire.initialize() == READ_ONLY_TOOLS, "stage grants after reopen")
-        wire.send("tools/call", {"name": "video_recut", "arguments": {}}, unlisted=True)
+        for restricted in ("video_recut", "video_retake", "video_retake_prepare"):
+            wire.send("tools/call", {"name": restricted, "arguments": {}}, unlisted=True)
         if media:
             output = wire.call("node_get", node_id=exported["node_id"])
             expect(output["kind"] == "video" and output["main_take"] == exported["take_id"],

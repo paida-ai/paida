@@ -312,6 +312,8 @@ impl Studio {
         self.deck.stop();
         self.reconcile();
         self.recut = None;
+        self.retake = None;
+        self.compare_context = None;
         self.compare_reference = None;
         self.compare = None;
         self.compare_grid = false;

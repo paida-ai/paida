@@ -2,6 +2,7 @@
 //! Preserves existing keys (`close-history`, `prev-take`, `next-take`, `choose-{id}-{chosen}`,
 //! `movie-{node}-{take}`, `play-{node}-{take}`) and never displays URLs or host paths.
 mod actions;
+mod context;
 mod grid;
 mod matching;
 mod pair;
@@ -10,8 +11,24 @@ mod tests;
 
 use super::*;
 use crate::video::{Clip, Target};
+pub(super) use context::{ReviewRun, reviewed_retake, tick};
 use paida_ui::{controls as kit, glyph::icon as glyph, paint::caption};
 use rune::{Cursor, El, col, el, row};
+
+fn retake_meta(clip: &Clip) -> Option<String> {
+    let cut = clip.retake.as_ref().filter(|_| clip.is_local_retake())?;
+    let seconds = |f: u32| f64::from(f) / f64::from(cut.fps);
+    let sound = if cut.kept_audio {
+        "原声保留"
+    } else {
+        "原片无声"
+    };
+    Some(format!(
+        "局部重拍 {:.2}–{:.2} 秒 · {sound}",
+        seconds(cut.start),
+        seconds(cut.end)
+    ))
+}
 
 fn clip_meta(s: &Studio, clip: &Clip) -> String {
     let mut parts = vec![
@@ -33,6 +50,8 @@ fn clip_meta(s: &Studio, clip: &Clip) -> String {
         } else {
             parts.push("外部生成".into());
         }
+    } else if let Some(retake) = retake_meta(clip) {
+        parts.insert(0, retake);
     } else if clip.is_local_recut() {
         if let Some(record) = &clip.recut {
             let sound = s.board.get(record.ambience_node_id).filter(|n| {
@@ -169,6 +188,7 @@ fn mode_button(key: &str, text: &str, active: bool, enabled: bool, grid: bool) -
             .on_press(move |s: &mut Studio, tx: &mut Tx| {
                 if s.compare_grid != grid {
                     s.compare_grid = grid;
+                    s.compare_context = None;
                     s.deck.stop();
                     s.reconcile();
                 }
@@ -259,6 +279,7 @@ fn top_bar(
             s.compare = None;
             s.compare_reference = None;
             s.compare_grid = false;
+            s.compare_context = None;
             s.deck.stop();
             s.reconcile();
             tx.instant();
@@ -327,6 +348,7 @@ fn top_bar(
                 s.compare = None;
                 s.compare_reference = None;
                 s.compare_grid = false;
+                s.compare_context = None;
                 s.open_generation(id);
                 tx.instant();
             }

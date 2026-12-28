@@ -1,7 +1,12 @@
 mod recut;
+mod retake;
 mod timeline;
 pub(crate) use recut::RecutResult;
 pub use recut::{Recut, RecutRecord, RecutSource, RecutSpan, probe_recut_source};
+pub(crate) use retake::RetakeResult;
+pub use retake::{
+    Retake, RetakeFit, RetakeRecord, RetakeSource, probe_retake_cached, probe_retake_source,
+};
 pub(crate) use timeline::TimelineResult;
 pub use timeline::{TimelineAspect, TimelineExport, timeline_export_available};
 
@@ -24,6 +29,9 @@ pub struct Clip {
     /// An optional project-side edit list. Old projects and camera originals have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recut: Option<Box<RecutRecord>>,
+    /// Relative frame bounds and original/insert references for a non-destructive retake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retake: Option<Box<RetakeRecord>>,
 }
 impl Clip {
     pub fn poster(&self) -> PathBuf {
@@ -39,6 +47,7 @@ impl Clip {
             prompt: None,
             generation: None,
             recut: None,
+            retake: None,
         }
     }
 }

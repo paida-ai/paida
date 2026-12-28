@@ -13,7 +13,7 @@ fn window(size: (f32, f32), dark: bool, grid: bool) -> Runtime<Studio> {
     rt
 }
 
-fn bounds(rt: &Runtime<Studio>, size: (f32, f32), keys: &[&str]) {
+pub(super) fn bounds(rt: &Runtime<Studio>, size: (f32, f32), keys: &[&str]) {
     for (i, &key) in keys.iter().enumerate() {
         let [x, y, w, h] = rt
             .presented(key)
@@ -46,6 +46,8 @@ fn recut_and_choose_have_distinct_targets_on_each_take() {
                     "movie-3-77",
                     "recut-3-1",
                     "recut-3-77",
+                    "retake-3-1",
+                    "retake-3-77",
                     "choose-3-77",
                     "compare-match-time",
                     "compare-match-status",
@@ -68,14 +70,19 @@ fn recut_and_choose_have_distinct_targets_on_each_take() {
                     "recut-3-1",
                     "recut-3-2",
                     "recut-3-77",
+                    "retake-3-1",
+                    "retake-3-2",
+                    "retake-3-77",
                     "choose-3-2",
                     "choose-3-77",
                 ],
             );
-            for version in 1..=3 {
-                let name = format!("本地重剪 · V{version}");
-                let button = rt.find_by_role("button", &name).unwrap();
-                assert!(button.focusable && !button.disabled);
+            for title in ["本地重剪", "局部重拍"] {
+                for version in 1..=3 {
+                    let name = format!("{title} · V{version}");
+                    let button = rt.find_by_role("button", &name).unwrap();
+                    assert!(button.focusable && !button.disabled);
+                }
             }
             assert!(rt.find("compare-match-time").is_none());
             assert!(rt.find("choose-3-1").is_none());
@@ -148,7 +155,7 @@ fn disappearing_candidate_blocks_adoption_and_recut() {
     assert_eq!(rt.state.revision, revision);
     assert_eq!(rt.state.board.get(3).unwrap().roll.main().unwrap().id, 1);
     assert!(rt.state.compare.is_some());
-    for key in ["choose-3-77", "recut-3-77"] {
+    for key in ["choose-3-77", "recut-3-77", "retake-3-77"] {
         let button = rt
             .elements()
             .into_iter()
@@ -186,6 +193,7 @@ fn a_single_main_take_can_be_recut_without_a_comparison_partner() {
     let mut rt = Runtime::new(s, view, (840., 560.), Env::new(true, 1.));
     rt.frame(0.02);
     assert!(rt.find(&format!("recut-{node}-88")).is_some());
+    assert!(rt.find(&format!("retake-{node}-88")).is_some());
     assert!(rt.find(&format!("choose-{node}-88")).is_none());
     assert!(rt.find("compare-match-time").is_none());
 }
@@ -216,6 +224,8 @@ fn pinning_two_non_main_takes_and_restoring_the_main_is_only_a_view_change() {
             "compare-title-3-77",
             "recut-3-2",
             "recut-3-77",
+            "retake-3-2",
+            "retake-3-77",
             "movie-3-2",
             "movie-3-77",
             "choose-3-2",

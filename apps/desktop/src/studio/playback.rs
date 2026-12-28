@@ -4,6 +4,7 @@ use super::*;
 impl Studio {
     /// A new viewing session always starts with the project's selected take.
     pub(super) fn start_comparison(&mut self, id: u64, index: usize) {
+        self.compare_context = None;
         self.compare = Some((id, index));
         self.compare_reference = None;
         self.compare_grid = false;
@@ -195,6 +196,7 @@ impl Studio {
         self.pointer_on_controls = near_bottom;
     }
     pub(super) fn seek_media(&mut self, t: Target, at: f64, rough: bool) {
+        self.compare_context = None;
         let Some((target, p)) = self.player.as_ref() else {
             return;
         };

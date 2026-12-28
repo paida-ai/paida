@@ -48,7 +48,7 @@ impl Studio {
         if changes.reset_playback {
             self.deck.stop();
             self.reconcile();
-            if self.recut.take().is_some() {
+            if self.recut.take().is_some() || self.retake.take().is_some() {
                 self.stop_audio_playback();
             }
             self.compare = None;

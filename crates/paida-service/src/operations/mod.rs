@@ -568,6 +568,8 @@ operations! {
     AudioGenerate(AudioGenerate) "audio_generate" Generation "提交独立语音、音乐或音效生成，仅发送所选文本提示词与参数，返回任务号。已有音频会保留。";
     ImageGenerate(Generate) "image_generate" Generation "提交文生图或带参考的图片编辑。文字参考 text_reference_ids 仅从显式选择的直连文本读取。返回任务号，保留原图。";
     Generate(Generate) "video_generate" Generation "提交文生视频、图生视频、首尾帧或全能参考。视频仅发主候选画面，音频须另选。模型内部参数由服务应用。追加候选，保留原选片。";
+    RetakePrepare(paida_core::retake_plan::PrepareRetake) "video_retake_prepare" Write "按从零开始的左闭右开帧区间在项目内抽取指定参考图，创建关联补拍视频节点。仅本地准备，不发单或覆盖原片，返回任务号。";
+    Retake(paida_core::video::Retake) "video_retake" Write "在原片中按从零开始的左闭右开帧区间替换画面，保留整片时长及原声。两条候选均显式指定，仅追加到原视频节点，返回本地任务号。";
     Recut(paida_core::video::Recut) "video_recut" Write "按指定帧区间在本机重剪定帧率 H.264 MP4，明确用项目环境声替换音轨。仅追加新候选，保留当前主片，返回任务号。";
     TimelineExport(paida_core::video::TimelineExport) "timeline_export" Write "在本机按当前剪辑顺序合成 1 至 32 个主片和至多两条同步声音轨，最长 10 分钟。输出项目内新的 H.264 MP4 视频节点，返回任务号，不接受路径。";
     Choose(Choose) "video_choose" Write "选用已有视频候选，不会生成新片。";

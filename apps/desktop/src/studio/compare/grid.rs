@@ -1,6 +1,6 @@
 //! Up to three independently playable candidates, in their original order.
 use super::*;
-use actions::{Action, RECUT_W};
+use actions::{Action, CHOOSE_SMALL, EDIT_SMALL};
 use paida_ui::{appearance::Elevation, controls::Style, paint::center};
 
 pub(super) fn grid_view(
@@ -52,6 +52,17 @@ pub(super) fn grid_view(
         if s.compare_reference == Some(target) {
             meta.insert_str(0, "左侧参照 · ");
         }
+        // Preserve three full hit targets at the 840-point minimum. The
+        // version and provenance share the first line, actions the second.
+        let action_y = ch + tone::space::XXL;
+        let choose_x = cw - CHOOSE_SMALL - tone::space::XS;
+        let gap = if cw < 264. {
+            tone::space::XXS
+        } else {
+            tone::space::XS
+        };
+        let recut_x = choose_x - gap - EDIT_SMALL;
+        let retake_x = recut_x - gap - EDIT_SMALL;
         let mut card = el()
             .size(cw, ch + 68.)
             .radius(tone::radius::MENU)
@@ -70,21 +81,26 @@ pub(super) fn grid_view(
                     tone::INK,
                 )
                 .single_line()
-                .max_w((cw - RECUT_W - 122.).max(20.))
+                .max_w(38.)
                 .truncate_fade()
-                .absolute(10., ch + 13.),
+                .absolute(10., ch + tone::space::XS),
+            )
+            .child(
+                Action::Retake
+                    .button(s, target, orig_idx + 1, true)
+                    .absolute(retake_x, action_y),
             )
             .child(
                 Action::Recut
                     .button(s, target, orig_idx + 1, true)
-                    .absolute(cw - RECUT_W - 108., ch + tone::space::XS),
+                    .absolute(recut_x, action_y),
             )
             .child(
                 label(meta, tone::font::MICRO, tone::MUTED)
-                    .max_w((cw - 20.).max(60.))
+                    .max_w((cw - 60.).max(60.))
                     .single_line()
                     .truncate_fade()
-                    .absolute(10., ch + 42.),
+                    .absolute(50., ch + 10.),
             );
         if is_main {
             card = card.child(
@@ -93,7 +109,7 @@ pub(super) fn grid_view(
                     .radius(12.)
                     .fill(c(tone::ACCENT_SOFT))
                     .center()
-                    .absolute(cw - 82., ch + 10.)
+                    .absolute(choose_x + tone::space::XS, action_y + 2.)
                     .child(caption(
                         "主版本",
                         tone::font::CAPTION,
@@ -105,7 +121,7 @@ pub(super) fn grid_view(
             card = card.child(
                 Action::Choose
                     .button(s, target, orig_idx + 1, true)
-                    .absolute(cw - 100., ch + tone::space::XS),
+                    .absolute(choose_x, action_y),
             );
         }
         root = root.child(card.absolute(cx, y));

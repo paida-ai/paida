@@ -2,6 +2,8 @@
 //! Read-only reconciliation only (`Operation::TaskReconcile` / `recover_receipt` GET).
 //! Never sends POST requests automatically and never displays URLs, API keys, or host paths.
 mod progress;
+#[cfg(test)]
+mod tests;
 pub(super) use progress::LiveProgress;
 
 use super::controls::shell;
@@ -323,9 +325,9 @@ fn task_title(s: &Studio, r: &Receipt) -> String {
         if s.session.board.get(nid).is_none()
             && let Some(name) = s.session.board.source_name(nid)
         {
-            return sanitize_text(&format!("{name} · {}", node.title));
+            return sanitize_text(&format!("{name} · {}", retake::node_label(node)));
         }
-        return node.title.clone();
+        return retake::node_label(node).into_owned();
     }
     match r.kind {
         Some("text") => "文本节点（已删除）".into(),

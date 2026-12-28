@@ -1,7 +1,7 @@
 //! A fixed left reference and a browsable right candidate. Either pane may
 //! contain the main take, and neither has to be the main take.
 use super::*;
-use actions::{Action, CHOOSE_W, RECUT_W};
+use actions::{Action, CHOOSE_W, RECUT_W, RETAKE_W};
 use rune::SurfaceFit;
 
 fn filmstrip(
@@ -194,7 +194,20 @@ fn pane(
     } else {
         w - CHOOSE_W - tone::space::SM
     };
+    // Keep the time range and sound indicator intact when the adoption
+    // button leaves too little room for dimensions and whole-take length.
+    let meta = if meta_w < 340.
+        && let Some(short) = retake_meta(clip)
+    {
+        short
+    } else {
+        clip_meta(s, clip)
+    };
     let tag = format!("{title} · V{version}");
+    let recut_x = w - RECUT_W;
+    let retake_x = recut_x - RETAKE_W - tone::space::XS;
+    let pin_x = retake_x - PIN_W - tone::space::XS;
+    let label_end = if pin.is_some() { pin_x } else { retake_x };
     let mut card = el()
         .size(w, top + h + tone::metrics::COMMAND)
         .child(
@@ -207,25 +220,30 @@ fn pane(
             .key(format!("compare-title-{}-{}", target.node, target.take))
             .label(tag)
             .single_line()
-            .max_w(w - RECUT_W - PIN_W - tone::space::LG)
+            .max_w(label_end - tone::space::XS)
             .truncate_fade()
             .absolute(0., tone::space::XS),
         )
         .child(
+            Action::Retake
+                .button(s, target, version, false)
+                .absolute(retake_x, 0.),
+        )
+        .child(
             Action::Recut
                 .button(s, target, version, false)
-                .absolute(w - RECUT_W, 0.),
+                .absolute(recut_x, 0.),
         )
         .child(movie(s, target, w, h, false).absolute(0., top))
         .child(
-            label(clip_meta(s, clip), tone::font::CAPTION, tone::LESS)
+            label(meta, tone::font::CAPTION, tone::LESS)
                 .max_w(meta_w)
                 .single_line()
                 .truncate_fade()
                 .absolute(0., top + h + 15.),
         );
     if let Some(button) = pin {
-        card = card.child(button.absolute(w - RECUT_W - PIN_W - tone::space::XS, 0.));
+        card = card.child(button.absolute(pin_x, 0.));
     }
     if !is_main {
         card = card.child(
@@ -253,9 +271,17 @@ pub(super) fn ab_view(
         .map(|clip| alternatives(node, clip.id))
         .unwrap_or_default();
     let chosen_pair = (!others.is_empty()).then(|| others[index % others.len()]);
+    let panel =
+        chosen_pair.and_then(|(_, other)| context::Panel::from_clips(node, left_clip?, other));
 
     let top_reserve = 64. + 46.;
-    let bottom_reserve = if chosen_pair.is_some() { 172. } else { 52. };
+    let bottom_reserve = if panel.is_some() {
+        172. + context::ROW_H
+    } else if chosen_pair.is_some() {
+        172.
+    } else {
+        52.
+    };
     let avail_h = (h - top_reserve - bottom_reserve).max(140.);
     let cw = ((w - 64.) * 0.5).min(avail_h * 16. / 9.);
     let ch = cw * 9. / 16.;
@@ -325,6 +351,10 @@ pub(super) fn ab_view(
         "对比候选"
     };
     let strip_y = (h - 74.).max(y + ch + 88.);
+    if let Some(panel) = panel {
+        root =
+            root.child(context::controls(s, panel, w).absolute(0., strip_y - 44. - context::ROW_H));
+    }
     root.child(
         pane(
             s,
