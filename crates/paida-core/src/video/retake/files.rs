@@ -72,24 +72,48 @@ impl Frozen {
 pub(super) struct Scratch {
     root: PathBuf,
     rel: PathBuf,
+    expected: PathBuf,
 }
 
 impl Scratch {
     pub fn new(root: &Path) -> Result<Self> {
         checked_subdir(root, Path::new(MEDIA)).map_err(|_| "项目素材目录不可用")?;
-        let rel = Path::new(MEDIA).join(format!(".retake-{}", uid()));
+        // Project::open keeps ordinary drive paths for Media Foundation.
+        // Compare canonical paths only with canonical paths during cleanup:
+        // Windows canonicalize() adds a verbatim prefix to local drives.
+        let name = format!(".retake-{}", uid());
+        let rel = Path::new(MEDIA).join(&name);
+        let expected = root
+            .join(MEDIA)
+            .canonicalize()
+            .map_err(|_| "无法确认项目素材目录")?
+            .join(name);
         let mut dir = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             dir.mode(0o700);
         }
-        dir.create(root.join(&rel))
+        // Exclusive creation: never adopt an existing directory.
+        dir.recursive(false)
+            .create(root.join(&rel))
             .map_err(|_| "无法创建补拍暂存目录")?;
         Ok(Self {
             root: root.to_owned(),
             rel,
+            expected,
         })
+    }
+
+    pub fn checked_dir(&self) -> Result<PathBuf> {
+        let path = self.root.join(&self.rel);
+        if !path.is_absolute()
+            || !path.symlink_metadata().is_ok_and(|m| m.is_dir())
+            || !path.canonicalize().is_ok_and(|p| p == self.expected)
+        {
+            return Err("补拍暂存目录已改变".into());
+        }
+        Ok(path)
     }
 
     pub fn file(&self, ext: &str) -> Result<Temp> {
@@ -106,10 +130,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let dir = self.root.join(&self.rel);
-        if dir.symlink_metadata().is_ok_and(|m| m.is_dir())
-            && dir.canonicalize().is_ok_and(|p| p.starts_with(&self.root))
-        {
+        if let Ok(dir) = self.checked_dir() {
             let _ = fs::remove_dir(dir);
         }
     }
@@ -121,7 +142,14 @@ pub(super) struct Temp {
 }
 
 impl Temp {
-    pub fn name(&self) -> Result<&str> {
+    pub fn name_in(&self, dir: &Scratch) -> Result<&str> {
+        let verified = self.path()?;
+        if !verified.is_absolute()
+            || verified.parent() != Some(dir.expected.as_path())
+            || verified.file_name() != self.rel.file_name()
+        {
+            return Err("补拍暂存文件不属于当前任务".into());
+        }
         let name = self
             .rel
             .file_name()
@@ -194,5 +222,34 @@ impl Drop for Temp {
         if self.path().is_ok() {
             let _ = fs::remove_file(self.root.join(&self.rel));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scratch_cleanup_compares_resolved_paths_and_rejects_other_jobs() {
+        let base = std::env::temp_dir().join(format!("paida scratch #{}", uid()));
+        let alias = base.join("alias");
+        fs::create_dir_all(&alias).unwrap();
+        // Exercise a non-canonical root on every host. A regular Windows
+        // drive path also differs from canonicalize()'s verbatim prefix.
+        let root = alias.join("..");
+        let first = Scratch::new(&root).unwrap();
+        let second = Scratch::new(&root).unwrap();
+        let a = first.checked_dir().unwrap();
+        let b = second.checked_dir().unwrap();
+        let file = first.file("ffconcat").unwrap();
+        file.write(b"ffconcat version 1.0\n").unwrap();
+        assert!(file.name_in(&first).is_ok());
+        assert!(file.name_in(&second).is_err());
+        drop(file);
+        drop(first);
+        assert!(!a.exists() && b.is_dir());
+        drop(second);
+        assert!(!b.exists());
+        fs::remove_dir_all(&base).unwrap();
     }
 }

@@ -1,0 +1,49 @@
+--- a/src/video/linux/abi.rs
++++ b/src/video/linux/abi.rs
+@@ -339,0 +340,2 @@
++    pub(super) gst_sample_get_segment: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
++    pub(super) gst_segment_to_stream_time: unsafe extern "C" fn(*const c_void, c_int, u64) -> u64,
+@@ -561,0 +564,2 @@
++            gst_sample_get_segment: dlsym_fn(gst, c"gst_sample_get_segment")?,
++            gst_segment_to_stream_time: dlsym_fn(gst, c"gst_segment_to_stream_time")?,
+--- a/src/video/linux/ffi.rs
++++ b/src/video/linux/ffi.rs
+@@ -15 +15 @@
+-    GError, GST_MAP_READ, GST_MESSAGE_ASYNC_DONE, GST_MESSAGE_DURATION_CHANGED, GST_MESSAGE_EOS,
++    GError, GST_FORMAT_TIME, GST_MAP_READ, GST_MESSAGE_ASYNC_DONE, GST_MESSAGE_DURATION_CHANGED, GST_MESSAGE_EOS,
+@@ -26 +26,3 @@
+-use super::state::{DecodedFrame, format_gst_error, gst_ns_to_secs, is_gst_not_negotiated};
++use super::state::{
++    DecodedFrame, GST_CLOCK_TIME_NONE, format_gst_error, gst_ns_to_secs, is_gst_not_negotiated,
++};
+@@ -258,2 +260 @@
+-        // SAFETY: `buf_ptr` is a live `GstBuffer*` matching GStreamer 1.0's public struct layout.
+-        let pts = gst_ns_to_secs(unsafe { (*buf_ptr.cast::<GstBuffer>()).pts });
++        let pts = self.stream_time(buf_ptr);
+@@ -289,2 +290 @@
+-        // SAFETY: `buf_ptr` is a live `GstBuffer*` matching GStreamer 1.0's public struct layout.
+-        let pts = gst_ns_to_secs(unsafe { (*buf_ptr.cast::<GstBuffer>()).pts });
++        let pts = self.stream_time(buf_ptr);
+@@ -292,0 +293,22 @@
++    }
++
++    /// Map buffer timestamps through the segment of *this* sample. An MP4
++    /// edit can move the first picture away from PTS zero. After a seek,
++    /// segment.time, not the running-time base, still names the clip position.
++    fn stream_time(&self, buf_ptr: *mut c_void) -> Option<f64> {
++        // SAFETY: caps_and_buffer checked the buffer, borrowed from self.
++        let pts = unsafe { (*buf_ptr.cast::<GstBuffer>()).pts };
++        if pts == GST_CLOCK_TIME_NONE {
++            return None;
++        }
++        // SAFETY: the segment is borrowed from the live GstSample. Keep it
++        // opaque and use the same loaded GStreamer library for conversion.
++        let segment = unsafe { (self.api.gst_sample_get_segment)(self.ptr) };
++        if segment.is_null() {
++            return None;
++        }
++        // SAFETY: segment remains valid while self owns the sample.
++        let timestamp = unsafe {
++            (self.api.gst_segment_to_stream_time)(segment.cast_const(), GST_FORMAT_TIME, pts)
++        };
++        gst_ns_to_secs(timestamp)

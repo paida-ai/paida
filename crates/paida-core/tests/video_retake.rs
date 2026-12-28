@@ -26,7 +26,9 @@ const YUV: usize = PIXELS * 3 / 2;
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("paida retake {}", uid()));
+        // A URL fragment delimiter must stay in the project path, never
+        // become part of FFmpeg's base URL for the concat playlist.
+        let dir = std::env::temp_dir().join(format!("paida retake #{}", uid()));
         fs::create_dir(&dir).unwrap();
         Self(dir)
     }
@@ -211,6 +213,11 @@ fn assets(s: &Session) -> BTreeMap<PathBuf, Vec<u8>> {
         .unwrap()
         .map(|item| {
             let p = item.unwrap().path();
+            assert!(
+                p.is_file(),
+                "unexpected directory after retake: {:?}",
+                p.file_name()
+            );
             let data = fs::read(&p).unwrap();
             (p, data)
         })

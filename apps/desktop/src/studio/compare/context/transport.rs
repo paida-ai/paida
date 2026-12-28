@@ -139,12 +139,6 @@ pub(in crate::studio::compare) fn handoff(
 }
 
 impl ReviewRun {
-    pub(in crate::studio::compare) fn seek_shown_frame(self, pts: f64) -> f64 {
-        let cut = self.pair.cut;
-        let frame = (pts * f64::from(cut.fps)).round() as u32;
-        cut.frame_seek(frame.min(cut.tail() - 1))
-    }
-
     fn visible(self, s: &Studio) -> bool {
         s.deck.active() == Some(self.target)
             && matches!(s.deck.mode(), Mode::Playing | Mode::Paused)

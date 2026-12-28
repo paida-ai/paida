@@ -113,8 +113,8 @@ fn assemble_chunks(
     ]);
     render::run(&mut mux, &silent, stop)?;
 
-    let original = silent.name()?;
-    let segment = patch.name()?;
+    let original = silent.name_in(dir)?;
+    let segment = patch.name_in(dir)?;
     // The concat demuxer compares DTS directly against microsecond bounds.
     // Rounding a non-integral outpoint up by even 1 us can include the
     // first discarded packet twice. Seek to the suffix from the other side.
@@ -141,7 +141,10 @@ fn assemble_chunks(
     // Only generated basename entries inside our private scratch directory.
     // safe=1 forbids absolute paths, path traversal, nested protocols and
     // per-file options. auto_convert=0 preserves the original access units.
-    let mut cmd = render::command();
+    // The concat demuxer resolves relative names against its input URL.
+    // A verbatim Windows path contains a query separator; a project name
+    // can contain a fragment separator. Neither belongs in that base URL.
+    let mut cmd = render::concat_command(&dir.checked_dir()?)?;
     cmd.args([
         "-protocol_whitelist",
         "file",
@@ -153,7 +156,7 @@ fn assemble_chunks(
         "0",
         "-i",
     ])
-    .arg(list.path()?);
+    .arg(list.name_in(dir)?);
     probe::mov(&mut cmd, &input.path()?);
     cmd.args([
         "-map",

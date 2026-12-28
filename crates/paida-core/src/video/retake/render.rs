@@ -5,7 +5,7 @@ use super::{
     probe::Video,
     *,
 };
-use std::{process::Command, time::Duration};
+use std::{env, path::PathBuf, process::Command, time::Duration};
 
 pub(super) fn run(cmd: &mut Command, out: &Temp, stop: &AtomicBool) -> Result<()> {
     check(stop)?;
@@ -27,9 +27,46 @@ pub(super) fn run(cmd: &mut Command, out: &Temp, stop: &AtomicBool) -> Result<()
 }
 
 pub(super) fn command() -> Command {
-    let mut cmd = Command::new(media::binary("ffmpeg"));
+    ffmpeg(media::binary("ffmpeg"))
+}
+
+fn ffmpeg(program: PathBuf) -> Command {
+    let mut cmd = Command::new(program);
     cmd.args(["-nostdin", "-v", "error", "-xerror"]);
     cmd
+}
+
+// Resolve the tool in the parent process before setting the child's
+// working directory. Never search the media directory for an executable.
+fn absolute_tool(program: PathBuf, paths: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if program.is_absolute() {
+        return Some(program);
+    }
+    if program.components().count() != 1 {
+        return program.canonicalize().ok();
+    }
+    env::split_paths(paths?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(&program))
+        .find(|file| file.is_file())
+}
+
+pub(super) fn concat_command(directory: &Path) -> Result<Command> {
+    let path = env::var_os("PATH");
+    let program = absolute_tool(media::binary("ffmpeg"), path.as_deref())
+        .filter(|file| file.is_absolute() && file.is_file())
+        .ok_or("无法在补拍目录外定位媒体工具")?;
+    let child = directory.canonicalize().map_err(|_| "补拍暂存目录不可用")?;
+    if program
+        .canonicalize()
+        .map_err(|_| "无法确认媒体工具路径")?
+        .starts_with(child)
+    {
+        return Err("媒体工具不能位于补拍暂存目录".into());
+    }
+    let mut cmd = ffmpeg(program);
+    cmd.current_dir(directory);
+    Ok(cmd)
 }
 
 fn encode(cmd: &mut Command, base: &Video, quality: &str) {
@@ -254,4 +291,24 @@ pub(super) fn replace(
     run(&mut cmd, &output, stop)?;
     verify(&output, base, &audio, stop)?;
     Ok((output, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_directory_cannot_supply_a_bare_executable_name() {
+        let executable = env::current_exe().unwrap();
+        let bare = PathBuf::from(executable.file_name().unwrap());
+        let relative = env::join_paths([Path::new("."), Path::new("bin")]).unwrap();
+        assert_eq!(absolute_tool(bare.clone(), Some(&relative)), None);
+        assert_eq!(absolute_tool(bare.clone(), None), None);
+        let paths = env::join_paths([Path::new("."), executable.parent().unwrap()]).unwrap();
+        assert_eq!(
+            absolute_tool(bare, Some(&paths)).as_ref(),
+            Some(&executable)
+        );
+        assert_eq!(absolute_tool(executable.clone(), None), Some(executable));
+    }
 }

@@ -451,7 +451,7 @@ jobs:
       - name: Verify linked retakes, context playback and manual selection on Windows
         if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
         timeout-minutes: 20
-        run: python -X utf8 tools/record-retake1210.py --app target/release/paida.exe --output evidence/retake1210 --auto-renderer
+        run: python -X utf8 tools/record-retake1210.py --app target/release/paida.exe --output evidence/retake1210 --auto-renderer --require-live-pixels
       - name: Check manual local cuts with the Windows automatic renderer
         if: "!cancelled() && inputs.platform == 'windows-auto' && steps.harness.outcome == 'success'"
         timeout-minutes: 12
@@ -802,7 +802,7 @@ jobs:
       - name: Verify linked retakes, context playback and manual selection on Linux
         if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"
         timeout-minutes: 20
-        run: python3 -X utf8 tools/record-retake1210.py --app target/release/paida --output evidence/drama-nodes/retake1210
+        run: python3 -X utf8 tools/record-retake1210.py --app target/release/paida --output evidence/drama-nodes/retake1210 --require-live-pixels
       - name: Verify Tela model settings, shot controls and translated requests on Linux
         if: "!cancelled() && runner.os == 'Linux' && steps.built.outcome == 'success'"
         timeout-minutes: 20

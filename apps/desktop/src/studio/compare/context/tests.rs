@@ -369,6 +369,20 @@ fn play_to_stop(rt: &mut Runtime<Studio>) {
 }
 
 #[test]
+fn both_sides_show_and_seek_the_same_frame_even_for_a_clipped_pts() {
+    example(|rt| {
+        let (base, altered) = (target(1), target(3));
+        let pts = 4.5 / 24.;
+        for (from, to) in [(base, altered), (altered, base)] {
+            let (shown, seek) = picture_times(&rt.state, from, to, pts);
+            assert_eq!(shown, 4. / 24.);
+            assert!(seek > shown && seek < 5. / 24.);
+        }
+        assert_eq!(picture_times(&rt.state, base, target(4), pts), (pts, pts));
+    });
+}
+
+#[test]
 fn cue_switch_and_stop_use_the_decoded_picture_clock() {
     example(|mut rt| {
         rt.click("compare-context-in");

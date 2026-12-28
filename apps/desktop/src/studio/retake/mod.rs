@@ -222,7 +222,7 @@ impl Editor {
             && !player.is_seeking()
             && let Some(t) = s.scrub.or_else(|| player.presented_time())
         {
-            return ((t * f64::from(q.fps)).round() as u32).min(q.frames - 1);
+            return crate::video::cfr_frame(t, q.fps).min(q.frames - 1);
         }
         self.cursor
     }

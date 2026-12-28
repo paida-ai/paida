@@ -97,9 +97,11 @@ fn track(s: &Studio, pair: Pair) -> El {
         .and_then(|t| s.player_for(t))
         .filter(|p| !p.is_seeking())
         .and_then(Player::presented_time)
-        .filter(|pts| cut.includes(*pts))
+        .filter(|pts| pts.is_finite() && *pts >= 0.)
+        .map(|pts| crate::video::cfr_frame(pts, cut.fps))
+        .filter(|frame| (cut.lead()..cut.tail()).contains(frame))
     {
-        let x = (at * f64::from(cut.fps) - f64::from(cut.lead())) as f32 * scale;
+        let x = (at - cut.lead()) as f32 * scale;
         area = area.child(
             rect((x - 1.).clamp(0., WIDTH - 2.), 19., 2., 12., 1., tone::INK)
                 .key("compare-context-head"),

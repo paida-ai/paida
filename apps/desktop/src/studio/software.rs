@@ -53,6 +53,17 @@ impl FrameSlot {
     }
 }
 
+// The CPU bridge, like Rune's own compositor, must follow the driver's
+// timeline. Sending Display during a scripted run starts a real-time
+// decoder even when the process has never entered a native event loop.
+fn surface_clock(seconds: f64) -> Clock {
+    if rune::media::video::playback_enabled() {
+        Clock::Display(Instant::now())
+    } else {
+        Clock::Virtual(seconds)
+    }
+}
+
 impl Raster {
     pub fn create(waker: Waker) -> Option<Self> {
         requested().then(|| Self {
@@ -73,7 +84,7 @@ impl Raster {
         }
         let surface = p.surface();
         self.wake.take_visible();
-        if let Some(info) = surface.pull_video(Clock::Display(Instant::now()), &self.wake, None)
+        if let Some(info) = surface.pull_video(surface_clock(tx.clock()), &self.wake, None)
             && info.active
         {
             let interval = info.due.map_or(Duration::from_millis(12), |due| {
@@ -185,6 +196,29 @@ mod tests {
         slot.fallback = true;
         slot.replace(105);
         assert!(slot.enabled());
+    }
+
+    #[test]
+    fn headless_surface_advances_on_script_time_and_pauses_on_the_picture() {
+        let movie =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/window.mp4");
+        let player = Player::file(movie);
+        player.seek(0.5);
+        player.preload();
+        player.play();
+        let wake = Wake::new(Arc::new(|| {}));
+        let sample = |seconds: f64| {
+            let surface = player.surface();
+            surface.pull_video(surface_clock(seconds), &wake, None);
+            let pts = player.presented_time().expect("decoded a picture");
+            crate::video::cfr_frame(pts, 24)
+        };
+        assert_eq!(sample(3.), 12);
+        assert_eq!(sample(3.75), 30);
+        player.pause();
+        assert_eq!(sample(9.), 30);
+        player.seek(0.25);
+        assert_eq!(sample(9.), 6);
     }
 
     fn sample() -> ByteFrame {

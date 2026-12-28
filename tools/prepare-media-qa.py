@@ -1,6 +1,6 @@
 """Prepare the pinned media and macOS accessibility overrides under target.
 
-The desktop configuration patches SDR presentation and macOS AX re-entry.
+The desktop overrides cover SDR presentation, macOS AX and Linux video clocks.
 The patched copy lives under target, not the original checkout or Cargo cache.
 Only the pinned source is accepted. No command writes a global Cargo config.
 """
@@ -21,6 +21,11 @@ REV="31baa59c14d3279d92e98e4a49e8f3d8e5410367"
 UPSTREAM="https://github.com/anomalyco/rune"
 STILL_SHA="9d0e99c95be3a5d5251be8cea53ef391279d05b9a2f21c780578d0e42cdb195f"
 WIN_SHA="8dbedc6a105e87d1a8fbb663fb5525035539f5d1ff6ed24c6c01f2360c7c9f2d"
+
+LINUX_CLOCK_SHA = {
+    "abi.rs": "0ae2a601bc116184ef665eb19a03962dd2b57ce6f144307e52d5df050090cdb7",
+    "ffi.rs": "3d2ed7a9865f5614cfb17bdd4dfd559a989c3da809b998b54db43208d11d1e69",
+}
 
 AX_SOURCE_SHA="fd4c0d5391048bda898269d63746eaa9de159b8021c932144593eabe79e5c4dd"
 AX_FIXED_SHA="82c3637f0ed07a0ad888809cee0995421cea1960a54cff31dc2594bddb348bb5"
@@ -64,7 +69,7 @@ def tree_digest(root):
     h = hashlib.sha256()
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
-            raise SystemExit("Unexpected symlink in Rune accessibility sources")
+            raise SystemExit("Unexpected symlink in Rune sources")
         if path.is_file():
             h.update(path.relative_to(root).as_posix().encode() + b"\0")
             h.update(bytes.fromhex(digest(path)))
@@ -105,6 +110,24 @@ def prepare_macos_ax(packages, target):
     return out
 
 
+def install_media(stage, target):
+    # Hash the actual package, including its generated manifest. A change
+    # to another platform's preparation code must not invalidate this one.
+    prefix = f"rune-media-av-{REV[:9]}-"
+    checksum = tree_digest(stage)
+    destination = target / (prefix + checksum[:12])
+    # Reuse earlier cache keys only after comparing the complete contents.
+    for candidate in [destination, *sorted(target.glob(prefix + "*"))]:
+        if candidate.is_dir() and not candidate.is_symlink() and tree_digest(candidate) == checksum:
+            return candidate
+    try:
+        stage.rename(destination)
+    except OSError:
+        if destination.is_symlink() or not destination.is_dir() or tree_digest(destination) != checksum:
+            raise
+    return destination
+
+
 def prepare():
     parser=argparse.ArgumentParser()
     mode=parser.add_mutually_exclusive_group()
@@ -116,39 +139,41 @@ def prepare():
     target=ROOT/"target"/("desktop-media" if args.desktop else "windows-qa" if windows else "linux-qa")
     target.mkdir(parents=True,exist_ok=True)
     patches=[] if windows else [HERE/"rune-sdr.patch"]
+    if sys.platform.startswith("linux") and not windows:
+        for filename, expected in LINUX_CLOCK_SHA.items():
+            if digest(src / "src/video/linux" / filename) != expected:
+                raise SystemExit(f"Review the Linux video clock patch for {filename}")
+        patches.append(HERE / "rune-linux-time.patch")
     if not args.desktop and not windows:
         patches.append(HERE/"linux-virtual.patch")
-    key=hashlib.sha256("".join(digest(p) for p in [Path(__file__),*patches]).encode()).hexdigest()
-    override=target/("rune-media-av-"+REV[:9]+"-"+key[:12])
-    if not override.is_dir():
-        with tempfile.TemporaryDirectory(dir=target) as d:
-            stage=Path(d)/"media"
-            shutil.copytree(src,stage)
-            shutil.copyfile(src.parents[1]/"LICENSE",stage/"LICENSE")
-            (stage/"Cargo.toml").write_text(standalone_manifest(src),encoding="utf-8")
-            if args.windows_software:
-                decoder=stage/"src/video/windows/decoder.rs"
-                text=decoder.read_text(encoding="utf-8")
-                marker="    let deadline = rune_core::time::now() + GPU_WAIT;"
-                assert text.count(marker)==1
-                # The software experiment never provides a D3D presentation
-                # device. Do not spend three seconds waiting for it on each
-                # open, seek and frame step. Leave normal hardware use intact.
-                gate='''    if force_software_decode()
+    with tempfile.TemporaryDirectory(dir=target) as d:
+        stage=Path(d)/"media"
+        shutil.copytree(src,stage)
+        shutil.copyfile(src.parents[1]/"LICENSE",stage/"LICENSE")
+        (stage/"Cargo.toml").write_text(standalone_manifest(src),encoding="utf-8")
+        if args.windows_software:
+            decoder=stage/"src/video/windows/decoder.rs"
+            text=decoder.read_text(encoding="utf-8")
+            marker="    let deadline = rune_core::time::now() + GPU_WAIT;"
+            assert text.count(marker)==1
+            # The software experiment never provides a D3D presentation
+            # device. Do not spend three seconds waiting for it on each
+            # open, seek and frame step. Leave normal hardware use intact.
+            gate='''    if force_software_decode()
         && std::env::var_os("PAIDA_CPU_PREVIEW").is_some_and(|v| v == "1")
     {
         return None;
     }
 '''
-                decoder.write_text(text.replace(marker,gate+marker), encoding="utf-8")
-            for patch in patches:
-                # Git ships on all development hosts. Keep the temporary copy
-                # outside its enclosing worktree for git apply's path rules.
-                subprocess.run(
-                    ["git", "apply", "--unidiff-zero", "--ignore-space-change", str(patch)],
-                    cwd=stage, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(stage.parent)},
-                    check=True)
-            stage.rename(override)
+            decoder.write_text(text.replace(marker,gate+marker), encoding="utf-8")
+        for patch in patches:
+            # Git ships on all development hosts. Keep the temporary copy
+            # outside its enclosing worktree for git apply's path rules.
+            subprocess.run(
+                ["git", "apply", "--unidiff-zero", "--ignore-space-change", str(patch)],
+                cwd=stage, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(stage.parent)},
+                check=True)
+        override = install_media(stage, target)
     paths = [str(override)]
     if sys.platform == "darwin" and args.desktop and not windows:
         paths.append(str(prepare_macos_ax(packages, target)))

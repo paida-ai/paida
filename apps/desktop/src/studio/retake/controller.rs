@@ -103,7 +103,7 @@ impl Studio {
             return;
         };
         let f = frame.min(info.frames - 1);
-        let time = f64::from(f) / f64::from(info.fps);
+        let time = crate::video::cfr_seek(f, info.fps);
         ed.cursor = f;
         self.stop_audio_playback();
         self.deck.pause(t);

@@ -7,6 +7,7 @@ struct Switch {
     from: Target,
     to: Target,
     seconds: f64,
+    seek: f64,
 }
 
 fn match_point(s: &Studio, left: Target, right: Target) -> Result<Switch, &'static str> {
@@ -46,7 +47,13 @@ fn match_point(s: &Studio, left: Target, right: Target) -> Result<Switch, &'stat
     if !in_range(seconds, target.duration) {
         return Err("当前时间超出另一版片长，请往前拖动");
     }
-    Ok(Switch { from, to, seconds })
+    let (seconds, seek) = context::picture_times(s, from, to, seconds);
+    Ok(Switch {
+        from,
+        to,
+        seconds,
+        seek,
+    })
 }
 
 fn in_range(seconds: f64, duration: f64) -> bool {
@@ -79,11 +86,10 @@ fn switch(s: &mut Studio, left: Target, right: Target, expected: Option<Target>)
         return;
     }
     let linked = context::handoff(s, at.from, at.to, at.seconds);
-    let seek = linked.map_or(at.seconds, |run| run.seek_shown_frame(at.seconds));
     s.stop_audio_playback();
     s.deck.pause(at.to);
     s.reconcile();
-    s.seek_media(at.to, seek, false);
+    s.seek_media(at.to, at.seek, false);
     s.compare_context = linked;
     s.show_controls(false);
 }

@@ -59,7 +59,7 @@ impl Cut {
     // Seek inside the first display interval of the frame. This avoids
     // landing on the preceding picture due to rounding by a media backend.
     fn frame_seek(self, frame: u32) -> f64 {
-        (f64::from(frame.min(self.frames - 1)) + 0.2) / f64::from(self.fps)
+        crate::video::cfr_seek(frame.min(self.frames - 1), self.fps)
     }
 }
 
@@ -190,6 +190,25 @@ fn current(s: &Studio) -> Option<Panel> {
         .filter(|clip| clip.id != left.id)
         .nth(index % count.max(1))?;
     Panel::from_clips(node, left, right)
+}
+
+// Only a verified retake pair has a shared, constant frame grid. Show the
+// start of the actual picture and seek inside that same interval on the
+// other side, including after automatic stop has disarmed the transport.
+pub(super) fn picture_times(s: &Studio, from: Target, to: Target, pts: f64) -> (f64, f64) {
+    if let Some(Panel::Playback(pair)) = current(s)
+        && pair.holds(from)
+        && pair.holds(to)
+        && from != to
+        && pts.is_finite()
+        && pts >= 0.
+    {
+        let frame = crate::video::cfr_frame(pts, pair.cut.fps);
+        if frame < pair.cut.frames {
+            return (pair.cut.time(frame), pair.cut.frame_seek(frame));
+        }
+    }
+    (pts, pts)
 }
 
 /// Return the *other* take only for an explicit source/retake comparison.
