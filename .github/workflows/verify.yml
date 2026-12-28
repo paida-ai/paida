@@ -5,7 +5,7 @@ on:
       platform:
         description: "Limit this manual verification to one platform"
         type: choice
-        options: [all, linux, windows, windows-capture, windows-studio, windows-pilot, windows-color, windows-auto, windows-cpu-preview, linux-cpu-preview, linux-retention]
+        options: [all, linux, windows, windows-capture, windows-studio, windows-pilot, windows-color, windows-auto, windows-core, windows-cpu-preview, linux-cpu-preview, linux-retention]
         default: all
       windows_package_run:
         description: "Optional successful packaged-media run on this branch for Windows pilot validation"
@@ -63,6 +63,10 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tools/check-lines.py --staged
+  windows-core:
+    if: inputs.platform == 'windows-core'
+    needs: source-limit
+    uses: ./.github/workflows/windows-headless.yml
   linux-retention:
     name: Isolate Linux canvas and video memory
     permissions:

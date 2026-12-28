@@ -1,0 +1,58 @@
+name: Isolate the Windows core suite
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Windows x64 core at c48ef62
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CARGO_BUILD_JOBS: 3
+      RUST_MIN_STACK: 16777216
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Check out the unchanged preview
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          ref: c48ef62f1c49a26c5b2d75bb70d648b674be9e72
+      - name: Verify source, tree and line limit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "c48ef62f1c49a26c5b2d75bb70d648b674be9e72"
+          test "$(git rev-parse 'HEAD^{tree}')" = "2be5308f08ddde5942a2646485e6c1d6a344eba1"
+          git rev-parse HEAD
+          git rev-parse 'HEAD^{tree}'
+          python -X utf8 tools/check-lines.py --staged
+      - name: Prepare Windows media tools
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ffprobe -version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Fetch locked dependencies
+        shell: bash
+        run: |
+          set -eo pipefail
+          rustup update stable --no-self-update
+          rustc -Vv
+          cargo fetch --locked --manifest-path crates/Cargo.toml
+      - name: Compile the nine crates separately from execution
+        timeout-minutes: 33
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --release --workspace --locked --offline --manifest-path crates/Cargo.toml --no-fail-fast --no-run
+      - name: Run all nine crates, including integration and doc tests
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --release --workspace --locked --offline --manifest-path crates/Cargo.toml --no-fail-fast
