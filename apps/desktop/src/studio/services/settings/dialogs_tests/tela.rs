@@ -172,6 +172,119 @@ fn opt_in_is_model_local_and_persists_on_disk_without_switching_other_models() {
 }
 
 #[test]
+fn saving_then_immediately_closing_keeps_both_tela_models_through_a_tab_change() {
+    use crate::studio::services::settings_exit::Exit;
+
+    let device = TestDevice::new("tela-immediate-exit");
+    let mut rt = open(&device, profile(false), (1370., 932.), false, false);
+    click(&mut rt, "cfg-add-model-open");
+    replace(&mut rt, "cfg-model-id", "second-tela");
+    click(&mut rt, "cfg-tela-h3");
+    click(&mut rt, "cfg-model-save");
+    // The editor already shows the row. No services_tick has consumed the
+    // result yet, even if the background thread finished immediately.
+    assert!(rt.find("model-edit-1").is_some());
+    rt.update(|s, tx| {
+        assert!(s.gen_ui.device_write_pending());
+        assert_eq!(s.on_close_request(tx), rune::CloseResponse::Defer);
+        assert_eq!(s.gen_ui.pending_exit, Some(Exit::Window));
+        assert_eq!(s.on_quit_request(tx), rune::QuitResponse::Defer);
+        assert_eq!(s.on_close_request(tx), rune::CloseResponse::Defer);
+        assert_eq!(s.gen_ui.pending_exit, Some(Exit::App));
+        let mut next = Default::default();
+        s.gen_ui.handoff_on_switch(&mut next);
+        assert!(!s.gen_ui.device_write_pending());
+        assert!(next.device_write_pending());
+        assert_eq!(next.pending_exit, Some(Exit::App));
+        s.gen_ui = next;
+    });
+    wait_for_idle(&mut rt, Duration::from_secs(4));
+    assert!(rt.state.gen_ui.pending_exit.is_none());
+    let reloaded = Catalogue::from_path(&device.path, false).unwrap();
+    let models = &reloaded.profiles()[0].models;
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id, "artist-choice");
+    assert!(models[0].tela.is_none());
+    assert_eq!(models[1].id, "second-tela");
+    assert!(models[1].tela.is_some());
+    assert_eq!(&rt.state.session.services.profiles()[0].models, models);
+}
+
+#[test]
+fn an_exit_waits_for_queued_changes_but_not_for_a_probe_alone() {
+    use crate::studio::services::{Finish, SavingMeta, settings_exit::Exit};
+
+    let device = TestDevice::new("tela-after-probe");
+    let mut rt = open(&device, profile(true), (1370., 932.), true, false);
+    let (send, rx) = std::sync::mpsc::channel();
+    rt.update(|s, tx| {
+        s.gen_ui.saving = Some(rx);
+        s.gen_ui.saving_meta = Some(SavingMeta::non_save("local-tela-129".into()));
+        assert_eq!(s.on_close_request(tx), rune::CloseResponse::Close);
+        assert_eq!(s.on_quit_request(tx), rune::QuitResponse::Quit);
+        let edit = s.gen_ui.editor.as_mut().unwrap();
+        edit.profile.models[0]
+            .tela
+            .as_mut()
+            .unwrap()
+            .force_reference_audio = true;
+        s.maybe_autosave(tx);
+        assert!(s.gen_ui.needs_resave);
+        assert_eq!(s.on_close_request(tx), rune::CloseResponse::Defer);
+        assert_eq!(s.gen_ui.pending_exit, Some(Exit::Window));
+        assert!(send.send(Finish::Probe(Ok("已连接".into()))).is_ok());
+        s.services_tick(tx);
+        assert!(s.gen_ui.device_write_pending());
+        assert_eq!(s.gen_ui.pending_exit, Some(Exit::Window));
+    });
+    wait_for_idle(&mut rt, Duration::from_secs(4));
+    assert!(rt.state.gen_ui.pending_exit.is_none());
+    let reloaded = Catalogue::from_path(&device.path, false).unwrap();
+    let config = reloaded.profiles()[0].models[0].tela.as_ref().unwrap();
+    assert!(config.force_reference_audio);
+}
+
+#[test]
+fn rejected_or_interrupted_saves_do_not_close_or_lock_the_settings_window() {
+    use crate::studio::services::{Finish, SavingMeta};
+
+    for disconnected in [true, false] {
+        let device = TestDevice::new("tela-save-error");
+        let mut rt = open(&device, profile(true), (840., 560.), true, false);
+        rt.update(|s, tx| {
+            let (send, rx) = std::sync::mpsc::channel();
+            s.gen_ui.saving = Some(rx);
+            s.gen_ui.saving_meta = Some(SavingMeta {
+                is_save: true,
+                ..SavingMeta::non_save("local-tela-129".into())
+            });
+            assert_eq!(s.on_quit_request(tx), rune::QuitResponse::Defer);
+            if !disconnected {
+                let failure = Finish::Change(
+                    s.session.services.clone(),
+                    Err("测试写入失败".into()),
+                    Some("local-tela-129".into()),
+                );
+                assert!(send.send(failure).is_ok());
+            }
+            drop(send);
+            s.services_tick(tx);
+            assert!(s.gen_ui.pending_exit.is_none());
+            assert!(!s.gen_ui.device_write_pending());
+            assert!(
+                s.gen_ui
+                    .toasts
+                    .items()
+                    .iter()
+                    .any(|t| t.kind == ToastKind::Error)
+            );
+            assert_eq!(s.on_close_request(tx), rune::CloseResponse::Close);
+        });
+        assert!(!device.path.exists());
+    }
+}
+
+#[test]
 fn display_limits_cover_both_themes_and_small_windows() {
     for size in [(840., 560.), (1110., 680.), (1370., 932.)] {
         for dark in [false, true] {

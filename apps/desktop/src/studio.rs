@@ -160,6 +160,9 @@ pub fn launch() {
         app.compositor(stage3d::StageCompositor::default())
     };
     let app = app
+        // --settle uses a virtual frame clock. Wait for device writes to be
+        // consumed, without waiting for external probes or generation jobs.
+        .settle_ready(Duration::from_secs(5), |s| !s.gen_ui.device_write_pending())
         .on_close_request(Studio::on_close_request)
         .on_quit_request(Studio::on_quit_request);
     let app = app.on_window_event(|s, event, tx| {

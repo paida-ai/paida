@@ -100,10 +100,18 @@ def prepare(binary, root, port):
 
 
 def check_saved(path, edited):
-    cfg = json.loads(path.read_bytes())
-    fx.assert_local_config(cfg)
+    operation = "edit" if edited else "add"
+    try:
+        cfg = json.loads(path.read_bytes())
+        fx.assert_local_config(cfg)
+    except (OSError, ValueError, TypeError, AttributeError) as err:
+        raise AssertionError(f"Tela {operation}: unreadable or unsafe local settings "
+                             f"after save ({type(err).__name__})") from None
+    require(len(cfg["services"]) == 1, f"Tela {operation}: saved provider count changed")
     service, = cfg["services"]
     require(service["driver"] == "tela" and service["model"] == OLD, "default model changed")
+    count = len(service.get("models", []))
+    require(count == 2, f"Tela {operation}: expected both models on disk after save, found {count}")
     first, added = service["models"]
     require(first["id"] == OLD and first["label"] == "普通图片" and "tela" not in first
             and first["capabilities"] == ["image"] and first["max_input_images"] == 2
@@ -139,6 +147,40 @@ def replace(t, field, value):
     return [hit(t, field), key(round(t + .16, 2), "a", cmd=True), paste(round(t + .30, 2), value)]
 
 
+def wait_for_save(t, ordinal=1):
+    # The model row reflects the draft. Each write posts a pending toast,
+    # then the UI replaces it after the background disk operation returns.
+    # Rune's keyed wait polls with virtual time stopped, including during film.
+    return {"type": "move", **hit(t, f"cfg-toast-{2 * ordinal}")}
+
+
+@contextmanager
+def save_recording(stage):
+    try:
+        yield
+    except RuntimeError as err:
+        # Recorder errors can include the process log. Keep write diagnostics
+        # limited to the failing step, not the form values or provider details.
+        for key in ("cfg-toast-2", "cfg-toast-4"):
+            if key in str(err):
+                raise AssertionError(f"Tela {stage}: recorder did not reach the settings "
+                                     f"write result ({key})") from None
+        raise
+
+
+def check_save_notice(elements, edited, ordinal=1):
+    operation = "edit" if edited else "add"
+    terminal = f"cfg-toast-{2 * ordinal}"
+    retry = f"cfg-toast-retry-{2 * ordinal}"
+    visible = [e for e in elements if not e.get("exiting")]
+    keys = {e.get("key") for e in visible}
+    require(terminal in keys, f"Tela {operation}: missing save result ({terminal})")
+    require(retry not in keys, f"Tela {operation}: settings write failed, retry offered")
+    expected = ("已更新模型 " if edited else "已添加模型 ") + CLIP
+    require(any(e.get("text") == expected and terminal in e.get("path", "").split("/") for e in visible),
+            f"Tela {operation}: notification did not confirm the model was saved")
+
+
 def steps(scene):
     settings = [hit(.25, "service-settings")]
     add = settings + [
@@ -158,9 +200,11 @@ def steps(scene):
         "new": add,
         "spec": spec,
         "refs": refs,
-        "saved": refs + [hit(5.56, "cfg-model-save"), {"type": "move", **hit(6.2, "model-edit-1")}],
+        "saved": refs + [hit(5.56, "cfg-model-save"), wait_for_save(5.96),
+                         {"type": "move", **hit(6.2, "model-edit-1")}],
         "edit": reopened + [hit(1., "cfg-tela-tab-refs"), hit(1.45, "cfg-tela-reference-forced"),
-                            hit(1.95, "cfg-model-save"), {"type": "move", **hit(2.6, "model-edit-1")}],
+                            hit(1.95, "cfg-model-save"), wait_for_save(2.35),
+                            {"type": "move", **hit(2.6, "model-edit-1")}],
         "reopened": reopened,
         "generic": settings + [hit(.65, "model-edit-0")],
     }
@@ -262,11 +306,13 @@ def shots(binary, output, size, theme, scale):
             if wrote:
                 # Re-open *after* the write in a new desktop process. A transient
                 # save toast can cover the last row of a short settings window.
-                rows_after_save = _run_rune(binary, root, host, project, theme, scale, actions,
-                                            root / "submitted.png", tree, root / "write.log",
-                                            timeout_s=180, size=size)
+                with save_recording(f"{scene} {size[0]}×{size[1]} {theme}"):
+                    rows_after_save = _run_rune(binary, root, host, project, theme, scale, actions,
+                                                root / "submitted.png", tree, root / "write.log",
+                                                timeout_s=180, size=size)
                 require(not any(e.get("key") == "cfg-model-dialog" for e in rows_after_save),
                         "model was not committed")
+                check_save_notice(rows_after_save, scene == "edit")
                 after = check_saved(path, scene == "edit")
                 require(after != saved_digest and digest(path) != before, f"{scene} did not persist")
                 saved_digest = after
@@ -306,8 +352,9 @@ def film(binary, output):
         *replace(7.95, "cfg-tela-seconds", "5"), hit(9.4, "cfg-tela-level-28"),
         hit(10.3, "cfg-tela-format-28"), hit(12.2, "cfg-tela-tab-refs"),
         *replace(13.2, "cfg-tela-images", "6"), *replace(14.15, "cfg-tela-videos", "2"),
-        hit(15.6, "cfg-model-save"), hit(17.1, "model-edit-1"), hit(18.25, "cfg-tela-tab-refs"),
-        hit(19.25, "cfg-tela-reference-forced"), hit(20.55, "cfg-model-save"),
+        hit(15.6, "cfg-model-save"), wait_for_save(16.55),
+        hit(17.1, "model-edit-1"), hit(18.25, "cfg-tela-tab-refs"),
+        hit(19.25, "cfg-tela-reference-forced"), hit(20.55, "cfg-model-save"), wait_for_save(21.70, 2),
         hit(22., "model-edit-1"), move(22.65, 1132, 218),
         hit(24.6, "cfg-model-cancel"), hit(25.5, "model-edit-0"), move(26., 1140, 247),
     ]
@@ -320,7 +367,13 @@ def film(binary, output):
     with tempfile.TemporaryDirectory(prefix="paida-tela129-film-") as tmp, no_requests() as port:
         root = Path(tmp).resolve()
         host, project, path = prepare(binary, root, port)
-        info, trees = replay(binary, root, root, host, project, "tela-settings", 28, events, checks)
+        with save_recording("film"):
+            info, trees = replay(binary, root, root, host, project, "tela-settings", 28, events, checks)
+        # The replay helper returns keyed rectangles only. Reuse its original
+        # checkpoints to check the text of each result in this single process.
+        for ordinal, at in enumerate((16.7, 21.85), start=1):
+            frame = root / f"tela-settings-frame.{list(checks).index(at)}.json"
+            check_save_notice(json.loads(frame.read_bytes())["elements"], ordinal == 2, ordinal)
         require("cfg-tela-tab-basic" not in trees[26.7], "ordinary model unexpectedly mapped")
         info.update({"fps": FPS, "seconds": 28, "provider_requests": 0,
                      "saved_model_sha256": check_saved(path, True)})

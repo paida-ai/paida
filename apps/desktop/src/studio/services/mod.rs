@@ -20,6 +20,7 @@ mod media_options;
 #[cfg(test)]
 mod media_tests;
 mod settings;
+mod settings_exit;
 pub(in crate::studio) mod shot_ui;
 mod submit;
 mod submit_sources;
@@ -90,6 +91,7 @@ pub(super) struct Services {
     pub(super) generation: Option<director_generation::Dialog>,
     saving: Option<Receiver<Finish>>,
     saving_meta: Option<SavingMeta>,
+    pending_exit: Option<settings_exit::Exit>,
     pending_after_save: Option<PendingAfterSave>,
     pub(in crate::studio::services) needs_resave: bool,
     pub(in crate::studio::services) needs_resave_message: Option<String>,
@@ -114,6 +116,7 @@ impl Default for Services {
             generation: None,
             saving: None,
             saving_meta: None,
+            pending_exit: None,
             pending_after_save: None,
             needs_resave: false,
             needs_resave_message: None,
@@ -157,6 +160,7 @@ impl Services {
     }
     pub fn handoff_on_switch(&mut self, next: &mut Self) {
         self.creation.stop_preview();
+        self.handoff_device_write(next);
         std::mem::swap(&mut self.creation, &mut next.creation);
         std::mem::swap(&mut self.open_tabs, &mut next.open_tabs);
         next.page = None;
@@ -647,7 +651,10 @@ impl Studio {
                 editor.deleting = true;
                 return;
             }
-            self.gen_ui.saving_meta = Some(SavingMeta::non_save(id.clone()));
+            self.gen_ui.saving_meta = Some(SavingMeta {
+                is_save: true,
+                ..SavingMeta::non_save(id.clone())
+            });
             std::thread::spawn(move || {
                 let result = next.remove(&id);
                 let _ = send.send(Finish::Change(next, result, None));
@@ -801,8 +808,10 @@ impl Studio {
                 Err(TryRecvError::Disconnected) => Finish::Probe(Err("设置任务中断".into())),
                 Ok(v) => v,
             };
+            let committed = matches!(&reply, Finish::Change(_, Ok(()), _));
             self.gen_ui.saving = None;
             self.handle_settings_finish(reply, tx);
+            self.finish_settings_exit(committed, tx);
             changed = true;
         } else if !self.gen_ui.picking_template
             && let Some(editor) = self.gen_ui.editor.as_mut()
