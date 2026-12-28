@@ -57,6 +57,31 @@ fn origin_sources(origin: &Origin, refs: &mut BTreeSet<Id>) {
         refs.extend(trace.audio_reference_ids.iter().copied());
         refs.extend(trace.source_fingerprints.keys().copied());
     }
+    if let Some(cont) = origin.continuity.as_deref() {
+        refs.extend(
+            [cont.first_frame_id, cont.last_frame_id]
+                .into_iter()
+                .flatten(),
+        );
+    }
+}
+
+fn collect_pack_assets(s: &Session, n: &Node) -> BTreeSet<Id> {
+    let mut ids = BTreeSet::new();
+    if let Some(pid) = n.shot.as_deref().and_then(|v| v.continuity_pack_id)
+        && let Some(pack) = s.board.continuity_packs.get(&pid)
+    {
+        ids.extend(pack.ordered_assets().into_iter().map(|(id, _)| id));
+    }
+    if let Some(cont) = n.generation.as_ref().and_then(|o| o.continuity.as_deref()) {
+        ids.extend(cont.pack_asset_ids.iter().copied());
+    }
+    for take in n.roll.iter() {
+        if let Some(cont) = take.generation.as_ref().and_then(|o| o.continuity.as_deref()) {
+            ids.extend(cont.pack_asset_ids.iter().copied());
+        }
+    }
+    ids
 }
 
 fn sources(s: &Session, n: &Node) -> Result<BTreeSet<Id>> {
@@ -110,12 +135,22 @@ fn sources(s: &Session, n: &Node) -> Result<BTreeSet<Id>> {
             refs.insert(edit.patch_node_id);
         }
     }
+    // Cross-canvas continuity pack assets live on another page and stay
+    // shared project-wide instead of being duplicated onto the target canvas.
+    let pack_assets = collect_pack_assets(s, n);
+    refs.retain(|id| {
+        !(pack_assets.contains(id)
+            && s.board.get(*id).is_none()
+            && s.board.project_node(*id).is_some())
+    });
     Ok(refs)
 }
 
 fn rewrite_ids(ids: &mut [Id], map: &BTreeMap<Id, Id>) {
     for id in ids {
-        *id = map[id];
+        if let Some(&mapped) = map.get(id) {
+            *id = mapped;
+        }
     }
 }
 
@@ -127,8 +162,21 @@ fn rewrite_origin(origin: &mut Origin, map: &BTreeMap<Id, Id>) {
         rewrite_ids(&mut trace.audio_reference_ids, map);
         trace.source_fingerprints = std::mem::take(&mut trace.source_fingerprints)
             .into_iter()
-            .map(|(old, data)| (map[&old], data))
+            .map(|(old, data)| (map.get(&old).copied().unwrap_or(old), data))
             .collect();
+    }
+    if let Some(cont) = origin.continuity.as_deref_mut() {
+        rewrite_ids(&mut cont.pack_asset_ids, map);
+        if let Some(first) = &mut cont.first_frame_id
+            && let Some(&mapped) = map.get(first)
+        {
+            *first = mapped;
+        }
+        if let Some(last) = &mut cont.last_frame_id
+            && let Some(&mapped) = map.get(last)
+        {
+            *last = mapped;
+        }
     }
 }
 
@@ -152,6 +200,13 @@ fn remap(n: &mut Node, map: &BTreeMap<Id, Id>) -> Result<()> {
     if let Some(shot) = &mut n.shot {
         shot.remap(map);
         shot.validate(n.kind)?;
+    }
+    let role = n.role();
+    let kind = n.kind;
+    let id = n.id;
+    if let Some(card) = &mut n.asset_card {
+        card.remap_copy(map);
+        card.validate(kind, role, id)?;
     }
     if let Some(origin) = &mut n.generation {
         rewrite_origin(origin, map);

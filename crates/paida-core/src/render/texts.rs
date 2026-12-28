@@ -78,7 +78,7 @@ impl Session {
         driver: Driver,
     ) -> Result<String> {
         Ok(self
-            .media_prompt(target, local, sources, uploads, driver)?
+            .media_prompt(target, local, sources, uploads, &[], driver)?
             .wire)
     }
 
@@ -92,22 +92,33 @@ impl Session {
         audios: &[Id],
     ) -> Result<String> {
         Ok(self
-            .workflow_media_prompt(target, local, sources, images, videos, audios)?
+            .workflow_media_prompt(target, local, sources, images, &[], None, None, videos, audios)?
             .wire)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn workflow_media_prompt(
         &self,
         target: Id,
         local: &str,
         sources: &[Id],
         images: &[Id],
+        pack_assets: &[Id],
+        first_frame: Option<Id>,
+        last_frame: Option<Id>,
         videos: &[Id],
         audios: &[Id],
     ) -> Result<MediaPrompt> {
         let mut seen = BTreeSet::new();
+        let mut all_images = images.to_vec();
+        if let Some(f) = first_frame {
+            all_images.push(f);
+        }
+        if let Some(l) = last_frame {
+            all_images.push(l);
+        }
         for (ids, kind) in [
-            (images, Kind::Image),
+            (all_images.as_slice(), Kind::Image),
             (videos, Kind::Video),
             (audios, Kind::Audio),
         ] {
@@ -115,11 +126,18 @@ impl Session {
                 if !seen.insert(id) {
                     return Err("请勿重复引用同一个素材节点".into());
                 }
+                let in_pack = kind == Kind::Image && pack_assets.contains(&id);
                 let own_image = id == target && kind == Kind::Image;
-                if !own_image && (id == target || !self.board.has_link(id, target)) {
+                if !in_pack && !own_image && (id == target || !self.board.has_link(id, target)) {
                     return Err("请先将所选参考素材直接连入当前节点".into());
                 }
-                let item = self.node(id)?;
+                let item = if in_pack {
+                    self.board
+                        .project_node(id)
+                        .ok_or_else(|| format!("找不到锁定包资产节点 {id}"))?
+                } else {
+                    self.node(id)?
+                };
                 let ready = match kind {
                     Kind::Image => item.image.is_some(),
                     Kind::Video => item.kind == kind && item.roll.main().is_some(),
@@ -131,7 +149,14 @@ impl Session {
                 }
             }
         }
-        let wire = super::workflow_prompt(local, images, videos, audios)?;
+        let wire = super::workflow_prompt_with_anchors(
+            local,
+            images,
+            first_frame,
+            last_frame,
+            videos,
+            audios,
+        )?;
         self.compose_media_prompt(target, &wire, sources)
     }
 
@@ -141,6 +166,7 @@ impl Session {
         local: &str,
         sources: &[Id],
         uploads: &[Id],
+        pack_assets: &[Id],
         driver: Driver,
     ) -> Result<MediaPrompt> {
         if local.len() > MAX_MEDIA_PROMPT_BYTES {
@@ -149,7 +175,7 @@ impl Session {
         if super::mentions::has_av_mentions(local) {
             return Err("当前模型不支持视频或音频标记，请选择全能参考工作流".into());
         }
-        let expanded = self.expand_image_mentions(target, local, uploads, driver)?;
+        let expanded = self.expand_image_mentions(target, local, uploads, pack_assets, driver)?;
         self.compose_media_prompt(target, &expanded, sources)
     }
 

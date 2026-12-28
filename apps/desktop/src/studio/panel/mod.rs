@@ -30,6 +30,7 @@ pub(super) enum NodePopover {
     Model,
     Drama(drama::Menu),
     Character,
+    AssetCard,
     Params,
     VideoMode,
     FrameSlot(bool),
@@ -63,6 +64,12 @@ pub(in crate::studio) struct NodePrefs {
     pub seconds: Option<u32>,
     pub generate_audio: Option<bool>,
     pub count: u32,
+    pub continuity_pack_id: Option<Id>,
+    pub anchor_strength: Option<paida_generation::AnchorStrength>,
+    pub motion_guidance: Option<paida_generation::MotionGuidance>,
+    pub negative_prompt: Option<String>,
+    pub no_onscreen_text: Option<bool>,
+    pub shot_scale: Option<String>,
     pub audio_cap: Option<AudioCapabilityKind>,
     pub audio_voice: Option<String>,
     pub audio_seconds: Option<u32>,
@@ -87,6 +94,8 @@ pub(super) struct Draft {
     video_references_only: bool,
     drama_origin: Option<drama::Menu>,
     character: drama::CharacterEditor,
+    asset_card: drama::AssetCardEditor,
+    pub(in crate::studio) negative_prompt_edit: TextEdit,
     pub(super) strength_open: bool,
     saved_prefs: HashMap<Id, NodePrefs>,
     changed_prefs: std::collections::BTreeSet<Id>,
@@ -145,6 +154,13 @@ impl Draft {
             video_references_only: false,
             drama_origin: None,
             character: Default::default(),
+            asset_card: Default::default(),
+            negative_prompt_edit: TextEdit::new(
+                id.and_then(|v| board.get(v))
+                    .and_then(|n| n.shot.as_deref())
+                    .and_then(|sh| sh.negative_prompt.as_deref())
+                    .unwrap_or(""),
+            ),
             strength_open: false,
             saved_prefs: persist::load(board),
             changed_prefs: Default::default(),
@@ -160,6 +176,11 @@ impl Draft {
             self.card = text_card::Card::default();
             self.close_popover();
         }
+        let neg = id
+            .and_then(|v| self.saved_prefs.get(&v))
+            .and_then(|p| p.negative_prompt.as_deref())
+            .unwrap_or("");
+        self.negative_prompt_edit = TextEdit::new(neg);
         let text = id
             .and_then(|v| board.get(v))
             .map(|n| n.prompt.as_str())
@@ -193,6 +214,7 @@ impl Draft {
         self.strength_open = false;
         self.drama_origin = None;
         self.character = Default::default();
+        self.asset_card = Default::default();
         self.popover = None;
         self.model_search = TextEdit::new("");
         self.duration_edit = None;
@@ -412,6 +434,18 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
         || s.editor.wire.is_some()
     {
         return stage;
+    }
+    if s.draft.popover == Some(NodePopover::AssetCard) {
+        let top_safe = if s.shell.enabled { 96. } else { 12. };
+        let left_safe = if s.shell.enabled {
+            s.shell.left(w) + 16.
+        } else {
+            12.
+        };
+        let bounds = [left_safe, top_safe, w - 12., h - 12.];
+        return stage
+            .child(popovers::dismiss(w, h))
+            .child(drama::asset_card_sheet(s, bounds));
     }
     if s.session.selected.len() >= 2 {
         return multi::toolbar(s, w, h, stage);

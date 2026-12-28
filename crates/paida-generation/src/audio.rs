@@ -171,6 +171,7 @@ pub fn generate_audio(
                         capability: input.capability,
                         model: model_id,
                         prompt: &input.prompt,
+                        negative_prompt: None,
                         aspect_ratio: None,
                         resolution: None,
                         seconds: input.seconds,

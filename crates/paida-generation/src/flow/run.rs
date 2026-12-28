@@ -119,8 +119,12 @@ pub(crate) async fn build_prompt(
         }
         names.push(Some(name));
     }
+    let neg = validate_negative_prompt(extras.negative_prompt.as_deref()).map_err(preflight)?;
+    if neg.is_some() && !layout.has("negative_prompt") {
+        return Err(preflight("当前工作流未绑定负向提示词，不支持负向约束".into()));
+    }
     let graph = layout
-        .render(wf, plan, &input.prompt, seed, &names)
+        .render(wf, plan, &input.prompt, neg, seed, &names)
         .map_err(preflight)?;
     Ok((graph, output))
 }

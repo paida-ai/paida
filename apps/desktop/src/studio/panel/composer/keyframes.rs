@@ -84,6 +84,20 @@ pub(in crate::studio) fn has_missing_first_frame(s: &Studio, id: Id) -> bool {
 
 pub(in crate::studio) fn invalid_frame(s: &Studio, id: Id) -> Option<&'static str> {
     let prefs = s.draft.prefs_for(id)?;
+    if prefs.video_mode == VideoMode::Reference {
+        let expected = prefs.keyframes?;
+        if expected.0.is_none() && expected.1.is_some() {
+            return Some("全能参考模式下请先指定起幅，再指定收幅");
+        }
+        let active = super::anchors::resolve_reference_anchors(s, id);
+        if expected.0 != active.0 {
+            return Some("起幅锚点图片已失效，请清除或重新选择起幅");
+        }
+        if expected.1 != active.1 {
+            return Some("收幅锚点图片已失效，请清除或重新选择收幅");
+        }
+        return None;
+    }
     if prefs.video_mode != VideoMode::FirstLastFrame {
         return None;
     }
@@ -119,11 +133,18 @@ pub(in crate::studio) fn set_keyframe(s: &mut Studio, id: Id, is_first: bool, so
             return;
         }
     }
-    let (mut a, mut b) = s
+    let is_ref_mode = s
         .draft
         .prefs_for(id)
-        .and_then(|p| p.keyframes)
-        .unwrap_or_else(|| resolve_keyframes(s, id));
+        .is_none_or(|p| p.video_mode == VideoMode::Reference);
+    let (mut a, mut b) = if is_ref_mode {
+        super::anchors::resolve_reference_anchors(s, id)
+    } else {
+        s.draft
+            .prefs_for(id)
+            .and_then(|p| p.keyframes)
+            .unwrap_or_else(|| resolve_keyframes(s, id))
+    };
     if is_first {
         a = source;
         if a.is_some() && a == b {
@@ -135,7 +156,18 @@ pub(in crate::studio) fn set_keyframe(s: &mut Studio, id: Id, is_first: bool, so
             a = None;
         }
     }
-    s.draft.prefs_mut(id).keyframes = Some((a, b));
+    let prefs = s.draft.prefs_mut(id);
+    prefs.keyframes = if is_ref_mode && a.is_none() && b.is_none() {
+        None
+    } else {
+        Some((a, b))
+    };
+    if is_ref_mode
+        && let Some(src) = source
+        && let Some(refs) = prefs.image_reference_ids.as_mut()
+    {
+        refs.retain(|x| *x != src);
+    }
     s.pin_node_model(id);
 }
 
@@ -633,9 +665,35 @@ pub(in crate::studio::panel) fn slot_popover(
     top_safe: f32,
 ) -> El {
     let id = n.id;
-    let slot_name = if is_first { "首帧" } else { "尾帧" };
-    let other_name = if is_first { "尾帧" } else { "首帧" };
-    let (first, last) = resolve_keyframes(s, id);
+    let is_ref_mode = s
+        .draft
+        .prefs_for(id)
+        .is_none_or(|p| p.video_mode == VideoMode::Reference);
+    let slot_name = match (is_ref_mode, is_first) {
+        (true, true) => "起幅",
+        (true, false) => "收幅",
+        (false, true) => "首帧",
+        (false, false) => "尾帧",
+    };
+    let other_name = match (is_ref_mode, is_first) {
+        (true, true) => "收幅",
+        (true, false) => "起幅",
+        (false, true) => "尾帧",
+        (false, false) => "首帧",
+    };
+    let (first, last) = if is_ref_mode {
+        super::anchors::resolve_reference_anchors(s, id)
+    } else {
+        resolve_keyframes(s, id)
+    };
+    let pack_ids: Vec<Id> = if is_ref_mode {
+        super::anchors::pack_assets(s, id)
+            .into_iter()
+            .map(|(pid, _)| pid)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let current = if is_first { first } else { last }.or_else(|| {
         s.draft
             .prefs_for(id)
@@ -649,7 +707,10 @@ pub(in crate::studio::panel) fn slot_popover(
         .nodes
         .values()
         .filter(|other| {
-            !blocked.contains(&other.id) && other.kind == Kind::Image && other.image.is_some()
+            !blocked.contains(&other.id)
+                && !pack_ids.contains(&other.id)
+                && other.kind == Kind::Image
+                && other.image.is_some()
         })
         .collect();
     candidates.sort_by_key(|other| (!s.board.has_link(other.id, id), other.id));

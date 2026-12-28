@@ -3,6 +3,8 @@
 use crate::{
     Session,
     canvas::{Id, Kind},
+    continuity::{ContinuityTrace, MAX_SAFE_ID},
+    generation::AnchorStrength,
     jobs::{Destination, ResultMedia},
     project::uid,
     render::{ShotSettings, VideoMode},
@@ -45,6 +47,10 @@ impl RetakeLink {
     }
 }
 
+fn inherit_continuity_default() -> bool {
+    true
+}
+
 /// Positions are presentation frame indices, independent of the active player.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +69,22 @@ pub struct PrepareRetake {
     /// Treat the extracted images as content references instead of anchors.
     #[serde(default)]
     pub reference: bool,
+    /// Use `VideoMode::Reference` with extracted start/end frames as anchors
+    /// so a continuity lock pack can be combined with opening/closing frames.
+    #[serde(default)]
+    pub anchored_reference: bool,
+    /// Inherit the master's continuity pack, shot scale, and negative prompt (default true).
+    #[serde(default = "inherit_continuity_default")]
+    pub inherit_continuity: bool,
+    /// Explicit continuity pack override for the retake draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity_pack_id: Option<Id>,
+    /// Optional anchor adherence override (`strict` / `balanced` / `loose`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_strength: Option<AnchorStrength>,
+    /// Anti-onscreen-text toggle override (`None` defaults to `Some(true)` on retakes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_onscreen_text: Option<bool>,
     /// A plain editable description. This operation sends no generation request.
     #[serde(default)]
     pub prompt: String,
@@ -84,20 +106,76 @@ impl PrepareRetake {
         {
             return Err("请检查原片帧率、补拍区间及首尾参考顺序".into());
         }
+        if self.reference && self.anchored_reference {
+            return Err("reference 与 anchored_reference 不能同时开启".into());
+        }
+        if self
+            .continuity_pack_id
+            .is_some_and(|id| id == 0 || id > MAX_SAFE_ID)
+        {
+            return Err("一致性锁定包编号无效".into());
+        }
         if self.prompt.len() > 32_768 || self.prompt.contains('\0') {
             return Err("请缩短补拍提示词或移除无效字符".into());
         }
         Ok(())
     }
 
-    fn draft(&self, frames: &[Id], defaults: Option<&ShotSettings>) -> ShotSettings {
-        let mode = if self.reference {
+    fn draft(
+        &self,
+        frames: &[Id],
+        defaults: Option<&ShotSettings>,
+        master_continuity: Option<&ContinuityTrace>,
+    ) -> ShotSettings {
+        let mode = if self.reference || self.anchored_reference {
             VideoMode::Reference
         } else {
             VideoMode::FirstLastFrame
         };
-        // Carry the model and format, not unrelated node IDs, audio, alternate
-        // drafts or random seeds. Original dialogue stays on the master.
+        let continuity_pack_id = self.continuity_pack_id.or_else(|| {
+            self.inherit_continuity
+                .then(|| {
+                    defaults
+                        .and_then(|s| s.continuity_pack_id)
+                        .or_else(|| master_continuity.and_then(|c| c.pack_id))
+                })
+                .flatten()
+        });
+        let anchor_strength = self.anchor_strength.or_else(|| {
+            self.inherit_continuity
+                .then(|| {
+                    defaults
+                        .and_then(|s| s.anchor_strength)
+                        .or_else(|| master_continuity.and_then(|c| c.anchor_strength))
+                })
+                .flatten()
+        });
+        let negative_prompt = self
+            .inherit_continuity
+            .then(|| {
+                defaults
+                    .and_then(|s| s.negative_prompt.clone())
+                    .or_else(|| master_continuity.and_then(|c| c.negative_prompt.clone()))
+            })
+            .flatten();
+        let shot_scale = self
+            .inherit_continuity
+            .then(|| {
+                defaults
+                    .and_then(|s| s.shot_scale.clone())
+                    .or_else(|| master_continuity.and_then(|c| c.shot_scale.clone()))
+            })
+            .flatten();
+        let no_onscreen_text = self
+            .no_onscreen_text
+            .or_else(|| {
+                self.inherit_continuity
+                    .then(|| defaults.and_then(|s| s.no_onscreen_text))
+                    .flatten()
+            })
+            .or(Some(true));
+        // Carry the model, format, and continuity lock, not unrelated node IDs,
+        // audio, alternate drafts or random seeds. Original dialogue stays on the master.
         ShotSettings {
             video_mode: mode,
             image_reference_ids: Some(if self.reference {
@@ -113,6 +191,11 @@ impl PrepareRetake {
             seconds: Some((self.end - self.start).div_ceil(self.fps)),
             generate_audio: Some(false),
             count: 1,
+            continuity_pack_id,
+            anchor_strength,
+            negative_prompt,
+            no_onscreen_text,
+            shot_scale,
             ..Default::default()
         }
     }
@@ -173,6 +256,11 @@ impl Session {
         request.validate()?;
         if self.storage.project.is_none() {
             return Err("请先打开项目".into());
+        }
+        if let Some(pid) = request.continuity_pack_id
+            && !self.board.continuity_packs.contains_key(&pid)
+        {
+            return Err(format!("找不到一致性锁定包 {pid}"));
         }
         self.jobs.admission(request.node_id)?;
         let node = self.node(request.node_id)?;
@@ -268,7 +356,12 @@ impl Session {
             for &source in &images {
                 s.link(source, id, true)?;
             }
-            let shot = req.draft(&images, data.defaults.as_deref());
+            let master_cont = data
+                .clip
+                .generation
+                .as_ref()
+                .and_then(|o| o.continuity.as_deref());
+            let shot = req.draft(&images, data.defaults.as_deref(), master_cont);
             shot.validate(Kind::Video)?;
             let new = s.board.nodes.get_mut(&id).unwrap();
             new.shot = Some(Box::new(shot));

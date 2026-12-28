@@ -91,6 +91,7 @@ impl GenerationJob {
             prompt: plan.prompt.clone(),
             seed: self.seed,
             workflow: plan.trace(),
+            continuity: plan.continuity.clone(),
             originals: plan
                 .sources()
                 .map(|(id, file)| OriginalRef {

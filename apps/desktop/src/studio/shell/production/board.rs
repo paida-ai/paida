@@ -213,7 +213,7 @@ fn board_options(s: &Studio, w: f32, y: f32, x: f32, mut bar: El) -> El {
                 |s: &mut Studio, tx| {
                     let state = &mut s.shell.work.production;
                     state.open = true;
-                    state.folders = false;
+                    state.set_tab(DrawerTab::Assets);
                     state.search = true;
                     tx.focus("production-search", false);
                 },

@@ -31,6 +31,10 @@ impl AssetRole {
             Err("资产类别与节点类型不匹配".into())
         }
     }
+
+    pub(crate) fn effective(kind: Kind, explicit: Option<Self>, title: &str) -> Self {
+        explicit.unwrap_or_else(|| infer_role(kind, title))
+    }
 }
 
 const IMAGE_LABELS: &[(&str, AssetRole)] = &[

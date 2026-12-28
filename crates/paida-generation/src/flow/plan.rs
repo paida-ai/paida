@@ -22,6 +22,18 @@ pub(super) fn route<'a>(
     selection: Option<&WorkflowSelection>,
     counts: Option<[usize; 3]>,
 ) -> Result<Option<&'a WorkflowPreset>> {
+    route_where(p, model_id, capability, selection, |wf| {
+        counts.is_none_or(|c| wf.accepts_counts(c))
+    })
+}
+
+fn route_where<'a>(
+    p: &'a Profile,
+    model_id: &str,
+    capability: Capability,
+    selection: Option<&WorkflowSelection>,
+    accepts: impl Fn(&WorkflowPreset) -> bool,
+) -> Result<Option<&'a WorkflowPreset>> {
     let scoped = |wf: &&WorkflowPreset| wf.model_id == model_id;
     if !p.workflows.iter().any(|wf| scoped(&wf)) {
         if selection.is_some() {
@@ -57,9 +69,7 @@ pub(super) fn route<'a>(
         latest.insert(&wf.variant_id, wf);
     }
     latest.retain(|_, wf| wf.capability == capability && p.viable_inputs(wf));
-    if let Some(counts) = counts {
-        latest.retain(|_, wf| wf.accepts_counts(counts));
-    }
+    latest.retain(|_, wf| accepts(wf));
     if latest.len() == 1 {
         return Ok(latest.into_values().next());
     }
@@ -96,17 +106,23 @@ pub fn resolve_plan(
         )
         .map(Some);
     }
-    let all_images = count
-        .checked_add(usize::from(extras.last_frame.is_some()))
-        .ok_or("参考图数量超出限制")?;
-    let counts = [all_images, extras.videos.len(), extras.audios.len()];
-    let Some(wf) = route(
-        service,
-        &model.id,
-        capability,
-        extras.flow.as_ref(),
-        Some(counts),
-    )?
+    let has_first = extras.first_frame.is_some();
+    let has_last = extras.last_frame.is_some();
+    if has_first && capability != Capability::ReferenceToVideo {
+        return Err("仅全能参考模式可通过首帧锚点与参考素材组合".into());
+    }
+    if has_last && capability == Capability::ReferenceToVideo && !has_first {
+        return Err("全能参考模式下指定尾帧锚点前必须先指定首帧锚点".into());
+    }
+    if has_last && !matches!(capability, Capability::FirstLastFrame | Capability::ReferenceToVideo)
+    {
+        return Err("尾帧图片只可用于首尾帧或带起幅锚点的全能参考模式".into());
+    }
+    let first = usize::from(has_first);
+    let last = usize::from(has_last);
+    let Some(wf) = route_where(service, &model.id, capability, extras.flow.as_ref(), |wf| {
+        wf.accepts_request(count, first, last, extras.videos.len(), extras.audios.len())
+    })?
     else {
         if !extras.videos.is_empty() || !extras.audios.is_empty() {
             return Err("所选服务或模型没有配置视频和音频参考槽位".into());
@@ -116,7 +132,11 @@ pub fn resolve_plan(
     let layout = wf.validated_layout()?;
     validate_counts(service, &model, wf, &layout, count, extras)?;
     media::validate_extra(extras, layout.h3, false)?;
-    if let Some(data) = extras.last_frame.as_deref().filter(|d| !d.is_empty()) {
+    for data in [&extras.first_frame, &extras.last_frame]
+        .into_iter()
+        .flatten()
+        .filter(|d| !d.is_empty())
+    {
         media::validate_reference_image(data)?;
     }
     let plan = wf.plan(&model, size, seconds, extras, &layout)?;
@@ -140,11 +160,38 @@ fn validate_counts(
     extras: &RequestExtras,
 ) -> Result<()> {
     let cap = wf.capability;
-    if extras.last_frame.is_some() && cap != Capability::FirstLastFrame {
-        return Err("尾帧图片只可用于首尾帧模式".into());
+    let has_first = extras.first_frame.is_some();
+    let has_last = extras.last_frame.is_some();
+    if has_first && cap != Capability::ReferenceToVideo {
+        return Err("仅全能参考模式可通过首帧锚点与参考素材组合".into());
     }
+    if has_last && cap == Capability::ReferenceToVideo && !has_first {
+        return Err("全能参考模式下指定尾帧锚点前必须先指定首帧锚点".into());
+    }
+    if has_last && !matches!(cap, Capability::FirstLastFrame | Capability::ReferenceToVideo) {
+        return Err("尾帧图片只可用于首尾帧或带起幅锚点的全能参考模式".into());
+    }
+    if !extras.image_roles.is_empty() && extras.image_roles.len() != count {
+        return Err("参考图角色数量必须与参考图数量一致".into());
+    }
+    let neg = validate_negative_prompt(extras.negative_prompt.as_deref())?;
+    if neg.is_some() && !layout.has("negative_prompt") {
+        return Err("当前工作流未绑定负向提示词，不支持负向约束".into());
+    }
+    let has_anchors = matches!(cap, Capability::ImageToVideo | Capability::FirstLastFrame)
+        || (cap == Capability::ReferenceToVideo && has_first);
+    if let Some(strength) = extras.anchor_strength {
+        if !has_anchors {
+            return Err("起收幅保护力度仅在指定首帧或首尾帧锚点时有效".into());
+        }
+        if strength != AnchorStrength::Strict {
+            return Err("当前工作流不支持调节起收幅保护力度".into());
+        }
+    }
+    let first = usize::from(has_first);
+    let last = usize::from(has_last);
     let images = count
-        .checked_add(usize::from(extras.last_frame.is_some()))
+        .checked_add(first + last)
         .ok_or("参考图数量超出限制")?;
     if images
         > model
@@ -162,6 +209,14 @@ fn validate_counts(
     if cap != Capability::ReferenceToVideo && (videos > 0 || audios > 0) {
         return Err("视频和音频素材只可用于全能参考模式".into());
     }
+    if let Some(guidance) = extras.motion_guidance {
+        if cap != Capability::ReferenceToVideo || videos == 0 {
+            return Err("动作视频引导模式仅在携带参考视频时有效".into());
+        }
+        if guidance != MotionGuidance::Full {
+            return Err("当前工作流不支持切换动作视频引导模式".into());
+        }
+    }
     let valid = match cap {
         Capability::Video | Capability::Image => images == 0,
         Capability::Inpaint | Capability::Panorama | Capability::ImageToVideo => images == 1,
@@ -178,7 +233,7 @@ fn validate_counts(
         }
         .into());
     }
-    layout.check_slots(images, videos, audios)
+    layout.check_slots(cap, count, first, last, videos, audios)
 }
 
 fn default_value<'a>(p: &'a WorkflowPreset, key: &str) -> Option<&'a Value> {
@@ -341,6 +396,8 @@ impl WorkflowPreset {
         let seed = default_value(self, "seed")
             .and_then(Value::as_u64)
             .map(|n| n as u32);
+        let negative_prompt_active =
+            validate_negative_prompt(extras.negative_prompt.as_deref())?.is_some();
         Ok(WorkflowPlan {
             selection,
             label: self.label.clone(),
@@ -357,6 +414,12 @@ impl WorkflowPreset {
             aspect_ratio: format.map(|f| f.ratio.clone()),
             generate_audio,
             reference_audio_use: None,
+            anchored_reference: self.capability == Capability::ReferenceToVideo
+                && extras.first_frame.is_some(),
+            anchor_strength: extras.anchor_strength,
+            motion_guidance: extras.motion_guidance,
+            negative_prompt_active,
+            cfg_active: false,
             seed,
             seed_min: None,
             seed_fixed: self

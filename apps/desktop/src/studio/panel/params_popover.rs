@@ -154,7 +154,22 @@ pub(super) fn media_params_popover(
             .min((h - top_safe - space::LG).max(144.));
         let x = px.clamp(left_safe, (w - width - space::SM).max(left_safe));
         let y = pop_y(anchor_y, height, h, top_safe);
-        let body = shot_ui::panel(
+        let is_video = n.kind == Kind::Video;
+        let has_anchors = is_video
+            && (s
+                .draft
+                .prefs_for(id)
+                .is_some_and(|pr| pr.video_mode == paida_core::render::VideoMode::FirstLastFrame)
+                && super::composer::keyframes::resolve_keyframes(s, id).0.is_some()
+                || super::composer::anchors::resolve_reference_anchors(s, id)
+                    .0
+                    .is_some());
+        let has_videos = is_video
+            && s.draft
+                .prefs_for(id)
+                .is_some_and(|pr| !pr.video_reference_ids.is_empty());
+        let ctx = shot_ui::ContinuityContext::for_canvas(s, id, is_video, has_anchors, has_videos);
+        let body = shot_ui::panel_with_continuity(
             p,
             &m.id,
             rm.cap,
@@ -163,6 +178,7 @@ pub(super) fn media_params_popover(
             width - space::XL,
             height - space::XL - metrics::HIT - space::XXS,
             true,
+            Some(ctx),
             move |s, v| {
                 s.pin_node_model(id);
                 s.set_node_values(id, v);

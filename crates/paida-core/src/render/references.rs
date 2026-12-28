@@ -193,17 +193,25 @@ pub fn prepare_reference_audio(path: &Path) -> Result<Vec<u8>> {
 }
 
 #[derive(Default)]
-pub(super) struct MediaSelection {
+pub(crate) struct MediaSelection {
     pub source_fingerprints: BTreeMap<Id, String>,
     pub paths: Vec<(Id, PathBuf)>,
     pub images: Vec<Vec<u8>>,
+    pub first_frame: Option<Vec<u8>>,
+    pub last_frame: Option<Vec<u8>>,
     pub videos: Vec<Vec<u8>>,
     pub audios: Vec<Vec<u8>>,
 }
 
 impl MediaSelection {
     pub fn bytes(&self) -> usize {
-        self.videos.iter().chain(&self.audios).map(Vec::len).sum()
+        self.videos
+            .iter()
+            .chain(&self.audios)
+            .chain(self.first_frame.iter())
+            .chain(self.last_frame.iter())
+            .map(Vec::len)
+            .sum()
     }
 }
 
@@ -212,6 +220,8 @@ impl Session {
         &self,
         options: &Options,
         originals: &[(Id, PathBuf)],
+        first_frame: Option<&(Id, PathBuf)>,
+        last_frame: Option<&(Id, PathBuf)>,
     ) -> Result<MediaSelection> {
         let mut selected = MediaSelection::default();
         let mut left = MAX_BYTES;
@@ -225,6 +235,28 @@ impl Session {
                 .source_fingerprints
                 .insert(*id, format!("{:x}", Sha256::digest(&bytes)));
             selected.images.push(bytes);
+        }
+        if let Some((id, rel)) = first_frame {
+            let path = check_safe_existing_file(&self.root, rel)?.ok_or("起幅锚点图片缺失")?;
+            let bytes = read_bounded(&path, left)
+                .map_err(|_| "起幅锚点图片不可读或参考素材合计超过 96 MiB")?;
+            flow::validate_reference_image(&bytes)?;
+            left -= bytes.len();
+            selected
+                .source_fingerprints
+                .insert(*id, format!("{:x}", Sha256::digest(&bytes)));
+            selected.first_frame = Some(bytes);
+        }
+        if let Some((id, rel)) = last_frame {
+            let path = check_safe_existing_file(&self.root, rel)?.ok_or("收幅锚点图片缺失")?;
+            let bytes = read_bounded(&path, left)
+                .map_err(|_| "收幅锚点图片不可读或参考素材合计超过 96 MiB")?;
+            flow::validate_reference_image(&bytes)?;
+            left -= bytes.len();
+            selected
+                .source_fingerprints
+                .insert(*id, format!("{:x}", Sha256::digest(&bytes)));
+            selected.last_frame = Some(bytes);
         }
         for (ids, is_video) in [
             (&options.video_reference_ids, true),
@@ -259,7 +291,11 @@ impl Session {
 
 impl super::Plan {
     pub(crate) fn sources(&self) -> impl Iterator<Item = &(Id, PathBuf)> {
-        self.originals.iter().chain(&self.assets.paths)
+        self.originals
+            .iter()
+            .chain(self.first_frame.iter())
+            .chain(self.last_frame.iter())
+            .chain(&self.assets.paths)
     }
 
     pub(crate) fn trace(&self) -> Option<WorkflowTrace> {

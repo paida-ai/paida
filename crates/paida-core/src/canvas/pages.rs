@@ -47,6 +47,7 @@ impl Default for Board {
             parked: BTreeMap::new(),
             page_order: vec![0],
             cut: Vec::new(),
+            continuity_packs: BTreeMap::new(),
         }
     }
 }
@@ -178,6 +179,9 @@ impl Serialize for Board {
                 out.serialize_entry("groups", &self.groups)?;
             }
             out.serialize_entry("links", &self.links)?;
+            if !self.continuity_packs.is_empty() {
+                out.serialize_entry("continuity_packs", &self.continuity_packs)?;
+            }
         } else {
             out.serialize_entry("canvas_format", if organized { ORGANIZED } else { FORMAT })?;
             if !cut.is_empty() {
@@ -186,6 +190,9 @@ impl Serialize for Board {
             out.serialize_entry("next", &self.next)?;
             out.serialize_entry("active_canvas", &self.current.id)?;
             out.serialize_entry("canvases", &self.ordered_pages().collect::<Vec<_>>())?;
+            if !self.continuity_packs.is_empty() {
+                out.serialize_entry("continuity_packs", &self.continuity_packs)?;
+            }
         }
         out.end()
     }
@@ -207,6 +214,7 @@ struct Document {
     active_canvas: Option<Id>,
     canvases: Option<Vec<Canvas>>,
     cut: Option<Vec<Id>>,
+    continuity_packs: Option<BTreeMap<Id, crate::continuity::ContinuityPack>>,
 }
 
 impl<'de> Deserialize<'de> for Board {
@@ -309,6 +317,15 @@ impl<'de> Deserialize<'de> for Board {
                 .validate_cut(&sequence, true)
                 .map_err(D::Error::custom)?;
             board.cut = sequence;
+        }
+        if let Some(packs) = doc.continuity_packs {
+            for (&id, pack) in &packs {
+                if id != pack.id || id > board.next || !ids.insert(id) {
+                    return Err(D::Error::custom("一致性锁定包编号无效或重复"));
+                }
+                pack.validate().map_err(D::Error::custom)?;
+            }
+            board.continuity_packs = packs;
         }
         Ok(board)
     }

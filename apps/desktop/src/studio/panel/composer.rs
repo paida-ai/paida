@@ -16,6 +16,7 @@ use paida_ui::{
 };
 use rune::{Cursor, TextStyle, row, text_input};
 
+pub(in crate::studio) mod anchors;
 pub(in crate::studio) mod keyframes;
 #[cfg(test)]
 mod keyframes_tests;
@@ -90,6 +91,14 @@ pub(in crate::studio) fn image_inputs(s: &Studio, n: &Node) -> (Vec<Id>, Vec<Id>
     } else if let Some(ids) = prefs.and_then(|p| p.image_reference_ids.as_ref()) {
         uploads = ids.clone();
     }
+    if n.kind == Kind::Video
+        && prefs.is_none_or(|p| p.video_mode == render::VideoMode::Reference)
+    {
+        let (first, last) = anchors::resolve_reference_anchors(s, id);
+        if first.is_some() || last.is_some() {
+            uploads.retain(|uid| Some(*uid) != first && Some(*uid) != last);
+        }
+    }
     (available, uploads)
 }
 
@@ -101,19 +110,32 @@ fn node_media_capability(s: &Studio, n: &Node, count: usize) -> Capability {
         if mode == render::VideoMode::FirstLastFrame && count == 0 {
             return Capability::FirstLastFrame;
         }
-        return render::capability_for_request(
+        let (first, last) = if mode == render::VideoMode::Reference {
+            anchors::resolve_reference_anchors(s, n.id)
+        } else {
+            (None, None)
+        };
+        let pack_count = if mode == render::VideoMode::Reference {
+            anchors::pack_assets(s, n.id).len()
+        } else {
+            0
+        };
+        return render::capability_for_request_with_anchors(
             &s.session.services,
             sid,
             prefs.and_then(|p| p.model_id.as_deref()),
             Kind::Video,
-            count,
+            count + pack_count,
+            first.is_some(),
+            last.is_some(),
             prefs.map_or(0, |p| p.video_reference_ids.len()),
             prefs.map_or(0, |p| p.audio_reference_ids.len()),
             Some(mode),
         )
         .unwrap_or(Capability::Video);
     }
-    let has_refs = count > 0;
+    let pack_count = anchors::pack_assets(s, n.id).len();
+    let has_refs = count + pack_count > 0;
     render::capability(n.kind, has_refs).unwrap_or(Capability::Image)
 }
 
@@ -157,10 +179,30 @@ pub(super) fn resolve_media<'a>(s: &'a Studio, n: &Node) -> ResolvedMedia<'a> {
         aspect_ratio: prefs.aspect_ratio.clone(),
         generate_audio: prefs.generate_audio,
     };
-    let values = shot_ui::parameters(raw.clone(), prefs.seed);
+    let mut values = shot_ui::parameters(raw.clone(), prefs.seed);
+    values.anchor_strength = prefs.anchor_strength;
+    values.motion_guidance = prefs.motion_guidance;
+    values.negative_prompt = prefs.negative_prompt.clone();
+    values.no_onscreen_text = prefs.no_onscreen_text;
+    values.shot_scale = prefs.shot_scale.clone();
+    let pack_assets = anchors::pack_assets(s, n.id);
+    let (ref_first, ref_last) = if n.kind == Kind::Video
+        && prefs.video_mode == render::VideoMode::Reference
+    {
+        anchors::resolve_reference_anchors(s, n.id)
+    } else {
+        (None, None)
+    };
+    let anchor_count = usize::from(ref_first.is_some()) + usize::from(ref_last.is_some());
+    let pack_count = if n.kind == Kind::Video && prefs.video_mode == render::VideoMode::FirstLastFrame
+    {
+        0
+    } else {
+        pack_assets.len()
+    };
     let counts = if typed.is_some() {
         shot_ui::Counts {
-            images,
+            images: images + pack_count + anchor_count,
             videos: prefs.video_reference_ids.len(),
             audios: prefs.audio_reference_ids.len(),
         }
@@ -522,6 +564,17 @@ pub(super) fn build_panel(
                 .collect::<Vec<_>>()
         };
         images.retain(|&from| from == id || s.board.has_link(from, id));
+        for (pid, _) in anchors::pack_assets(s, id) {
+            if !images.contains(&pid) {
+                images.push(pid);
+            }
+        }
+        let (a_first, a_last) = anchors::resolve_reference_anchors(s, id);
+        for aid in [a_first, a_last].into_iter().flatten() {
+            if !images.contains(&aid) {
+                images.push(aid);
+            }
+        }
         shot_ui::marker_style(&images, &existing(Kind::Video), &existing(Kind::Audio))
     } else {
         shot_ui::marker_style(&[], &[], &[])

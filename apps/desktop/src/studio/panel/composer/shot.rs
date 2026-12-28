@@ -95,7 +95,18 @@ impl Studio {
         prefs.resolution = v.resolution;
         prefs.seconds = v.seconds;
         prefs.generate_audio = v.generate_audio;
+        prefs.anchor_strength = v.anchor_strength;
+        prefs.motion_guidance = v.motion_guidance;
+        prefs.negative_prompt = v.negative_prompt.clone();
+        prefs.no_onscreen_text = v.no_onscreen_text;
+        prefs.shot_scale = v.shot_scale;
         prefs.count = 1;
+        if self.draft.owner == Some(id) {
+            let next_neg = v.negative_prompt.as_deref().unwrap_or("");
+            if self.draft.negative_prompt_edit.text != next_neg {
+                self.draft.negative_prompt_edit = rune::TextEdit::new(next_neg);
+            }
+        }
     }
 
     pub(in crate::studio) fn pin_node_model(&mut self, id: Id) {
@@ -150,8 +161,12 @@ impl Studio {
             service_id: prefs.service_id.clone(),
             model_id: prefs.model_id.clone(),
             video_mode: mode,
-            keyframes: Some((None, None)),
+            keyframes: (mode == render::VideoMode::FirstLastFrame).then_some((None, None)),
             image_reference_ids: Some(Vec::new()),
+            continuity_pack_id: prefs.continuity_pack_id,
+            no_onscreen_text: prefs.no_onscreen_text,
+            negative_prompt: prefs.negative_prompt.clone(),
+            shot_scale: prefs.shot_scale.clone(),
             ..Default::default()
         };
         let (mut next, text) = prefs
@@ -277,9 +292,25 @@ pub(super) fn ordered_references(s: &Studio, n: &Node) -> Vec<(Id, usize)> {
     {
         s.draft.order_director_sources(n.id, &mut images);
     }
+    let pack_ids: Vec<Id> = super::anchors::pack_assets(s, n.id)
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect();
+    let (anchor_first, anchor_last) = super::anchors::resolve_reference_anchors(s, n.id);
+    images.retain(|id| {
+        !pack_ids.contains(id) && Some(*id) != anchor_first && Some(*id) != anchor_last
+    });
     let mut all = Vec::new();
+    let mut pic_order = 0usize;
+    for &id in &pack_ids {
+        pic_order += 1;
+        all.push((id, pic_order));
+    }
+    for &id in &images {
+        pic_order += 1;
+        all.push((id, pic_order));
+    }
     for ids in [
-        images.as_slice(),
         selected(s, n.id, Kind::Video),
         selected(s, n.id, Kind::Audio),
     ] {

@@ -182,6 +182,7 @@ pub(super) fn paper_menu(n: &Node, x: f32, y: f32) -> El {
                         asset_role: None,
                         paper: Some(color),
                         tag: None,
+                        ..Default::default()
                     }));
                 }
             },

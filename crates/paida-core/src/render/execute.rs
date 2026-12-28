@@ -52,6 +52,17 @@ impl Plan {
             &self.profile.credential,
             self.options.video_mode,
             ids,
+            (
+                self.first_frame.as_ref().map(|(id, _)| *id),
+                self.last_frame.as_ref().map(|(id, _)| *id),
+                self.options.continuity_pack_id,
+                self.options.anchor_strength,
+                self.options.motion_guidance,
+                &self.wire_negative_prompt,
+                self.no_onscreen_text,
+                &self.options.shot_scale,
+                &self.image_roles,
+            ),
             &self.options.text_reference_ids,
             &self.assets.source_fingerprints,
             key,
@@ -105,11 +116,17 @@ impl Plan {
             self.options.resolution.as_deref(),
             self.options.generate_audio,
         );
-        generation::workflow_idempotency_key(
+        generation::workflow_idempotency_key_v2(
             &base,
             self.workflow.as_ref(),
             &self.assets.videos,
             &self.assets.audios,
+            self.assets.first_frame.as_deref(),
+            self.assets.last_frame.as_deref(),
+            self.wire_negative_prompt.as_deref(),
+            self.options.anchor_strength,
+            self.options.motion_guidance,
+            &self.image_roles,
         )
     }
 
@@ -126,7 +143,13 @@ impl Plan {
             media::check_helpers()?;
         }
         let mut images = vec![];
-        let mut total = self.assets.bytes();
+        let mut total = self
+            .assets
+            .videos
+            .iter()
+            .chain(&self.assets.audios)
+            .map(Vec::len)
+            .sum::<usize>();
         for (index, (_, file)) in self.originals.iter().enumerate() {
             imagery::check(stop)?;
             let rgba = match &self.frozen {
@@ -145,12 +168,35 @@ impl Plan {
             }
             images.push(image);
         }
+        let mut encode_anchor =
+            |frozen: Option<&Vec<u8>>, slot: Option<&(Id, PathBuf)>| -> Result<Option<Vec<u8>>> {
+                let Some((_, rel)) = slot else {
+                    return Ok(None);
+                };
+                imagery::check(stop)?;
+                let rgba = match frozen {
+                    Some(raw) if !raw.is_empty() => imagery::load_bytes(raw)?,
+                    _ => {
+                        let file = crate::stage::check_safe_existing_file(root, rel)?
+                            .ok_or("起收幅锚点图片缺失，未提交")?;
+                        imagery::load(&file)?
+                    }
+                };
+                let encoded = encode(&rgba)?;
+                total += encoded.len();
+                if total > 96 * 1024 * 1024 {
+                    return Err("参考图合计超过 96 MiB，请减少参考".into());
+                }
+                Ok(Some(encoded))
+            };
+        let first_frame_png = encode_anchor(self.assets.first_frame.as_ref(), self.first_frame.as_ref())?;
+        let anchored_last_png = encode_anchor(self.assets.last_frame.as_ref(), self.last_frame.as_ref())?;
         let model_override =
             (!self.active_model.trim().is_empty()).then(|| self.active_model.clone());
         let last_frame = if self.capability == Capability::FirstLastFrame && images.len() == 2 {
             images.pop()
         } else {
-            None
+            anchored_last_png
         };
         let workflow = self.trace();
         let seconds = self.seconds();
@@ -162,7 +208,12 @@ impl Plan {
             aspect_ratio: self.options.aspect_ratio.clone(),
             resolution: self.options.resolution.clone(),
             generate_audio: self.options.generate_audio,
+            first_frame: first_frame_png,
             last_frame,
+            negative_prompt: self.wire_negative_prompt,
+            anchor_strength: self.options.anchor_strength,
+            motion_guidance: self.options.motion_guidance,
+            image_roles: self.image_roles,
             idempotency_key: Some(idem_key),
         };
         let input = Input {
@@ -191,20 +242,30 @@ impl Plan {
         )
         .map_err(|e| e.message)?;
         let media = materialize_media(root, self.capability, &bytes, take, stop)?;
+        let mut references: Vec<Id> = self.originals.iter().map(|(i, _)| *i).collect();
+        if let Some((f, _)) = &self.first_frame {
+            references.push(*f);
+        }
+        if let Some((l, _)) = &self.last_frame {
+            references.push(*l);
+        }
         let origin = Origin {
             service_id: self.profile.id,
             workflow,
             model: model_override,
             capability: self.capability,
             seed,
-            references: self.originals.iter().map(|(i, _)| *i).collect(),
+            references,
             text_reference_ids: self.options.text_reference_ids,
+            continuity: self.continuity,
         };
         Ok(Generated {
             node: self.node,
             originals: self
                 .originals
                 .into_iter()
+                .chain(self.first_frame)
+                .chain(self.last_frame)
                 .chain(self.assets.paths)
                 .collect(),
             prior: self.prior,

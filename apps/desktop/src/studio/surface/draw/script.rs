@@ -61,6 +61,7 @@ impl Destination {
             tag: None,
             paper: None,
             shot: None,
+            ..Default::default()
         })) {
             s.sync_text();
         }

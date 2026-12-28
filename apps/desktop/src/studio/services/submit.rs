@@ -53,6 +53,15 @@ pub(in crate::studio) struct Review {
     pub(super) resolution: Option<String>,
     pub(super) generate_audio: Option<bool>,
     pub(super) count: u32,
+    pub(in crate::studio) first_frame_id: Option<Id>,
+    pub(in crate::studio) last_frame_id: Option<Id>,
+    pub(in crate::studio) continuity_pack_id: Option<Id>,
+    pub(super) pack_asset_count: usize,
+    pub(super) anchor_strength: Option<paida_generation::AnchorStrength>,
+    pub(super) motion_guidance: Option<paida_generation::MotionGuidance>,
+    pub(in crate::studio) negative_prompt: TextEdit,
+    pub(super) no_onscreen_text: Option<bool>,
+    pub(super) shot_scale: Option<String>,
     pub(super) frozen_seed: u32,
     pub(super) error: String,
     pub(super) model_error: Option<String>,
@@ -62,17 +71,38 @@ pub(in crate::studio) struct Review {
 }
 
 impl Review {
+    pub(in crate::studio::services) fn negative_prompt_opt(&self) -> Option<String> {
+        let trimmed = self.negative_prompt.text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    pub(in crate::studio::services) fn has_anchors(&self) -> bool {
+        self.kind == Kind::Video
+            && ((self.video_mode == render::VideoMode::FirstLastFrame && !self.uploads.is_empty())
+                || self.first_frame_id.is_some())
+    }
+
+    pub(in crate::studio::services) fn cached_approved(
+        &self,
+        services: &Catalogue,
+    ) -> Option<&render::Estimate> {
+        self.cached_quote(services)
+            .and_then(|c| c.approved.as_ref())
+    }
+
     pub(in crate::studio) fn capability(&self, services: &Catalogue) -> Capability {
         if let Some(op) = self.operation {
             return op;
         }
         let mode = (self.kind == Kind::Video).then_some(self.video_mode);
-        let cap = render::capability_for_request(
+        let cap = render::capability_for_request_with_anchors(
             services,
             self.selected.as_deref(),
             self.model.as_deref(),
             self.kind,
-            self.uploads.len(),
+            self.uploads.len() + self.pack_asset_count,
+            self.first_frame_id.is_some(),
+            self.last_frame_id.is_some(),
             self.binding.videos.len(),
             self.binding.audios.len(),
             mode,
@@ -349,6 +379,15 @@ impl Review {
     /// Computes and caches metadata-only quote/preflight via `Session::generation_plan`
     /// or `Session::picture_plan_with_seed`. Never runs during draw.
     pub(super) fn refresh_plan(&mut self, session: &paida_core::Session) {
+        self.pack_asset_count = if self.kind == Kind::Video
+            && self.video_mode == render::VideoMode::FirstLastFrame
+        {
+            0
+        } else {
+            self.continuity_pack_id
+                .and_then(|pid| session.board.continuity_packs.get(&pid))
+                .map_or(0, |p| p.ordered_assets().len())
+        };
         let cap = self.capability(&session.services);
         let Ok((profile, model)) = self.resolve_active(&session.services) else {
             self.invalidate_plan();
@@ -383,6 +422,8 @@ impl Review {
                 service_id: Some(profile.id.clone()),
                 model: model_opt.clone(),
                 references: Some(self.uploads.clone()),
+                first_frame_id: self.first_frame_id,
+                last_frame_id: self.last_frame_id,
                 text_reference_ids: self.text_ids.clone(),
                 video_reference_ids: self.binding.videos.clone(),
                 audio_reference_ids: self.binding.audios.clone(),
@@ -393,6 +434,14 @@ impl Review {
                 aspect_ratio: self.aspect_ratio.clone(),
                 resolution: self.resolution.clone(),
                 generate_audio: self.generate_audio,
+                continuity_pack_id: self.continuity_pack_id,
+                anchor_strength: self.has_anchors().then_some(self.anchor_strength).flatten(),
+                motion_guidance: (!self.binding.videos.is_empty())
+                    .then_some(self.motion_guidance)
+                    .flatten(),
+                negative_prompt: self.negative_prompt_opt(),
+                no_onscreen_text: self.no_onscreen_text,
+                shot_scale: self.shot_scale.clone(),
             };
             if shot_ui::typed(&profile, &model_id)
                 && (!options.video_reference_ids.is_empty()
@@ -556,6 +605,22 @@ impl Studio {
         };
         let frozen_seed = (paida_core::project::uid() % 2_000_000_000) as u32 + 1;
         let has_explicit_model = prefs.as_ref().and_then(|p| p.model_id.as_ref()).is_some();
+        let (first_frame_id, last_frame_id) =
+            if kind == Kind::Video && video_mode == render::VideoMode::Reference {
+                crate::studio::panel::composer::anchors::resolve_reference_anchors(self, id)
+            } else {
+                (None, None)
+            };
+        let continuity_pack_id = prefs.as_ref().and_then(|p| p.continuity_pack_id);
+        let pack_asset_count = if kind == Kind::Video
+            && video_mode == render::VideoMode::FirstLastFrame
+        {
+            0
+        } else {
+            continuity_pack_id
+                .and_then(|pid| self.board.continuity_packs.get(&pid))
+                .map_or(0, |p| p.ordered_assets().len())
+        };
         let mut review = Review {
             id,
             kind,
@@ -582,6 +647,20 @@ impl Studio {
             resolution: prefs.as_ref().and_then(|p| p.resolution.clone()),
             generate_audio: prefs.as_ref().and_then(|p| p.generate_audio),
             count: prefs.as_ref().map(|p| p.count.clamp(1, 4)).unwrap_or(1),
+            first_frame_id,
+            last_frame_id,
+            continuity_pack_id,
+            pack_asset_count,
+            anchor_strength: prefs.as_ref().and_then(|p| p.anchor_strength),
+            motion_guidance: prefs.as_ref().and_then(|p| p.motion_guidance),
+            negative_prompt: TextEdit::new(
+                prefs
+                    .as_ref()
+                    .and_then(|p| p.negative_prompt.as_deref())
+                    .unwrap_or(""),
+            ),
+            no_onscreen_text: prefs.as_ref().and_then(|p| p.no_onscreen_text),
+            shot_scale: prefs.as_ref().and_then(|p| p.shot_scale.clone()),
             frozen_seed,
             error: String::new(),
             model_error: None,
@@ -626,6 +705,15 @@ impl Studio {
             resolution: None,
             generate_audio: None,
             count: 1,
+            first_frame_id: None,
+            last_frame_id: None,
+            continuity_pack_id: None,
+            pack_asset_count: 0,
+            anchor_strength: None,
+            motion_guidance: None,
+            negative_prompt: TextEdit::new(""),
+            no_onscreen_text: None,
+            shot_scale: None,
             frozen_seed,
             error: String::new(),
             model_error: None,
@@ -739,6 +827,14 @@ impl Studio {
         } else {
             (count > 1 || provider.driver != Driver::Openai).then_some(base_seed % 2_147_483_647)
         };
+        let neg_opt = review.negative_prompt_opt();
+        let active_anchor_strength = review
+            .has_anchors()
+            .then_some(review.anchor_strength)
+            .flatten();
+        let active_motion_guidance = (!review.binding.videos.is_empty())
+            .then_some(review.motion_guidance)
+            .flatten();
         let estimated = self.session.generation_plan(
             node_id,
             review.kind,
@@ -747,6 +843,8 @@ impl Studio {
                 service_id: Some(service_id.clone()),
                 model: model_override.clone(),
                 references: Some(uploads.clone()),
+                first_frame_id: review.first_frame_id,
+                last_frame_id: review.last_frame_id,
                 text_reference_ids: review.text_ids.clone(),
                 video_reference_ids: review.binding.videos.clone(),
                 audio_reference_ids: review.binding.audios.clone(),
@@ -757,6 +855,12 @@ impl Studio {
                 aspect_ratio: aspect_ratio.clone(),
                 resolution: resolution.clone(),
                 generate_audio,
+                continuity_pack_id: review.continuity_pack_id,
+                anchor_strength: active_anchor_strength,
+                motion_guidance: active_motion_guidance,
+                negative_prompt: neg_opt.clone(),
+                no_onscreen_text: review.no_onscreen_text,
+                shot_scale: review.shot_scale.clone(),
             },
         )?;
         if typed {
@@ -783,6 +887,8 @@ impl Studio {
                 service_id: Some(service_id.clone()),
                 model: model_override.clone(),
                 reference_ids: Some(uploads.clone()),
+                first_frame_id: review.first_frame_id,
+                last_frame_id: review.last_frame_id,
                 text_reference_ids: review.text_ids.clone(),
                 video_reference_ids: review.binding.videos.clone(),
                 audio_reference_ids: review.binding.audios.clone(),
@@ -792,6 +898,12 @@ impl Studio {
                 aspect_ratio: aspect_ratio.clone(),
                 resolution: resolution.clone(),
                 generate_audio,
+                continuity_pack_id: review.continuity_pack_id,
+                anchor_strength: active_anchor_strength,
+                motion_guidance: active_motion_guidance,
+                negative_prompt: neg_opt.clone(),
+                no_onscreen_text: review.no_onscreen_text,
+                shot_scale: review.shot_scale.clone(),
                 seed: if typed {
                     first_seed
                 } else {

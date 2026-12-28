@@ -20,6 +20,12 @@ impl From<&ShotSettings> for NodePrefs {
             seconds: p.seconds,
             generate_audio: p.generate_audio,
             count: p.count,
+            continuity_pack_id: p.continuity_pack_id,
+            anchor_strength: p.anchor_strength,
+            motion_guidance: p.motion_guidance,
+            negative_prompt: p.negative_prompt.clone(),
+            no_onscreen_text: p.no_onscreen_text,
+            shot_scale: p.shot_scale.clone(),
             alternate: p.alternate.clone(),
             ..Default::default()
         }
@@ -43,6 +49,12 @@ impl From<&NodePrefs> for ShotSettings {
             seconds: p.seconds,
             generate_audio: p.generate_audio,
             count: p.count,
+            continuity_pack_id: p.continuity_pack_id,
+            anchor_strength: p.anchor_strength,
+            motion_guidance: p.motion_guidance,
+            negative_prompt: p.negative_prompt.clone(),
+            no_onscreen_text: p.no_onscreen_text,
+            shot_scale: p.shot_scale.clone(),
             alternate: p.alternate.clone(),
         }
     }
@@ -73,10 +85,19 @@ impl Draft {
         }
         match node.shot.as_deref() {
             Some(p) if self.saved_prefs.get(&id).map(ShotSettings::from).as_ref() != Some(p) => {
+                if self.owner == Some(id) {
+                    self.negative_prompt_edit =
+                        rune::TextEdit::new(p.negative_prompt.as_deref().unwrap_or(""));
+                }
                 self.saved_prefs.insert(id, NodePrefs::from(p));
                 true
             }
-            None => self.saved_prefs.remove(&id).is_some(),
+            None => {
+                if self.owner == Some(id) && !self.negative_prompt_edit.text.is_empty() {
+                    self.negative_prompt_edit = rune::TextEdit::new("");
+                }
+                self.saved_prefs.remove(&id).is_some()
+            }
             _ => false,
         }
     }
@@ -85,6 +106,24 @@ impl Draft {
 impl Studio {
     pub(super) fn sync_shot_settings(&mut self) -> bool {
         let mut dirty = false;
+        if let Some(id) = self.draft.owner
+            && !self.draft.negative_prompt_edit.is_composing()
+            && self
+                .session
+                .board
+                .get(id)
+                .is_some_and(|n| matches!(n.kind, Kind::Image | Kind::Video))
+        {
+            let trimmed = self.draft.negative_prompt_edit.text.trim();
+            let desired = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            let current = self
+                .draft
+                .prefs_for(id)
+                .and_then(|p| p.negative_prompt.clone());
+            if desired != current {
+                self.draft.prefs_mut(id).negative_prompt = desired;
+            }
+        }
         for id in std::mem::take(&mut self.draft.changed_prefs) {
             let Some(node) = self.session.board.get(id) else {
                 continue;

@@ -107,7 +107,7 @@ fn content(s: &Studio, w: f32, h: f32, win: [f32; 2]) -> El {
             )
             .absolute(w - 46., 16.),
         );
-    if !state.folders {
+    if state.tab == DrawerTab::Assets {
         let count = s.board.project_nodes().filter(|n| unplayed(s, n)).count();
         let button = controls::action(
             "production-unplayed",
@@ -153,18 +153,21 @@ fn content(s: &Studio, w: f32, h: f32, win: [f32; 2]) -> El {
             .absolute(w - 144., 18.),
         );
     }
-    for (i, label) in ["全部资产", "本地文件夹"].into_iter().enumerate() {
-        let folder = i == 1;
-        let active = state.folders == folder;
-        let width = if folder { 70. } else { 56. };
+    let tabs = [
+        (DrawerTab::Assets, "全部资产", 56., 12.),
+        (DrawerTab::Folders, "本地文件夹", 70., 84.),
+        (DrawerTab::Continuity, "锁定包", 46., 170.),
+    ];
+    for (i, (tab_kind, label, width, tx_x)) in tabs.into_iter().enumerate() {
+        let active = state.tab == tab_kind;
         let mut tab = controls::action(
             format!("production-tab-{i}"),
             label,
-            width + 16.,
+            width + 12.,
             metrics::ROW,
             move |s: &mut Studio, tx| {
                 let state = &mut s.shell.work.production;
-                state.folders = folder;
+                state.set_tab(tab_kind);
                 state.query.focused = false;
                 state.local.query.focused = false;
                 tx.blur();
@@ -178,20 +181,26 @@ fn content(s: &Studio, w: f32, h: f32, win: [f32; 2]) -> El {
             label,
             font::CONTROL,
             if active { INK } else { LESS },
-            8.,
+            6.,
             6.,
         ));
         if active {
-            tab = tab.child(rect(8., 34., width, 2., 1., INK));
+            tab = tab.child(rect(6., 34., width, 2., 1., INK));
         }
-        root = root.child(tab.absolute(16. + i as f32 * 88., 54.));
+        root = root.child(tab.absolute(tx_x, 54.));
     }
+    if state.tab == DrawerTab::Continuity {
+        return root.child(
+            continuity::body(s, w - 2. * space::MD, h - 114.).absolute(space::MD, 102.),
+        );
+    }
+    let folders = state.tab == DrawerTab::Folders;
     let has_folder = s.shell.hub.files.root.is_some();
-    if !state.folders || has_folder {
+    if !folders || has_folder {
         let field_w = w - 72.;
-        root = root.child(catalog::search(s, field_w, state.folders).absolute(space::MD, 105.));
+        root = root.child(catalog::search(s, field_w, folders).absolute(space::MD, 105.));
     }
-    if state.folders {
+    if folders {
         if has_folder {
             let grid = state.local.grid;
             root = root.child(

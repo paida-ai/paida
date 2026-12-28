@@ -162,6 +162,8 @@ pub struct Node {
     pub retake_plan: Option<Box<crate::retake_plan::RetakeLink>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_role: Option<AssetRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_card: Option<Box<crate::continuity::AssetCard>>,
     #[serde(default, skip_serializing_if = "TextPaper::is_default")]
     pub paper: TextPaper,
     #[serde(default, skip_serializing_if = "NodeTag::is_empty")]
@@ -181,6 +183,7 @@ pub struct Board {
     /// Display order is independent of the stable page IDs used by workers.
     page_order: Vec<Id>,
     pub(crate) cut: Vec<Id>,
+    pub continuity_packs: BTreeMap<Id, crate::continuity::ContinuityPack>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -272,6 +275,10 @@ impl Board {
         for (id, node) in std::mem::take(&mut doc.nodes) {
             if let Some(shot) = &node.shot {
                 shot.validate(node.kind)
+                    .map_err(serde_json::Error::custom)?;
+            }
+            if let Some(card) = &node.asset_card {
+                card.validate(node.kind, node.role(), node.id)
                     .map_err(serde_json::Error::custom)?;
             }
             if node
@@ -375,6 +382,7 @@ impl Board {
             shot: None,
             retake_plan: None,
             asset_role: None,
+            asset_card: None,
             paper: TextPaper::Default,
             tag: NodeTag::None,
             roll: Roll::default(),

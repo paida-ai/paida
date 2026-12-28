@@ -173,7 +173,10 @@ fn tela_canvas_and_director_send_the_same_explicit_tracks_over_http_and_mcp() {
     assert_eq!(body["videos"].as_array().unwrap().len(), 2);
     assert_eq!(body["audios"].as_array().unwrap().len(), 2);
     for i in 0..2 {
-        let video = inline_bytes(&body["videos"][i], "data:video/mp4");
+        // Default Tela H3 motion guidance uses balanced 0.23mp object encoding.
+        let video_entry = &body["videos"][i];
+        assert_eq!(video_entry["size"], "0.23mp");
+        let video = inline_bytes(&video_entry["data"], "data:video/mp4");
         let audio = inline_bytes(&body["audios"][i], "data:audio/wav");
         validate_reference_video(&video, true).unwrap();
         validate_reference_audio(&audio).unwrap();

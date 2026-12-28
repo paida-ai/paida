@@ -309,12 +309,22 @@ fn send_canvas_references(change_model: bool) {
     ] {
         let one = body[field].as_array().unwrap();
         assert_eq!(one.len(), 1);
-        assert!(
-            one[0]
+        if field == "videos" {
+            // Studio 12.11 Tela H3 defaults reference videos to Balanced (0.23mp).
+            let data = one[0]
                 .as_str()
-                .unwrap()
-                .starts_with(&format!("data:{mime}"))
-        );
+                .or_else(|| one[0].get("data").and_then(|v| v.as_str()))
+                .unwrap();
+            assert!(data.starts_with(&format!("data:{mime}")), "{one:?}");
+            assert_eq!(one[0]["size"], "0.23mp");
+        } else {
+            assert!(
+                one[0]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("data:{mime}"))
+            );
+        }
     }
     assert_eq!(body["size"], "672x384");
     for key in [

@@ -28,7 +28,7 @@ impl Action {
             Self::Characters => (
                 true,
                 state.open
-                    && !state.folders
+                    && state.tab == DrawerTab::Assets
                     && state.category == Category::Role(AssetRole::Character),
             ),
             Self::Map => (filled, s.editor.map && filled),
@@ -64,7 +64,7 @@ impl Action {
                     state.close()
                 } else {
                     state.open = true;
-                    state.folders = false;
+                    state.set_tab(DrawerTab::Assets);
                     state.reset_filter();
                     state.grid = true;
                     state.set_category(Category::Role(AssetRole::Character));

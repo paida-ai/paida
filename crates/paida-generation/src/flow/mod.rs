@@ -10,6 +10,7 @@ use std::fmt;
 
 mod analysis;
 mod compile;
+mod controls;
 mod creation;
 mod dependencies;
 mod graph;
@@ -24,6 +25,10 @@ mod selflift;
 pub(crate) mod tela;
 mod validate;
 
+pub use controls::{
+    AnchorStrength, MAX_NEGATIVE_PROMPT_BYTES, MotionGuidance, RefImageRole,
+    validate_negative_prompt,
+};
 pub use creation::{CreationSlot, CreationSpec, editable_scalar_target};
 pub use dependencies::{check_dependencies, check_dependency_catalogue};
 pub use h3::resolution_selector_dimensions;
@@ -397,6 +402,16 @@ pub struct WorkflowPlan {
     pub generate_audio: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_audio_use: Option<ReferenceAudioUse>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anchored_reference: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_strength: Option<AnchorStrength>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_guidance: Option<MotionGuidance>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub negative_prompt_active: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cfg_active: bool,
     pub seed: Option<u32>,
     pub seed_fixed: bool,
     /// A provider may reserve zero for "random" even for reproducible shots.
@@ -503,6 +518,84 @@ pub fn workflow_idempotency_key(
         for media in group {
             bytes.extend_from_slice(sha256_hex(media).as_bytes());
         }
+    }
+    sha256_hex(&bytes)
+}
+
+/// Preserves v1 hashes byte-for-byte when all Studio 12.11 consistency fields
+/// and plan flags are unset/default; otherwise mixes domain tag
+/// `paida-consistency-v2`, anchor frame digests, and control semantics.
+#[allow(clippy::too_many_arguments)]
+pub fn workflow_idempotency_key_v2(
+    base: &str,
+    plan: Option<&WorkflowPlan>,
+    videos: &[Vec<u8>],
+    audios: &[Vec<u8>],
+    first_frame: Option<&[u8]>,
+    last_frame: Option<&[u8]>,
+    negative_prompt: Option<&str>,
+    anchor_strength: Option<AnchorStrength>,
+    motion_guidance: Option<MotionGuidance>,
+    image_roles: &[RefImageRole],
+) -> String {
+    let neg = negative_prompt.map(str::trim).filter(|s| !s.is_empty());
+    let plan_has_v2 = plan.is_some_and(|p| {
+        p.anchored_reference
+            || p.anchor_strength.is_some()
+            || p.motion_guidance.is_some()
+            || p.negative_prompt_active
+            || p.cfg_active
+    });
+    let has_v2 = plan_has_v2
+        || first_frame.is_some()
+        || neg.is_some()
+        || anchor_strength.is_some()
+        || motion_guidance.is_some()
+        || !image_roles.is_empty();
+    if !has_v2 {
+        return workflow_idempotency_key(base, plan, videos, audios);
+    }
+    let v1 = workflow_idempotency_key(base, plan, videos, audios);
+    let mut bytes = b"paida-consistency-v2".to_vec();
+    bytes.extend_from_slice(&(v1.len() as u64).to_be_bytes());
+    bytes.extend_from_slice(v1.as_bytes());
+    for frame in [first_frame, last_frame] {
+        match frame {
+            Some(raw) => {
+                bytes.push(1);
+                bytes.extend_from_slice(sha256_hex(raw).as_bytes());
+            }
+            None => bytes.push(0),
+        }
+    }
+    match neg {
+        Some(text) => {
+            bytes.push(1);
+            bytes.extend_from_slice(&(text.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        None => bytes.push(0),
+    }
+    bytes.push(match anchor_strength {
+        None => 0,
+        Some(AnchorStrength::Strict) => 1,
+        Some(AnchorStrength::Balanced) => 2,
+        Some(AnchorStrength::Loose) => 3,
+    });
+    bytes.push(match motion_guidance {
+        None => 0,
+        Some(MotionGuidance::Balanced) => 1,
+        Some(MotionGuidance::SemanticOnly) => 2,
+        Some(MotionGuidance::Full) => 3,
+    });
+    bytes.extend_from_slice(&(image_roles.len() as u64).to_be_bytes());
+    for role in image_roles {
+        bytes.push(match role {
+            RefImageRole::General => 0,
+            RefImageRole::Character => 1,
+            RefImageRole::Scene => 2,
+            RefImageRole::Prop => 3,
+        });
     }
     sha256_hex(&bytes)
 }

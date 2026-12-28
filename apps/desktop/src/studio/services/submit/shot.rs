@@ -65,19 +65,35 @@ impl Review {
     }
 
     pub(in crate::studio::services) fn counts(&self) -> shot_ui::Counts {
+        let anchors =
+            usize::from(self.first_frame_id.is_some()) + usize::from(self.last_frame_id.is_some());
         shot_ui::Counts {
-            images: self.uploads.len(),
+            images: self.uploads.len() + self.pack_asset_count + anchors,
             videos: self.binding.videos.len(),
             audios: self.binding.audios.len(),
         }
     }
 
     pub(in crate::studio::services) fn shot_values(&self) -> ShotParameters {
-        shot_ui::parameters(self.tuple(), self.binding.seed)
+        let mut p = shot_ui::parameters(self.tuple(), self.binding.seed);
+        p.anchor_strength = self.anchor_strength;
+        p.motion_guidance = self.motion_guidance;
+        p.negative_prompt = self.negative_prompt_opt();
+        p.no_onscreen_text = self.no_onscreen_text;
+        p.shot_scale = self.shot_scale.clone();
+        p
     }
 
     pub(in crate::studio::services) fn set_shot_values(&mut self, v: ShotParameters) {
         self.binding.seed = v.seed;
+        self.anchor_strength = v.anchor_strength;
+        self.motion_guidance = v.motion_guidance;
+        self.no_onscreen_text = v.no_onscreen_text;
+        self.shot_scale = v.shot_scale.clone();
+        let next_neg = v.negative_prompt.as_deref().unwrap_or("");
+        if self.negative_prompt.text != next_neg {
+            self.negative_prompt = TextEdit::new(next_neg);
+        }
         self.set_tuple(shot_ui::tuple(&v));
         self.error.clear();
         self.model_error = None;
@@ -124,12 +140,21 @@ impl Review {
             }),
             video_reference_ids: std::mem::take(&mut self.binding.videos),
             audio_reference_ids: std::mem::take(&mut self.binding.audios),
-            keyframes: first_last.then(|| {
-                (
+            keyframes: if first_last {
+                Some((
                     self.uploads.first().copied(),
                     self.uploads.get(1).copied().or(self.binding.tail),
-                )
-            }),
+                ))
+            } else {
+                (self.first_frame_id.is_some() || self.last_frame_id.is_some())
+                    .then_some((self.first_frame_id, self.last_frame_id))
+            },
+            continuity_pack_id: self.continuity_pack_id,
+            anchor_strength: self.anchor_strength,
+            motion_guidance: self.motion_guidance,
+            negative_prompt: self.negative_prompt_opt(),
+            no_onscreen_text: self.no_onscreen_text,
+            shot_scale: self.shot_scale.clone(),
             ..Default::default()
         };
         let old = render::AlternateShot {
@@ -139,6 +164,8 @@ impl Review {
         self.video_mode = mode;
         self.uploads.clear();
         self.binding.tail = None;
+        self.first_frame_id = None;
+        self.last_frame_id = None;
         if let Some(other) = self
             .binding
             .inactive
@@ -157,9 +184,14 @@ impl Review {
                 self.uploads = p.image_reference_ids.unwrap_or_default();
                 self.binding.videos = p.video_reference_ids;
                 self.binding.audios = p.audio_reference_ids;
+                if let Some((a, b)) = p.keyframes {
+                    self.first_frame_id = a;
+                    self.last_frame_id = b;
+                }
             }
             self.selected = p.service_id;
             self.model = p.model_id;
+            self.continuity_pack_id = p.continuity_pack_id;
             self.prompt = crate::studio::panel::media_editor(&other.prompt);
             self.set_shot_values(ShotParameters {
                 seed: p.seed,
@@ -167,6 +199,11 @@ impl Review {
                 resolution: p.resolution,
                 generate_audio: p.generate_audio,
                 seconds: p.seconds,
+                anchor_strength: p.anchor_strength,
+                motion_guidance: p.motion_guidance,
+                negative_prompt: p.negative_prompt,
+                no_onscreen_text: p.no_onscreen_text,
+                shot_scale: p.shot_scale,
             });
         } else {
             self.prompt = TextEdit::new("");
@@ -273,6 +310,12 @@ impl Review {
         p.aspect_ratio = self.aspect_ratio.clone();
         p.generate_audio = self.generate_audio;
         p.seed = self.binding.seed;
+        p.continuity_pack_id = self.continuity_pack_id;
+        p.anchor_strength = self.anchor_strength;
+        p.motion_guidance = self.motion_guidance;
+        p.negative_prompt = self.negative_prompt_opt();
+        p.no_onscreen_text = self.no_onscreen_text;
+        p.shot_scale = self.shot_scale.clone();
         p.alternate = self.binding.inactive.clone();
         if self.kind == Kind::Video && self.video_mode == render::VideoMode::FirstLastFrame {
             p.video_reference_ids.clear();
@@ -286,6 +329,8 @@ impl Review {
             p.image_reference_ids = Some(self.uploads.clone());
             p.video_reference_ids = self.binding.videos.clone();
             p.audio_reference_ids = self.binding.audios.clone();
+            p.keyframes = (self.first_frame_id.is_some() || self.last_frame_id.is_some())
+                .then_some((self.first_frame_id, self.last_frame_id));
         }
     }
 }

@@ -5,10 +5,17 @@
   const name = "propose_generation";
   const required = ["kind", "title", "prompt", "reference_ids"];
   const tracks = ["video_reference_ids", "audio_reference_ids"];
-  const videoOnly = ["video_mode", "seconds", "generate_audio", ...tracks];
+  const videoOnly = [
+    "video_mode", "seconds", "generate_audio", ...tracks,
+    "first_frame_id", "last_frame_id", "anchor_strength", "motion_guidance",
+  ];
   const allowed = new Set([
-    ...required, ...videoOnly, "text_reference_ids", "target_node_id", "aspect_ratio", "resolution",
+    ...required, ...videoOnly, "text_reference_ids", "target_node_id",
+    "aspect_ratio", "resolution", "continuity_pack_id", "negative_prompt",
+    "no_onscreen_text", "shot_scale",
   ]);
+  const anchorStrengths = new Set(["strict", "balanced", "loose"]);
+  const motionGuidances = new Set(["balanced", "semantic_only", "full"]);
 
   function line(value, key, limit) {
     if (typeof value !== "string" || value.length === 0 || value.trim() !== value ||
@@ -45,19 +52,43 @@
     line(args.title, "title", 512);
     if (has("aspect_ratio")) line(args.aspect_ratio, "aspect_ratio", 32);
     if (has("resolution")) line(args.resolution, "resolution", 64);
+    if (has("shot_scale")) line(args.shot_scale, "shot_scale", 32);
+    if (has("negative_prompt")) line(args.negative_prompt, "negative_prompt", 2048);
     if (utf8ByteLength(validatePrompt(args.prompt, name)) > 8192) {
       throw new Error("prompt exceeds 8192 UTF-8 bytes");
     }
     const seen = new Set();
     references(args.reference_ids, "reference_ids", seen);
     if (has("text_reference_ids")) references(args.text_reference_ids, "text_reference_ids", seen);
+    let videoCount = 0;
     for (const key of tracks) {
       if (!has(key)) continue;
       references(args[key], key, seen);
+      if (key === "video_reference_ids") videoCount = args[key].length;
       if (args[key].length > 3 || (args[key].length && args.video_mode === "first_last_frame")) {
         throw new Error("use at most 3 videos or audios in reference mode only");
       }
     }
+    let hasFirst = false;
+    if (has("first_frame_id")) {
+      if (args.video_mode === "first_last_frame") {
+        throw new Error("first_frame_id is only allowed in reference mode");
+      }
+      const id = validateNodeId(args.first_frame_id, "first_frame_id");
+      if (seen.has(id)) throw new Error("generation inputs must contain distinct node IDs");
+      seen.add(id);
+      hasFirst = true;
+    }
+    if (has("last_frame_id")) {
+      if (args.video_mode === "first_last_frame") {
+        throw new Error("last_frame_id is only allowed in reference mode");
+      }
+      if (!hasFirst) throw new Error("last_frame_id requires first_frame_id");
+      const id = validateNodeId(args.last_frame_id, "last_frame_id");
+      if (seen.has(id)) throw new Error("generation inputs must contain distinct node IDs");
+      seen.add(id);
+    }
+    if (has("continuity_pack_id")) validateNodeId(args.continuity_pack_id, "continuity_pack_id");
     if (has("target_node_id") && seen.has(validateNodeId(args.target_node_id, "target_node_id"))) {
       throw new Error("target_node_id must be distinct from every input");
     }
@@ -66,6 +97,23 @@
       if (args.reference_ids.length < 1 || args.reference_ids.length > 2) {
         throw new Error("first_last_frame needs one or two images");
       }
+    }
+    if (has("anchor_strength")) {
+      if (typeof args.anchor_strength !== "string" || !anchorStrengths.has(args.anchor_strength)) {
+        throw new Error("invalid anchor_strength");
+      }
+      if (args.video_mode !== "first_last_frame" && !hasFirst) {
+        throw new Error("anchor_strength requires anchor frames");
+      }
+    }
+    if (has("motion_guidance")) {
+      if (typeof args.motion_guidance !== "string" || !motionGuidances.has(args.motion_guidance)) {
+        throw new Error("invalid motion_guidance");
+      }
+      if (videoCount === 0) throw new Error("motion_guidance requires video_reference_ids");
+    }
+    if (has("no_onscreen_text") && typeof args.no_onscreen_text !== "boolean") {
+      throw new Error("no_onscreen_text must be a boolean");
     }
     if (has("seconds") && (!Number.isSafeInteger(args.seconds) || args.seconds < 1 || args.seconds > 600)) {
       throw new Error("seconds must be an integer from 1 to 600");

@@ -179,6 +179,9 @@ pub(super) struct Editor {
     page: Page,
     preview_patch: bool,
     guide: Guide,
+    anchored_reference: bool,
+    inherit_continuity: bool,
+    no_onscreen_text: bool,
     use_previous: bool,
     use_next: bool,
     fit: RetakeFit,
@@ -237,23 +240,65 @@ impl Editor {
         let last = if self.use_next { b.min(n - 1) } else { b - 1 };
         Ok((first, (self.guide != Guide::First).then_some(last)))
     }
+    fn master_pack_name(&self, s: &Studio) -> Option<String> {
+        let node = s.board.get(self.base.target.node)?;
+        let pack_id = node
+            .shot
+            .as_deref()
+            .and_then(|sh| sh.continuity_pack_id)
+            .or_else(|| {
+                node.roll
+                    .clip(self.base.target.take)
+                    .and_then(|c| c.generation.as_ref())
+                    .and_then(|o| o.continuity.as_deref())
+                    .and_then(|ct| ct.pack_id)
+            })?;
+        s.board
+            .continuity_packs
+            .get(&pack_id)
+            .map(|p| p.name.clone())
+    }
     fn prepare(&self) -> Result<PrepareRetake, String> {
         let info = self.base.verified()?;
         let (start, end) = self.base.range()?;
         let (first_frame, last_frame) = self.anchors()?;
+        Ok(self.build_prepare(
+            start,
+            end,
+            info.fps,
+            first_frame,
+            last_frame,
+            Some(info.clone()),
+        ))
+    }
+    fn build_prepare(
+        &self,
+        start: u32,
+        end: u32,
+        fps: u32,
+        first_frame: u32,
+        last_frame: Option<u32>,
+        source: Option<RetakeSource>,
+    ) -> PrepareRetake {
         let t = self.base.target;
-        Ok(PrepareRetake {
+        let ref_mode = self.guide == Guide::Reference;
+        PrepareRetake {
             node_id: t.node,
             take_id: t.take,
             start,
             end,
-            fps: info.fps,
+            fps,
             first_frame,
             last_frame,
-            reference: self.guide == Guide::Reference,
+            reference: ref_mode && !self.anchored_reference,
+            anchored_reference: ref_mode && self.anchored_reference,
+            inherit_continuity: self.inherit_continuity,
+            continuity_pack_id: None,
+            anchor_strength: None,
+            no_onscreen_text: Some(self.no_onscreen_text),
             prompt: self.prompt.text.trim().to_owned(),
-            source: Some(info.clone()),
-        })
+            source,
+        }
     }
     fn recipe(&self, s: &Studio) -> Result<Retake, String> {
         let base = self.base.verified()?;
@@ -380,6 +425,9 @@ impl Studio {
             page,
             preview_patch: page == Page::Assemble,
             guide: Guide::Pair,
+            anchored_reference: true,
+            inherit_continuity: true,
+            no_onscreen_text: true,
             use_previous: false,
             use_next: false,
             fit: RetakeFit::Stretch,

@@ -93,9 +93,33 @@ fn remap_kind(local: &str, ids: &BTreeMap<Id, Id>, prefix: &'static str) -> Stri
 /// Translate only local, explicit chips. The order of independent upload
 /// lists is authoritative, including when one source is mentioned twice.
 pub fn workflow_prompt(local: &str, images: &[Id], videos: &[Id], audios: &[Id]) -> Result<String> {
+    workflow_prompt_with_anchors(local, images, None, None, videos, audios)
+}
+
+/// Authoritative `<Picture N>` compilation matching Tela `codecs.cpp:648-665`:
+/// `images[0..K]` -> `<Picture 1..K>`, `first_frame` -> `<Picture K+1>`,
+/// `last_frame` -> `<Picture K+2>`.
+pub fn workflow_prompt_with_anchors(
+    local: &str,
+    images: &[Id],
+    first_frame: Option<Id>,
+    last_frame: Option<Id>,
+    videos: &[Id],
+    audios: &[Id],
+) -> Result<String> {
+    let mut pictures = Vec::with_capacity(
+        images.len() + usize::from(first_frame.is_some()) + usize::from(last_frame.is_some()),
+    );
+    pictures.extend_from_slice(images);
+    if let Some(first) = first_frame {
+        pictures.push(first);
+    }
+    if let Some(last) = last_frame {
+        pictures.push(last);
+    }
     let mut result = local.to_owned();
     for (prefix, label, ids) in [
-        (PREFIX, "Picture", images),
+        (PREFIX, "Picture", pictures.as_slice()),
         (VIDEO, "Video", videos),
         (AUDIO, "Audio", audios),
     ] {
@@ -137,6 +161,7 @@ impl Session {
         target: Id,
         local: &'a str,
         uploads: &[Id],
+        pack_assets: &[Id],
         driver: Driver,
     ) -> Result<Cow<'a, str>> {
         if !has_image_mentions(local) {
@@ -149,8 +174,14 @@ impl Session {
             if has_image_mentions(prefix) {
                 return Err("图片标记不完整，请移除后重新插入".into());
             }
-            if (source != target && !self.board.has_link(source, target))
-                || self.board.get(source).is_none_or(|n| n.image.is_none())
+            let in_pack = pack_assets.contains(&source);
+            let node = if in_pack {
+                self.board.project_node(source)
+            } else {
+                self.board.get(source)
+            };
+            if (!in_pack && source != target && !self.board.has_link(source, target))
+                || node.is_none_or(|n| n.image.is_none())
             {
                 return Err(format!(
                     "图片 [{source}] 已断开或为空，请重新连接或移除标记"

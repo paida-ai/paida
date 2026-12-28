@@ -141,6 +141,9 @@ pub fn generate_with_local_receipt(
                 .sum::<usize>()
         })
         + extras
+            .and_then(|e| e.first_frame.as_ref())
+            .map_or(0, Vec::len)
+        + extras
             .and_then(|e| e.last_frame.as_ref())
             .map_or(0, Vec::len)
         > 96 * 1024 * 1024
@@ -186,7 +189,9 @@ pub fn generate_with_local_receipt(
         .and_then(|e| e.idempotency_key.clone())
         .unwrap_or_else(|| {
             let mut key_images = input.images.clone();
-            if let Some(last) = extras.and_then(|e| e.last_frame.as_ref()) {
+            if input.capability == Capability::FirstLastFrame
+                && let Some(last) = extras.and_then(|e| e.last_frame.as_ref())
+            {
                 key_images.push(last.clone());
             }
             // Two selections on the same photo can share the prompt and a
@@ -209,7 +214,18 @@ pub fn generate_with_local_receipt(
                 extras.and_then(|e| e.resolution.as_deref()),
                 extras.and_then(|e| e.generate_audio),
             );
-            super::workflow_idempotency_key(&base, plan.as_ref(), &opts.videos, &opts.audios)
+            super::workflow_idempotency_key_v2(
+                &base,
+                plan.as_ref(),
+                &opts.videos,
+                &opts.audios,
+                opts.first_frame.as_deref(),
+                opts.last_frame.as_deref(),
+                opts.negative_prompt.as_deref(),
+                opts.anchor_strength,
+                opts.motion_guidance,
+                &opts.image_roles,
+            )
         });
     let receipt_file = receipts_path().ok();
     event_loop()?.block_on(async {
@@ -245,6 +261,10 @@ pub fn generate_with_local_receipt(
                         capability: input.capability,
                         model: model_id,
                         prompt: &input.prompt,
+                        negative_prompt: extras
+                            .and_then(|e| e.negative_prompt.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty()),
                         aspect_ratio: extras.and_then(|e| e.aspect_ratio.as_deref()),
                         resolution: extras.and_then(|e| e.resolution.as_deref()),
                         seconds: input.seconds.or(profile.seconds),

@@ -41,7 +41,7 @@ fn call(s: &mut Session, name: &str, args: Value) -> Result<Value, String> {
 #[test]
 fn readonly_catalogue_stays_four_and_new_ops_enforce_write_and_deny_unknown() {
     let ro = catalogue(Access::default());
-    assert_eq!(ro.len(), 6);
+    assert_eq!(ro.len(), 7);
     assert!(ro.iter().all(|s| s.permission == Permission::Read));
 
     let samples = [

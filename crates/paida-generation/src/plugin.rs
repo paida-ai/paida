@@ -57,6 +57,7 @@ pub(crate) struct PluginMediaRequest<'a> {
     pub capability: Capability,
     pub model: &'a str,
     pub prompt: &'a str,
+    pub negative_prompt: Option<&'a str>,
     pub aspect_ratio: Option<&'a str>,
     pub resolution: Option<&'a str>,
     pub seconds: Option<u32>,
@@ -281,6 +282,13 @@ pub(crate) async fn execute_media(
     payload.insert("model".into(), json!(req.model));
     payload.insert("capability".into(), json!(req.capability));
     payload.insert("prompt".into(), json!(req.prompt));
+    if let Some(neg) = req
+        .negative_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload.insert("negative_prompt".into(), json!(neg));
+    }
     if let Some(ar) = req.aspect_ratio.map(str::trim).filter(|s| !s.is_empty()) {
         payload.insert("aspect_ratio".into(), json!(ar));
     }

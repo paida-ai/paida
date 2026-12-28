@@ -27,6 +27,7 @@ fn entry(task: Id, project: &Path) -> JournalEntry {
         seed: None,
         originals: vec![],
         workflow: None,
+        continuity: None,
         text_sources: vec![],
         prior: None,
         previous_prompt: String::new(),

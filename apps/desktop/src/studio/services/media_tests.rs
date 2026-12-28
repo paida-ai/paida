@@ -787,6 +787,7 @@ fn wire_tuple_and_idempotency_bind_through_review_plan_and_plugin_submit() {
         aspect_ratio: rev.aspect_ratio.clone(),
         resolution: rev.resolution.clone(),
         generate_audio: rev.generate_audio,
+        ..Default::default()
     };
     let est = studio
         .session
@@ -876,6 +877,7 @@ fn wire_tuple_and_idempotency_bind_through_review_plan_and_plugin_submit() {
             aspect_ratio: Some("9:16".into()),
             resolution: Some("1080p".into()),
             generate_audio: Some(true),
+            ..Default::default()
         },
     );
     assert!(bad.is_err());

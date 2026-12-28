@@ -58,7 +58,11 @@ pub fn commit(session: &mut Session, request: Request) -> Result<Reply, String> 
         | StageCreate(_)
         | StageApply(_)
         | StageSnapshotRestore(_)
-        | StageCapture(_) => (true, false),
+        | StageCapture(_)
+        | ContinuityPackCreate(_)
+        | ContinuityPackUpdate(_)
+        | ContinuityPackDelete(_)
+        | AssetVariantCreate(_) => (true, false),
         _ => (false, false),
     };
     let (value, queued) = dispatch::apply(session, request)?;

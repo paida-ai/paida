@@ -280,6 +280,7 @@ pub(super) fn validate_images(input: &Input, extra: &RequestExtras) -> Result<()
         .images
         .iter()
         .chain(&input.mask)
+        .chain(&extra.first_frame)
         .chain(&extra.last_frame)
     {
         image_media_type(bytes)?;

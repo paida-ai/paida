@@ -37,9 +37,11 @@ pub use comfy::Workflow;
 pub use custom::{Encoding, HttpMapping};
 pub use flow::tela::TelaModel;
 pub use flow::{
-    CreationSlot, CreationSpec, Placement, ReferenceAudioUse, SlotKind, Timing, WorkflowAnalysis,
-    WorkflowChange, WorkflowFormat, WorkflowParameter, WorkflowPlan, WorkflowPreset,
-    WorkflowSelection, WorkflowSlot, resolve_plan, select_workflow, workflow_idempotency_key,
+    AnchorStrength, CreationSlot, CreationSpec, MAX_NEGATIVE_PROMPT_BYTES, MotionGuidance,
+    Placement, RefImageRole, ReferenceAudioUse, SlotKind, Timing, WorkflowAnalysis, WorkflowChange,
+    WorkflowFormat, WorkflowParameter, WorkflowPlan, WorkflowPreset, WorkflowSelection,
+    WorkflowSlot, resolve_plan, select_workflow, validate_negative_prompt,
+    workflow_idempotency_key, workflow_idempotency_key_v2,
 };
 pub use plugin::{install_plugin, plugin_models, provider_parameters, provider_quote};
 use schemars::JsonSchema;
@@ -93,14 +95,19 @@ pub struct Input {
     pub mask: Option<Vec<u8>>,
 }
 
-/// Optional Phase-09 request fields kept outside `Input` for API stability.
+/// Optional Phase-09+ request fields kept outside `Input` for API stability.
 #[derive(Clone, Default)]
 pub struct RequestExtras {
     pub model_override: Option<String>,
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
     pub generate_audio: Option<bool>,
+    pub first_frame: Option<Vec<u8>>,
     pub last_frame: Option<Vec<u8>>,
+    pub negative_prompt: Option<String>,
+    pub anchor_strength: Option<AnchorStrength>,
+    pub motion_guidance: Option<MotionGuidance>,
+    pub image_roles: Vec<RefImageRole>,
     pub idempotency_key: Option<String>,
     /// Only for replaying an internally prepared version. New creative
     /// requests leave this empty and rely on the model's input routing.
@@ -113,7 +120,18 @@ impl std::fmt::Debug for RequestExtras {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RequestExtras")
             .field("flow", &self.flow)
+            .field("first_frame", &self.first_frame.is_some())
             .field("last_frame", &self.last_frame.is_some())
+            .field(
+                "negative_prompt",
+                &self
+                    .negative_prompt
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()),
+            )
+            .field("anchor_strength", &self.anchor_strength)
+            .field("motion_guidance", &self.motion_guidance)
+            .field("image_role_count", &self.image_roles.len())
             .field("video_count", &self.videos.len())
             .field("audio_count", &self.audios.len())
             .finish_non_exhaustive()
@@ -278,7 +296,33 @@ pub fn validate_inputs_with(
             }
         }
     }
+    let mut has_negative_prompt = false;
     if let Some(e) = extras {
+        has_negative_prompt = validate_negative_prompt(e.negative_prompt.as_deref())?.is_some();
+        if !e.image_roles.is_empty() && e.image_roles.len() != count {
+            return Err("参考图角色数量必须与参考图数量一致".into());
+        }
+        if e.first_frame.is_some() {
+            return Err("当前模型不支持在全能参考中附加起幅锚点".into());
+        }
+        if let Some(strength) = e.anchor_strength {
+            let has_anchors = matches!(
+                capability,
+                Capability::ImageToVideo | Capability::FirstLastFrame
+            );
+            if !has_anchors {
+                return Err("起收幅保护力度仅在指定首帧或首尾帧锚点时有效".into());
+            }
+            if strength != AnchorStrength::Strict {
+                return Err("当前模型不支持调节起收幅保护力度".into());
+            }
+        }
+        if e.motion_guidance.is_some() {
+            return Err("当前模型不支持动作视频引导模式".into());
+        }
+        if has_negative_prompt && matches!(service.driver, Driver::Openai | Driver::Tela) {
+            return Err("当前模型不支持负向提示词".into());
+        }
         if e.generate_audio.is_some() {
             if !capability.video() {
                 return Err("仅视频生成支持音频开关；独立音频请使用音频能力".into());
@@ -355,6 +399,13 @@ pub fn validate_inputs_with(
             }
             let flow = service.workflow.as_ref().ok_or("未指定 ComfyUI 工作流")?;
             let graph = flow.prepare(capability, count, true)?;
+            if has_negative_prompt {
+                let mut keys = Vec::new();
+                template::variables(&graph, &mut keys);
+                if !keys.contains(&"negative_prompt") {
+                    return Err("旧版 ComfyUI 工作流未绑定负向提示词，不支持负向约束".into());
+                }
+            }
             comfy::fill(graph, &dry)?;
         } else {
             let mapping = service.http.as_ref().ok_or("未提供服务映射")?;
@@ -363,8 +414,11 @@ pub fn validate_inputs_with(
             if (0..count).any(|i| !template::uses_reference(&keys, i)) {
                 return Err("接口未绑定全部参考图，未提交".into());
             }
-            if has_last_frame && !keys.iter().any(|k| *k == "last_frame") {
+            if has_last_frame && !keys.contains(&"last_frame") {
                 return Err("自定义接口未绑定 {{last_frame}}，无法发送尾帧，未提交".into());
+            }
+            if has_negative_prompt && !keys.contains(&"negative_prompt") {
+                return Err("自定义接口未绑定 {{negative_prompt}}，无法发送负向提示词，未提交".into());
             }
             dry.fill(&mapping.body)?;
         }

@@ -73,6 +73,8 @@ pub struct JournalEntry {
     pub text_sources: Vec<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<crate::render::WorkflowTrace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity: Option<Box<crate::continuity::ContinuityTrace>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

@@ -723,6 +723,11 @@ pub(in crate::studio) fn generation_options_view(s: &Studio, w: f32, h: f32) -> 
                     (_, None) => "不传种子".into(),
                 });
             }
+            if let Some(est) = r.cached_approved(reg) {
+                for warn in est.warnings.iter().take(1) {
+                    lines.push(format!("提示：{warn}"));
+                }
+            }
             lines.push("费用未知，异常不自动重发".into());
             lines.join(" · ")
         } else {

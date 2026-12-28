@@ -87,6 +87,12 @@ impl Bindings<'_> {
         };
         Ok(match key {
             "prompt" => json!(input.prompt),
+            "negative_prompt" => json!(
+                self.extras
+                    .and_then(|e| e.negative_prompt.as_deref())
+                    .map(str::trim)
+                    .unwrap_or("")
+            ),
             "model" => json!(model),
             "task" => json!(input.capability),
             "width" => json!(dims.ok_or("接口需要指定宽度")?.width),

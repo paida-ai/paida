@@ -168,6 +168,9 @@ fn creation_request(
         size: params.dimensions,
         seconds: params.seconds,
         seed,
+        negative_prompt: None,
+        anchor_strength: None,
+        motion_guidance: None,
     }
 }
 

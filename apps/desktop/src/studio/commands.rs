@@ -81,9 +81,17 @@ impl Studio {
         // Only the reviewed, one-shot native video operation can release
         // motion or sound. This does not grant access to the remote inbox.
         let reviewed_tracks = approved.is_some()
-            && matches!(&operation,
-            Operation::Generate(a) if a.confirm && a.if_input_fingerprint.is_some()
-            && (!a.video_reference_ids.is_empty() || !a.audio_reference_ids.is_empty()));
+            && matches!(
+                &operation,
+                Operation::Generate(a) | Operation::ImageGenerate(a)
+                    if a.confirm
+                        && ((a.if_input_fingerprint.is_some()
+                            && (!a.video_reference_ids.is_empty()
+                                || !a.audio_reference_ids.is_empty()))
+                            || a.first_frame_id.is_some()
+                            || a.last_frame_id.is_some()
+                            || a.continuity_pack_id.is_some())
+            );
         let access = Access {
             write: true,
             read_media: reviewed_tracks,

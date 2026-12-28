@@ -184,3 +184,113 @@ fn generation_text_validation_counts_utf8_and_serialized_json() {
     validate_generation_args(&valid).unwrap();
     js_call(&step, &valid).unwrap();
 }
+
+#[test]
+fn consistency_and_motion_control_fields_match_between_rust_and_quickjs() {
+    let step = Step::new().unwrap();
+    let hybrid = json!({
+        "kind": "video",
+        "title": "桌面递文件",
+        "prompt": "助理起身走向办公桌，平稳递出蓝色文件夹",
+        "reference_ids": [13, 15],
+        "video_reference_ids": [3],
+        "first_frame_id": 4,
+        "last_frame_id": 5,
+        "continuity_pack_id": 42,
+        "video_mode": "reference",
+        "anchor_strength": "balanced",
+        "motion_guidance": "semantic_only",
+        "negative_prompt": "subtitles, extra folder",
+        "no_onscreen_text": true,
+        "shot_scale": "中景",
+        "seconds": 2,
+        "generate_audio": false
+    });
+    validate_generation_args(&hybrid).unwrap();
+    js_call(&step, &hybrid).unwrap();
+
+    let img_pack = json!({
+        "kind": "image",
+        "title": "第二集红外套",
+        "prompt": "保持人脸，换红色风衣",
+        "reference_ids": [1],
+        "continuity_pack_id": 42,
+        "negative_prompt": "watermark",
+        "no_onscreen_text": true,
+        "shot_scale": "近景"
+    });
+    validate_generation_args(&img_pack).unwrap();
+    let img_step = Step::new().unwrap();
+    js_call(&img_step, &img_pack).unwrap();
+
+    // Reject provider-private fields on director proposals.
+    for private in [
+        "prompt_neg",
+        "cfg",
+        "keyframe_until",
+        "guide_megapixels",
+        "prefix_noise_aug",
+    ] {
+        let mut args = hybrid.clone();
+        args[private] = json!(1);
+        reject(&step, &args, private);
+    }
+    // Reject video-only consistency controls on images.
+    for key in [
+        "first_frame_id",
+        "last_frame_id",
+        "anchor_strength",
+        "motion_guidance",
+    ] {
+        let mut args = img_pack.clone();
+        args[key] = hybrid[key].clone();
+        reject(&step, &args, key);
+    }
+    // Reject last_frame_id without first_frame_id, anchor overlap, or first_last_frame conflict.
+    let mut tail_only = hybrid.clone();
+    tail_only.as_object_mut().unwrap().remove("first_frame_id");
+    reject(&step, &tail_only, "tail_only");
+
+    let mut dup_anchor = hybrid.clone();
+    dup_anchor["first_frame_id"] = json!(13);
+    reject(&step, &dup_anchor, "dup_anchor");
+
+    let mut same_anchors = hybrid.clone();
+    same_anchors["last_frame_id"] = json!(4);
+    reject(&step, &same_anchors, "same_anchors");
+
+    let mut flf_with_anchor = video();
+    flf_with_anchor["first_frame_id"] = json!(11);
+    reject(&step, &flf_with_anchor, "flf_with_anchor");
+
+    let mut strength_no_anchor = hybrid.clone();
+    strength_no_anchor
+        .as_object_mut()
+        .unwrap()
+        .remove("first_frame_id");
+    strength_no_anchor
+        .as_object_mut()
+        .unwrap()
+        .remove("last_frame_id");
+    reject(&step, &strength_no_anchor, "strength_no_anchor");
+
+    let mut guidance_no_video = hybrid.clone();
+    guidance_no_video["video_reference_ids"] = json!([]);
+    reject(&step, &guidance_no_video, "guidance_no_video");
+
+    let mut bad_strength = hybrid.clone();
+    bad_strength["anchor_strength"] = json!("ultra");
+    reject(&step, &bad_strength, "bad_strength");
+
+    let mut bad_guidance = hybrid.clone();
+    bad_guidance["motion_guidance"] = json!("0.23mp");
+    reject(&step, &bad_guidance, "bad_guidance");
+
+    let mut bad_neg = hybrid.clone();
+    bad_neg["negative_prompt"] = json!("a".repeat(2049));
+    reject(&step, &bad_neg, "bad_neg");
+
+    let mut bad_text_flag = hybrid.clone();
+    bad_text_flag["no_onscreen_text"] = json!("true");
+    reject(&step, &bad_text_flag, "bad_text_flag");
+}

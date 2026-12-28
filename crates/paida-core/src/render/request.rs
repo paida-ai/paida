@@ -4,6 +4,9 @@
 use super::{
     Capability, Dimensions, Input, Profile, RequestExtras, Result, generation, normalize_param,
 };
+use crate::generation::{
+    AnchorStrength, MotionGuidance, RefImageRole, validate_negative_prompt,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +25,16 @@ pub struct ShotParameters {
     pub generate_audio: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_strength: Option<AnchorStrength>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_guidance: Option<MotionGuidance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negative_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_onscreen_text: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot_scale: Option<String>,
 }
 
 impl From<&super::Options> for ShotParameters {
@@ -32,6 +45,11 @@ impl From<&super::Options> for ShotParameters {
             seconds: input.seconds,
             generate_audio: input.generate_audio,
             seed: input.seed,
+            anchor_strength: input.anchor_strength,
+            motion_guidance: input.motion_guidance,
+            negative_prompt: input.negative_prompt.clone(),
+            no_onscreen_text: input.no_onscreen_text,
+            shot_scale: input.shot_scale.clone(),
         }
     }
 }
@@ -51,6 +69,12 @@ pub struct CreationRequest {
     pub size: Option<Dimensions>,
     pub seconds: Option<u32>,
     pub seed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negative_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_strength: Option<AnchorStrength>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_guidance: Option<MotionGuidance>,
 }
 
 /// The ordered stills (including the start in anchor mode) are provided by
@@ -58,9 +82,11 @@ pub struct CreationRequest {
 /// track of a moving reference in place of its explicitly selected audio.
 #[derive(Default)]
 pub struct CreationMedia {
+    pub first_frame: Option<Vec<u8>>,
     pub last_frame: Option<Vec<u8>>,
     pub videos: Vec<Vec<u8>>,
     pub audios: Vec<Vec<u8>>,
+    pub image_roles: Vec<RefImageRole>,
 }
 
 /// Internal snapshot only. Deliberately has no deserializer or MCP schema.
@@ -81,14 +107,41 @@ impl CreationRequest {
     ) -> Result<PreparedCreation> {
         self.aspect_ratio = normalize_param(self.aspect_ratio.as_deref(), "画幅比例", 32)?;
         self.resolution = normalize_param(self.resolution.as_deref(), "分辨率档位", 64)?;
+        self.negative_prompt =
+            validate_negative_prompt(self.negative_prompt.as_deref())?.map(str::to_owned);
+        // #16 memo: models that support motion guidance (e.g. Tela H3) default
+        // reference videos to `Balanced` (0.23mp) so 3D white-model pre-vis
+        // never pollutes textures unless the creator explicitly chooses `Full`.
+        if self.motion_guidance.is_none() && !media.videos.is_empty() {
+            let total_images = image_count
+                + usize::from(media.first_frame.is_some())
+                + usize::from(media.last_frame.is_some());
+            if let Ok(model) = profile.select_model(self.capability, self.model.as_deref())
+                && let Ok(Some(spec)) = profile.creation_spec_for_inputs(
+                    &model.id,
+                    self.capability,
+                    total_images,
+                    media.videos.len(),
+                    media.audios.len(),
+                )
+                && spec.supports_motion_guidance
+            {
+                self.motion_guidance = Some(MotionGuidance::Balanced);
+            }
+        }
         let mut extras = RequestExtras {
             model_override: self.model.clone(),
             aspect_ratio: self.aspect_ratio.clone(),
             resolution: self.resolution.clone(),
             generate_audio: self.generate_audio,
+            first_frame: media.first_frame,
             last_frame: media.last_frame,
             videos: media.videos,
             audios: media.audios,
+            negative_prompt: self.negative_prompt.clone(),
+            anchor_strength: self.anchor_strength,
+            motion_guidance: self.motion_guidance,
+            image_roles: media.image_roles,
             ..Default::default()
         };
         let mut workflow = generation::resolve_plan(
@@ -107,9 +160,13 @@ impl CreationRequest {
             self.aspect_ratio = plan.aspect_ratio.clone();
             self.resolution = plan.resolution.clone();
             self.generate_audio = plan.generate_audio;
+            self.anchor_strength = plan.anchor_strength;
+            self.motion_guidance = plan.motion_guidance;
             extras.aspect_ratio = self.aspect_ratio.clone();
             extras.resolution = self.resolution.clone();
             extras.generate_audio = self.generate_audio;
+            extras.anchor_strength = self.anchor_strength;
+            extras.motion_guidance = self.motion_guidance;
             // The only place a newly prepared shot acquires a routing pin.
             // This value comes from the local, trusted model catalogue.
             extras.flow = Some(plan.selection.clone());

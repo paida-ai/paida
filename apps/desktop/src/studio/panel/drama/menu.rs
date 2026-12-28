@@ -25,6 +25,8 @@ enum Action {
     Go(Menu),
     Character,
     Outfit,
+    AssetCard,
+    CreateVariant,
     Voice,
     Board(usize),
     Prompt(&'static str),
@@ -106,6 +108,8 @@ impl Action {
             Self::Style(style) => s.set_drama_style(style),
             Self::Character => s.open_character_card(id, tx),
             Self::Outfit => s.open_outfit_picker(id, tx),
+            Self::AssetCard => s.open_asset_card(id, tx),
+            Self::CreateVariant => s.open_variant_creator(id, tx),
             Self::Voice => s.open_character_audio(id, tx),
             Self::Board(index) => super::character::select_board(s, id, index, tx),
             Self::Go(next) => {
@@ -240,17 +244,28 @@ fn choices(s: &Studio, n: &Node, which: Menu) -> Vec<Entry> {
         Menu::Design if character => vec![
             E::new("person", "角色设定卡", Action::Character),
             E::new("wardrobe", "选择角色服化道", Action::Outfit),
+            E::new("lock", "编辑资产锁定卡", Action::AssetCard),
+            E::new("copy", "创建变体（换装/换态）", Action::CreateVariant),
             E::new("image", "参考图建角色", Action::Sources),
             E::new("wave", "添加角色音频", Action::Voice),
             E::new("pencil", "编辑提示词", Action::Inspect),
         ],
-        Menu::Design => vec![
-            E::new("image", "从本机上传", Action::Upload),
-            reference(),
-            E::new("pencil", "编辑提示词", Action::Inspect),
-            E::new("prompt-pen", "设计灵感", Action::Go(Menu::Ideas)),
-            E::new("shot-3d", "3D 预演", Action::Go(Menu::Stage)),
-        ],
+        Menu::Design => {
+            let mut entries = vec![
+                E::new("image", "从本机上传", Action::Upload),
+                reference(),
+                E::new("pencil", "编辑提示词", Action::Inspect),
+            ];
+            if super::is_asset_card_node(n) {
+                entries.push(E::new("lock", "编辑资产锁定卡", Action::AssetCard));
+                entries.push(E::new("copy", "创建变体（换装/换态）", Action::CreateVariant));
+            }
+            entries.extend([
+                E::new("prompt-pen", "设计灵感", Action::Go(Menu::Ideas)),
+                E::new("shot-3d", "3D 预演", Action::Go(Menu::Stage)),
+            ]);
+            entries
+        }
         Menu::Camera if !video => choices(s, n, Menu::Perspective),
         Menu::Perspective => vec![
             helps(
@@ -577,6 +592,8 @@ pub(in crate::studio::panel) fn panel(s: &Studio, n: &Node, which: Menu, bounds:
             Action::Copy => "node-copy-prompt".into(),
             Action::Fold => "fold-generator".into(),
             Action::Upload => "shot-import-source".into(),
+            Action::AssetCard => "shot-asset-card".into(),
+            Action::CreateVariant => "shot-create-variant".into(),
             Action::Model => "shot-model-settings".into(),
             Action::Generate => "image-generate".into(),
             _ => format!("{}-item-{i}", which.key()),

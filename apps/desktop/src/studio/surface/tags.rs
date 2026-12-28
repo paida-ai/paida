@@ -54,6 +54,7 @@ impl Picker {
                 asset_role: None,
                 paper: None,
                 tag: Some(tag),
+                ..Default::default()
             }));
         }
         tx.focus(&self.trigger(), false);

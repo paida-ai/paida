@@ -102,6 +102,7 @@ fn native_and_wire_media_commands_require_a_grant_and_respect_explicit_refusal()
                     generate_audio: None,
                     seed: None,
                     confirm,
+                    ..Default::default()
                 };
                 let op = if key == "video_generate" {
                     Operation::Generate(intent)

@@ -33,6 +33,7 @@ impl Shot {
             seconds: params.seconds,
             generate_audio: params.generate_audio,
             seed: self.seed,
+            ..Default::default()
         }
     }
 
@@ -80,9 +81,11 @@ impl Shot {
 
     pub fn media(&self) -> render::CreationMedia {
         render::CreationMedia {
+            first_frame: None,
             last_frame: self.last_frame.as_ref().map(|r| r.bytes.to_vec()),
             videos: self.bytes(RefKind::Video),
             audios: self.bytes(RefKind::Audio),
+            image_roles: Vec::new(),
         }
     }
 }

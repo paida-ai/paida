@@ -917,6 +917,7 @@ impl Session {
                     prompt: prompt_for_journal,
                     seed: actual_seed,
                     workflow,
+                    continuity: None,
                     text_sources: Vec::new(),
                     originals: vec![OriginalRef {
                         node_id: source_id,

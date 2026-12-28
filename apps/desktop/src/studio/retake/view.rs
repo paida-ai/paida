@@ -215,7 +215,52 @@ fn selected_line(ed: &Editor, w: f32) -> El {
     )
 }
 
-fn draft(ed: &Editor, w: f32, h: f32) -> El {
+fn toggle_chip(
+    key: &str,
+    title: &str,
+    tip: &str,
+    w: f32,
+    on: bool,
+    run: impl Fn(&mut Studio) + 'static,
+) -> El {
+    let fg = if on { tone::BLUE } else { tone::SECONDARY };
+    let chip = kit::action(key, tip, w, 28., move |s: &mut Studio, _| run(s))
+        .role("checkbox")
+        .checked(on)
+        .radius(radius::ELEMENT)
+        .fill(c(if on { tone::ACCENT_SOFT } else { tone::PAPER }))
+        .hover_fill(c(if on {
+            tone::ACCENT_ACTIVE
+        } else {
+            tone::ROW.hover
+        }))
+        .press_fill(c(tone::ROW.pressed))
+        .border(space::HAIR, c(if on { tone::BLUE } else { tone::EDGE }))
+        .child(
+            rune::row()
+                .size(w, 28.)
+                .px(space::XS)
+                .gap(space::XXS)
+                .items_center()
+                .child(if on {
+                    paida_ui::glyph::scaled("check", 12., tone::BLUE).shrink_by(0.)
+                } else {
+                    el().size(12., 12.)
+                        .radius(3.)
+                        .border(space::HAIR, c(tone::EDGE_STRONG))
+                        .shrink_by(0.)
+                })
+                .child(
+                    caption(title, font::CAPTION, font::MEDIUM, fg)
+                        .max_w((w - 28.).max(24.))
+                        .single_line()
+                        .truncate_fade(),
+                ),
+        );
+    paida_ui::hint::<Studio>(chip, key, tip)
+}
+
+fn draft(s: &Studio, ed: &Editor, w: f32, h: f32) -> El {
     let cell = (w - 12.) / 3.;
     let mut root = el()
         .size(w, h)
@@ -296,14 +341,80 @@ fn draft(ed: &Editor, w: f32, h: f32) -> El {
             )
         }
     }
+    let mut next_y = 104.;
+    if ed.guide == Guide::Reference {
+        root = root.child(
+            toggle_chip(
+                "retake-anchored-reference",
+                "同时锁定起/收幅锚点",
+                "在全能参考模式下同时锁定起/收幅构图，回画布可叠加锁定包与 3D 动作视频",
+                w,
+                ed.anchored_reference,
+                |s| {
+                    if let Some(e) = &mut s.retake {
+                        e.anchored_reference = !e.anchored_reference;
+                        e.dirty = true;
+                        e.error = None;
+                    }
+                },
+            )
+            .absolute(0., next_y),
+        );
+        next_y += 32.;
+    }
+    let pack_tip = match ed.master_pack_name(s) {
+        Some(name) => format!("继承原片锁定包「{name}」，保持角色、场景与道具连续性"),
+        None => "原片若绑定一致性锁定包，补拍草稿将自动继承".into(),
+    };
+    root = root
+        .child(
+            toggle_chip(
+                "retake-inherit-continuity",
+                "继承原片锁定包",
+                &pack_tip,
+                half,
+                ed.inherit_continuity,
+                |s| {
+                    if let Some(e) = &mut s.retake {
+                        e.inherit_continuity = !e.inherit_continuity;
+                        e.dirty = true;
+                        e.error = None;
+                    }
+                },
+            )
+            .absolute(0., next_y),
+        )
+        .child(
+            toggle_chip(
+                "retake-no-onscreen-text",
+                "防画面文字",
+                "启用防误生文字双保险，避免补拍画面误生字幕或标题文字",
+                half,
+                ed.no_onscreen_text,
+                |s| {
+                    if let Some(e) = &mut s.retake {
+                        e.no_onscreen_text = !e.no_onscreen_text;
+                        e.dirty = true;
+                        e.error = None;
+                    }
+                },
+            )
+            .absolute(half + 8., next_y),
+        );
+    next_y += 33.;
     let tip = match ed.guide {
         Guide::Pair => "点帧号可切换到相邻画面。请避开跨场切镜。",
+        Guide::Reference if ed.anchored_reference => {
+            "锁定起/收幅构图，回画布可叠加锁定包与 3D 动作视频。"
+        }
         Guide::Reference => "画面只供参考，回画布可再添加人物或动作。",
         Guide::First => "约束起幅，接下来的动作由提示词引导。",
     };
-    root.child(text(tip, font::CAPTION, tone::LESS, w).absolute(0., 109.))
-        .child(heading("补拍要求", w).absolute(0., 142.))
-        .child(field(ed, Field::Prompt, w, (h - 170.).max(60.)).absolute(0., 169.))
+    root.child(text(tip, font::CAPTION, tone::LESS, w).absolute(0., next_y))
+        .child(heading("补拍要求", w).absolute(0., next_y + 22.))
+        .child(
+            field(ed, Field::Prompt, w, (h - next_y - 46.).max(48.)).absolute(0., next_y + 46.),
+        )
 }
 fn assembly(s: &Studio, ed: &Editor, w: f32, h: f32) -> El {
     let options = ed.available(s);
@@ -430,7 +541,7 @@ fn side(s: &Studio, ed: &Editor, w: f32, h: f32) -> El {
     let y = pad + 117.;
     let bottom = h - y - pad;
     let section = if ed.page == Page::Prepare {
-        draft(ed, inner, bottom)
+        draft(s, ed, inner, bottom)
     } else {
         assembly(s, ed, inner, bottom)
     };

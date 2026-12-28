@@ -304,6 +304,7 @@ fn prompt_input_or_generation_origin_auto_expands_on_selection() {
                     text_reference_ids: Vec::new(),
                     workflow: None,
                     seed: Some(7),
+                    continuity: None,
                 };
                 if kind == Kind::Image {
                     attach_imported_image(ui, generated, "generated.jpg");

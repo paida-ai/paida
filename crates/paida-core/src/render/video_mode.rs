@@ -105,6 +105,41 @@ pub fn capability_for_request(
     audio_count: usize,
     video_mode: Option<VideoMode>,
 ) -> Result<Capability> {
+    capability_for_request_with_anchors(
+        services,
+        service_id,
+        model,
+        kind,
+        image_count,
+        false,
+        false,
+        video_count,
+        audio_count,
+        video_mode,
+    )
+}
+
+/// Resolve generation capability with optional explicit start/end anchor frames
+/// (supporting anchored `ReferenceToVideo` alongside `FirstLastFrame`).
+#[allow(clippy::too_many_arguments)]
+pub fn capability_for_request_with_anchors(
+    services: &Catalogue,
+    service_id: Option<&str>,
+    model: Option<&str>,
+    kind: Kind,
+    image_count: usize,
+    has_first_frame: bool,
+    has_last_frame: bool,
+    video_count: usize,
+    audio_count: usize,
+    video_mode: Option<VideoMode>,
+) -> Result<Capability> {
+    if has_last_frame && !has_first_frame {
+        return Err("指定尾帧锚点前必须先指定首帧锚点".into());
+    }
+    if (has_first_frame || has_last_frame) && kind != Kind::Video {
+        return Err("起收幅锚点仅适用于视频节点".into());
+    }
     let has_av = video_count != 0 || audio_count != 0;
     if has_av {
         if kind != Kind::Video || video_mode == Some(VideoMode::FirstLastFrame) {
@@ -115,7 +150,15 @@ pub fn capability_for_request(
         }
         return Ok(Capability::ReferenceToVideo);
     }
-    let cap = capability_for(kind, image_count, video_mode)?;
+    if has_first_frame && video_mode != Some(VideoMode::FirstLastFrame) {
+        return Ok(Capability::ReferenceToVideo);
+    }
+    let effective_images = if video_mode == Some(VideoMode::FirstLastFrame) && has_first_frame {
+        image_count + usize::from(has_first_frame) + usize::from(has_last_frame)
+    } else {
+        image_count
+    };
+    let cap = capability_for(kind, effective_images, video_mode)?;
     if kind == Kind::Video && image_count > 0 && video_mode != Some(VideoMode::FirstLastFrame) {
         let refs = services.resolve_model(Capability::ReferenceToVideo, service_id, model);
         if image_count == 1 && video_mode == Some(VideoMode::Reference) {

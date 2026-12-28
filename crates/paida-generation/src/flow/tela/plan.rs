@@ -101,6 +101,15 @@ impl TelaModel {
                 ));
             }
         }
+        let [max_images, max_videos, _] = self.limits(p, m);
+        let supports_anchored_reference =
+            cap == Capability::ReferenceToVideo && max_images >= 1;
+        let supports_anchor_strength = matches!(
+            cap,
+            Capability::ImageToVideo | Capability::FirstLastFrame
+        ) || supports_anchored_reference;
+        let supports_motion_guidance =
+            cap == Capability::ReferenceToVideo && max_videos >= 1;
         let mut spec = CreationSpec {
             capability: cap,
             dimensions: Some(formats[0].dimensions()),
@@ -113,6 +122,11 @@ impl TelaModel {
             timing: if video { Timing::H3 } else { Timing::Fixed },
             seed_bound: true,
             slots: self.slots(p, m, cap),
+            supports_anchored_reference,
+            supports_negative_prompt: true,
+            supports_anchor_strength,
+            supports_motion_guidance,
+            cfg_active: self.cfg_active(),
         };
         spec.apply_model_limits(m)?;
         if !video && !m.image_profiles.is_empty() {
@@ -240,11 +254,38 @@ pub(crate) fn resolve(
     if profile.driver != Driver::Tela || extra.flow.as_ref().is_some_and(|v| *v != selection()) {
         return Err("模型的转换方案已改变，请重新选择模型".into());
     }
-    if extra.last_frame.is_some() && cap != Capability::FirstLastFrame {
-        return Err("尾帧图片只可用于首尾帧模式".into());
+    validate_options(profile)?;
+    if mapping.cfg_active() {
+        validate_cfg_options(profile)?;
+    }
+    let has_first = extra.first_frame.is_some();
+    let has_last = extra.last_frame.is_some();
+    if has_first && cap != Capability::ReferenceToVideo {
+        return Err("仅全能参考模式可通过首帧锚点与参考素材组合".into());
+    }
+    if has_last && cap == Capability::ReferenceToVideo && !has_first {
+        return Err("全能参考模式下指定尾帧锚点前必须先指定首帧锚点".into());
+    }
+    if has_last && !matches!(cap, Capability::FirstLastFrame | Capability::ReferenceToVideo) {
+        return Err("尾帧图片只可用于首尾帧或带起幅锚点的全能参考模式".into());
+    }
+    if !extra.image_roles.is_empty() && extra.image_roles.len() != count {
+        return Err("参考图角色数量必须与参考图数量一致".into());
+    }
+    let req_neg = validate_negative_prompt(extra.negative_prompt.as_deref())?;
+    let default_neg = validate_negative_prompt(Some(&mapping.default_negative_prompt))?;
+    let has_anchors = matches!(cap, Capability::ImageToVideo | Capability::FirstLastFrame)
+        || (cap == Capability::ReferenceToVideo && has_first);
+    if extra.anchor_strength.is_some() && !has_anchors {
+        return Err("起收幅保护力度仅在指定首帧或首尾帧锚点时有效".into());
+    }
+    if extra.motion_guidance.is_some()
+        && (cap != Capability::ReferenceToVideo || extra.videos.is_empty())
+    {
+        return Err("动作视频引导模式仅在携带参考视频时有效".into());
     }
     let images = count
-        .checked_add(usize::from(extra.last_frame.is_some()))
+        .checked_add(usize::from(has_first) + usize::from(has_last))
         .ok_or("参考图片数量超出限制")?;
     mapping.counts(
         profile,
@@ -269,8 +310,12 @@ pub(crate) fn resolve(
     model.check_workflow_output(cap, seconds, Some(format))?;
     let generate_audio = mapping.output_audio(&spec, extra.generate_audio, extra.audios.len())?;
     media::validate_tela_media(extra, false)?;
-    if let Some(tail) = extra.last_frame.as_deref().filter(|x| !x.is_empty()) {
-        media::validate_reference_image(tail)?;
+    for frame in [&extra.first_frame, &extra.last_frame]
+        .into_iter()
+        .flatten()
+        .filter(|x| !x.is_empty())
+    {
+        media::validate_reference_image(frame)?;
     }
     let labels = spec
         .parameters
@@ -282,6 +327,8 @@ pub(crate) fn resolve(
         .iter()
         .map(|p| (p.key.clone(), p.default.clone()))
         .collect();
+    let cfg_active = mapping.cfg_active();
+    let negative_prompt_active = req_neg.is_some() || default_neg.is_some() || cfg_active;
     Ok(WorkflowPlan {
         selection: selection(),
         label: "Tela H3".into(),
@@ -301,6 +348,11 @@ pub(crate) fn resolve(
                 ReferenceAudioUse::Guide
             },
         ),
+        anchored_reference: cap == Capability::ReferenceToVideo && has_first,
+        anchor_strength: extra.anchor_strength,
+        motion_guidance: extra.motion_guidance,
+        negative_prompt_active,
+        cfg_active,
         seed: None,
         seed_fixed: false,
         seed_min: Some(1),

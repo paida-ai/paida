@@ -45,6 +45,7 @@ pub(super) fn slot_capacity(pw: f32, side: f32) -> usize {
 
 /// Partition `total_refs` valid incoming edges into directly visible thumbnails
 /// and an optional last-slot `+N` overflow trigger.
+#[cfg(test)]
 pub(super) fn plan_strip(pw: f32, side: f32, total_refs: usize) -> StripPlan {
     let capacity = slot_capacity(pw, side);
     if capacity == 0 {
@@ -90,6 +91,7 @@ pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compa
     let refs_first = s.ordinary_media(n);
     let mut refs = row()
         .key("node-reference-strip")
+        .instant_changes()
         .gap(SLOT_GAP)
         .items_center()
         .absolute(if s.drama_canvas() { 21. } else { STRIP_LEFT }, y);
@@ -97,8 +99,67 @@ pub(super) fn strip(s: &Studio, n: &Node, pw: f32, side: f32, large: bool, compa
         refs = refs.child(add_button(id, media_target, side, large, s.drama_canvas()));
     }
 
+    let pack_items = if media_target {
+        super::anchors::pack_thumbs(s, n, side)
+    } else {
+        Vec::new()
+    };
+    let pack_ids: Vec<Id> = pack_items.iter().map(|(pid, _)| *pid).collect();
+    let (anchor_first, anchor_last) = if n.kind == Kind::Video {
+        super::anchors::resolve_reference_anchors(s, id)
+    } else {
+        (None, None)
+    };
     let mut valid_refs = s.session.board.inputs(id);
-    let plan = plan_strip(pw, side, valid_refs.len());
+    valid_refs.retain(|from| {
+        !pack_ids.contains(from)
+            && Some(*from) != anchor_first
+            && Some(*from) != anchor_last
+    });
+    let manual_img_count = valid_refs
+        .iter()
+        .filter(|fid| s.board.get(**fid).is_some_and(|v| v.kind == Kind::Image))
+        .count();
+    let anchor_els = super::anchors::anchor_slots(
+        s,
+        n,
+        side,
+        large,
+        pack_items.len() + manual_img_count,
+    );
+    let anchor_count = anchor_els.len();
+    let total_cap = slot_capacity(pw, side);
+    for ael in anchor_els {
+        refs = refs.child(ael);
+    }
+    let show_packs = pack_items
+        .len()
+        .min(total_cap.saturating_sub(anchor_count));
+    let hidden_packs = pack_items.len().saturating_sub(show_packs);
+    for (_, pel) in pack_items.into_iter().take(show_packs) {
+        refs = refs.child(pel);
+    }
+    let remaining_cap = total_cap.saturating_sub(anchor_count + show_packs);
+    let plan = if remaining_cap == 0 {
+        StripPlan {
+            capacity: 0,
+            visible: 0,
+            hidden: valid_refs.len() + hidden_packs,
+        }
+    } else if valid_refs.len() + hidden_packs <= remaining_cap {
+        StripPlan {
+            capacity: remaining_cap,
+            visible: valid_refs.len(),
+            hidden: hidden_packs,
+        }
+    } else {
+        let visible = remaining_cap - 1;
+        StripPlan {
+            capacity: remaining_cap,
+            visible,
+            hidden: valid_refs.len().saturating_sub(visible) + hidden_packs,
+        }
+    };
     let ordered = if refs_first {
         super::shot::ordered_references(s, n)
     } else {

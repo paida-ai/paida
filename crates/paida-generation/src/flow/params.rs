@@ -187,6 +187,7 @@ impl WorkflowParameter {
             || matches!(
                 self.key.as_str(),
                 "prompt"
+                    | "negative_prompt"
                     | "width"
                     | "height"
                     | "frames"

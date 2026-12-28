@@ -1,5 +1,7 @@
 //! Snapshot project inputs before dispatch. Adapters never see a filesystem path.
 //! Returned bytes pass through the same validation as imported media.
+mod consistency;
+pub use consistency::ANTI_TEXT_NEGATIVE_BASELINE;
 mod execute;
 mod picture;
 pub use picture::PictureOptions;
@@ -15,10 +17,13 @@ mod texts;
 pub mod video_mode;
 pub use mentions::{
     audio_mention, audio_mentions, has_image_mentions, image_mention, image_mentions,
-    mentioned_images, video_mention, video_mentions, workflow_prompt,
+    mentioned_images, video_mention, video_mentions, workflow_prompt, workflow_prompt_with_anchors,
 };
 pub use references::{WorkflowTrace, prepare_reference_audio, prepare_reference_video};
-pub use video_mode::{VideoMode, capability_for, capability_for_request, capability_for_services};
+pub use video_mode::{
+    VideoMode, capability_for, capability_for_request, capability_for_request_with_anchors,
+    capability_for_services,
+};
 
 use crate::{
     Session,
@@ -33,7 +38,6 @@ use crate::{
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
     fs::{self, File},
     io::{Cursor, Write},
     path::{Path, PathBuf},
@@ -52,6 +56,9 @@ pub struct Options {
     pub service_id: Option<String>,
     pub model: Option<String>,
     pub references: Option<Vec<Id>>,
+    /// Optional start/end anchor frame node IDs for anchored ReferenceToVideo (or FirstLastFrame).
+    pub first_frame_id: Option<Id>,
+    pub last_frame_id: Option<Id>,
     /// Independently ordered tracks. Never infer these from canvas links.
     pub video_reference_ids: Vec<Id>,
     pub audio_reference_ids: Vec<Id>,
@@ -65,6 +72,18 @@ pub struct Options {
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
     pub generate_audio: Option<bool>,
+    /// Project-wide continuity lock pack ID.
+    pub continuity_pack_id: Option<Id>,
+    /// Start/end anchor adherence strength (`strict` / `balanced` / `loose`).
+    pub anchor_strength: Option<generation::AnchorStrength>,
+    /// Motion video guidance mode (`balanced` / `semantic_only` / `full`).
+    pub motion_guidance: Option<generation::MotionGuidance>,
+    /// Shot-level negative prompt (<= 2048 UTF-8 bytes).
+    pub negative_prompt: Option<String>,
+    /// Anti-onscreen-text hygiene toggle (`None` = inherit pack or off).
+    pub no_onscreen_text: Option<bool>,
+    /// Shot framing / scale tag (e.g. `近景`, `中景`, `全景`, `特写`).
+    pub shot_scale: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Origin {
@@ -80,6 +99,9 @@ pub struct Origin {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub text_reference_ids: Vec<Id>,
     pub seed: Option<u32>,
+    /// Immutable continuity & motion control provenance for this take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity: Option<Box<crate::continuity::ContinuityTrace>>,
 }
 pub(crate) struct Plan {
     pub node: Id,
@@ -88,14 +110,22 @@ pub(crate) struct Plan {
     pub capability: Capability,
     pub prompt: String,
     pub(crate) wire_prompt: String,
+    pub(crate) wire_negative_prompt: Option<String>,
     /// Typed workflows and reviewed director proposals send exactly the
     /// selected bytes. Legacy, unreviewed plans keep lazy image loading.
     pub(crate) frozen: Option<Vec<Vec<u8>>>,
-    assets: references::MediaSelection,
+    pub(crate) assets: references::MediaSelection,
     pub(crate) workflow: Option<generation::WorkflowPlan>,
     requested: ShotParameters,
     text_reference_chars: usize,
     pub originals: Vec<(Id, PathBuf)>,
+    pub(crate) image_roles: Vec<generation::RefImageRole>,
+    pub(crate) first_frame: Option<(Id, PathBuf)>,
+    pub(crate) last_frame: Option<(Id, PathBuf)>,
+    pub(crate) pack_asset_ids: Vec<Id>,
+    pub(crate) no_onscreen_text: bool,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) continuity: Option<Box<crate::continuity::ContinuityTrace>>,
     pub prior: Option<PathBuf>,
     pub previous_prompt: String,
     pub options: Options,
@@ -112,7 +142,7 @@ pub(crate) struct Generated {
 }
 pub(crate) enum Returned {
     Image(PathBuf, [f32; 2]),
-    Video(Clip),
+    Video(Box<Clip>),
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Estimate {
@@ -121,6 +151,10 @@ pub struct Estimate {
     pub service_id: String,
     pub model: Option<String>,
     pub reference_ids: Vec<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_frame_id: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_frame_id: Option<Id>,
     pub video_reference_ids: Vec<Id>,
     pub audio_reference_ids: Vec<Id>,
     #[serde(skip)]
@@ -139,6 +173,28 @@ pub struct Estimate {
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
     pub generate_audio: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuity_pack_id: Option<Id>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pack_asset_ids: Vec<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor_strength: Option<generation::AnchorStrength>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion_guidance: Option<generation::MotionGuidance>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub negative_prompt_active: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cfg_active: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_onscreen_text: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shot_scale: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub wire_prompt: String,
+    #[serde(skip)]
+    pub wire_negative_prompt: Option<String>,
     pub estimate: Option<generation::provider_js::Quote>,
     pub charge: &'static str,
 }
@@ -268,38 +324,22 @@ impl Session {
         if n.kind != kind || n.camera().is_some() {
             return Err("生成任务与节点类型不匹配".into());
         }
-        let ids = options.references.clone().unwrap_or_else(|| {
-            if !options.video_reference_ids.is_empty() || !options.audio_reference_ids.is_empty() {
-                Vec::new()
-            } else {
-                self.linked_images(id)
-            }
-        });
-        let mut seen = BTreeSet::new();
-        let mut originals = Vec::new();
-        for &i in &ids {
-            if !seen.insert(i) {
-                return Err("请勿重复引用同一张图片".into());
-            }
-            let item = self.node(i)?;
-            let path = item.image.as_ref().ok_or("参考节点没有图片")?;
-            if !self.root.join(path).is_file() {
-                return Err("参考图片缺失，未提交".into());
-            }
-            originals.push((i, path.clone()));
-        }
+        let resolved = self.resolve_consistency_inputs(id, kind, &options)?;
+        let ids: Vec<Id> = resolved.originals.iter().map(|(i, _)| *i).collect();
         let mode = options.video_mode;
         if mode == Some(VideoMode::FirstLastFrame)
             && (has_image_mentions(prompt) || mentions::has_av_mentions(prompt))
         {
             return Err("首尾帧模式不使用 @图片 标记，请移除标记或切回全能参考".into());
         }
-        let cap = capability_for_request(
+        let cap = capability_for_request_with_anchors(
             &self.services,
             options.service_id.as_deref(),
             options.model.as_deref(),
             kind,
-            originals.len(),
+            resolved.originals.len(),
+            resolved.first_frame.is_some(),
+            resolved.last_frame.is_some(),
             options.video_reference_ids.len(),
             options.audio_reference_ids.len(),
             mode,
@@ -310,14 +350,20 @@ impl Session {
             options.service_id.as_deref(),
             options.model.as_deref(),
         )?;
-        let split_last = cap == Capability::FirstLastFrame && originals.len() == 2;
-        let count = originals.len() - usize::from(split_last);
+        let split_last = cap == Capability::FirstLastFrame && resolved.originals.len() == 2;
+        let count = resolved.originals.len() - usize::from(split_last);
+        let first_id = resolved.first_frame.as_ref().map(|(i, _)| *i);
+        let last_id = resolved.last_frame.as_ref().map(|(i, _)| *i);
         // Choose the model before interpreting the content. Incoming requests
         // have no graph selector, provider keys, or executable expressions.
         let routed = profile.has_model_routes(&active_model);
         let mut assets = references::MediaSelection::default();
         let text = if routed {
-            if options.references.is_none() && !ids.is_empty() {
+            if options.references.is_none()
+                && resolved.pack_asset_ids.is_empty()
+                && resolved.first_frame.is_none()
+                && !ids.is_empty()
+            {
                 return Err("请按角色显式选择要发送的图片，不使用图片时请传入空列表".into());
             }
             let text = self.workflow_media_prompt(
@@ -325,10 +371,18 @@ impl Session {
                 prompt,
                 &options.text_reference_ids,
                 &ids,
+                &resolved.pack_asset_ids,
+                first_id,
+                last_id,
                 &options.video_reference_ids,
                 &options.audio_reference_ids,
             )?;
-            assets = self.workflow_assets(&options, &originals)?;
+            assets = self.workflow_assets(
+                &options,
+                &resolved.originals,
+                resolved.first_frame.as_ref(),
+                resolved.last_frame.as_ref(),
+            )?;
             text
         } else {
             if !options.video_reference_ids.is_empty() || !options.audio_reference_ids.is_empty() {
@@ -339,24 +393,54 @@ impl Session {
                 prompt,
                 &options.text_reference_ids,
                 &ids,
+                &resolved.pack_asset_ids,
                 profile.driver,
             )?
         };
+        let total_images = resolved.originals.len()
+            + usize::from(resolved.first_frame.is_some())
+            + usize::from(resolved.last_frame.is_some());
+        let mut compiled = self.compile_consistency(
+            &resolved,
+            profile,
+            &active_model,
+            cap,
+            text.wire,
+            &options,
+            total_images,
+            options.video_reference_ids.len(),
+            options.audio_reference_ids.len(),
+        )?;
         let request = CreationRequest {
             capability: cap,
             model: (!active_model.is_empty()).then(|| active_model.clone()),
-            prompt: text.wire,
+            prompt: compiled.wire_prompt,
             size: options.size,
             seconds: options.seconds,
             aspect_ratio: options.aspect_ratio.clone(),
             resolution: options.resolution.clone(),
             generate_audio: options.generate_audio,
             seed: options.seed,
+            negative_prompt: compiled.wire_negative_prompt.clone(),
+            anchor_strength: options.anchor_strength,
+            motion_guidance: options.motion_guidance,
         };
         let media = CreationMedia {
-            last_frame: split_last.then(Vec::new),
+            first_frame: if resolved.first_frame.is_some() {
+                Some(assets.first_frame.take().unwrap_or_default())
+            } else {
+                None
+            },
+            last_frame: if split_last {
+                Some(Vec::new())
+            } else if resolved.last_frame.is_some() {
+                Some(assets.last_frame.take().unwrap_or_default())
+            } else {
+                None
+            },
             videos: std::mem::take(&mut assets.videos),
             audios: std::mem::take(&mut assets.audios),
+            image_roles: compiled.image_roles.clone(),
         };
         let PreparedCreation {
             request,
@@ -377,6 +461,8 @@ impl Session {
         normalized.size = request.size;
         normalized.seconds = request.seconds;
         normalized.generate_audio = request.generate_audio;
+        normalized.anchor_strength = request.anchor_strength;
+        normalized.motion_guidance = request.motion_guidance;
         if routed {
             normalized.video_mode = match cap {
                 Capability::FirstLastFrame | Capability::ImageToVideo => {
@@ -386,6 +472,25 @@ impl Session {
                 _ => None,
             };
         }
+        if request.motion_guidance.is_some() || request.anchor_strength.is_some() {
+            let trace = compiled
+                .trace
+                .get_or_insert_with(|| Box::new(crate::continuity::ContinuityTrace::default()));
+            trace.motion_guidance = request.motion_guidance;
+            trace.anchor_strength = request.anchor_strength;
+        }
+        assets.first_frame = if resolved.first_frame.is_some() {
+            extras.first_frame
+        } else {
+            None
+        };
+        assets.last_frame = if split_last {
+            None
+        } else if resolved.last_frame.is_some() {
+            extras.last_frame
+        } else {
+            None
+        };
         assets.videos = extras.videos;
         assets.audios = extras.audios;
         Ok(Plan {
@@ -394,11 +499,19 @@ impl Session {
             profile: profile.clone(),
             active_model,
             capability: cap,
-            originals,
+            originals: resolved.originals,
+            image_roles: compiled.image_roles,
+            first_frame: resolved.first_frame,
+            last_frame: resolved.last_frame,
+            pack_asset_ids: resolved.pack_asset_ids,
+            no_onscreen_text: resolved.no_onscreen_text,
+            warnings: compiled.warnings,
+            continuity: compiled.trace,
             prior: n.image.clone(),
             previous_prompt: n.prompt.clone(),
             prompt: prompt.into(),
             wire_prompt: request.prompt,
+            wire_negative_prompt: request.negative_prompt,
             frozen: workflow
                 .as_ref()
                 .map(|_| std::mem::take(&mut assets.images)),
@@ -424,6 +537,9 @@ impl Plan {
         let p = self;
         let size = p.dimensions();
         let seconds = p.seconds();
+        let image_count = p.originals.len()
+            + usize::from(p.first_frame.is_some())
+            + usize::from(p.last_frame.is_some());
         let estimate = quote_for(
             &p.profile,
             &p.active_model,
@@ -432,7 +548,7 @@ impl Plan {
             p.options.resolution.as_deref(),
             seconds,
             p.options.generate_audio,
-            p.originals.len(),
+            image_count,
             false,
         )?;
         let charge = if estimate.is_some() {
@@ -440,12 +556,29 @@ impl Plan {
         } else {
             "由外部服务计费，拍嗒无法预估金额"
         };
+        let first_frame_id = p
+            .first_frame
+            .as_ref()
+            .map(|(id, _)| *id)
+            .or(p.options.first_frame_id);
+        let last_frame_id = p
+            .last_frame
+            .as_ref()
+            .map(|(id, _)| *id)
+            .or(p.options.last_frame_id);
+        let negative_prompt_active = p
+            .workflow
+            .as_ref()
+            .map_or(p.wire_negative_prompt.is_some(), |w| w.negative_prompt_active);
+        let cfg_active = p.workflow.as_ref().is_some_and(|w| w.cfg_active);
         Ok(Estimate {
             node_id: p.node,
             capability: p.capability,
             service_id: p.profile.id.clone(),
             model: (!p.active_model.is_empty()).then(|| p.active_model.clone()),
             reference_ids: p.originals.iter().map(|(id, _)| *id).collect(),
+            first_frame_id,
+            last_frame_id,
             video_reference_ids: p.options.video_reference_ids.clone(),
             audio_reference_ids: p.options.audio_reference_ids.clone(),
             workflow: p.workflow.clone(),
@@ -459,6 +592,21 @@ impl Plan {
             aspect_ratio: p.options.aspect_ratio.clone(),
             resolution: p.options.resolution.clone(),
             generate_audio: p.options.generate_audio,
+            continuity_pack_id: p.options.continuity_pack_id,
+            pack_asset_ids: p.pack_asset_ids.clone(),
+            anchor_strength: p.options.anchor_strength,
+            motion_guidance: p.options.motion_guidance,
+            negative_prompt_active,
+            cfg_active,
+            no_onscreen_text: p.no_onscreen_text,
+            shot_scale: p
+                .continuity
+                .as_deref()
+                .and_then(|c| c.shot_scale.clone())
+                .or_else(|| p.options.shot_scale.clone()),
+            warnings: p.warnings.clone(),
+            wire_prompt: p.wire_prompt.clone(),
+            wire_negative_prompt: p.wire_negative_prompt.clone(),
             estimate,
             charge,
         })
@@ -476,7 +624,7 @@ impl Session {
         if current.image != data.prior
             || data.originals.iter().any(|(id, file)| {
                 self.board
-                    .get(*id)
+                    .project_node(*id)
                     .is_none_or(|n| !data.origin.source_matches(n, &self.root, file))
             })
         {
@@ -505,7 +653,7 @@ impl Session {
                     n.size = [w, w / a];
                 }
                 self.jobs.ready_posters.push(clip.file.clone());
-                if !n.roll.receive(clip) {
+                if !n.roll.receive(*clip) {
                     return Err("回片已登记".into());
                 }
                 self.board.put(n);
@@ -570,7 +718,7 @@ impl Session {
             if current.image != data.prior
                 || data.originals.iter().any(|(id, file)| {
                     self.board
-                        .get(*id)
+                        .project_node(*id)
                         .is_none_or(|n| !data.origin.source_matches(n, &self.root, file))
                 })
             {
@@ -606,7 +754,7 @@ impl Session {
                 n.shot = data.origin.initial_video_draft();
                 clip.generation = Some(data.origin);
                 self.jobs.ready_posters.push(clip.file.clone());
-                n.roll.receive(clip);
+                n.roll.receive(*clip);
                 Some(take)
             }
             Returned::Image(file, _) => {
@@ -654,7 +802,7 @@ pub(crate) fn materialize_media(
 ) -> Result<Returned> {
     imagery::check(stop)?;
     if cap.video() {
-        Ok(Returned::Video(video(root, bytes, take, stop)?))
+        Ok(Returned::Video(Box::new(video(root, bytes, take, stop)?)))
     } else {
         let img = decode(bytes)?;
         let size = imagery::display_size(img.width(), img.height(), 300.);

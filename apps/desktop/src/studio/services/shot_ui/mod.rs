@@ -1,11 +1,13 @@
 //! One set of shot controls across standalone creation, canvas and director.
 //! Editors keep *only* explicit shot overrides. Model defaults are read at
 //! display and preparation time and never materialized in the editable draft.
+pub(in crate::studio) mod continuity;
 mod controls;
 #[cfg(test)]
 pub(in crate::studio) mod fixtures;
 mod wire;
-pub(in crate::studio) use controls::panel;
+pub(in crate::studio) use continuity::ContinuityContext;
+pub(in crate::studio) use controls::{panel, panel_with_continuity};
 pub(in crate::studio::services) use wire::wire_sheet;
 
 use super::MediaTuple;
@@ -24,6 +26,7 @@ pub(in crate::studio) fn parameters(tuple: MediaTuple, seed: Option<u32>) -> Sho
         seconds: tuple.seconds,
         generate_audio: tuple.generate_audio,
         seed,
+        ..Default::default()
     }
 }
 
@@ -331,6 +334,32 @@ pub(in crate::studio) fn plan_lines(plan: &WorkflowPlan) -> Vec<String> {
             (true, Some(ReferenceAudioUse::Soundtrack)) => "成片音轨开启 · 沿用原声",
         };
         lines.push(sound.into());
+    }
+    let mut extra = Vec::new();
+    if plan.anchored_reference {
+        extra.push("全能参考 + 起收幅锚定");
+    }
+    if let Some(strength) = plan.anchor_strength {
+        extra.push(match strength {
+            paida_generation::AnchorStrength::Strict => "起收幅严格",
+            paida_generation::AnchorStrength::Balanced => "起收幅自然",
+            paida_generation::AnchorStrength::Loose => "起收幅宽松",
+        });
+    }
+    if let Some(motion) = plan.motion_guidance {
+        extra.push(match motion {
+            paida_generation::MotionGuidance::Balanced => "动作引导 0.23MP",
+            paida_generation::MotionGuidance::SemanticOnly => "纯动作语义",
+            paida_generation::MotionGuidance::Full => "动作完整画面",
+        });
+    }
+    if plan.cfg_active {
+        extra.push("CFG 负向引导已开");
+    } else if plan.negative_prompt_active {
+        extra.push("已附负向词（未开 CFG）");
+    }
+    if !extra.is_empty() {
+        lines.push(extra.join(" · "));
     }
     lines
 }

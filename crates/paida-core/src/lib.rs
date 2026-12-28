@@ -1,6 +1,7 @@
 //! A single owner for one Paida project. No window, display or transport dependencies.
 pub mod audio;
 pub mod canvas;
+pub mod continuity;
 pub mod director;
 pub mod writing;
 pub use paida_runtime::director_step;

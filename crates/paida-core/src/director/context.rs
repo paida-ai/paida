@@ -262,7 +262,7 @@ fn prepare(
             kind: kind.to_owned(),
             version: version.clone(),
         });
-        let mut data = build_ref_data_entry(node, root, kind, &version, has_asset, image_attached);
+        let mut data = build_ref_data_entry(node, board, root, kind, &version, has_asset, image_attached);
         if sequence && image_attached {
             // Protocol image blocks contain only MIME and bytes. Number the
             // matching DATA rows explicitly, starting with the first image.
@@ -390,7 +390,7 @@ fn fingerprint_and_image(
         },
     };
 
-    let payload = serde_json::to_vec(&json!({
+    let mut doc = json!({
         "domain": "paida-director-ref-v1",
         "id": node.id,
         "kind": kind,
@@ -398,8 +398,12 @@ fn fingerprint_and_image(
         "title": node.title,
         "prompt": node.prompt,
         "asset": asset_meta,
-    }))
-    .map_err(|_| "无法计算引用指纹".to_owned())?;
+    });
+    let cont = crate::continuity::summary::ref_continuity_fingerprint(node);
+    if !cont.is_null() {
+        doc["continuity"] = cont;
+    }
+    let payload = serde_json::to_vec(&doc).map_err(|_| "无法计算引用指纹".to_owned())?;
     Ok((
         format!("sha256:{}", sha256_hex(&payload)),
         loaded_image,
@@ -569,6 +573,7 @@ fn prepare_chat_image(bytes: &[u8], label: &str) -> Result<ChatImage, String> {
 
 fn build_ref_data_entry(
     node: &Node,
+    board: &Board,
     root: &Path,
     kind: &str,
     version: &str,
@@ -585,6 +590,7 @@ fn build_ref_data_entry(
     if let Some(label) = super::generation::visual_label(node) {
         obj.insert("generation_reference".into(), json!(label));
     }
+    crate::continuity::summary::append_ref_continuity(node, board, &mut obj);
     match node.kind {
         Kind::Image => {
             obj.insert("has_image".into(), json!(has_asset));

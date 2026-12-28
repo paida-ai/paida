@@ -97,9 +97,18 @@ impl Session {
         call_id: &str,
     ) -> Result<bool> {
         let (_, _, intent) = self.generation_context(thread_id, message_id, call_id)?;
+        let pack_has_media = intent.continuity_pack_id.is_some_and(|pid| {
+            self.board
+                .continuity_packs
+                .get(&pid)
+                .is_some_and(|pack| !pack.ordered_assets().is_empty())
+        });
         Ok(!intent.reference_ids.is_empty()
+            || intent.first_frame_id.is_some()
+            || intent.last_frame_id.is_some()
             || !intent.video_reference_ids.is_empty()
-            || !intent.audio_reference_ids.is_empty())
+            || !intent.audio_reference_ids.is_empty()
+            || pack_has_media)
     }
 
     /// Generate a local, expiring quote. Only the opaque handle and bounded
@@ -192,7 +201,17 @@ impl Session {
             }
             if let Some(parameters) = &choice.parameters {
                 let object = updated.as_object_mut().ok_or("生成提案无效")?;
-                for key in ["aspect_ratio", "resolution", "seconds", "generate_audio"] {
+                for key in [
+                    "aspect_ratio",
+                    "resolution",
+                    "seconds",
+                    "generate_audio",
+                    "anchor_strength",
+                    "motion_guidance",
+                    "negative_prompt",
+                    "no_onscreen_text",
+                    "shot_scale",
+                ] {
                     object.remove(key);
                 }
                 let serde_json::Value::Object(mut replacement) =
@@ -295,22 +314,63 @@ impl Session {
             }
         };
 
-        let mut files = Vec::new();
+        let mut validated_images = std::collections::BTreeMap::<Id, Vec<u8>>::new();
         let mut left = MAX_REFERENCE_BYTES;
+        if let Some(pid) = intent.continuity_pack_id {
+            let pack = self
+                .board
+                .continuity_packs
+                .get(&pid)
+                .ok_or_else(|| format!("找不到一致性锁定包 {pid}"))?
+                .clone();
+            for (aid, _) in pack.ordered_assets() {
+                if let Some(node) = self.board.project_node(aid) {
+                    if let Some(rel) = node.image.as_ref()
+                        && !validated_images.contains_key(&aid)
+                    {
+                        let path = crate::stage::check_safe_existing_file(&self.root, rel)?
+                            .ok_or_else(|| format!("锁定包资产节点 {aid} 的图片缺失"))?;
+                        let bytes = context::read_bounded_file(
+                            &path,
+                            left.min(context::MAX_SOURCE_IMAGE_BYTES),
+                            "锁定包参考图",
+                        )?;
+                        validate_image_header(&bytes, aid)?;
+                        left -= bytes.len();
+                        validated_images.insert(aid, bytes);
+                    }
+                    local.board.put(node.clone());
+                }
+            }
+            if let Some(anchor) = &pack.stage_anchor
+                && let Some(stage_node) = self.board.project_node(anchor.stage_node_id)
+            {
+                local.board.put(stage_node.clone());
+            }
+            local.board.continuity_packs.insert(pack.id, pack);
+        }
+
+        let mut seen_inputs = std::collections::BTreeSet::new();
         for id in intent.inputs() {
+            if !seen_inputs.insert(id) {
+                continue;
+            }
             let mut item = self.node(id)?.clone();
-            if intent.reference_ids.contains(&id) {
+            if intent.is_visual_ref(id) {
                 let rel = render::reference_image(&item).ok_or("找不到参考图或封面")?;
-                let path = crate::stage::check_safe_existing_file(&self.root, &rel)?
-                    .ok_or_else(|| format!("节点 {id} 的参考图片或封面缺失"))?;
-                let bytes = context::read_bounded_file(
-                    &path,
-                    left.min(context::MAX_SOURCE_IMAGE_BYTES),
-                    "生成参考图",
-                )?;
-                validate_image_header(&bytes, id)?;
-                left -= bytes.len();
-                files.push(bytes);
+                if let std::collections::btree_map::Entry::Vacant(slot) = validated_images.entry(id)
+                {
+                    let path = crate::stage::check_safe_existing_file(&self.root, &rel)?
+                        .ok_or_else(|| format!("节点 {id} 的参考图片或封面缺失"))?;
+                    let bytes = context::read_bounded_file(
+                        &path,
+                        left.min(context::MAX_SOURCE_IMAGE_BYTES),
+                        "生成参考图",
+                    )?;
+                    validate_image_header(&bytes, id)?;
+                    left -= bytes.len();
+                    slot.insert(bytes);
+                }
                 item.image = Some(rel);
             }
             local.board.put(item);
@@ -322,6 +382,8 @@ impl Session {
             service_id: choice.service_id.clone(),
             model: choice.model.clone(),
             references: Some(intent.reference_ids.clone()),
+            first_frame_id: intent.first_frame_id,
+            last_frame_id: intent.last_frame_id,
             text_reference_ids: intent.text_reference_ids.clone(),
             video_reference_ids: intent.video_reference_ids.clone(),
             audio_reference_ids: intent.audio_reference_ids.clone(),
@@ -331,10 +393,37 @@ impl Session {
             aspect_ratio: intent.aspect_ratio.clone(),
             resolution: intent.resolution.clone(),
             generate_audio: intent.generate_audio,
+            continuity_pack_id: intent.continuity_pack_id,
+            anchor_strength: intent.anchor_strength,
+            motion_guidance: intent.motion_guidance,
+            negative_prompt: intent.negative_prompt.clone(),
+            no_onscreen_text: intent.no_onscreen_text,
+            shot_scale: intent.shot_scale.clone(),
             ..Default::default()
         };
         let mut plan = local.plan_from_inputs(target, kind, &intent.prompt, options)?;
-        plan.frozen = Some(files);
+        if plan.frozen.is_none() {
+            let mut frozen = Vec::with_capacity(plan.originals.len());
+            for (oid, _) in &plan.originals {
+                frozen.push(
+                    validated_images
+                        .get(oid)
+                        .cloned()
+                        .ok_or("审核的参考图不完整")?,
+                );
+            }
+            plan.frozen = Some(frozen);
+        }
+        if plan.assets.first_frame.is_none()
+            && let Some((fid, _)) = &plan.first_frame
+        {
+            plan.assets.first_frame = validated_images.get(fid).cloned();
+        }
+        if plan.assets.last_frame.is_none()
+            && let Some((lid, _)) = &plan.last_frame
+        {
+            plan.assets.last_frame = validated_images.get(lid).cloned();
+        }
         Ok(plan)
     }
 }

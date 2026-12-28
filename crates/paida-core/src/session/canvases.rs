@@ -158,6 +158,17 @@ impl Session {
         }
     }
 
+    pub(super) fn invalidate_other_continuity_packs(&mut self) {
+        for history in self.histories.values_mut() {
+            history
+                .undo
+                .retain_mut(Change::retain_without_continuity_pack);
+            history
+                .redo
+                .retain_mut(Change::retain_without_continuity_pack);
+        }
+    }
+
     /// The transport's undo button must not undo unrelated writing or
     /// canvas edits. Global keyboard undo keeps the regular project order.
     pub fn can_undo_timeline(&self, id: Id) -> bool {
@@ -263,6 +274,23 @@ impl Change {
             Self::Cut(_) => false,
             Self::Group(items) => {
                 items.retain_mut(Self::retain_without_cut);
+                !items.is_empty()
+            }
+            _ => true,
+        }
+    }
+    pub(super) fn contains_continuity_pack(&self) -> bool {
+        match self {
+            Self::ContinuityPack(..) => true,
+            Self::Group(items) => items.iter().any(Self::contains_continuity_pack),
+            _ => false,
+        }
+    }
+    fn retain_without_continuity_pack(&mut self) -> bool {
+        match self {
+            Self::ContinuityPack(..) => false,
+            Self::Group(items) => {
+                items.retain_mut(Self::retain_without_continuity_pack);
                 !items.is_empty()
             }
             _ => true,

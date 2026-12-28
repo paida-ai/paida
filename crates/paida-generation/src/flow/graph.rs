@@ -242,15 +242,22 @@ pub(super) fn check_anchors(
 ) -> Result<()> {
     if !matches!(
         wf.capability,
-        Capability::FirstLastFrame | Capability::ImageToVideo
+        Capability::FirstLastFrame | Capability::ImageToVideo | Capability::ReferenceToVideo
     ) {
         return Ok(());
     }
     for slot in slots {
+        if wf.capability == Capability::ReferenceToVideo
+            && !matches!(slot.kind, SlotKind::First | SlotKind::Last)
+        {
+            continue;
+        }
         let source = target(&slot.target)?.0;
         let last = slot.kind == SlotKind::Last;
         let field = if last { "last_frame" } else { "first_frame" };
-        if input_to(graph, source, "MiniMaxH3ImageToVideo", field) {
+        if input_to(graph, source, "MiniMaxH3ImageToVideo", field)
+            || input_to(graph, source, "MiniMaxH3ReferenceToVideo", field)
+        {
             continue;
         }
         let ok = graph.as_object().into_iter().flatten().any(|(id, n)| {

@@ -24,6 +24,8 @@ enum Intent {
     Filter(Category),
     Group(Option<Id>),
     Reclassify(Id, AssetRole),
+    AssetCard(Id),
+    CreateVariant(Id),
     Reuse(Id),
     Tool(hub::Tool),
     Import,
@@ -284,6 +286,23 @@ impl Menu {
                         ));
                     }
                 }
+                if node.kind == Kind::Image
+                    && matches!(node.role(), Character | Scene | Prop)
+                    && node.camera().is_none()
+                {
+                    items.push(choice(
+                        "编辑资产锁定卡",
+                        "lock",
+                        Intent::AssetCard(id),
+                        false,
+                    ));
+                    items.push(choice(
+                        "创建变体（换装/换态）",
+                        "copy",
+                        Intent::CreateVariant(id),
+                        false,
+                    ));
+                }
                 items
             }
         }
@@ -322,6 +341,8 @@ impl Studio {
             }
             Intent::Tool(tool) => self.choose_tool(tool, tx),
             Intent::Reclassify(id, role) => self.mark_asset(id, role),
+            Intent::AssetCard(id) => self.open_asset_card(id, tx),
+            Intent::CreateVariant(id) => self.open_variant_creator(id, tx),
             Intent::Import => {
                 if self.shell.work.stage == Stage::AssetList {
                     self.enter_stage(Stage::Assets);

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::io::{Read as _, Seek, SeekFrom};
 
 mod canvas;
+mod continuity;
 mod director;
 mod stage;
 
@@ -54,15 +55,21 @@ impl Request {
         if !access.read_media
             && match &operation {
                 Operation::Plan(a) => {
-                    !a.video_reference_ids.is_empty() || !a.audio_reference_ids.is_empty()
+                    !a.video_reference_ids.is_empty()
+                        || !a.audio_reference_ids.is_empty()
+                        || a.first_frame_id.is_some()
+                        || a.last_frame_id.is_some()
                 }
                 Operation::Generate(a) | Operation::ImageGenerate(a) => {
-                    !a.video_reference_ids.is_empty() || !a.audio_reference_ids.is_empty()
+                    !a.video_reference_ids.is_empty()
+                        || !a.audio_reference_ids.is_empty()
+                        || a.first_frame_id.is_some()
+                        || a.last_frame_id.is_some()
                 }
                 _ => false,
             }
         {
-            return Err("使用视频画面或音频素材需要同时授权 --read-media".into());
+            return Err("使用视频画面、音频素材或起收幅锚点需要同时授权 --read-media".into());
         }
         if let Operation::DirectorSend(a) = &operation {
             if a.include_images && !access.read_media {
@@ -176,8 +183,7 @@ fn node(session: &Session, id: Id) -> Result<Value> {
             "poster_available": poster_available,
         })
     });
-    Ok(
-        json!({"node_id":id,"group_id":session.board.group_of(id),"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image",Kind::Audio=>"audio",Kind::Stage3D=>"stage3d",Kind::Timeline=>"timeline"}},
+    let mut reply = json!({"node_id":id,"group_id":session.board.group_of(id),"kind":if n.camera().is_some(){"panorama"}else{match n.kind{Kind::Text=>"text",Kind::Video=>"video",Kind::Image=>"image",Kind::Audio=>"audio",Kind::Stage3D=>"stage3d",Kind::Timeline=>"timeline"}},
         "asset_role":n.role(),
         "paper": (n.kind == Kind::Text).then_some(n.paper),
         "tag": n.tag,
@@ -192,8 +198,11 @@ fn node(session: &Session, id: Id) -> Result<Value> {
             "node_id":p.node_id, "take_id":p.take_id, "start":p.start, "end":p.end,
             "fps":p.fps, "first_frame":p.first_frame, "last_frame":p.last_frame,
         })),
-        "pending_tasks":session.jobs.pending_count(id),"recoverable_tasks":session.jobs.recoverable_for(id).len()}),
-    )
+        "pending_tasks":session.jobs.pending_count(id),"recoverable_tasks":session.jobs.recoverable_for(id).len()});
+    if let Some(card) = n.asset_card.as_deref() {
+        reply["asset_card"] = json!(card);
+    }
+    Ok(reply)
 }
 fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
     let offset = page.offset.unwrap_or(0);
@@ -209,6 +218,7 @@ fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
     Ok(json!({"project_title":s.board.project_title,
         "project_kind":s.board.project_kind(), "canvases":s.board.canvas_pages(),"active_canvas":s.board.active_canvas_id(),
         "deleted_canvases":s.board.deleted_canvases(), "cut_node_ids":s.board.cut_ids(),
+        "continuity_packs":continuity::pack_summaries(s),
         "selected":s.selected,"view":s.board.view,"total":total,
         "next_offset":(offset.saturating_add(nodes.len())<total).then(||offset+nodes.len()),
         "nodes":nodes,"groups":canvas::groups_json(s),"links":s.board.link_count(),"undo":s.can_undo(),"redo":s.can_redo(),
@@ -276,7 +286,16 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
             json!({"node_id":id})
         }
         GraphEdit::Text(a) => {
-            s.update_node_with_shot(
+            let a = *a;
+            if a.asset_card.is_some() && a.clear_asset_card {
+                return Err("不能同时设置与清除资产卡".into());
+            }
+            let asset_card = if a.clear_asset_card {
+                Some(None)
+            } else {
+                a.asset_card.map(Some)
+            };
+            s.update_node_full(
                 a.node_id,
                 a.title,
                 a.prompt,
@@ -284,6 +303,7 @@ fn edit(s: &mut Session, op: GraphEdit) -> Result<Value> {
                 a.paper,
                 a.tag,
                 a.shot,
+                asset_card,
             )?;
             json!({"node_id":a.node_id})
         }
@@ -427,6 +447,11 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             json!({"project_title":s.board.project_title})
         }
         Op::State(page) => state(s, page, access)?,
+        Op::ContinuityPackList(_) => continuity::list(s),
+        Op::ContinuityPackCreate(a) => continuity::create(s, a)?,
+        Op::ContinuityPackUpdate(a) => continuity::update(s, a)?,
+        Op::ContinuityPackDelete(a) => continuity::delete(s, a)?,
+        Op::AssetVariantCreate(a) => continuity::variant_create(s, a)?,
         Op::CanvasCreate(a) => {
             let id = s.create_canvas(&a.name)?;
             json!({"canvas_id":id, "name":s.board.active_canvas_name()})
@@ -464,7 +489,7 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         Op::Duplicate(a) => edit(s, GraphEdit::Duplicate(a))?,
         Op::CloneNodes(a) => edit(s, GraphEdit::Clone(a))?,
         Op::CopyToCanvas(a) => canvas::copy_to_canvas(s, a)?,
-        Op::Text(a) => edit(s, GraphEdit::Text(a))?,
+        Op::Text(a) => edit(s, GraphEdit::Text(Box::new(a)))?,
         Op::Move(a) => edit(s, GraphEdit::Move(a))?,
         Op::Resize(a) => edit(s, GraphEdit::Resize(a))?,
         Op::Delete(a) => edit(s, GraphEdit::Delete(a))?,
@@ -669,10 +694,13 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
             "ready":s.services.issue.is_none()&&!s.services.default_ids().is_empty(),"confirmation_required":false})
         }
         Op::Plan(a) => {
+            continuity::check_pack_media(s, access, a.continuity_pack_id)?;
             let plan = if let Some(cap) = a.capability
                 && cap.mask()
             {
                 if a.reference_ids.is_some()
+                    || a.first_frame_id.is_some()
+                    || a.last_frame_id.is_some()
                     || !a.text_reference_ids.is_empty()
                     || !a.video_reference_ids.is_empty()
                     || !a.audio_reference_ids.is_empty()
@@ -682,6 +710,12 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                     || a.aspect_ratio.is_some()
                     || a.resolution.is_some()
                     || a.generate_audio.is_some()
+                    || a.continuity_pack_id.is_some()
+                    || a.anchor_strength.is_some()
+                    || a.motion_guidance.is_some()
+                    || a.negative_prompt.is_some()
+                    || a.no_onscreen_text.is_some()
+                    || a.shot_scale.is_some()
                 {
                     return Err("蒙版操作只发送原图或投影图，尺寸由原图或全景配置决定".into());
                 }
@@ -694,7 +728,7 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                     a.seed,
                 )?
             } else {
-                let video_mode = a.video_mode.or_else(|| match a.capability {
+                let video_mode = a.video_mode.or(match a.capability {
                     Some(paida_core::generation::Capability::FirstLastFrame) => {
                         Some(paida_core::render::VideoMode::FirstLastFrame)
                     }
@@ -707,6 +741,8 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                     service_id: a.service_id,
                     model: a.model,
                     references: a.reference_ids,
+                    first_frame_id: a.first_frame_id,
+                    last_frame_id: a.last_frame_id,
                     text_reference_ids: a.text_reference_ids,
                     video_reference_ids: a.video_reference_ids,
                     audio_reference_ids: a.audio_reference_ids,
@@ -717,6 +753,12 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                     aspect_ratio: a.aspect_ratio,
                     resolution: a.resolution,
                     generate_audio: a.generate_audio,
+                    continuity_pack_id: a.continuity_pack_id,
+                    anchor_strength: a.anchor_strength,
+                    motion_guidance: a.motion_guidance,
+                    negative_prompt: a.negative_prompt,
+                    no_onscreen_text: a.no_onscreen_text,
+                    shot_scale: a.shot_scale,
                 };
                 let plan =
                     s.generation_plan(a.node_id, s.node(a.node_id)?.kind, &a.prompt, opts)?;
@@ -731,20 +773,26 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         Op::AudioGenerate(a) => {
             queued(s.start_audio(a.node_id, &a.prompt, a.options(), a.confirm)?)
         }
-        Op::ImageGenerate(a) => queued(s.generate_reviewed(
-            a.node_id,
-            Kind::Image,
-            &a.prompt,
-            a.options(),
-            a.if_input_fingerprint.as_deref(),
-        )?),
-        Op::Generate(a) => queued(s.generate_reviewed(
-            a.node_id,
-            Kind::Video,
-            &a.prompt,
-            a.options(),
-            a.if_input_fingerprint.as_deref(),
-        )?),
+        Op::ImageGenerate(a) => {
+            continuity::check_pack_media(s, access, a.continuity_pack_id)?;
+            queued(s.generate_reviewed(
+                a.node_id,
+                Kind::Image,
+                &a.prompt,
+                a.options(),
+                a.if_input_fingerprint.as_deref(),
+            )?)
+        }
+        Op::Generate(a) => {
+            continuity::check_pack_media(s, access, a.continuity_pack_id)?;
+            queued(s.generate_reviewed(
+                a.node_id,
+                Kind::Video,
+                &a.prompt,
+                a.options(),
+                a.if_input_fingerprint.as_deref(),
+            )?)
+        }
         Op::Task(a) => task(s.jobs.receipt(a.task_id).ok_or("找不到本次会话的任务")?),
         Op::TaskList(a) => {
             let include_completed = a.include_completed.unwrap_or(true);

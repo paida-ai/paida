@@ -491,3 +491,154 @@ fn malformed_image_and_a_changed_reference_are_not_sent_to_a_provider() {
         assert!(!s.busy());
     });
 }
+
+#[test]
+fn anchored_reference_and_continuity_pack_proposals_enforce_scope_media_and_plan_cleanly() {
+    isolated(|s| {
+        let hero = photo(s);
+        let f1 = photo(s);
+        let f2 = photo(s);
+        s.update_node_full(
+            hero,
+            Some("主角".into()),
+            None,
+            Some(crate::canvas::AssetRole::Character),
+            None,
+            None,
+            None,
+            Some(Some(crate::continuity::AssetCard {
+                subject_key: "char-hero".into(),
+                locked_traits: vec!["青灰长衫".into()],
+                ..Default::default()
+            })),
+        )
+        .unwrap();
+        let pack = s
+            .continuity_pack_create(crate::continuity::ContinuityPackCreate {
+                name: "导演锁定包".into(),
+                character_node_ids: vec![hero],
+                no_onscreen_text: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Context DATA exposes asset_card & continuity_pack summary and updates fingerprint.
+        let before_refs = context::prepare_references(&s.board, &s.root, &[hero], false).unwrap();
+        assert!(before_refs.context_json.contains("char-hero"));
+        assert!(before_refs.context_json.contains("青灰长衫"));
+        s.update_node_full(
+            hero,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(Some(crate::continuity::AssetCard {
+                subject_key: "char-hero".into(),
+                locked_traits: vec!["青灰长衫".into(), "玉佩".into()],
+                ..Default::default()
+            })),
+        )
+        .unwrap();
+        let after_refs = context::prepare_references(&s.board, &s.root, &[hero], false).unwrap();
+        assert_ne!(before_refs.refs[0].version, after_refs.refs[0].version);
+
+        // Configure Tela H3 for anchored ReferenceToVideo planning.
+        let mut entry = crate::generation::ModelEntry::new(
+            "h3-v3".into(),
+            crate::generation::ModelModality::Video,
+        );
+        entry.enable_tela_h3();
+        entry.tela.as_mut().unwrap().cfg = Some(2.0);
+        let mut tela = crate::generation::Profile::new(
+            crate::generation::Driver::Tela,
+            "tela-h3".into(),
+        );
+        tela.name = "Tela H3".into();
+        tela.base_url = "http://127.0.0.1:1".into();
+        tela.models = vec![entry];
+        tela.sync_capabilities_from_models();
+        let defaults = tela
+            .capabilities
+            .iter()
+            .map(|&c| (c, tela.id.clone()))
+            .collect();
+        s.services = Catalogue::new(Settings {
+            version: 1,
+            services: vec![tela],
+            defaults,
+        })
+        .unwrap();
+
+        // 1. Anchor outside explicit turn references must fail scope check.
+        let bad = seed(
+            s,
+            &[hero],
+            json!({
+                "kind": "video",
+                "title": "越权起幅",
+                "prompt": "推进镜头",
+                "reference_ids": [],
+                "first_frame_id": f1,
+                "continuity_pack_id": pack.id,
+                "video_mode": "reference"
+            }),
+        );
+        assert!(
+            s.director_generation_plan(bad.0, bad.1, CALL, Default::default())
+                .is_err()
+        );
+
+        // 2. Pack-only proposal (empty reference_ids, no anchors) still marks uses_media = true.
+        let pack_only = seed(
+            s,
+            &[],
+            json!({
+                "kind": "video",
+                "title": "纯锁定包镜头",
+                "prompt": "人物转身",
+                "reference_ids": [],
+                "continuity_pack_id": pack.id,
+                "video_mode": "reference"
+            }),
+        );
+        assert!(
+            s.director_generation_uses_media(pack_only.0, pack_only.1, CALL)
+                .unwrap()
+        );
+
+        // 3. Valid anchored + pack proposal builds review cleanly without leaking wire_prompt.
+        let ok = seed(
+            s,
+            &[f1, f2],
+            json!({
+                "kind": "video",
+                "title": "锚定推镜",
+                "prompt": "人物转身，画面无字",
+                "reference_ids": [],
+                "first_frame_id": f1,
+                "last_frame_id": f2,
+                "continuity_pack_id": pack.id,
+                "video_mode": "reference",
+                "anchor_strength": "balanced",
+                "no_onscreen_text": true,
+                "shot_scale": "近景"
+            }),
+        );
+        let review = quote(s, ok);
+        assert_eq!(review.preview.first_frame_id, Some(f1));
+        assert_eq!(review.preview.last_frame_id, Some(f2));
+        assert_eq!(review.preview.continuity_pack_id, Some(pack.id));
+        assert_eq!(review.estimate.first_frame_id, Some(f1));
+        assert_eq!(review.estimate.last_frame_id, Some(f2));
+        assert_eq!(review.estimate.pack_asset_ids, vec![hero]);
+        assert!(review.estimate.cfg_active);
+        assert!(review.estimate.no_onscreen_text);
+        assert!(!review.wire_prompt.contains("画面无字"));
+        assert!(review.wire_prompt.contains("<Picture 1>"));
+        let serialized = serde_json::to_string(&review).unwrap();
+        assert!(!serialized.contains("wire_prompt"));
+        assert!(!serialized.contains("wire_negative_prompt"));
+    });
+}

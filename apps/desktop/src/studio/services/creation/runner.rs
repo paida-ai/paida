@@ -193,6 +193,7 @@ pub(super) fn start(s: &mut Studio, plan: super::CreationPlan, tx: &mut Tx) {
             kind: Some(kind_str.into()),
             capability: Some(cap),
             workflow: trace,
+            continuity: None,
             service_id: profile.id.clone(),
             model_id: Some(model_id.clone()),
             external_id: None,

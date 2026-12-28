@@ -235,6 +235,7 @@ pub(super) fn command(s: &mut Studio, id: Id, cmd: Command, tx: &mut Tx) {
                 paper: None,
                 tag: None,
                 shot: None,
+                ..Default::default()
             })) {
                 s.timeline.screen.menu = None;
                 s.session.save_soon();

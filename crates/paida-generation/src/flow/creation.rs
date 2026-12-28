@@ -23,6 +23,16 @@ pub struct CreationSpec {
     pub parameters: Vec<WorkflowParameter>,
     pub seed_bound: bool,
     pub slots: Vec<CreationSlot>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_anchored_reference: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_negative_prompt: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_anchor_strength: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_motion_guidance: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cfg_active: bool,
 }
 
 impl CreationSpec {
@@ -90,7 +100,7 @@ impl CreationSpec {
 
 impl WorkflowPreset {
     pub(super) fn creation_spec(&self) -> CreationSpec {
-        let slots = self
+        let slots: Vec<CreationSlot> = self
             .declared_slots()
             .iter()
             .map(|s| CreationSlot {
@@ -138,6 +148,20 @@ impl WorkflowPreset {
                     .flat_map(|(_, n)| n["inputs"].as_object().into_iter().flatten())
                     .any(|(_, v)| crate::template::token(v) == Some("seed"))
         });
+        let supports_anchored_reference = self.capability == Capability::ReferenceToVideo
+            && slots.iter().any(|s| s.kind == SlotKind::First);
+        let supports_negative_prompt = self.workflow.as_ref().is_some_and(|w| {
+            w.bindings.contains_key("negative_prompt")
+                || graph::active(w, self.capability)
+                    .ok()
+                    .as_ref()
+                    .unwrap_or(&w.graph)
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|(_, n)| n["inputs"].as_object().into_iter().flatten())
+                    .any(|(_, v)| crate::template::token(v) == Some("negative_prompt"))
+        });
         CreationSpec {
             capability: self.capability,
             formats,
@@ -150,6 +174,11 @@ impl WorkflowPreset {
             parameters,
             seed_bound,
             slots,
+            supports_anchored_reference,
+            supports_negative_prompt,
+            supports_anchor_strength: false,
+            supports_motion_guidance: false,
+            cfg_active: false,
         }
     }
 
@@ -174,6 +203,44 @@ impl WorkflowPreset {
     pub(super) fn accepts_counts(&self, counts: [usize; 3]) -> bool {
         let (min, max) = self.input_range();
         (0..3).all(|i| (min[i]..=max[i]).contains(&counts[i]))
+    }
+    pub(super) fn accepts_request(
+        &self,
+        ref_images: usize,
+        first: usize,
+        last: usize,
+        videos: usize,
+        audios: usize,
+    ) -> bool {
+        if self.capability != Capability::ReferenceToVideo {
+            return self.accepts_counts([ref_images + first + last, videos, audios]);
+        }
+        let slots = self.declared_slots();
+        let range = |kind| {
+            let mut min = 0usize;
+            let mut max = 0usize;
+            for slot in &*slots {
+                if slot.kind == kind {
+                    max += 1;
+                    if slot.required {
+                        min += 1;
+                    }
+                }
+            }
+            (min, max)
+        };
+        [
+            (SlotKind::Image, ref_images),
+            (SlotKind::First, first),
+            (SlotKind::Last, last),
+            (SlotKind::Video, videos),
+            (SlotKind::Audio, audios),
+        ]
+        .into_iter()
+        .all(|(kind, n)| {
+            let (min, max) = range(kind);
+            (min..=max).contains(&n)
+        })
     }
 }
 
@@ -242,6 +309,8 @@ impl Profile {
             *left -= 1;
             true
         });
+        spec.supports_anchored_reference = spec.capability == Capability::ReferenceToVideo
+            && spec.slots.iter().any(|s| s.kind == SlotKind::First);
         Ok(spec)
     }
 
@@ -395,16 +464,16 @@ impl Profile {
 pub(super) fn compatible_role(g: &Value, node: &str, field: &str, role: &str) -> bool {
     let allows = |name: &str| match name {
         "seed" | "noise_seed" => role == "seed",
-        "text" | "prompt" | "positive" | "positive_prompt" | "text_g" | "text_l" => {
-            role == "prompt"
-        }
+        "prompt" | "positive" | "positive_prompt" => role == "prompt",
+        "text" | "text_g" | "text_l" => matches!(role, "prompt" | "negative_prompt"),
+        "negative" | "negative_prompt" => role == "negative_prompt",
         "width" | "height" | "frames" | "seconds" | "resolution" | "generate_audio"
         | "megapixels" => role == name,
         "frame_idx" => role == "last_index",
         "fps" | "frame_rate" => role == "fps",
         "length" => matches!(role, "seconds" | "frames"),
         "aspect_ratio" => matches!(role, "aspect_ratio" | "ratio_label"),
-        "negative" | "multiple" | "batch_size" => false,
+        "multiple" | "batch_size" => false,
         _ => true,
     };
     if !allows(field) {

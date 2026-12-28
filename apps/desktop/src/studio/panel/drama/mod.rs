@@ -58,6 +58,7 @@ impl Studio {
     }
 }
 
+mod asset_card;
 mod character;
 mod draw;
 mod duration;
@@ -77,6 +78,9 @@ pub(super) use sharing::send_selection;
 mod tests;
 mod toolbar;
 
+pub(super) use asset_card::{
+    AssetCardEditor, is_asset_card_node, sheet as asset_card_sheet,
+};
 pub(super) use character::{
     Editor as CharacterEditor, actions as character_actions, sheet as character_sheet,
 };

@@ -68,6 +68,8 @@ impl Review {
             match self.capability(&s.session.services) {
                 Capability::ReferenceToVideo
                     if self.uploads.is_empty()
+                        && self.pack_asset_count == 0
+                        && self.first_frame_id.is_none()
                         && self.binding.audios.is_empty()
                         && self.binding.videos.is_empty() =>
                 {
@@ -96,6 +98,11 @@ impl Review {
     }
 
     fn resolved_prompt(&self, s: &Studio) -> Result<String, String> {
+        if let Some(est) = self.cached_approved(&s.session.services)
+            && !est.wire_prompt.is_empty()
+        {
+            return Ok(est.wire_prompt.clone());
+        }
         let profile = s.session.services.resolve(
             self.capability(&s.session.services),
             self.selected.as_deref(),
@@ -223,15 +230,20 @@ pub(super) fn text_tile(s: &Studio, r: &Review, id: Id, w: f32, h: f32) -> El {
 }
 
 pub(super) fn preview(s: &Studio, review: &Review, w: f32, h: f32) -> El {
+    let approved = review.cached_approved(&s.session.services);
     let text = if let Some(error) = review.prompt_error(s) {
         error
+    } else if let Some(est) = approved
+        && !est.wire_prompt.is_empty()
+    {
+        est.wire_prompt.clone()
     } else {
         review.resolved_prompt(s).unwrap_or_else(|error| error)
     };
     let sources = format!(
         "文字 {} · 图片 {} · 视频 {} · 音频 {}  |  参考视频仅发送画面",
         review.text_ids.len(),
-        review.uploads.len(),
+        review.uploads.len() + review.pack_asset_count,
         review.binding.videos.len(),
         review.binding.audios.len()
     );
@@ -243,6 +255,18 @@ pub(super) fn preview(s: &Studio, review: &Review, w: f32, h: f32) -> El {
         let params = shot_ui::plan_lines(plan).join("\n");
         summary.push('\n');
         summary.push_str(&params);
+    }
+    if let Some(est) = approved {
+        let details = shot_ui::continuity::preview_details(s, est);
+        if !details.is_empty() {
+            summary.push('\n');
+            summary.push_str(&details);
+        }
+    } else if let Some(err) = review
+        .cached_quote(&s.session.services)
+        .and_then(|c| c.plan_error.as_deref())
+    {
+        summary.push_str(&format!("\n预检提示：{err}"));
     }
     shot_ui::wire_sheet("review-preview", &text, Some(&summary), w, h, |s, tx| {
         if let Some(r) = s.gen_ui.review.as_mut() {

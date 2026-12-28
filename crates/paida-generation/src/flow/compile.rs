@@ -77,17 +77,32 @@ impl Layout {
             Capability::Inpaint | Capability::Panorama => images == 1 && first + last == 0,
             Capability::ImageToVideo => images + first == 1 && last == 0,
             Capability::FirstLastFrame => first == 1 && last == 1 && images == 0,
-            Capability::ReferenceToVideo => first + last == 0 && images + videos + audios > 0,
+            Capability::ReferenceToVideo => {
+                first <= 1 && last <= first && images + first + last + videos + audios > 0
+            }
             _ => false,
         };
         if !valid
             || count(Mask) != usize::from(wf.capability.mask())
             || (wf.capability != Capability::ReferenceToVideo && videos + audios > 0)
-            || images > if self.h3 { 9 } else { 16 }
+            || images + first + last > if self.h3 { 9 } else { 16 }
             || videos > 3
             || audios > 3
         {
             return Err("槽位与生成方式不符，请分别配置首帧、尾帧、参考素材或蒙版".into());
+        }
+        if wf.capability == Capability::ReferenceToVideo && last == 1 {
+            let first_req = self
+                .slots
+                .iter()
+                .any(|s| s.kind == First && s.required);
+            let last_req = self
+                .slots
+                .iter()
+                .any(|s| s.kind == Last && s.required);
+            if last_req && !first_req {
+                return Err("全能参考模式下尾帧槽位不能早于首帧设为必填".into());
+            }
         }
         if wf.capability == Capability::ReferenceToVideo
             && self
@@ -133,12 +148,14 @@ impl Layout {
                     return Err("同类必填槽应排在可选槽之前，且不能声明移除连线".into());
                 }
             } else {
-                if !matches!(slot.kind, Image | Video | Audio)
-                    || !matches!(
-                        wf.capability,
-                        Capability::ReferenceToVideo | Capability::Edit
-                    )
-                {
+                let can_be_optional = match wf.capability {
+                    Capability::Edit => slot.kind == Image,
+                    Capability::ReferenceToVideo => {
+                        matches!(slot.kind, Image | Video | Audio | First | Last)
+                    }
+                    _ => false,
+                };
+                if !can_be_optional {
                     return Err("首尾帧、蒙版等必要素材不能设为可选".into());
                 }
                 optional.insert(slot.kind);
@@ -197,6 +214,7 @@ impl Layout {
             if !matches!(
                 key.as_str(),
                 "prompt"
+                    | "negative_prompt"
                     | "seed"
                     | "width"
                     | "height"
@@ -240,6 +258,19 @@ impl Layout {
                                     | "value"
                                     | "positive"
                                     | "positive_prompt"
+                                    | "string"
+                                    | "text_g"
+                                    | "text_l"
+                            )
+                    }
+                    "negative_prompt" => {
+                        current.is_string()
+                            && matches!(
+                                field,
+                                "text"
+                                    | "value"
+                                    | "negative"
+                                    | "negative_prompt"
                                     | "string"
                                     | "text_g"
                                     | "text_l"
@@ -373,14 +404,18 @@ impl Layout {
         Ok(())
     }
 
-    pub(super) fn check_slots(&self, images: usize, videos: usize, audios: usize) -> Result<()> {
+    pub(super) fn check_slots(
+        &self,
+        cap: Capability,
+        ref_images: usize,
+        first: usize,
+        last: usize,
+        videos: usize,
+        audios: usize,
+    ) -> Result<()> {
         use SlotKind::*;
         let total = |kind| self.slots.iter().filter(|s| s.kind == kind).count();
-        for (kind, n) in [
-            (Image, images.saturating_sub(total(First) + total(Last))),
-            (Video, videos),
-            (Audio, audios),
-        ] {
+        let check = |kind, n| {
             let min = self
                 .slots
                 .iter()
@@ -393,6 +428,27 @@ impl Layout {
                     kind.label()
                 ));
             }
+            Ok(())
+        };
+        if cap == Capability::ReferenceToVideo {
+            for (kind, n) in [
+                (Image, ref_images),
+                (First, first),
+                (Last, last),
+                (Video, videos),
+                (Audio, audios),
+            ] {
+                check(kind, n)?;
+            }
+            return Ok(());
+        }
+        let images = ref_images + first + last;
+        for (kind, n) in [
+            (Image, images.saturating_sub(total(First) + total(Last))),
+            (Video, videos),
+            (Audio, audios),
+        ] {
+            check(kind, n)?;
         }
         Ok(())
     }
@@ -406,12 +462,25 @@ impl Layout {
         let mut images = input.images.iter();
         let mut videos = extras.videos.iter();
         let mut audios = extras.audios.iter();
+        let mixed_ref = input.capability == Capability::ReferenceToVideo;
         self.slots
             .iter()
             .map(|s| {
                 let raw = match s.kind {
-                    SlotKind::First => input.images.first(),
-                    SlotKind::Last => extras.last_frame.as_ref().or(input.images.get(1)),
+                    SlotKind::First => {
+                        if mixed_ref {
+                            extras.first_frame.as_ref()
+                        } else {
+                            input.images.first()
+                        }
+                    }
+                    SlotKind::Last => {
+                        if mixed_ref {
+                            extras.last_frame.as_ref()
+                        } else {
+                            extras.last_frame.as_ref().or(input.images.get(1))
+                        }
+                    }
                     SlotKind::Mask => input.mask.as_ref(),
                     SlotKind::Image => images.next(),
                     SlotKind::Video => videos.next(),
@@ -429,6 +498,7 @@ impl Layout {
         count: usize,
         extras: &RequestExtras,
     ) -> Result<()> {
+        let neg = validate_negative_prompt(extras.negative_prompt.as_deref())?;
         let sample = Input {
             prompt: "preview".into(),
             capability: wf.capability,
@@ -443,7 +513,14 @@ impl Layout {
             .iter()
             .map(|v| v.map(|_| "sample".to_string()))
             .collect::<Vec<_>>();
-        self.render(wf, plan, &sample.prompt, plan.seed.unwrap_or(0), &names)?;
+        self.render(
+            wf,
+            plan,
+            &sample.prompt,
+            neg,
+            plan.seed.unwrap_or(0),
+            &names,
+        )?;
         Ok(())
     }
 
@@ -452,6 +529,7 @@ impl Layout {
         wf: &WorkflowPreset,
         plan: &WorkflowPlan,
         prompt: &str,
+        negative_prompt: Option<&str>,
         seed: u32,
         files: &[Option<String>],
     ) -> Result<Value> {
@@ -466,6 +544,7 @@ impl Layout {
         for (key, paths) in &self.targets {
             let value = match key.as_str() {
                 "prompt" => json!(prompt),
+                "negative_prompt" => json!(negative_prompt.unwrap_or("")),
                 "seed" => json!(seed),
                 "width" => json!(plan.dimensions.map(|d| d.width)),
                 "height" => json!(plan.dimensions.map(|d| d.height)),

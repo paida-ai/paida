@@ -315,6 +315,32 @@ pub(in crate::studio::panel) fn panel(
             .absolute(width - PAD - 88., 9.),
         );
     }
+    let has_anchors = video
+        && (s
+            .draft
+            .prefs_for(id)
+            .is_some_and(|pr| pr.video_mode == paida_core::render::VideoMode::FirstLastFrame)
+            && composer::keyframes::resolve_keyframes(s, id).0.is_some()
+            || composer::anchors::resolve_reference_anchors(s, id).0.is_some());
+    let has_videos = video
+        && s.draft
+            .prefs_for(id)
+            .is_some_and(|pr| !pr.video_reference_ids.is_empty());
+    let ctx = shot_ui::ContinuityContext::for_canvas(s, id, video, has_anchors, has_videos);
+    let cont_sections = shot_ui::continuity::sections(
+        m.spec.as_ref(),
+        &ctx,
+        &m.values,
+        inner,
+        move |s, v| {
+            s.pin_node_model(id);
+            s.set_node_values(id, v);
+        },
+    );
+    let mut cont_col = col().w(inner).gap(space::XS).shrink_by(0.);
+    for block in cont_sections {
+        cont_col = cont_col.child(block);
+    }
     let bounds = col()
         .key("shot-parameters-list")
         .size(width, height)
@@ -322,7 +348,8 @@ pub(in crate::studio::panel) fn panel(
             stick_bottom: false,
         })
         .clip_rounded(radius::MENU)
-        .child(body);
+        .child(body)
+        .child(cont_col.px(PAD).py(space::XS));
     el().key("node-params-popover")
         .role("dialog")
         .label("镜头规格")

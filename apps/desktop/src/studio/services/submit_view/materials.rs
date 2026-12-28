@@ -334,7 +334,15 @@ pub(super) fn shot_editor(s: &Studio, r: &Review, w: f32, h: f32) -> El {
     let height = 514_f32.min(h - space::XL * 2.);
     let inner = width - space::LG * 2.;
     let body = if let Ok((p, m)) = r.resolve_active(&s.session.services) {
-        shot_ui::panel(
+        let ctx = shot_ui::ContinuityContext::for_review(
+            s,
+            r.continuity_pack_id,
+            r.kind == Kind::Video,
+            r.has_anchors(),
+            !r.binding.videos.is_empty(),
+            r.negative_prompt.clone(),
+        );
+        shot_ui::panel_with_continuity(
             p,
             &m.id,
             r.capability(&s.session.services),
@@ -343,6 +351,7 @@ pub(super) fn shot_editor(s: &Studio, r: &Review, w: f32, h: f32) -> El {
             inner,
             height - 120.,
             false,
+            Some(ctx),
             |s, v| {
                 active(s).set_shot_values(v);
                 s.refresh_review_plan();

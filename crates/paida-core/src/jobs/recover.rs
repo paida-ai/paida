@@ -36,6 +36,7 @@ pub(crate) struct RecoveryMeta {
     pub originals: Vec<(Id, PathBuf)>,
     pub text_sources: Vec<Id>,
     pub workflow: Option<crate::render::WorkflowTrace>,
+    pub continuity: Option<Box<crate::continuity::ContinuityTrace>>,
     pub prior: Option<PathBuf>,
     pub previous_prompt: String,
 }
@@ -231,6 +232,7 @@ impl Session {
             originals: originals.clone(),
             text_sources: entry.text_sources.clone(),
             workflow: entry.workflow.clone(),
+            continuity: entry.continuity.clone(),
             prior: entry.prior.clone(),
             previous_prompt: entry.previous_prompt.clone(),
         };
@@ -335,6 +337,7 @@ impl Session {
                             workflow: meta.workflow,
                             text_reference_ids: meta.text_sources,
                             seed: meta.seed,
+                            continuity: meta.continuity,
                         };
                         let generated = Generated {
                             node: node_id,

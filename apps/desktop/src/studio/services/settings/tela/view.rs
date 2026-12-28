@@ -264,6 +264,13 @@ pub(in crate::studio::services::settings) fn basic(f: &Form, e: &Editor, w: f32)
         };
         body = body.child(fact("sound", "wave", "成片声音", sound.into(), w));
     }
+    body = body.child(fact(
+        "consistency",
+        "lock",
+        "一致性引导",
+        e.consistency_summary(),
+        w,
+    ));
     body
 }
 
@@ -419,7 +426,121 @@ fn refs(f: &Form, e: &Editor, w: f32, managed: bool) -> El {
             body = body.child(option_row("参考音频用途", w, group));
         }
     }
-    body.child(divider(w)).child(output_sound(e, w, managed))
+    body.child(divider(w))
+        .child(output_sound(e, w, managed))
+        .child(divider(w))
+        .child(consistency_controls(e, w, managed))
+}
+
+fn consistency_controls(e: &Editor, w: f32, managed: bool) -> El {
+    let mut section = column(w)
+        .key("cfg-tela-consistency")
+        .gap(space::XS)
+        .child(heading("一致性与负向引导"));
+    let cw = option_width(w);
+    let mut cfg_bar = line(cw);
+    for (enabled, id, title, tip) in [
+        (
+            false,
+            "off",
+            "关闭（默认速度）",
+            "保持默认推理速度，依靠洁净提示词防线保护",
+        ),
+        (
+            true,
+            "on",
+            "开启（耗时 ×2）",
+            "启用 CFG 负向引导，耗时约翻倍且与 dwd-adapter / window-frames 互斥",
+        ),
+    ] {
+        cfg_bar = cfg_bar.child(seg_btn(
+            format!("cfg-tela-cfg-{id}"),
+            title,
+            e.cfg_enabled == enabled,
+            cell(cw, 2),
+            managed,
+            tip,
+            move |s, _| {
+                if let Some(ed) = edit(s) {
+                    ed.cfg_enabled = enabled;
+                    if enabled && ed.cfg_value.text.trim().is_empty() {
+                        ed.cfg_value = TextEdit::new("2.0");
+                    }
+                }
+            },
+        ));
+    }
+    section = section.child(option_row("负向引导 CFG", w, cfg_bar));
+    if e.cfg_enabled {
+        section = section
+            .child(input(
+                "cfg-tela-cfg-value",
+                &e.cfg_value,
+                "CFG 数值（1.0–5.0）",
+                "2.0",
+                w.min(220.),
+                managed,
+                |e| Some(&mut e.cfg_value),
+            ))
+            .child(
+                label(
+                    "开启 CFG > 1.0 会使推理耗时约翻倍，且与扩展参数中的 dwd-adapter / window-frames 互斥；留空负向词时自动补默认防伪影词。",
+                    font::CAPTION,
+                    WARNING,
+                )
+                .key("cfg-tela-cfg-warning")
+                .w(w)
+                .shrink_by(0.)
+                .wrap(),
+            );
+    }
+    section = section.child(input(
+        "cfg-tela-neg-prompt",
+        &e.default_negative_prompt,
+        "默认负向词（prompt_neg）",
+        "如 subtitles, watermark, logo",
+        w,
+        managed,
+        |e| Some(&mut e.default_negative_prompt),
+    ));
+    let narrow = w < 420.;
+    let item = cell(w, if narrow { 1 } else { 3 });
+    let balanced = input(
+        "cfg-tela-anchor-balanced",
+        &e.anchor_balanced_until,
+        "自然起幅力度",
+        "0.72",
+        item,
+        managed,
+        |e| Some(&mut e.anchor_balanced_until),
+    );
+    let loose = input(
+        "cfg-tela-anchor-loose",
+        &e.anchor_loose_until,
+        "宽松起幅力度",
+        "0.45",
+        item,
+        managed,
+        |e| Some(&mut e.anchor_loose_until),
+    );
+    let guide = input(
+        "cfg-tela-guide-mp",
+        &e.guide_megapixels_balanced,
+        "3D 动作引导像素 (MP)",
+        "0.23",
+        item,
+        managed,
+        |e| Some(&mut e.guide_megapixels_balanced),
+    );
+    section = if narrow {
+        section.child(balanced).child(loose).child(guide)
+    } else {
+        section.child(line(w).child(balanced).child(loose).child(guide))
+    };
+    section.child(note(
+        "自然/宽松起幅力度对应 keyframe_until（0.1–1.0），3D 动作引导像素默认 0.23 MP（0.08–2.0）。",
+        w,
+    ))
 }
 
 fn option_width(w: f32) -> f32 {

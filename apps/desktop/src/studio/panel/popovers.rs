@@ -73,6 +73,7 @@ pub(super) fn overlay(
     let pop = match which {
         NodePopover::Drama(which) => super::drama::menu(s, n, which, bounds),
         NodePopover::Character => super::drama::character_sheet(s, bounds),
+        NodePopover::AssetCard => return stage,
         NodePopover::TextReference(source) => super::composer::ref_picker::preview(
             s,
             n.id,
@@ -144,18 +145,27 @@ pub(super) fn overlay(
                 s, n, is_first, px, y, right_safe, h, left_safe, top_safe,
             );
             if !avoiding && y == py {
-                menu.anchored(
-                    if is_first {
-                        "slot-first-frame"
+                let ref_mode = s
+                    .draft
+                    .prefs_for(n.id)
+                    .is_none_or(|p| p.video_mode == paida_core::render::VideoMode::Reference);
+                let anchor_key = if ref_mode {
+                    let (a, b) = super::composer::anchors::resolve_reference_anchors(s, n.id);
+                    if a.is_none() && b.is_none() {
+                        "slot-anchor-toggle"
+                    } else if is_first {
+                        "slot-anchor-first"
                     } else {
-                        "slot-last-frame"
-                    },
-                    rune::Side::Top,
-                    rune::Align::Start,
-                    tone::space::XS,
-                )
-                .anchored_in(boundary)
-                .anchored_round()
+                        "slot-anchor-last"
+                    }
+                } else if is_first {
+                    "slot-first-frame"
+                } else {
+                    "slot-last-frame"
+                };
+                menu.anchored(anchor_key, rune::Side::Top, rune::Align::Start, tone::space::XS)
+                    .anchored_in(boundary)
+                    .anchored_round()
             } else {
                 menu
             }

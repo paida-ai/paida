@@ -83,7 +83,7 @@ fn tool_schemas_are_strict_and_minimal() {
         json!(["kind", "title", "prompt", "reference_ids"])
     );
     let props = &generation["properties"];
-    assert_eq!(props.as_object().unwrap().len(), 13);
+    assert_eq!(props.as_object().unwrap().len(), 21);
     for key in ["video_reference_ids", "audio_reference_ids"] {
         assert_eq!(props[key]["maxItems"], 3);
         assert_eq!(props[key]["uniqueItems"], true);
@@ -97,6 +97,21 @@ fn tool_schemas_are_strict_and_minimal() {
         assert_eq!(props[key]["uniqueItems"], true);
         assert_eq!(props[key]["items"]["maximum"], MAX_NODE_ID);
     }
+    for key in ["first_frame_id", "last_frame_id", "continuity_pack_id"] {
+        assert_eq!(props[key]["minimum"], 1);
+        assert_eq!(props[key]["maximum"], MAX_NODE_ID);
+    }
+    assert_eq!(
+        props["anchor_strength"]["enum"],
+        json!(["strict", "balanced", "loose"])
+    );
+    assert_eq!(
+        props["motion_guidance"]["enum"],
+        json!(["balanced", "semantic_only", "full"])
+    );
+    assert_eq!(props["negative_prompt"]["maxLength"], 2048);
+    assert_eq!(props["no_onscreen_text"]["type"], "boolean");
+    assert_eq!(props["shot_scale"]["maxLength"], 32);
     assert_eq!(props["target_node_id"]["maximum"], MAX_NODE_ID);
     assert_eq!(props["seconds"]["maximum"], 600);
     assert_eq!(props["generate_audio"]["type"], "boolean");
@@ -107,6 +122,11 @@ fn tool_schemas_are_strict_and_minimal() {
 
     let schema_text = serde_json::to_string(&defs).expect("serialize schemas");
     for forbidden in [
+        "\"prompt_neg\"",
+        "\"cfg\"",
+        "\"keyframe_until\"",
+        "\"guide_megapixels\"",
+        "\"prefix_noise_aug\"",
         "\"shell\"",
         "\"command\"",
         "\"exec\"",

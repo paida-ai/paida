@@ -608,7 +608,13 @@ pub(super) fn popover_layer(
             );
             if let Some((p, m)) = resolve_selection(s) {
                 let values = cs.values();
-                let content = shot_ui::panel(
+                let is_video = cs.mode == CreateMode::Video;
+                let ctx = shot_ui::ContinuityContext::standalone(
+                    is_video,
+                    cs.keyframes() && !cs.refs.is_empty(),
+                    cs.reference_count(super::RefKind::Video) > 0,
+                );
+                let content = shot_ui::panel_with_continuity(
                     p,
                     &m.id,
                     cs.branch(p, &m.id),
@@ -617,6 +623,7 @@ pub(super) fn popover_layer(
                     pw - 24.,
                     ph - 24.,
                     true,
+                    Some(ctx),
                     |s, v| s.set_creation_values(v),
                 );
                 panel.child(content.absolute(12., 12.))

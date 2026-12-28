@@ -174,13 +174,19 @@ impl Session {
             }
             for &new_id in &new_ids {
                 let node = s.board.nodes.get_mut(&new_id).ok_or("副本节点不可用")?;
+                let kind = node.kind;
+                let role = node.role();
                 if matches!(
-                    node.kind,
+                    kind,
                     crate::canvas::Kind::Image | crate::canvas::Kind::Video
                 ) {
                     node.prompt = crate::render::mentions::remap(&node.prompt, &map);
                     if let Some(shot) = &mut node.shot {
                         shot.remap(&map);
+                    }
+                    if let Some(card) = &mut node.asset_card {
+                        card.remap_copy(&map);
+                        card.validate(kind, role, new_id)?;
                     }
                 }
             }

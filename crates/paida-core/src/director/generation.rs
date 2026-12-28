@@ -6,6 +6,7 @@ mod submit;
 use super::context;
 use crate::{
     canvas::{Board, Id, Kind, Node},
+    generation::{AnchorStrength, MotionGuidance},
     imagery::Operation,
     render::{self, VideoMode},
     session::Result,
@@ -51,6 +52,10 @@ pub struct GenerationPreview {
     pub title: String,
     pub prompt: String,
     pub reference_ids: Vec<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_frame_id: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_frame_id: Option<Id>,
     pub text_reference_ids: Vec<Id>,
     #[serde(default)]
     pub video_reference_ids: Vec<Id>,
@@ -66,6 +71,18 @@ pub struct GenerationPreview {
     pub generate_audio: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity_pack_id: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_strength: Option<AnchorStrength>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_guidance: Option<MotionGuidance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negative_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_onscreen_text: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot_scale: Option<String>,
 }
 
 /// The wire prompt includes linked text. It is available to the native
@@ -101,6 +118,10 @@ pub(crate) struct Intent {
     prompt: String,
     reference_ids: Vec<Id>,
     #[serde(default)]
+    first_frame_id: Option<Id>,
+    #[serde(default)]
+    last_frame_id: Option<Id>,
+    #[serde(default)]
     text_reference_ids: Vec<Id>,
     #[serde(default)]
     video_reference_ids: Vec<Id>,
@@ -112,6 +133,18 @@ pub(crate) struct Intent {
     resolution: Option<String>,
     seconds: Option<u32>,
     generate_audio: Option<bool>,
+    #[serde(default)]
+    continuity_pack_id: Option<Id>,
+    #[serde(default)]
+    anchor_strength: Option<AnchorStrength>,
+    #[serde(default)]
+    motion_guidance: Option<MotionGuidance>,
+    #[serde(default)]
+    negative_prompt: Option<String>,
+    #[serde(default)]
+    no_onscreen_text: Option<bool>,
+    #[serde(default)]
+    shot_scale: Option<String>,
 }
 
 impl Intent {
@@ -121,13 +154,21 @@ impl Intent {
         serde_json::from_value(value.clone()).map_err(|_| "无法读取生成提案".into())
     }
 
+    fn is_visual_ref(&self, id: Id) -> bool {
+        self.reference_ids.contains(&id)
+            || self.first_frame_id == Some(id)
+            || self.last_frame_id == Some(id)
+    }
+
     fn inputs(&self) -> impl Iterator<Item = Id> + '_ {
         self.reference_ids
             .iter()
-            .chain(&self.video_reference_ids)
-            .chain(&self.audio_reference_ids)
-            .chain(&self.text_reference_ids)
             .copied()
+            .chain(self.first_frame_id)
+            .chain(self.last_frame_id)
+            .chain(self.video_reference_ids.iter().copied())
+            .chain(self.audio_reference_ids.iter().copied())
+            .chain(self.text_reference_ids.iter().copied())
     }
 
     pub(super) fn check_scope(&self, refs: &BTreeSet<Id>) -> Result<()> {
@@ -158,12 +199,29 @@ impl Intent {
                 Ok(context::sanitize_ref_title(&node.title))
             })
             .transpose()?;
+        if let Some(pid) = self.continuity_pack_id
+            && !board.continuity_packs.contains_key(&pid)
+        {
+            return Err(format!("找不到一致性锁定包 {pid}"));
+        }
         let mut sources = Vec::new();
+        let mut seen = BTreeSet::new();
         for id in self.inputs() {
+            if !seen.insert(id) {
+                continue;
+            }
             let node = board
                 .get(id)
                 .ok_or_else(|| format!("参考节点 {id} 已不存在"))?;
-            let label = if self.reference_ids.contains(&id) {
+            let label = if self.first_frame_id == Some(id) {
+                let _ = visual_label(node)
+                    .ok_or_else(|| format!("节点 {id} 没有可作为起幅锚点的图片或封面"))?;
+                "起幅锚点"
+            } else if self.last_frame_id == Some(id) {
+                let _ = visual_label(node)
+                    .ok_or_else(|| format!("节点 {id} 没有可作为收幅锚点的图片或封面"))?;
+                "收幅锚点"
+            } else if self.reference_ids.contains(&id) {
                 let base = visual_label(node)
                     .ok_or_else(|| format!("节点 {id} 没有可发送的图片或封面"))?;
                 if node.kind == Kind::Video && is_stage_clip(board, root, node) {
@@ -199,6 +257,8 @@ impl Intent {
             title: self.title.clone(),
             prompt: self.prompt.clone(),
             reference_ids: self.reference_ids.clone(),
+            first_frame_id: self.first_frame_id,
+            last_frame_id: self.last_frame_id,
             text_reference_ids: self.text_reference_ids.clone(),
             video_reference_ids: self.video_reference_ids.clone(),
             audio_reference_ids: self.audio_reference_ids.clone(),
@@ -211,6 +271,12 @@ impl Intent {
             resolution: self.resolution.clone(),
             seconds: self.seconds,
             generate_audio: self.generate_audio,
+            continuity_pack_id: self.continuity_pack_id,
+            anchor_strength: self.anchor_strength,
+            motion_guidance: self.motion_guidance,
+            negative_prompt: self.negative_prompt.clone(),
+            no_onscreen_text: self.no_onscreen_text,
+            shot_scale: self.shot_scale.clone(),
         })
     }
 

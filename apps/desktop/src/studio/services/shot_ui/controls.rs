@@ -53,6 +53,33 @@ pub(in crate::studio) fn panel(
     settings_link: bool,
     set: impl Fn(&mut Studio, ShotParameters) + Copy + 'static,
 ) -> El {
+    panel_with_continuity(
+        profile,
+        model,
+        cap,
+        counts,
+        current,
+        w,
+        h,
+        settings_link,
+        None,
+        set,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::studio) fn panel_with_continuity(
+    profile: &Profile,
+    model: &str,
+    cap: Capability,
+    counts: Counts,
+    current: ShotParameters,
+    w: f32,
+    h: f32,
+    settings_link: bool,
+    continuity_ctx: Option<ContinuityContext>,
+    set: impl Fn(&mut Studio, ShotParameters) + Copy + 'static,
+) -> El {
     let mut list = col()
         .key("shot-parameters-list")
         .size(w, h)
@@ -263,6 +290,11 @@ pub(in crate::studio) fn panel(
     }
     if conflict.is_some() {
         return list;
+    }
+    if let Some(ctx) = &continuity_ctx {
+        for block in continuity::sections(Some(&spec), ctx, &current, w, set) {
+            list = list.child(block);
+        }
     }
     if current != ShotParameters::default() {
         list = list.child(button(

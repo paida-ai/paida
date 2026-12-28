@@ -208,6 +208,7 @@ fn copied_nodes_keep_all_takes_and_upstream_media_and_undo_as_one_step() {
         text_reference_ids: vec![text],
         workflow: None,
         seed: Some(12),
+        continuity: None,
     });
     a.prompt = Some(format!("@图片[{image}]"));
     let mut b = Clip::new(56, asset(&s, "b.mp4", b"b"), [768, 448], 5.);

@@ -2,7 +2,11 @@
 //! the executable graph and local filesystem paths never belong in a shot.
 //! These are editable drafts. Even after reload, a draft cannot authorize a job.
 use super::{Id, Kind, VideoMode};
-use crate::session::Result;
+use crate::{
+    continuity::MAX_SAFE_ID,
+    generation::{AnchorStrength, MotionGuidance, validate_negative_prompt},
+    session::Result,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +51,24 @@ pub struct ShotSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generate_audio: Option<bool>,
     pub count: u32,
+    /// Project-wide continuity lock pack ID. Preserved across canvas copies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuity_pack_id: Option<Id>,
+    /// Start/end anchor adherence strength (`strict` / `balanced` / `loose`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor_strength: Option<AnchorStrength>,
+    /// Motion video guidance mode (`balanced` / `semantic_only` / `full`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion_guidance: Option<MotionGuidance>,
+    /// Shot-level negative prompt (<= 2048 UTF-8 bytes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub negative_prompt: Option<String>,
+    /// Anti-onscreen-text hygiene toggle (`None` inherits pack or off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_onscreen_text: Option<bool>,
+    /// Shot framing / scale tag (e.g. `近景`, `中景`, `全景`, `特写`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shot_scale: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alternate: Option<AlternateShot>,
 }
@@ -78,12 +100,42 @@ impl super::Origin {
                 seconds: wf.seconds,
                 generate_audio: wf.generate_audio,
                 seed: wf.seed,
+                ..Default::default()
             });
         let anchored = matches!(
             self.capability,
             crate::generation::Capability::ImageToVideo
                 | crate::generation::Capability::FirstLastFrame
         );
+        let cont = self.continuity.as_deref();
+        let pack_set: BTreeSet<Id> = cont
+            .map(|c| c.pack_asset_ids.iter().copied().collect())
+            .unwrap_or_default();
+        let ref_first = (!anchored)
+            .then(|| cont.and_then(|c| c.first_frame_id))
+            .flatten();
+        let ref_last = (!anchored)
+            .then(|| cont.and_then(|c| c.last_frame_id))
+            .flatten();
+        let image_refs = if anchored {
+            Vec::new()
+        } else {
+            self.references
+                .iter()
+                .copied()
+                .filter(|id| {
+                    !pack_set.contains(id) && Some(*id) != ref_first && Some(*id) != ref_last
+                })
+                .collect()
+        };
+        let keyframes = if anchored {
+            Some((
+                self.references.first().copied(),
+                self.references.get(1).copied(),
+            ))
+        } else {
+            ref_first.map(|f| (Some(f), ref_last))
+        };
         let shot = ShotSettings {
             service_id: Some(self.service_id.clone()),
             model_id: self.model.clone(),
@@ -93,24 +145,27 @@ impl super::Origin {
             } else {
                 VideoMode::Reference
             },
-            image_reference_ids: Some(if anchored {
-                Vec::new()
-            } else {
-                self.references.clone()
-            }),
+            image_reference_ids: Some(image_refs),
             video_reference_ids: trace.video_reference_ids.clone(),
             audio_reference_ids: trace.audio_reference_ids.clone(),
-            keyframes: anchored.then(|| {
-                (
-                    self.references.first().copied(),
-                    self.references.get(1).copied(),
-                )
-            }),
+            keyframes,
             director_sources: self.text_reference_ids.clone(),
             aspect_ratio: request.aspect_ratio,
             resolution: request.resolution,
             seconds: request.seconds,
             generate_audio: request.generate_audio,
+            continuity_pack_id: cont.and_then(|c| c.pack_id),
+            anchor_strength: cont.and_then(|c| c.anchor_strength).or(request.anchor_strength),
+            motion_guidance: cont.and_then(|c| c.motion_guidance).or(request.motion_guidance),
+            negative_prompt: cont
+                .and_then(|c| c.negative_prompt.clone())
+                .or(request.negative_prompt),
+            no_onscreen_text: cont
+                .and_then(|c| c.no_onscreen_text.then_some(true))
+                .or(request.no_onscreen_text),
+            shot_scale: cont
+                .and_then(|c| c.shot_scale.clone())
+                .or(request.shot_scale),
             ..Default::default()
         };
         shot.validate(Kind::Video).ok()?;
@@ -131,10 +186,21 @@ impl ShotSettings {
                 || self.generate_audio.is_some()
                 || self.video_mode != VideoMode::Reference
                 || self.keyframes.is_some()
+                || self.anchor_strength.is_some()
+                || self.motion_guidance.is_some()
                 || !self.video_reference_ids.is_empty()
                 || !self.audio_reference_ids.is_empty())
         {
             return Err("图片节点不能保存视频选项".into());
+        }
+        if let Some(pid) = self.continuity_pack_id
+            && (pid == 0 || pid > MAX_SAFE_ID)
+        {
+            return Err("一致性锁定包编号无效".into());
+        }
+        validate_negative_prompt(self.negative_prompt.as_deref())?;
+        if self.shot_scale.as_deref().is_some_and(|v| !safe(v, 32)) {
+            return Err("镜头的景别格式无效".into());
         }
         if let Some(other) = &self.alternate {
             if kind != Kind::Video

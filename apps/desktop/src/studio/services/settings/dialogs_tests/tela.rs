@@ -665,3 +665,34 @@ fn enabling_h3_keeps_a_previously_declared_video_combination() {
     assert!(saved.supports_model_route("artist-choice", Capability::Video));
     assert_eq!(&saved.models[0], &draft);
 }
+
+#[test]
+fn tela_refs_tab_edits_and_persists_cfg_negative_prompt_and_motion_thresholds() {
+    let device = TestDevice::new("tela-consistency-1211");
+    let mut rt = open(&device, profile(true), (1370., 932.), true, false);
+    click(&mut rt, "model-edit-0");
+    click(&mut rt, "cfg-tela-tab-refs");
+    reveal(&mut rt, "cfg-tela-refs-scroll", "cfg-tela-cfg-on");
+    click(&mut rt, "cfg-tela-cfg-on");
+    reveal(&mut rt, "cfg-tela-refs-scroll", "cfg-tela-cfg-warning");
+    assert!(text(&rt, "cfg-tela-cfg-warning").contains("翻倍"));
+    reveal(&mut rt, "cfg-tela-refs-scroll", "cfg-tela-cfg-value");
+    replace(&mut rt, "cfg-tela-cfg-value", "2.2");
+    reveal(&mut rt, "cfg-tela-refs-scroll", "cfg-tela-neg-prompt");
+    replace(&mut rt, "cfg-tela-neg-prompt", "subtitles, watermark");
+    reveal(&mut rt, "cfg-tela-refs-scroll", "cfg-tela-anchor-balanced");
+    replace(&mut rt, "cfg-tela-anchor-balanced", "0.68");
+    replace(&mut rt, "cfg-tela-anchor-loose", "0.4");
+    replace(&mut rt, "cfg-tela-guide-mp", "0.25");
+    click(&mut rt, "cfg-model-save");
+    wait_for_idle(&mut rt, Duration::from_secs(5));
+
+    let stored = Catalogue::from_path(&device.path, false).unwrap();
+    let saved = stored.profiles()[0].models[0].tela.as_ref().unwrap();
+    assert_eq!(saved.cfg, Some(2.2));
+    assert_eq!(saved.default_negative_prompt, "subtitles, watermark");
+    assert!((saved.anchor_balanced_until - 0.68).abs() < 1e-5);
+    assert!((saved.anchor_loose_until - 0.4).abs() < 1e-5);
+    assert!((saved.guide_megapixels_balanced - 0.25).abs() < 1e-5);
+    assert!(saved.cfg_active());
+}

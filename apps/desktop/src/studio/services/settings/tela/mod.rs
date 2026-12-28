@@ -9,7 +9,7 @@ use super::state::ModelModalState;
 use paida_feature_settings::{format_csv_u32, parse_csv_durations, parse_opt_usize};
 use paida_generation::{
     AudioControl, Capability, Dimensions, Driver, ImageSizeProfile, ModelEntry, ModelModality,
-    Profile, ProviderKind, TelaModel,
+    Profile, ProviderKind, TelaModel, validate_negative_prompt,
 };
 use rune::TextEdit;
 use std::collections::HashSet;
@@ -93,6 +93,12 @@ pub(super) struct Editor {
     audios: TextEdit,
     generate_audio: bool,
     force_reference_audio: bool,
+    cfg_enabled: bool,
+    cfg_value: TextEdit,
+    default_negative_prompt: TextEdit,
+    anchor_balanced_until: TextEdit,
+    anchor_loose_until: TextEdit,
+    guide_megapixels_balanced: TextEdit,
 }
 
 impl Editor {
@@ -161,6 +167,12 @@ impl Editor {
     fn draft(mut model: ModelEntry, enabled: bool) -> Self {
         let config = model.tela.take().unwrap_or_default();
         let count = |n: Option<usize>| TextEdit::new(n.map(|v| v.to_string()).unwrap_or_default());
+        let fmt_f32 = |v: f32| {
+            let s = format!("{v:.2}");
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        };
+        let cfg_enabled = config.cfg_active();
+        let cfg_text = config.cfg.filter(|v| *v > 1.0).map(fmt_f32).unwrap_or_else(|| "2.0".into());
         Self {
             enabled,
             tab: Tab::Basic,
@@ -175,6 +187,12 @@ impl Editor {
             audios: TextEdit::new(config.max_input_audios.to_string()),
             generate_audio: config.generate_audio,
             force_reference_audio: config.force_reference_audio,
+            cfg_enabled,
+            cfg_value: TextEdit::new(cfg_text),
+            default_negative_prompt: TextEdit::new(config.default_negative_prompt),
+            anchor_balanced_until: TextEdit::new(fmt_f32(config.anchor_balanced_until)),
+            anchor_loose_until: TextEdit::new(fmt_f32(config.anchor_loose_until)),
+            guide_megapixels_balanced: TextEdit::new(fmt_f32(config.guide_megapixels_balanced)),
             model,
         }
     }
@@ -251,6 +269,50 @@ impl Editor {
             .ok_or_else(|| "默认时长需要填写 1 至 600 的整数秒".into())
     }
 
+    fn parse_cfg(&self) -> Result<Option<f32>, String> {
+        if !self.cfg_enabled {
+            return Ok(None);
+        }
+        let value = self
+            .cfg_value
+            .text
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && (1.0..=5.0).contains(v))
+            .ok_or_else(|| "负向引导 CFG 需填写 1.0 至 5.0 之间的数值".to_owned())?;
+        Ok(Some(value))
+    }
+
+    fn parse_range(
+        field: &TextEdit,
+        label: &str,
+        min: f32,
+        max: f32,
+        default: f32,
+    ) -> Result<f32, String> {
+        let raw = field.text.trim();
+        if raw.is_empty() {
+            return Ok(default);
+        }
+        raw.parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && (min..=max).contains(v))
+            .ok_or_else(|| format!("{label}需填写 {min} 至 {max} 之间的数值"))
+    }
+
+    pub(super) fn consistency_summary(&self) -> String {
+        let cfg = if self.cfg_enabled {
+            let v = self.cfg_value.text.trim();
+            format!("CFG {}（耗时约 ×2）", if v.is_empty() { "2.0" } else { v })
+        } else {
+            "未启用 CFG（洁净提示词）".into()
+        };
+        let mp = self.guide_megapixels_balanced.text.trim();
+        let mp = if mp.is_empty() { "0.23" } else { mp };
+        format!("{cfg} · 动作引导 {mp} MP")
+    }
+
     /// An invalid cell can live in a different resolution group when Save
     /// is pressed. Bring the row back without discarding any pending edits.
     pub(super) fn reveal_issue(&mut self) {
@@ -263,6 +325,15 @@ impl Editor {
                 self.tab = Tab::Spec;
                 return;
             }
+        }
+        if self.parse_cfg().is_err()
+            || validate_negative_prompt(Some(&self.default_negative_prompt.text)).is_err()
+            || Self::parse_range(&self.anchor_balanced_until, "", 0.1, 1.0, 0.72).is_err()
+            || Self::parse_range(&self.anchor_loose_until, "", 0.1, 1.0, 0.45).is_err()
+            || Self::parse_range(&self.guide_megapixels_balanced, "", 0.08, 2.0, 0.23).is_err()
+        {
+            self.tab = Tab::Refs;
+            return;
         }
         if self.model.supports_video() {
             let legal = self
@@ -339,6 +410,22 @@ impl Editor {
             AudioControl::Unsupported => false,
             _ => self.generate_audio,
         };
+        let cfg = self.parse_cfg()?;
+        let default_negative_prompt =
+            validate_negative_prompt(Some(&self.default_negative_prompt.text))?
+                .unwrap_or_default()
+                .to_owned();
+        let anchor_balanced_until =
+            Self::parse_range(&self.anchor_balanced_until, "自然起幅保护力度", 0.1, 1.0, 0.72)?;
+        let anchor_loose_until =
+            Self::parse_range(&self.anchor_loose_until, "宽松起幅保护力度", 0.1, 1.0, 0.45)?;
+        let guide_megapixels_balanced = Self::parse_range(
+            &self.guide_megapixels_balanced,
+            "3D 动作引导像素",
+            0.08,
+            2.0,
+            0.23,
+        )?;
         entry.tela = Some(TelaModel {
             formats: self.formats()?,
             default_seconds: if has_video {
@@ -350,6 +437,11 @@ impl Editor {
             max_input_audios,
             generate_audio,
             force_reference_audio: self.force_reference_audio && has_video,
+            cfg,
+            default_negative_prompt,
+            anchor_balanced_until,
+            anchor_loose_until,
+            guide_megapixels_balanced,
         });
         entry.validate()?;
         Ok(entry)

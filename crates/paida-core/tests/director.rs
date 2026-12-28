@@ -787,6 +787,7 @@ fn explicit_media_opt_in_excludes_unrelated_nodes_and_raw_paths() {
         text_reference_ids: Vec::new(),
         workflow: None,
         seed: Some(7),
+        continuity: None,
     });
 
     let vid_id = session

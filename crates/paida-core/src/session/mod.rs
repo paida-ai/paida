@@ -60,6 +60,7 @@ pub(crate) enum Change {
     ),
     Text(Id, NodeFields),
     GroupState(Vec<(Id, Option<Group>)>),
+    ContinuityPack(Id, Option<Box<crate::continuity::ContinuityPack>>),
     Group(Vec<Change>),
 }
 
@@ -67,6 +68,7 @@ pub(crate) struct NodeFields {
     title: String,
     prompt: String,
     asset_role: Option<AssetRole>,
+    asset_card: Option<Box<crate::continuity::AssetCard>>,
     paper: TextPaper,
     tag: NodeTag,
     shot: Option<Box<crate::render::ShotSettings>>,
@@ -176,6 +178,9 @@ impl Session {
         if !self.collecting && change.contains_cut() {
             self.invalidate_other_cuts();
         }
+        if !self.collecting && change.contains_continuity_pack() {
+            self.invalidate_other_continuity_packs();
+        }
         self.changed();
         self.redo.clear();
         self.undo.push(change);
@@ -272,11 +277,19 @@ impl Session {
                     std::mem::swap(&mut n.title, &mut fields.title);
                     std::mem::swap(&mut n.prompt, &mut fields.prompt);
                     std::mem::swap(&mut n.asset_role, &mut fields.asset_role);
+                    std::mem::swap(&mut n.asset_card, &mut fields.asset_card);
                     std::mem::swap(&mut n.paper, &mut fields.paper);
                     std::mem::swap(&mut n.tag, &mut fields.tag);
                     std::mem::swap(&mut n.shot, &mut fields.shot);
                 }
                 Change::Text(id, fields)
+            }
+            Change::ContinuityPack(id, mut state) => {
+                let prev = match state.take() {
+                    Some(pack) => self.board.continuity_packs.insert(id, *pack).map(Box::new),
+                    None => self.board.continuity_packs.remove(&id).map(Box::new),
+                };
+                Change::ContinuityPack(id, prev)
             }
             Change::GroupState(mut entries) => {
                 for (gid, state) in &mut entries {
@@ -563,6 +576,23 @@ impl Session {
         tag: Option<NodeTag>,
         shot: Option<crate::render::ShotSettings>,
     ) -> Result<()> {
+        self.update_node_full(id, title, prompt, asset_role, paper, tag, shot, None)
+    }
+
+    /// Extended single undoable node edit supporting `asset_card` (`None` keeps
+    /// existing, `Some(None)` clears, `Some(Some(card))` replaces after checks).
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_node_full(
+        &mut self,
+        id: Id,
+        title: Option<String>,
+        prompt: Option<String>,
+        asset_role: Option<AssetRole>,
+        paper: Option<TextPaper>,
+        tag: Option<NodeTag>,
+        shot: Option<crate::render::ShotSettings>,
+        asset_card: Option<Option<crate::continuity::AssetCard>>,
+    ) -> Result<()> {
         if let Some(draft) = &shot {
             draft.validate(self.node(id)?.kind)?;
         }
@@ -586,12 +616,27 @@ impl Session {
             }
             (None, _, existing) => existing,
         };
+        let effective_role =
+            AssetRole::effective(n.kind, next_role, title.as_deref().unwrap_or(&n.title));
+        match &asset_card {
+            Some(Some(card)) => {
+                card.validate(n.kind, effective_role, id)?;
+                self.validate_asset_card_links(card)?;
+            }
+            None => {
+                if let Some(existing) = n.asset_card.as_deref() {
+                    existing.validate(n.kind, effective_role, id)?;
+                }
+            }
+            Some(None) => {}
+        }
         let change = Change::Text(
             id,
             NodeFields {
                 title: n.title.clone(),
                 prompt: n.prompt.clone(),
                 asset_role: n.asset_role,
+                asset_card: n.asset_card.clone(),
                 paper: n.paper,
                 tag: n.tag,
                 shot: n.shot.clone(),
@@ -605,6 +650,9 @@ impl Session {
             node.prompt = p;
         }
         node.asset_role = next_role;
+        if let Some(next_card) = asset_card {
+            node.asset_card = next_card.map(Box::new);
+        }
         if let Some(draft) = shot {
             node.shot = (draft != crate::render::ShotSettings::default()).then(|| Box::new(draft));
         }

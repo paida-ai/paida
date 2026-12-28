@@ -16,6 +16,14 @@ const ALLOWED: &[&str] = &[
     "text_reference_ids",
     "video_reference_ids",
     "audio_reference_ids",
+    "first_frame_id",
+    "last_frame_id",
+    "continuity_pack_id",
+    "anchor_strength",
+    "motion_guidance",
+    "negative_prompt",
+    "no_onscreen_text",
+    "shot_scale",
     "target_node_id",
     "aspect_ratio",
     "resolution",
@@ -29,9 +37,14 @@ const VIDEO_ONLY: &[&str] = &[
     "generate_audio",
     "video_reference_ids",
     "audio_reference_ids",
+    "first_frame_id",
+    "last_frame_id",
+    "anchor_strength",
+    "motion_guidance",
 ];
 const MAX_REFS: usize = 8;
 const MAX_PROMPT: usize = 8192;
+const MAX_NEGATIVE_PROMPT: usize = 2048;
 // Match the serialized argument budget for a device-local conversation proposal.
 const MAX_ARGS: usize = 16 * 1024;
 
@@ -69,6 +82,38 @@ pub(super) fn tool() -> Value {
                 "text_reference_ids":references("Ordered text nodes, disjoint from reference_ids."),
                 "video_reference_ids":media("Reference mode only. Upload the selected take without sound, on explicit user request only."),
                 "audio_reference_ids":media("Reference mode only. Upload complete audio nodes on explicit user request only."),
+                "first_frame_id":{
+                    "type":"integer", "minimum":1, "maximum":MAX_NODE_ID,
+                    "description":"Video reference mode only. Optional opening frame anchor from this turn's explicit references, distinct from reference_ids."
+                },
+                "last_frame_id":{
+                    "type":"integer", "minimum":1, "maximum":MAX_NODE_ID,
+                    "description":"Video reference mode only. Optional closing frame anchor; requires first_frame_id and must be distinct from all other inputs."
+                },
+                "continuity_pack_id":{
+                    "type":"integer", "minimum":1, "maximum":MAX_NODE_ID,
+                    "description":"Optional project continuity pack ID to bind cross-shot character/scene/prop assets."
+                },
+                "anchor_strength":{
+                    "type":"string", "enum":["strict","balanced","loose"],
+                    "description":"Video only. Opening/closing anchor strength when anchor frames are specified."
+                },
+                "motion_guidance":{
+                    "type":"string", "enum":["balanced","semantic_only","full"],
+                    "description":"Video reference mode only. Motion video guidance mode when video_reference_ids is non-empty."
+                },
+                "negative_prompt":{
+                    "type":"string", "minLength":1, "maxLength":MAX_NEGATIVE_PROMPT,
+                    "description":"Optional single-line negative constraint, trimmed, at most 2048 UTF-8 bytes."
+                },
+                "no_onscreen_text":{
+                    "type":"boolean",
+                    "description":"Optional onscreen-text suppression flag."
+                },
+                "shot_scale":{
+                    "type":"string", "minLength":1, "maxLength":32,
+                    "description":"Optional shot framing scale label (e.g. 中景, 近景)."
+                },
                 "target_node_id":{
                     "type":"integer", "minimum":1, "maximum":MAX_NODE_ID,
                     "description":"An explicitly referenced empty target of matching kind, distinct from all input nodes. Omit to create a new node."
@@ -99,7 +144,12 @@ pub(super) fn validate(args: &Value) -> Result<(), String> {
         _ => return Err("kind must be image or video".into()),
     }
     validate_line(&obj["title"], "title", MAX_TITLE_BYTES)?;
-    for (key, limit) in [("aspect_ratio", 32), ("resolution", 64)] {
+    for (key, limit) in [
+        ("aspect_ratio", 32),
+        ("resolution", 64),
+        ("shot_scale", 32),
+        ("negative_prompt", MAX_NEGATIVE_PROMPT),
+    ] {
         if let Some(value) = obj.get(key) {
             validate_line(value, key, limit)?;
         }
@@ -109,21 +159,50 @@ pub(super) fn validate(args: &Value) -> Result<(), String> {
         return Err("prompt must be nonblank and at most 8192 UTF-8 bytes".into());
     }
 
+    let mode = obj.get("video_mode").and_then(Value::as_str);
     let mut seen = BTreeSet::new();
     let images = validate_ids(&obj["reference_ids"], "reference_ids", &mut seen)?;
     if let Some(ids) = obj.get("text_reference_ids") {
         validate_ids(ids, "text_reference_ids", &mut seen)?;
     }
+    let mut video_count = 0usize;
     for key in ["video_reference_ids", "audio_reference_ids"] {
         if let Some(ids) = obj.get(key) {
             let n = validate_ids(ids, key, &mut seen)?;
-            if n > 3
-                || (n > 0
-                    && obj.get("video_mode").and_then(Value::as_str) == Some("first_last_frame"))
-            {
+            if key == "video_reference_ids" {
+                video_count = n;
+            }
+            if n > 3 || (n > 0 && mode == Some("first_last_frame")) {
                 return Err("use at most 3 videos or audios in reference mode only".into());
             }
         }
+    }
+    let has_first = if let Some(first) = obj.get("first_frame_id") {
+        if mode == Some("first_last_frame") {
+            return Err("first_frame_id is only allowed in reference mode".into());
+        }
+        let id = validate_node_id(first, "first_frame_id")?;
+        if !seen.insert(id) {
+            return Err("generation inputs must contain distinct node IDs".into());
+        }
+        true
+    } else {
+        false
+    };
+    if let Some(last) = obj.get("last_frame_id") {
+        if mode == Some("first_last_frame") {
+            return Err("last_frame_id is only allowed in reference mode".into());
+        }
+        if !has_first {
+            return Err("last_frame_id requires first_frame_id".into());
+        }
+        let id = validate_node_id(last, "last_frame_id")?;
+        if !seen.insert(id) {
+            return Err("generation inputs must contain distinct node IDs".into());
+        }
+    }
+    if let Some(pack_id) = obj.get("continuity_pack_id") {
+        validate_node_id(pack_id, "continuity_pack_id")?;
     }
     if let Some(target) = obj.get("target_node_id") {
         let id = validate_node_id(target, "target_node_id")?;
@@ -132,8 +211,8 @@ pub(super) fn validate(args: &Value) -> Result<(), String> {
         }
     }
 
-    if let Some(mode) = obj.get("video_mode") {
-        match mode.as_str() {
+    if let Some(mode_val) = obj.get("video_mode") {
+        match mode_val.as_str() {
             Some("reference") => {}
             Some("first_last_frame") if (1..=2).contains(&images) => {}
             Some("first_last_frame") => {
@@ -141,6 +220,31 @@ pub(super) fn validate(args: &Value) -> Result<(), String> {
             }
             _ => return Err("invalid video_mode".into()),
         }
+    }
+    if let Some(strength) = obj.get("anchor_strength") {
+        if !matches!(
+            strength.as_str(),
+            Some("strict" | "balanced" | "loose")
+        ) {
+            return Err("invalid anchor_strength".into());
+        }
+        if mode != Some("first_last_frame") && !has_first {
+            return Err("anchor_strength requires anchor frames".into());
+        }
+    }
+    if let Some(guidance) = obj.get("motion_guidance") {
+        if !matches!(
+            guidance.as_str(),
+            Some("balanced" | "semantic_only" | "full")
+        ) {
+            return Err("invalid motion_guidance".into());
+        }
+        if video_count == 0 {
+            return Err("motion_guidance requires video_reference_ids".into());
+        }
+    }
+    if obj.get("no_onscreen_text").is_some_and(|v| !v.is_boolean()) {
+        return Err("no_onscreen_text must be a boolean".into());
     }
     if let Some(seconds) = obj.get("seconds")
         && !matches!(seconds.as_u64(), Some(1..=600))

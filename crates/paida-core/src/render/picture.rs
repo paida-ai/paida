@@ -163,6 +163,9 @@ impl Session {
             size: Some(size),
             seconds: None,
             seed: options.seed,
+            negative_prompt: None,
+            anchor_strength: None,
+            motion_guidance: None,
         }
         .prepare(profile, 1, CreationMedia::default())?;
         let request = prepared.request;
@@ -197,12 +200,20 @@ impl Session {
             &estimate,
         ))
         .map_err(|_| "无法核对图片预检参数")?;
+        let negative_prompt_active = prepared
+            .workflow
+            .as_ref()
+            .is_some_and(|w| w.negative_prompt_active);
+        let cfg_active = prepared.workflow.as_ref().is_some_and(|w| w.cfg_active);
+        let wire_prompt = request.prompt.clone();
         let estimate = Estimate {
             node_id: id,
             capability: cap,
             service_id: profile.id.clone(),
             model,
             reference_ids: vec![id],
+            first_frame_id: None,
+            last_frame_id: None,
             video_reference_ids: vec![],
             audio_reference_ids: vec![],
             frames: None,
@@ -216,6 +227,17 @@ impl Session {
             aspect_ratio: request.aspect_ratio.clone(),
             resolution: request.resolution.clone(),
             generate_audio: None,
+            continuity_pack_id: None,
+            pack_asset_ids: vec![],
+            anchor_strength: None,
+            motion_guidance: None,
+            negative_prompt_active,
+            cfg_active,
+            no_onscreen_text: false,
+            shot_scale: None,
+            warnings: vec![],
+            wire_prompt,
+            wire_negative_prompt: None,
             estimate,
             charge,
         };
@@ -281,6 +303,7 @@ impl Session {
             text_reference_ids: Vec::new(),
             workflow,
             seed: request.seed,
+            continuity: None,
         };
         Ok(ApprovedPicture {
             source,

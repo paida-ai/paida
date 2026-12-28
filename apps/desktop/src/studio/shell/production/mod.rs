@@ -13,6 +13,7 @@ use rune::{Phase, TextEdit};
 mod board;
 mod canvases;
 mod catalog;
+mod continuity;
 mod drawer;
 mod local;
 mod menus;
@@ -25,6 +26,14 @@ mod welcome;
 use menus::Menu;
 pub(super) use menus::popover;
 pub(super) use welcome::start;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum DrawerTab {
+    #[default]
+    Assets,
+    Folders,
+    Continuity,
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -40,7 +49,8 @@ pub(super) struct State {
     resizing: bool,
     over_edge: bool,
     grip: Slide,
-    folders: bool,
+    tab: DrawerTab,
+    continuity: continuity::PackPanelState,
     unplayed: bool,
     local_page: bool,
     grid: bool,
@@ -73,6 +83,12 @@ impl Studio {
 }
 
 impl State {
+    pub(super) fn set_tab(&mut self, tab: DrawerTab) {
+        self.tab = tab;
+        if tab != DrawerTab::Continuity {
+            self.continuity.editing = None;
+        }
+    }
     pub(super) fn busy(&self) -> bool {
         self.menu.is_some() || self.stories.blocking()
     }
@@ -348,6 +364,7 @@ impl Studio {
             tag: None,
             title: None,
             prompt: None,
+            ..Default::default()
         })) {
             self.session
                 .jobs
@@ -376,7 +393,7 @@ impl Studio {
             if matches!(key.key, Key::Escape | Key::Enter) {
                 let state = &mut self.shell.work.production;
                 if key.key == Key::Escape {
-                    if state.folders && !state.list {
+                    if state.tab == DrawerTab::Folders && !state.list {
                         state.local.clear_search();
                     } else {
                         state.query = TextEdit::new("");
@@ -393,7 +410,7 @@ impl Studio {
             let state = &mut self.shell.work.production;
             if self.shell.work.stage == Stage::Assets {
                 state.open = true;
-                state.folders = false;
+                state.set_tab(DrawerTab::Assets);
             }
             state.search = true;
             tx.focus("production-search", false);

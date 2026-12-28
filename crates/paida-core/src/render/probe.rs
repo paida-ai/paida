@@ -99,11 +99,22 @@ impl Session {
         let links = self.board.inputs(id);
         let mut source_ids = links.clone();
         source_ids.extend(options.references.iter().flatten().copied());
+        source_ids.extend(options.first_frame_id);
+        source_ids.extend(options.last_frame_id);
+        let pack = options
+            .continuity_pack_id
+            .and_then(|pid| self.board.continuity_packs.get(&pid).cloned());
+        if let Some(p) = &pack {
+            source_ids.extend(p.ordered_assets().into_iter().map(|(aid, _)| aid));
+            if let Some(anchor) = &p.stage_anchor {
+                source_ids.push(anchor.stage_node_id);
+            }
+        }
         source_ids.sort_unstable();
         source_ids.dedup();
         let nodes = source_ids
             .iter()
-            .filter_map(|source| self.board.get(*source).cloned())
+            .filter_map(|source| self.board.project_node(*source).cloned())
             .collect::<Vec<_>>();
         move || {
             if !ready {
@@ -113,6 +124,9 @@ impl Session {
             probe.root = root;
             probe.services = services;
             probe.reference_cache = cache;
+            if let Some(p) = pack {
+                probe.board.continuity_packs.insert(p.id, p);
+            }
             probe.board.put(target.ok_or("生成节点不存在")?);
             for node in nodes {
                 probe.board.put(node);

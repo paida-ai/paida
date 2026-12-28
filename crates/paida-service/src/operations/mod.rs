@@ -10,11 +10,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 mod canvas;
+mod continuity;
 mod director;
 mod stage;
 pub use canvas::{
     ApplyTemplate, ArrangeMode, ArrangeNodes, CloneNodes, CopyToCanvas, GroupNodes, GroupUpdate,
     Reconnect, TemplateKind, Ungroup,
+};
+pub use continuity::{
+    ContinuityPackCreate, ContinuityPackDelete, ContinuityPackUpdate, VariantCreate,
 };
 pub use director::{
     AudioPlayer, AudioPlayerAction, DirectorDecide, DirectorGenerationPlan,
@@ -145,19 +149,26 @@ args!(Resize{
     /// Plain text cards 120×80 to 8192×8192. Timeline width 840–8192, height unchanged.
     pub size:Point,
 });
-args!(Text{
-    pub node_id:Id,
-    pub title:Option<String>,
-    pub prompt:Option<String>,
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Text {
+    pub node_id: Id,
+    pub title: Option<String>,
+    pub prompt: Option<String>,
     /// Optional asset role. Omit to preserve existing or legacy inferred role on rename.
-    pub asset_role:Option<AssetRole>,
+    pub asset_role: Option<AssetRole>,
     /// Theme-relative text card background. Omit to preserve, "default" to reset.
     pub paper: Option<TextPaper>,
     /// Color label for any kind of node. Omit to preserve, "none" to clear.
     pub tag: Option<NodeTag>,
     /// Optional complete shot draft. Omit to preserve, {} to reset. Never triggers generation.
     pub shot: Option<paida_core::render::ShotSettings>,
-});
+    /// Optional structured asset card for Character/Scene/Prop image nodes. Omit to preserve.
+    pub asset_card: Option<paida_core::continuity::AssetCard>,
+    /// Set true to clear the existing asset card (mutually exclusive with asset_card).
+    #[serde(default)]
+    pub clear_asset_card: bool,
+}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Type {
@@ -187,7 +198,7 @@ args!(Create{
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GraphEdit {
     Create(Create),
-    Text(Text),
+    Text(Box<Text>),
     Move(Move),
     Resize(Resize),
     Delete(Many),
@@ -213,92 +224,130 @@ args!(Viewport{
     pub fit:bool,
 });
 args!(Choose{pub node_id:Id,pub take_id:Id,});
-args!(Plan{
-    pub node_id:Id,
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    pub node_id: Id,
     /// Omit for text/image/video generation inferred from the node. Use inpaint or panorama for a masked operation.
-    pub capability:Option<paida_core::generation::Capability>,
+    pub capability: Option<paida_core::generation::Capability>,
     /// 素材标记 @图片[ID]、@视频[ID] 和 @音频[ID] 必须指向对应的已选素材。
     #[serde(default)]
-    pub prompt:String,
-    pub service_id:Option<String>,
-    pub model:Option<String>,
+    pub prompt: String,
+    pub service_id: Option<String>,
+    pub model: Option<String>,
     /// 按发送顺序提供图片 ID。模型绑定的输入需要显式选图，无图请传 []。旧连接可按连线推断。
-    pub reference_ids:Option<Vec<Id>>,
+    pub reference_ids: Option<Vec<Id>>,
+    /// Optional start anchor frame node ID (valid in anchored reference mode or first_last_frame).
+    pub first_frame_id: Option<Id>,
+    /// Optional end anchor frame node ID (requires first_frame_id).
+    pub last_frame_id: Option<Id>,
     /// Body text from directly connected text cards, in order. An omitted
     /// or empty list sends no text references. The local prompt comes last.
     #[serde(default)]
-    pub text_reference_ids:Vec<Id>,
+    pub text_reference_ids: Vec<Id>,
     /// Ordered, directly connected video nodes. Only the chosen visual tracks are shared.
     #[serde(default)]
-    pub video_reference_ids:Vec<Id>,
+    pub video_reference_ids: Vec<Id>,
     /// Ordered, directly connected sound nodes. Empty means no sound upload.
     #[serde(default)]
-    pub audio_reference_ids:Vec<Id>,
+    pub audio_reference_ids: Vec<Id>,
     /// 仅视频节点可选。全能参考用 `reference`，首尾帧用 `first_last_frame`。
     /// 只选一张图时也请明确模式，以区分普通参考与首帧。首尾帧模式按首帧、尾帧排序。
     #[serde(default)]
-    pub video_mode:Option<paida_core::render::VideoMode>,
+    pub video_mode: Option<paida_core::render::VideoMode>,
     /// 可选尺寸。优先用画幅与分辨率档位，预检结果中的 size 是模型实际输出尺寸。
-    pub size:Option<paida_core::generation::Dimensions>,
+    pub size: Option<paida_core::generation::Dimensions>,
     /// 申请的视频时长。模型补帧时，可用预检结果的 frames 和 fps 换算预计片长。
-    pub seconds:Option<u32>,
+    pub seconds: Option<u32>,
     /// Optional aspect ratio label validated against the selected model.
-    pub aspect_ratio:Option<String>,
+    pub aspect_ratio: Option<String>,
     /// Optional resolution tier label validated against the selected model.
-    pub resolution:Option<String>,
+    pub resolution: Option<String>,
     /// Optional audio toggle allowed only for video models declaring audio_control=toggle.
-    pub generate_audio:Option<bool>,
-    pub seed:Option<u32>,
-});
-args!(Generate{
+    pub generate_audio: Option<bool>,
+    pub seed: Option<u32>,
+    /// Optional project-level continuity lock pack ID.
+    pub continuity_pack_id: Option<Id>,
+    /// Optional start/end anchor adherence strength (`strict`, `balanced`, `loose`).
+    pub anchor_strength: Option<paida_core::generation::AnchorStrength>,
+    /// Optional motion video guidance mode (`balanced`, `semantic_only`, `full`).
+    pub motion_guidance: Option<paida_core::generation::MotionGuidance>,
+    /// Optional shot-level negative prompt (<= 2048 UTF-8 bytes).
+    pub negative_prompt: Option<String>,
+    /// Optional anti-onscreen-text toggle (`None` inherits continuity pack setting).
+    pub no_onscreen_text: Option<bool>,
+    /// Optional shot framing/scale label (e.g. `近景`, `中景`, `全景`, `特写`).
+    pub shot_scale: Option<String>,
+}
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Generate {
     /// When generation_plan returns input_fingerprint, supply that exact digest.
-    pub if_input_fingerprint:Option<String>,
-    pub node_id:Id,
+    pub if_input_fingerprint: Option<String>,
+    pub node_id: Id,
     /// Local instruction only. May be omitted if text_reference_ids supply the prompt.
     /// 素材标记 @图片[ID]、@视频[ID] 和 @音频[ID] 必须指向对应的已选素材。
     #[serde(default)]
-    pub prompt:String,
+    pub prompt: String,
     /// An existing service ID from generation_services. Omit for the default.
-    pub service_id:Option<String>,
+    pub service_id: Option<String>,
     /// Optional model ID declared on the selected service.
-    pub model:Option<String>,
+    pub model: Option<String>,
     /// 按发送顺序提供图片 ID。模型绑定的输入需要显式选图，无图请传 []。旧连接可按连线推断。
-    pub reference_ids:Option<Vec<Id>>,
+    pub reference_ids: Option<Vec<Id>>,
+    /// Optional start anchor frame node ID (valid in anchored reference mode or first_last_frame).
+    pub first_frame_id: Option<Id>,
+    /// Optional end anchor frame node ID (requires first_frame_id).
+    pub last_frame_id: Option<Id>,
     /// Body text from directly connected text cards, in order. An omitted
     /// or empty list sends no text references. The local prompt comes last.
     #[serde(default)]
-    pub text_reference_ids:Vec<Id>,
+    pub text_reference_ids: Vec<Id>,
     /// Ordered, directly connected video nodes. Only the chosen visual tracks are shared.
     #[serde(default)]
-    pub video_reference_ids:Vec<Id>,
+    pub video_reference_ids: Vec<Id>,
     /// Ordered, directly connected sound nodes. Empty means no sound upload.
     #[serde(default)]
-    pub audio_reference_ids:Vec<Id>,
+    pub audio_reference_ids: Vec<Id>,
     /// 仅视频节点可选。全能参考用 `reference`，首尾帧用 `first_last_frame`。
     /// 只选一张图时也请明确模式，以区分普通参考与首帧。首尾帧模式按首帧、尾帧排序。
     #[serde(default)]
-    pub video_mode:Option<paida_core::render::VideoMode>,
+    pub video_mode: Option<paida_core::render::VideoMode>,
     /// 可选尺寸。优先用画幅与分辨率档位，预检结果中的 size 是模型实际输出尺寸。
-    pub size:Option<paida_core::generation::Dimensions>,
+    pub size: Option<paida_core::generation::Dimensions>,
     /// 申请的视频时长。模型补帧时，可用预检结果的 frames 和 fps 换算预计片长。
-    pub seconds:Option<u32>,
+    pub seconds: Option<u32>,
     /// Optional aspect ratio label validated against the selected model.
-    pub aspect_ratio:Option<String>,
+    pub aspect_ratio: Option<String>,
     /// Optional resolution tier label validated against the selected model.
-    pub resolution:Option<String>,
+    pub resolution: Option<String>,
     /// Optional audio toggle allowed only for video models declaring audio_control=toggle.
-    pub generate_audio:Option<bool>,
-    pub seed:Option<u32>,
+    pub generate_audio: Option<bool>,
+    pub seed: Option<u32>,
+    /// Optional project-level continuity lock pack ID.
+    pub continuity_pack_id: Option<Id>,
+    /// Optional start/end anchor adherence strength (`strict`, `balanced`, `loose`).
+    pub anchor_strength: Option<paida_core::generation::AnchorStrength>,
+    /// Optional motion video guidance mode (`balanced`, `semantic_only`, `full`).
+    pub motion_guidance: Option<paida_core::generation::MotionGuidance>,
+    /// Optional shot-level negative prompt (<= 2048 UTF-8 bytes).
+    pub negative_prompt: Option<String>,
+    /// Optional anti-onscreen-text toggle (`None` inherits continuity pack setting).
+    pub no_onscreen_text: Option<bool>,
+    /// Optional shot framing/scale label (e.g. `近景`, `中景`, `全景`, `特写`).
+    pub shot_scale: Option<String>,
     /// Optional for authorized callers. False cancels this submission.
     #[serde(default = "paida_core::render::submit_by_default")]
-    pub confirm:bool,
-});
+    pub confirm: bool,
+}
 impl Generate {
     pub fn options(&self) -> paida_core::render::Options {
         paida_core::render::Options {
             service_id: self.service_id.clone(),
             model: self.model.clone(),
             references: self.reference_ids.clone(),
+            first_frame_id: self.first_frame_id,
+            last_frame_id: self.last_frame_id,
             text_reference_ids: self.text_reference_ids.clone(),
             video_reference_ids: self.video_reference_ids.clone(),
             audio_reference_ids: self.audio_reference_ids.clone(),
@@ -309,6 +358,12 @@ impl Generate {
             aspect_ratio: self.aspect_ratio.clone(),
             resolution: self.resolution.clone(),
             generate_audio: self.generate_audio,
+            continuity_pack_id: self.continuity_pack_id,
+            anchor_strength: self.anchor_strength,
+            motion_guidance: self.motion_guidance,
+            negative_prompt: self.negative_prompt.clone(),
+            no_onscreen_text: self.no_onscreen_text,
+            shot_scale: self.shot_scale.clone(),
         }
     }
 }
@@ -504,6 +559,7 @@ fn schema<T: JsonSchema>(write: bool) -> Value {
 macro_rules! operations{
     ($($tag:ident ($param:ty) $name:literal $access:ident $description:literal;)+)=>{
         #[derive(Debug)]
+        #[allow(clippy::large_enum_variant)]
         pub enum Operation {$( $tag($param), )+}
         impl Operation {
             pub fn permission(&self)->Permission{match self{$(Self::$tag(_)=>Permission::$access,)+}}
@@ -521,7 +577,12 @@ macro_rules! operations{
     };
 }
 operations! {
-    State(Page) "canvas_state" Read "列出当前项目的画布和活动画布编号，读取该画布的节点、编组、引用、视野、候选、任务与版本号。节点分页返回。";
+    State(Page) "canvas_state" Read "列出当前项目的画布、活动画布编号和一致性锁定包摘要，读取该画布的节点、编组、引用、视野、候选、任务与版本号。节点分页返回。";
+    ContinuityPackList(Empty) "continuity_pack_list" Read "列出当前项目全部跨画布一致性锁定包及各引用节点的健康状态（live/missing/archived_canvas、画布、角色分类与变体标签），不含本地路径与服务密钥。";
+    ContinuityPackCreate(ContinuityPackCreate) "continuity_pack_create" Write "创建项目级跨画布一致性锁定包，可选传入 stage_node_id 自动从 3D 片场提取角色、场景、道具与机位锚点，单步可撤销。";
+    ContinuityPackUpdate(ContinuityPackUpdate) "continuity_pack_update" Write "原子更新一致性锁定包，不改写历史候选的 Origin.continuity 溯源记录，单步可撤销。";
+    ContinuityPackDelete(ContinuityPackDelete) "continuity_pack_delete" Write "删除指定一致性锁定包，仅删包记录不删节点或媒体文件，单步可撤销。";
+    AssetVariantCreate(VariantCreate) "asset_variant_create" Write "基于已有角色、场景或道具图片节点同画布或跨画布派生变体卡，继承主体标识与锁定特征，不污染母卡与原集，单步可撤销。";
     CanvasCreate(CanvasCreate) "canvas_create" Write "在当前项目中新建并打开一张空画布，不改变项目目录。";
     CanvasRename(CanvasRename) "canvas_rename" Write "按编号重命名画布，非当前画布须提供原名 expected_name。";
     CanvasPin(CanvasPin) "canvas_pin" Write "在当前短剧内置顶或取消置顶画布。";
@@ -530,12 +591,12 @@ operations! {
     CanvasRestore(CanvasRestore) "canvas_restore" Write "还原本项目已删除的画布，不切换当前画布。";
     ProjectCut(ProjectCut) "project_set_cut" Write "设置本短剧的剪辑序列，按顺序提交不重复的视频节点编号。";
     CanvasSwitch(CanvasSwitch) "canvas_switch" Write "在当前项目内切换到 canvas_state 列出的画布，恢复独立视野并清除选区。";
-    Node(One) "node_get" Read "查看单个节点的内容、资产类别、所属编组、上下游关系、候选、素材状态和全景相机。";
+    Node(One) "node_get" Read "查看单个节点的内容、资产类别、结构化资产卡、所属编组、上下游关系、候选（含生成溯源与一致性快照）、素材状态和全景相机。";
     Create(Create) "node_create" Write "创建文字、图片、视频、音频或 3D 节点。短剧项目还可创建 timeline 剪辑器，显示项目剪辑顺序并接入视频或最多两条同画布声音轨。";
     Duplicate(One) "node_duplicate" Write "复制节点和输入连线，保留原素材。";
     CloneNodes(CloneNodes) "nodes_clone" Write "克隆多个节点并复制内部连线及完全选中的编组，不接受宿主机路径。";
     CopyToCanvas(CopyToCanvas) "nodes_copy_to_canvas" Write "在同一短剧项目的另一张画布上复制当前画布节点，保留原节点、选区和素材，目标页可撤销。遗漏上游时默认拒绝，可显式设置 include_upstream 将关联节点一起复制。";
-    Text(Text) "node_update" Write "修改标题、提示词、资产类别、颜色标签、文本背景色或 shot 镜头草稿。省略字段保持原值，不触发生成。";
+    Text(Text) "node_update" Write "修改标题、提示词、资产类别、结构化资产卡、颜色标签、文本背景色或 shot 镜头草稿。省略字段保持原值，不触发生成。";
     Move(Move) "nodes_move" Write "按画布坐标的相对位移移动一个或多个节点。";
     Resize(Resize) "node_resize" Write "调整短剧普通文本卡范围 120×80 至 8192×8192，可同时移动左上角。多轨剪辑器可水平调整，宽度 840 至 8192。单次撤销同时还原位置和尺寸。";
     Delete(Many) "nodes_delete" Write "移除节点及关联线，同步从编组摘除，保留素材文件，可以撤销。";

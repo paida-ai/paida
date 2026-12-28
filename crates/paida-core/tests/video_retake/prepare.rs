@@ -16,6 +16,11 @@ fn request(edit: &Retake) -> PrepareRetake {
         first_frame: 7,
         last_frame: Some(38),
         reference: false,
+        anchored_reference: false,
+        inherit_continuity: true,
+        continuity_pack_id: None,
+        anchor_strength: None,
+        no_onscreen_text: None,
         prompt: "只改变最后一次抬手".into(),
         source: None,
     }
@@ -221,4 +226,87 @@ fn malformed_stale_and_cancelled_plans_create_neither_files_nor_nodes() {
     assert_eq!(wait(&mut s, t).status, "cancelled");
     assert_eq!(s.board.nodes, original);
     assert_eq!(assets(&s), before);
+}
+
+#[test]
+fn anchored_reference_retake_inherits_continuity_pack_and_defaults_anti_text() {
+    let tmp = Temp::new();
+    let (mut s, edit) = setup(&tmp);
+    let pack = s
+        .continuity_pack_create(paida_core::continuity::ContinuityPackCreate {
+            name: "办公室锁定包".into(),
+            style_constraints: vec!["冷暖对照光".into()],
+            negative_prompt: Some("extra hands".into()),
+            no_onscreen_text: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    s.update_node_with_shot(
+        edit.node_id,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(ShotSettings {
+            continuity_pack_id: Some(pack.id),
+            shot_scale: Some("中景".into()),
+            negative_prompt: Some("distorted folder".into()),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    // Mutually exclusive reference + anchored_reference must be rejected.
+    assert!(
+        s.video_retake_prepare(PrepareRetake {
+            reference: true,
+            anchored_reference: true,
+            ..request(&edit)
+        })
+        .is_err()
+    );
+    // Missing explicit continuity_pack_id must be rejected.
+    assert!(
+        s.video_retake_prepare(PrepareRetake {
+            continuity_pack_id: Some(999_999),
+            ..request(&edit)
+        })
+        .is_err()
+    );
+
+    let anchored = draft(
+        &mut s,
+        PrepareRetake {
+            anchored_reference: true,
+            anchor_strength: Some(paida_core::generation::AnchorStrength::Balanced),
+            ..request(&edit)
+        },
+    );
+    let shot = s.node(anchored).unwrap().shot.as_ref().unwrap();
+    assert_eq!(shot.video_mode, VideoMode::Reference);
+    assert_eq!(shot.image_reference_ids.as_deref(), Some(&[][..]));
+    assert!(matches!(shot.keyframes, Some((Some(_), Some(_)))));
+    assert_eq!(shot.continuity_pack_id, Some(pack.id));
+    assert_eq!(
+        shot.anchor_strength,
+        Some(paida_core::generation::AnchorStrength::Balanced)
+    );
+    assert_eq!(shot.shot_scale.as_deref(), Some("中景"));
+    assert_eq!(shot.negative_prompt.as_deref(), Some("distorted folder"));
+    assert_eq!(shot.no_onscreen_text, Some(true));
+
+    let opt_out = draft(
+        &mut s,
+        PrepareRetake {
+            anchored_reference: true,
+            inherit_continuity: false,
+            no_onscreen_text: Some(false),
+            ..request(&edit)
+        },
+    );
+    let opt_shot = s.node(opt_out).unwrap().shot.as_ref().unwrap();
+    assert_eq!(opt_shot.continuity_pack_id, None);
+    assert_eq!(opt_shot.shot_scale, None);
+    assert_eq!(opt_shot.negative_prompt, None);
+    assert_eq!(opt_shot.no_onscreen_text, Some(false));
 }
