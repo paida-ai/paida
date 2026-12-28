@@ -37,9 +37,9 @@ pub use comfy::Workflow;
 pub use custom::{Encoding, HttpMapping};
 pub use flow::tela::TelaModel;
 pub use flow::{
-    CreationSlot, CreationSpec, Placement, SlotKind, Timing, WorkflowAnalysis, WorkflowChange,
-    WorkflowFormat, WorkflowParameter, WorkflowPlan, WorkflowPreset, WorkflowSelection,
-    WorkflowSlot, resolve_plan, select_workflow, workflow_idempotency_key,
+    CreationSlot, CreationSpec, Placement, ReferenceAudioUse, SlotKind, Timing, WorkflowAnalysis,
+    WorkflowChange, WorkflowFormat, WorkflowParameter, WorkflowPlan, WorkflowPreset,
+    WorkflowSelection, WorkflowSlot, resolve_plan, select_workflow, workflow_idempotency_key,
 };
 pub use plugin::{install_plugin, plugin_models, provider_parameters, provider_quote};
 use schemars::JsonSchema;
@@ -291,14 +291,7 @@ pub fn validate_inputs_with(
             return Err("仅首尾帧视频模式可传递尾帧图片".into());
         }
     }
-    let limit = model.max_input_images.unwrap_or_else(|| {
-        if service.driver == Driver::Tela {
-            // Legacy entries never inherit another model's reference budget.
-            service.max_references.unwrap_or(8)
-        } else {
-            service.reference_limit()
-        }
-    });
+    let limit = service.model_reference_limit(&model);
     let has_last_frame = extras.is_some_and(|e| e.last_frame.is_some());
     let effective_count = count + usize::from(has_last_frame);
     if effective_count > limit {

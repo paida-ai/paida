@@ -72,7 +72,7 @@ pub(crate) fn fields(
     extra: &RequestExtras,
     plan: &WorkflowPlan,
 ) -> Result<Map<String, Value>> {
-    let (_, mapping) = profile
+    profile
         .tela_model(&plan.model_id)
         .ok_or("未找到 Tela 模型配置")?;
     let d = plan.dimensions.ok_or("请选择输出尺寸")?;
@@ -124,11 +124,15 @@ pub(crate) fn fields(
         }
         _ => return Err("Tela H3 未声明此生成方式".into()),
     }
-    let audio = match plan.generate_audio {
-        Some(false) => "none",
-        Some(true) if mapping.force_reference_audio && extra.audios.len() == 1 => "forced",
-        Some(true) => "generate",
-        None => return Err("请为视频设置音轨".into()),
+    let audio = match (
+        plan.generate_audio,
+        plan.reference_audio_use,
+        extra.audios.len(),
+    ) {
+        (Some(false), None, 0) => "none",
+        (Some(true), None, 0) | (Some(true), Some(ReferenceAudioUse::Guide), 1..) => "generate",
+        (Some(true), Some(ReferenceAudioUse::Soundtrack), 1) => "forced",
+        _ => return Err("音轨与参考素材不一致，请重新选择成片声音".into()),
     };
     output.insert("audio".into(), json!(audio));
     output.insert("frames".into(), json!(plan.frames.ok_or("请指定时长")?));

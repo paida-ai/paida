@@ -1,5 +1,6 @@
 //! Exercise the same editor and command path as the desktop. No external
 //! credentials, model downloads, user project, or provider is involved.
+mod recovery;
 use super::*;
 use loopback::{request, respond};
 use progress::{isolated, stage_text, wait_for};

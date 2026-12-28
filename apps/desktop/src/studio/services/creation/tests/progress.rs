@@ -406,7 +406,7 @@ fn parallel_video_tasks_keep_canvas_order_and_locate_the_origin_across_pages() {
     });
 }
 
-fn generation_shortcut(rt: &mut Runtime<Studio>, command: bool) {
+pub(super) fn generation_shortcut(rt: &mut Runtime<Studio>, command: bool) {
     rt.key(rune::KeyEvent {
         key: rune::Key::Enter,
         mods: rune::Mods {

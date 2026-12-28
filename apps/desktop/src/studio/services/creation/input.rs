@@ -32,6 +32,7 @@ pub(super) fn dock(
     let busy = cs.active_job.is_some();
     let ready = !cs.prompt.text.trim().is_empty()
         && cs.loading_reference.is_none()
+        && cs.missing.is_none()
         && !cs.prompt.is_composing();
     let wide = dock_w >= 741.;
     let bar_y = dock_h - 48.;
@@ -119,6 +120,7 @@ pub(super) fn dock(
                 92.,
                 24.,
                 |s: &mut Studio, _| {
+                    s.gen_ui.creation.clear_recovered_inputs();
                     s.gen_ui.creation.loading_reference = None;
                     s.gen_ui.creation.refs.clear();
                     s.gen_ui.creation.last_frame = None;
@@ -600,6 +602,8 @@ pub(super) fn dock(
         "正在处理参考素材"
     } else if cs.prompt.is_composing() {
         "请先完成输入"
+    } else if cs.missing.is_some() {
+        "请补齐原镜头素材"
     } else if !ready {
         "请先输入提示词"
     } else if mode == CreateMode::Video {
@@ -607,7 +611,9 @@ pub(super) fn dock(
     } else {
         "生成图片"
     };
-    let hint = if ready && !busy {
+    let hint = if !busy && let Some(note) = cs.recovery_hint() {
+        note
+    } else if ready && !busy {
         format!("{send_label} · {footer_tag}")
     } else {
         send_label.to_owned()

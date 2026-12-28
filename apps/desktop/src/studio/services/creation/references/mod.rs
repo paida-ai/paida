@@ -42,7 +42,7 @@ impl RefKind {
         }
     }
 
-    fn mention(self, id: u64) -> String {
+    pub(super) fn mention(self, id: u64) -> String {
         match self {
             Self::Image => render::image_mention(id),
             Self::Video => render::video_mention(id),
@@ -327,12 +327,12 @@ pub(super) fn poll(s: &mut Studio, tx: Option<&mut Tx>) -> bool {
                 CreatePopover::First => cs.refs = items,
                 CreatePopover::Last => cs.last_frame = items.into_iter().next(),
                 _ => {
-                    if role == CreatePopover::Mentions {
-                        for item in &items {
-                            cs.insert_mention(item);
+                    for item in items {
+                        if role == CreatePopover::Mentions && !cs.replaces_placeholder(item.kind) {
+                            cs.insert_mention(&item);
                         }
+                        cs.refs.push(item);
                     }
-                    cs.refs.extend(items);
                 }
             }
             s.on_creation_refs_changed();

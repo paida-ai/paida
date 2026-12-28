@@ -743,7 +743,7 @@ fn non_plugin_parameters(
             "durations": model.legal_video_durations(),
             "video_profiles": model.video_profiles,
             "voices": model.voices,
-            "max_input_images": model.max_input_images.unwrap_or_else(|| profile.reference_limit()),
+            "max_input_images": profile.model_reference_limit(&model),
         }));
     }
     if let Some(id) = model_id {
@@ -760,7 +760,7 @@ fn non_plugin_parameters(
             "durations": model.legal_video_durations(),
             "video_profiles": model.video_profiles,
             "voices": model.voices,
-            "max_input_images": model.max_input_images.unwrap_or_else(|| profile.reference_limit()),
+            "max_input_images": profile.model_reference_limit(&model),
         }));
     }
     Ok(json!({

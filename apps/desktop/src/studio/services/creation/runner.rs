@@ -181,6 +181,9 @@ pub(super) fn start(s: &mut Studio, plan: super::CreationPlan, tx: &mut Tx) {
     } else {
         "image"
     };
+    let trace = workflow
+        .clone()
+        .map(|resolved| plan.shot.journal_trace(resolved, &params));
     mutate_journal(|j| {
         j.upsert(JournalEntry {
             task_id: journal_id,
@@ -189,15 +192,7 @@ pub(super) fn start(s: &mut Studio, plan: super::CreationPlan, tx: &mut Tx) {
             node_id: None,
             kind: Some(kind_str.into()),
             capability: Some(cap),
-            workflow: workflow
-                .clone()
-                .map(|resolved| paida_core::render::WorkflowTrace {
-                    source_fingerprints: Default::default(),
-                    requested: Some(plan.shot.requested(&params)),
-                    plan: resolved,
-                    video_reference_ids: Vec::new(),
-                    audio_reference_ids: Vec::new(),
-                }),
+            workflow: trace,
             service_id: profile.id.clone(),
             model_id: Some(model_id.clone()),
             external_id: None,
@@ -337,7 +332,11 @@ pub(super) fn load_standalone_journal(s: &mut Studio) {
                 task_id: entry.task_id,
                 workflow: entry.workflow.as_ref().map(|w| w.plan.clone()),
                 requested: entry.workflow.as_ref().and_then(|w| w.requested.clone()),
-                shot: None,
+                shot: Some(super::Shot::from_journal(
+                    capability,
+                    &entry.prompt,
+                    entry.workflow.as_ref(),
+                )),
                 mode,
                 capability,
                 prompt: entry.prompt.clone(),

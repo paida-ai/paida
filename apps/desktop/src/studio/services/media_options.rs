@@ -39,9 +39,7 @@ impl MediaConstraints {
     ) -> Self {
         let is_video = capability.video();
         let is_mask = capability.mask();
-        let mut base_max = model
-            .max_input_images
-            .unwrap_or_else(|| profile.reference_limit());
+        let mut base_max = profile.model_reference_limit(model);
         if let Some(dmax) = dynamic.and_then(|d| d.max_input_images) {
             base_max = base_max.min(dmax);
         }

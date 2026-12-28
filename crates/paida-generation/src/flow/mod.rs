@@ -372,6 +372,15 @@ impl WorkflowPreset {
     }
 }
 
+/// What the selected model will do with the separate audio input. Resolved
+/// output metadata only. A shot never submits this value to select a mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceAudioUse {
+    Guide,
+    Soundtrack,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowPlan {
@@ -386,6 +395,8 @@ pub struct WorkflowPlan {
     pub resolution: Option<String>,
     pub aspect_ratio: Option<String>,
     pub generate_audio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_audio_use: Option<ReferenceAudioUse>,
     pub seed: Option<u32>,
     pub seed_fixed: bool,
     /// A provider may reserve zero for "random" even for reproducible shots.

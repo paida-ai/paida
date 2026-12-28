@@ -294,6 +294,13 @@ pub(crate) fn resolve(
         resolution: Some(format.resolution.clone()),
         aspect_ratio: Some(format.ratio.clone()),
         generate_audio,
+        reference_audio_use: (!extra.audios.is_empty()).then_some(
+            if mapping.force_reference_audio {
+                ReferenceAudioUse::Soundtrack
+            } else {
+                ReferenceAudioUse::Guide
+            },
+        ),
         seed: None,
         seed_fixed: false,
         seed_min: Some(1),

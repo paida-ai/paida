@@ -42,6 +42,9 @@ impl Studio {
         if cs.loading_reference.is_some() {
             return Err("正在处理本机参考素材，请完成后再生成".into());
         }
+        if let Some(note) = cs.recovery_hint() {
+            return Err(note);
+        }
         if cs.prompt.text.trim().is_empty() {
             return Err("请先输入创作提示词".into());
         }

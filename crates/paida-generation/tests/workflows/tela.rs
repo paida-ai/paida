@@ -5,8 +5,8 @@ use super::{
 };
 use paida_generation::{
     AudioControl, Capability::*, Dimensions, Driver, ModelEntry, ModelModality, Profile,
-    RequestExtras, TelaModel, WorkflowPlan, generate_with, probe_catalog, resolve_plan,
-    validate_profile,
+    ReferenceAudioUse, RequestExtras, TelaModel, WorkflowPlan, generate_with, probe_catalog,
+    resolve_plan, validate_profile,
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -137,6 +137,41 @@ fn every_exposed_choice_matches_the_planner_and_has_safe_h3_alignment() {
 }
 
 #[test]
+fn audio_purpose_is_resolved_from_the_model_and_only_saved_for_selected_audio() {
+    let mut p = service();
+    let mut q = standard("16:9", "384P");
+    q.audios.push(wav());
+    let selected = |profile: &Profile, extra: &RequestExtras| {
+        resolve_plan(profile, ReferenceToVideo, 1, None, None, extra)
+            .unwrap()
+            .unwrap()
+    };
+    let guide = selected(&p, &q);
+    assert_eq!(guide.reference_audio_use, Some(ReferenceAudioUse::Guide));
+    p.models[0].tela.as_mut().unwrap().force_reference_audio = true;
+    let saved = json!(selected(&p, &q));
+    assert_eq!(saved["reference_audio_use"], "soundtrack");
+    let frozen: WorkflowPlan = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(
+        frozen.reference_audio_use,
+        Some(ReferenceAudioUse::Soundtrack)
+    );
+    let mut old = saved;
+    old.as_object_mut().unwrap().remove("reference_audio_use");
+    assert_eq!(
+        serde_json::from_value::<WorkflowPlan>(old)
+            .unwrap()
+            .reference_audio_use,
+        None
+    );
+    q.audios.clear();
+    let no_audio = selected(&p, &q);
+    assert_eq!(no_audio.generate_audio, Some(true));
+    assert!(json!(no_audio).get("reference_audio_use").is_none());
+    assert_eq!(guide.reference_audio_use, Some(ReferenceAudioUse::Guide));
+}
+
+#[test]
 fn a_local_model_binds_its_own_formats_duration_and_reference_limits() {
     let mut p = service();
     let mut second = p.models[0].clone();
@@ -202,6 +237,50 @@ fn a_local_model_binds_its_own_formats_duration_and_reference_limits() {
     ] {
         assert!(!t.contains(name));
     }
+}
+
+#[test]
+fn coexisting_tela_models_report_and_enforce_only_their_own_limits() {
+    use paida_generation::{provider_parameters, validate_inputs_with};
+    let mut p = service();
+    let mut legacy = p.models[0].clone();
+    legacy.id = "legacy".into();
+    legacy.tela = None;
+    legacy.max_input_images = None;
+    p.models.push(legacy);
+    let stop = AtomicBool::new(false);
+    let capacity = |p: &Profile, id: &str| {
+        let model = json!({"model": id});
+        let cap = json!({"model": id, "capability": "reference_to_video"});
+        let actual = provider_parameters(p, &model, &stop).unwrap()["max_input_images"].clone();
+        assert_eq!(
+            actual,
+            provider_parameters(p, &cap, &stop).unwrap()["max_input_images"]
+        );
+        actual
+    };
+    let check = |p: &Profile, id: &str, cap, count| {
+        let q = RequestExtras {
+            model_override: Some(id.into()),
+            ..Default::default()
+        };
+        validate_inputs_with(p, cap, "tram", count, None, None, Some(&q))
+    };
+    for limit in [1, 9] {
+        p.models[0].max_input_images = Some(limit);
+        assert_eq!(capacity(&p, "legacy"), 8);
+        assert_eq!(capacity(&p, "first"), limit);
+        check(&p, "legacy", FirstLastFrame, 2).unwrap();
+        check(&p, "legacy", ReferenceToVideo, 8).unwrap();
+        assert!(check(&p, "legacy", ReferenceToVideo, 9).is_err());
+        check(&p, "first", ReferenceToVideo, limit).unwrap();
+        assert!(check(&p, "first", ReferenceToVideo, limit + 1).is_err());
+        assert_eq!(p.reference_limit(), limit.max(8));
+    }
+    p.max_references = Some(2);
+    assert_eq!(capacity(&p, "first"), 2);
+    assert_eq!(capacity(&p, "legacy"), 2);
+    assert!(check(&p, "first", ReferenceToVideo, 3).is_err());
 }
 
 #[test]
@@ -306,6 +385,7 @@ fn wire_does_not_pass_canvas_labels_or_turn_references_into_anchors() {
             "resolution",
             "generate_audio",
             "input_reference",
+            "reference_audio_use",
             "workflow",
             "tela",
             "fps",

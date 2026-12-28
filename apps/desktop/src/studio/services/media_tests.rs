@@ -258,6 +258,31 @@ fn video_cascade_and_image_edit_switch_never_leave_invalid_tuples() {
 }
 
 #[test]
+fn legacy_and_h3_models_on_one_tela_connection_keep_independent_limits() {
+    use super::shot_ui::fixtures::tela_profile;
+    let mut p = tela_profile();
+    let mut legacy = p.models[0].clone();
+    legacy.id = "legacy".into();
+    legacy.tela = None;
+    legacy.max_input_images = None;
+    p.models.push(legacy);
+    let limit = |p: &Profile, id: &str| {
+        let model = p.find_model(id).unwrap();
+        MediaConstraints::build(p, &model, Capability::ReferenceToVideo, None)
+            .max_inputs_for(None, None)
+    };
+    p.models[0].max_input_images = Some(1);
+    assert_eq!(limit(&p, "legacy"), 8);
+    assert_eq!(limit(&p, "shot"), 1);
+    p.models[0].max_input_images = None;
+    assert_eq!(limit(&p, "legacy"), 8);
+    assert_eq!(limit(&p, "shot"), 9);
+    p.max_references = Some(2);
+    assert_eq!(limit(&p, "shot"), 2);
+    assert_eq!(limit(&p, "legacy"), 2);
+}
+
+#[test]
 fn dynamic_plugin_parameters_narrow_options_and_hide_audio_toggle() {
     let profile = plugin_profile(QUOTE_MATRIX_PLUGIN_JS, "qm", "narrow-vid");
     let mut cache = DynamicLimitsCache::default();

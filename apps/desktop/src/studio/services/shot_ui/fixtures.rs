@@ -13,6 +13,36 @@ pub(in crate::studio) fn tela_profile() -> Profile {
     p
 }
 
+#[test]
+fn preview_and_history_distinguish_reference_sound_from_generated_sound() {
+    use paida_generation::{Capability, ReferenceAudioUse, RequestExtras, resolve_plan};
+    let mut plan = resolve_plan(
+        &tela_profile(),
+        Capability::Video,
+        0,
+        None,
+        None,
+        &RequestExtras::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let generated = super::planned_output(&plan).unwrap();
+    assert!(generated.contains("成片音轨开启"));
+    assert!(!generated.contains("原声") && !generated.contains("引导"));
+    plan.capability = Capability::ReferenceToVideo;
+    plan.reference_audio_use = Some(ReferenceAudioUse::Guide);
+    assert!(
+        super::planned_output(&plan)
+            .unwrap()
+            .contains("参考音频引导生成")
+    );
+    plan.reference_audio_use = Some(ReferenceAudioUse::Soundtrack);
+    assert!(super::plan_lines(&plan).join(" ").contains("沿用原声"));
+    plan.generate_audio = Some(false);
+    let muted = super::planned_output(&plan).unwrap();
+    assert!(muted.contains("音轨关闭") && !muted.contains("原声"));
+}
+
 pub(in crate::studio) fn tela_catalogue() -> Catalogue {
     let p = tela_profile();
     Catalogue::new(Settings {

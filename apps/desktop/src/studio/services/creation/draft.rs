@@ -8,6 +8,7 @@ use paida_generation::CreationSpec;
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Shot {
     pub video_mode: VideoMode,
+    pub missing: Option<MissingInputs>,
     pub refs: Vec<RefItem>,
     pub last_frame: Option<RefItem>,
     pub local_prompt: String,
@@ -52,6 +53,9 @@ impl Shot {
     }
 
     pub fn outbound_prompt(&self, typed: bool) -> Result<String, String> {
+        if self.missing.is_some() {
+            return Err("请补齐原镜头素材，或展开输入区清空素材".into());
+        }
         let local = self.local_prompt.trim();
         let marked = render::has_image_mentions(local)
             || render::video_mentions(local).next().is_some()
@@ -162,6 +166,7 @@ impl CreationState {
 
     pub(super) fn snapshot(&self) -> Shot {
         Shot {
+            missing: self.missing,
             refs: self.refs.clone(),
             last_frame: self.last_frame.clone(),
             video_mode: self.video_mode,
@@ -173,12 +178,16 @@ impl CreationState {
 
     pub(super) fn restore_shot(&mut self, shot: Shot) {
         self.previews.get_mut().clear();
+        self.missing = shot.missing;
         self.refs = shot.refs;
         self.last_frame = shot.last_frame;
         self.prompt = crate::studio::panel::media_editor(&shot.local_prompt);
         self.model_managed = shot.model_managed;
         self.seed = shot.seed;
         self.video_mode = shot.video_mode;
+        if self.missing.is_some() {
+            self.handoff_note = self.recovery_hint();
+        }
     }
 
     pub(super) fn keyframes(&self) -> bool {
@@ -192,6 +201,9 @@ impl CreationState {
     /// Only the legacy path treats a single image as image-to-video in
     /// reference mode. Typed models always resolve via the shared planner.
     pub fn active_capability(&self) -> Capability {
+        if let Some(missing) = self.missing {
+            return missing.capability;
+        }
         let images = self.reference_count(RefKind::Image);
         match self.mode {
             CreateMode::Image if images == 0 => Capability::Image,
@@ -282,8 +294,12 @@ impl StandaloneRecoverable {
             GenParams::image_default()
         };
         params.capability = self.capability;
+        let mut shot = self
+            .shot
+            .clone()
+            .unwrap_or_else(|| Shot::from_journal(self.capability, &self.prompt, None));
         let Some(plan) = &self.workflow else {
-            return (params, self.shot.clone());
+            return (params, Some(shot));
         };
         params.dimensions = None;
         if let Some(requested) = &self.requested {
@@ -299,20 +315,8 @@ impl StandaloneRecoverable {
             params.seconds = plan.seconds;
             params.generate_audio = plan.generate_audio;
         }
-        let shot = self.shot.clone().unwrap_or_else(|| Shot {
-            video_mode: if matches!(
-                plan.capability,
-                Capability::ImageToVideo | Capability::FirstLastFrame
-            ) {
-                VideoMode::FirstLastFrame
-            } else {
-                VideoMode::Reference
-            },
-            local_prompt: self.prompt.clone(),
-            model_managed: true,
-            seed: self.requested.as_ref().and_then(|v| v.seed),
-            ..Shot::default()
-        });
+        shot.model_managed = true;
+        shot.seed = self.requested.as_ref().and_then(|v| v.seed).or(shot.seed);
         (params, Some(shot))
     }
 }

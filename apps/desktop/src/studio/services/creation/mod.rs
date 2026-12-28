@@ -8,6 +8,7 @@ mod input;
 mod page;
 mod popovers;
 mod preview;
+mod recovery;
 mod references;
 mod review;
 mod runner;
@@ -29,6 +30,7 @@ use paida_generation::{
     Capability, Dimensions, Driver, ErrorKind, GenParams, ModelEntry, ModelModality, Profile,
     ReconcileIntent, reconcile_params,
 };
+use recovery::MissingInputs;
 pub(in crate::studio) use references::RefKind;
 use rune::TextEdit;
 use std::{
@@ -142,6 +144,7 @@ pub(in crate::studio) struct CreationState {
     pub mode: CreateMode,
     pub video_mode: VideoMode,
     model_managed: bool,
+    missing: Option<MissingInputs>,
     pub seed: Option<u32>,
     saved: BTreeMap<u8, SavedDraft>,
     last_video_mode: VideoMode,
@@ -196,6 +199,7 @@ impl Default for CreationState {
             mode: CreateMode::Image,
             video_mode: VideoMode::Reference,
             model_managed: false,
+            missing: None,
             seed: None,
             saved: BTreeMap::new(),
             last_video_mode: VideoMode::Reference,
@@ -259,6 +263,7 @@ impl CreationState {
         self.stop_preview();
         self.prompt = TextEdit::new("");
         self.model_managed = false;
+        self.missing = None;
         self.seed = None;
         self.loading_reference = None;
         self.refs.clear();
@@ -387,11 +392,14 @@ impl CreationState {
     }
 
     pub fn restore_entry(&mut self, entry: &HistoryEntry) {
+        // A pending import belongs to the previous draft, even in the same mode.
+        self.loading_reference = None;
+        self.handoff_note = None;
         self.set_mode(entry.mode);
-        let shot = entry.shot.clone().unwrap_or_else(|| Shot {
-            local_prompt: entry.prompt.clone(),
-            ..Shot::default()
-        });
+        let shot = entry
+            .shot
+            .clone()
+            .unwrap_or_else(|| Shot::from_journal(entry.params.capability, &entry.prompt, None));
         self.set_video_mode(shot.video_mode);
         self.restore_shot(shot);
         self.selected_service_id = Some(entry.service_id.clone());
@@ -415,17 +423,6 @@ impl CreationState {
         self.error = None;
         self.invalidate_quote();
         self.status = "已按历史原参数恢复，未发起请求".into();
-        if self.refs.is_empty()
-            && matches!(
-                entry.params.capability,
-                Capability::ReferenceToVideo
-                    | Capability::ImageToVideo
-                    | Capability::FirstLastFrame
-                    | Capability::Edit
-            )
-        {
-            self.handoff_note = Some("已恢复镜头参数，请重新选择未保存的参考素材".into());
-        }
     }
 }
 
@@ -722,6 +719,7 @@ impl Studio {
         // A changed reference may invalidate the current branch. Preserve the
         // user's model and explain the missing binding during preflight.
         let cs = &mut self.gen_ui.creation;
+        cs.rebind_recovered_inputs();
         cs.previews.get_mut().retain(|id, _| {
             cs.refs
                 .iter()

@@ -11,7 +11,8 @@ pub(in crate::studio::services) use wire::wire_sheet;
 use super::MediaTuple;
 use paida_core::render::VideoMode;
 use paida_generation::{
-    AudioControl, Capability, CreationSpec, Placement, Profile, SlotKind, WorkflowPlan,
+    AudioControl, Capability, CreationSpec, Placement, Profile, ReferenceAudioUse, SlotKind,
+    WorkflowPlan,
 };
 
 pub(in crate::studio) use paida_core::render::ShotParameters;
@@ -323,7 +324,13 @@ pub(in crate::studio) fn plan_lines(plan: &WorkflowPlan) -> Vec<String> {
         lines.push(format!("{n} 秒"));
     }
     if let Some(on) = plan.generate_audio {
-        lines.push(format!("成片音轨{}", if on { "开启" } else { "关闭" }));
+        let sound = match (on, plan.reference_audio_use) {
+            (false, _) => "成片音轨关闭",
+            (true, None) => "成片音轨开启",
+            (true, Some(ReferenceAudioUse::Guide)) => "成片音轨开启 · 参考音频引导生成",
+            (true, Some(ReferenceAudioUse::Soundtrack)) => "成片音轨开启 · 沿用原声",
+        };
+        lines.push(sound.into());
     }
     lines
 }
@@ -333,8 +340,8 @@ pub(in crate::studio::services) fn planned_output(plan: &WorkflowPlan) -> Option
     (!lines.is_empty()).then(|| lines.join(" · "))
 }
 
-/// Keep only a local digest on the consent page. Neither the serialized graph
-/// nor the provider's connection details belong in the approval metadata.
+/// Keep a local digest for the submitted shot. The snapshot does not need
+/// the serialized graph or the provider's connection details.
 pub(in crate::studio::services) fn profile_digest(profile: &Profile) -> Result<String, String> {
     let bytes = serde_json::to_vec(profile).map_err(|_| "无法核对服务配置")?;
     Ok(paida_generation::sha256_hex(&bytes))

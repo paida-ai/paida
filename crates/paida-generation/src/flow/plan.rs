@@ -356,6 +356,7 @@ impl WorkflowPreset {
             resolution: format.map(|f| f.resolution.clone()),
             aspect_ratio: format.map(|f| f.ratio.clone()),
             generate_audio,
+            reference_audio_use: None,
             seed,
             seed_min: None,
             seed_fixed: self

@@ -118,7 +118,7 @@ impl TelaModel {
         }
     }
 
-    fn limits(&self, profile: &Profile, model: &ModelEntry) -> [usize; 3] {
+    pub(crate) fn limits(&self, profile: &Profile, model: &ModelEntry) -> [usize; 3] {
         [
             model
                 .max_input_images

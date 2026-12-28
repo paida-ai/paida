@@ -759,6 +759,20 @@ impl Profile {
         obj
     }
 
+    /// An editor, the public parameters and the sender must agree about the
+    /// chosen model. A sibling's limit is only relevant to the service summary.
+    pub fn model_reference_limit(&self, model: &ModelEntry) -> usize {
+        if self.driver == Driver::Tela {
+            if let Some(mapping) = &model.tela {
+                return mapping.limits(self, model)[0];
+            }
+            return model.max_input_images.or(self.max_references).unwrap_or(8);
+        }
+        model
+            .max_input_images
+            .unwrap_or_else(|| self.reference_limit())
+    }
+
     pub fn reference_limit(&self) -> usize {
         if !self.workflows.is_empty() && self.max_references.is_none() {
             use crate::SlotKind::*;
@@ -780,8 +794,8 @@ impl Profile {
             Driver::Tela => self
                 .models
                 .iter()
-                .filter(|m| m.tela.is_some() && m.enabled)
-                .map(|m| m.max_input_images.unwrap_or(9))
+                .filter(|m| m.enabled)
+                .map(|m| self.model_reference_limit(m))
                 .max()
                 .unwrap_or(8)
                 .max(1),
