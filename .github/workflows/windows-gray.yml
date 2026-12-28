@@ -1,0 +1,90 @@
+name: Check Windows gray playback in the two renderer configurations
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Windows gray ${{ matrix.path }} at c48ef62
+    strategy:
+      fail-fast: false
+      matrix:
+        path: [automatic, diagnostic]
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CARGO_BUILD_JOBS: 3
+      RUST_MIN_STACK: 16777216
+      RUNE_GPU_LOG: "1"
+      PAIDA_CRASH_DIAG: "1"
+    steps:
+      - name: Check out the unchanged preview
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          ref: c48ef62f1c49a26c5b2d75bb70d648b674be9e72
+      - name: Check selected source and tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "c48ef62f1c49a26c5b2d75bb70d648b674be9e72"
+          test "$(git rev-parse 'HEAD^{tree}')" = "2be5308f08ddde5942a2646485e6c1d6a344eba1"
+          git rev-parse HEAD
+          git rev-parse 'HEAD^{tree}'
+          python -X utf8 tools/check-lines.py --staged
+          mkdir -p evidence
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-paida-${{ hashFiles('Cargo.lock') }}-release-v2
+          restore-keys: |
+            ${{ runner.os }}-paida-
+      - name: Locate FFmpeg and FFprobe
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ffprobe -version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Prepare matching build tools
+        shell: bash
+        run: |
+          set -eo pipefail
+          rustup update stable --no-self-update
+          rustc -Vv
+          python -X utf8 tools/test_playback_color.py -v
+      - name: Build the original automatic or diagnostic target
+        id: built
+        timeout-minutes: 34
+        shell: bash
+        env:
+          CHECK_PATH: ${{ matrix.path }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHECK_PATH" == "automatic" ]]; then
+            python -X utf8 tools/prepare-media-qa.py --windows-software
+            mkdir -p .cargo
+            cp target/windows-qa/paths.toml .cargo/config.toml
+            cargo build --release --locked --features verify,software-preview --bin paida
+          else
+            cargo build --release --locked --features verify --bin paida
+          fi
+          sha256sum target/release/paida.exe
+      - name: Check the 144 original frames per theme without overrides
+        shell: bash
+        timeout-minutes: 14
+        run: |
+          set -eo pipefail
+          python -X utf8 tools/check-playback-color.py --all-themes --evidence evidence/gray
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        with:
+          name: windows-gray-${{ matrix.path }}
+          path: evidence/gray/
+          retention-days: 5
