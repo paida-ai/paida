@@ -209,3 +209,112 @@ fn recovered_pair_needs_both_roles_and_a_fresh_draft_is_unrelated() {
     assert!(rt.state.gen_ui.creation.missing.is_none());
     silent(&listener);
 }
+
+#[test]
+fn add_to_canvas_copies_the_take_and_plain_description_but_never_standalone_bindings() {
+    let (listener, profile) = endpoint();
+    let (tmp, mut rt, first, _, target) = canvas::scene((1370., 932.), true);
+    let (motion, sound) = canvas::attach_av(&tmp, &mut rt, target);
+    setup(&mut rt, profile);
+    rt.state.open_creation(CreateMode::Video);
+    // Deliberate ID collisions. Matching numbers do not authorize linking
+    // project nodes to a result that came from the standalone editor.
+    let shot = Shot {
+        refs: vec![
+            image(first),
+            media(motion, RefKind::Video),
+            media(sound, RefKind::Audio),
+        ],
+        local_prompt: format!("@图片[{first}]@视频[{motion}]@音频[{sound}]电车靠站，雨声渐弱。"),
+        video_mode: VideoMode::Reference,
+        model_managed: true,
+        ..Shot::default()
+    };
+    let raw = shot.outbound_prompt(true).unwrap();
+    assert_eq!(raw, "<Picture 1><Video 1><Audio 1>电车靠站，雨声渐弱。");
+    let mut entry = history(Capability::ReferenceToVideo, &raw, shot.clone());
+    let path = tmp.0.join("standalone.mp4");
+    fs::copy(tmp.0.join("episodes/ep01/assets/reference.mp4"), &path).unwrap();
+    entry.byte_len = fs::metadata(&path).unwrap().len() as usize;
+    entry.temp_path = Some(path.clone());
+    let cs = &mut rt.state.gen_ui.creation;
+    cs.selected_history = Some(entry.id);
+    cs.history.push(entry);
+    rt.invalidate();
+    rt.frame(0.02);
+    assert!(
+        rt.find_by_role(
+            "button",
+            "〔图片 1〕〔视频 1〕〔音频 1〕电车靠站，雨声渐弱。 · 全能参考 · 1 条"
+        )
+        .is_ok()
+    );
+    click(&mut rt, "create-to-canvas-401");
+    let id = rt.state.gen_ui.creation.history[0]
+        .handed_off_node
+        .expect("newly created node");
+    // Node creation is immediate, while importing the take is a local job.
+    wait_for(&mut rt, |s| {
+        s.board
+            .get(id)
+            .is_some_and(|node| node.roll.main().is_some())
+    });
+    let cs = &rt.state.gen_ui.creation;
+    let saved = &cs.history[0];
+    let node = rt.state.board.get(id).unwrap();
+    assert_eq!(node.title, "电车靠站，雨声渐弱。");
+    assert_eq!(node.prompt, node.title);
+    assert!(rt.state.board.inputs(id).is_empty());
+    let imported = tmp.0.join(&node.roll.main().unwrap().file);
+    assert_eq!(fs::read(imported).unwrap(), fs::read(path).unwrap());
+    assert_eq!(cs.handoff_note.as_deref(), Some("已添加，参考素材需重选"));
+    assert_eq!(saved.prompt, raw);
+    assert!(saved.shot.as_ref() == Some(&shot));
+    silent(&listener);
+}
+
+#[test]
+fn recovered_and_legacy_results_drop_unbound_ordinals_only_when_leaving_creation() {
+    let cap = Capability::ReferenceToVideo;
+    let wire = "<Picture 2><Picture 2>车窗亮起。\n<Video 1>向前，<Audio 1>响铃。";
+    let mut entry = history(cap, wire, Shot::from_journal(cap, wire, None));
+    assert!(entry.prompt_label().contains("〔待选图片 2〕"));
+    assert_eq!(entry.canvas_prompt(), "车窗亮起。\n向前，响铃。");
+    assert!(entry.shot.as_ref().unwrap().missing.is_some());
+    assert_eq!(entry.prompt, wire);
+    entry.shot = None;
+    assert_eq!(entry.canvas_prompt(), "车窗亮起。\n向前，响铃。");
+    let image_only = history(
+        cap,
+        "<Picture 1>",
+        Shot::from_journal(cap, "<Picture 1>", None),
+    );
+    assert!(image_only.canvas_prompt().is_empty());
+}
+
+#[test]
+fn literal_words_and_the_users_role_order_survive_without_exporting_local_ids() {
+    let plain = "贴纸写着 <Picture 1>，邮箱 a@b.test。";
+    let ordinary = history(Capability::Video, plain, Shot::default());
+    assert!(!ordinary.has_standalone_inputs());
+    assert_eq!(ordinary.canvas_prompt(), plain);
+    let shot = Shot {
+        refs: vec![image(81), image(2)],
+        local_prompt: format!("@图片[2]@图片[81]@图片[2] {plain}"),
+        video_mode: VideoMode::Reference,
+        model_managed: true,
+        ..Shot::default()
+    };
+    let wire = shot.outbound_prompt(true).unwrap();
+    let entry = history(Capability::ReferenceToVideo, &wire, shot);
+    assert_eq!(
+        entry.prompt_label(),
+        format!("〔图片 2〕〔图片 1〕〔图片 2〕 {plain}")
+    );
+    assert_eq!(entry.canvas_prompt(), plain);
+    for cap in [Capability::ImageToVideo, Capability::FirstLastFrame] {
+        let shot = history(cap, "靠岸", Shot::from_journal(cap, "靠岸", None));
+        assert!(shot.has_standalone_inputs());
+        assert_eq!(shot.canvas_prompt(), "靠岸");
+    }
+}

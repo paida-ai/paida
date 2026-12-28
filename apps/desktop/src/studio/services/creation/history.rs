@@ -160,9 +160,10 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
         let jid = job.id;
         let on = cs.selected_history == Some(jid);
         let jmode = job.mode;
+        let prompt = job.shot.prompt_label(&job.prompt);
         let mut cell = controls::action(
             format!("creation-entry-{jid}"),
-            &job.prompt,
+            prompt.as_ref(),
             (w - 24.).max(36.),
             56.,
             move |s: &mut Studio, _| {
@@ -184,7 +185,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
         if !small {
             cell = cell
                 .child(
-                    label(&job.prompt, font::BODY, INK)
+                    label(prompt, font::BODY, INK)
                         .single_line()
                         .max_w((w - 84.).max(20.))
                         .truncate_fade()
@@ -212,9 +213,10 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
         let on = cs.selected_history == Some(eid);
         let emode = entry.mode;
         let status_txt = entry_caption(entry);
+        let prompt = entry.prompt_label();
         let mut cell = controls::action(
             format!("creation-entry-{eid}"),
-            &format!("{} · {status_txt}", entry.prompt),
+            &format!("{prompt} · {status_txt}"),
             (w - 24.).max(36.),
             56.,
             move |s: &mut Studio, _| {
@@ -232,7 +234,7 @@ pub(super) fn render(s: &Studio, w: f32, h: f32, top_bar: f32) -> El {
         if !small {
             cell = cell
                 .child(
-                    label(&entry.prompt, font::BODY, INK)
+                    label(prompt, font::BODY, INK)
                         .single_line()
                         .max_w((w - 84.).max(20.))
                         .truncate_fade()

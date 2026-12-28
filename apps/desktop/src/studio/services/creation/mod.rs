@@ -835,8 +835,11 @@ impl Studio {
                 {
                     slot.handed_off_node = Some(node_id);
                 }
-                self.gen_ui.creation.handoff_note =
-                    Some(format!("已添加到画布（节点 #{node_id}）"));
+                self.gen_ui.creation.handoff_note = Some(if entry.has_standalone_inputs() {
+                    "已添加，参考素材需重选".into()
+                } else {
+                    format!("已添加到画布（节点 #{node_id}）")
+                });
             }
             Err(err) => {
                 self.gen_ui.creation.error = Some(err);

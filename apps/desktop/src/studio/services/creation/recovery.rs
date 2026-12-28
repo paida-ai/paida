@@ -3,6 +3,7 @@
 //! replace them or explicitly clear them before a new request can be sent.
 use super::*;
 use paida_core::render::{self, WorkflowTrace};
+use std::borrow::Cow;
 
 const ROLES: [(RefKind, &str, &str, usize); 3] = [
     (RefKind::Image, "Picture", "图片", 16),
@@ -21,7 +22,82 @@ fn placeholder(name: &str, number: usize) -> String {
     format!("〔待选{name} {number}〕")
 }
 
+/// A result can outlive its input files or be sent to another project.
+/// Neither provider ordinals nor standalone IDs are canvas node IDs.
+fn without_bindings(source: &str, pending: bool) -> String {
+    let mut text = source.to_owned();
+    if pending && text.contains("〔待选") {
+        for (_, _, name, limit) in ROLES {
+            for n in 1..=limit {
+                text = text.replace(&placeholder(name, n), "");
+            }
+        }
+    }
+    let mut marks: Vec<_> = render::image_mentions(&text)
+        .chain(render::video_mentions(&text))
+        .chain(render::audio_mentions(&text))
+        .map(|(range, _)| range)
+        .collect();
+    marks.sort_by_key(|r| r.start);
+    for range in marks.into_iter().rev() {
+        text.replace_range(range, "");
+    }
+    text.trim().to_owned()
+}
+
+impl HistoryEntry {
+    pub(super) fn has_standalone_inputs(&self) -> bool {
+        use Capability::*;
+        matches!(
+            self.params.capability,
+            Edit | ImageToVideo | FirstLastFrame | ReferenceToVideo
+        )
+    }
+
+    pub(super) fn canvas_prompt(&self) -> String {
+        if !self.has_standalone_inputs() {
+            return self.prompt.clone();
+        }
+        // Live shots retain the user's original text. A reopened journal
+        // stores only the ordered prompt, without access to previous files.
+        let recovered;
+        let shot = match &self.shot {
+            Some(shot) => shot,
+            None => {
+                recovered = Shot::from_journal(self.params.capability, &self.prompt, None);
+                &recovered
+            }
+        };
+        without_bindings(&shot.local_prompt, shot.missing.is_some())
+    }
+
+    pub(super) fn prompt_label(&self) -> Cow<'_, str> {
+        match &self.shot {
+            Some(shot) => shot.prompt_label(&self.prompt),
+            None => Cow::Borrowed(&self.prompt),
+        }
+    }
+}
+
 impl Shot {
+    /// Show the same role and ordering as the editor without altering the
+    /// wire prompt saved for recovery, or the IDs necessary for a retake.
+    pub(super) fn prompt_label<'a>(&'a self, wire: &'a str) -> Cow<'a, str> {
+        if self.missing.is_some() {
+            return Cow::Borrowed(self.local_prompt.trim());
+        }
+        if self.refs.is_empty() || !self.local_prompt.contains('@') {
+            return Cow::Borrowed(wire);
+        }
+        let mut text = self.local_prompt.trim().to_owned();
+        for (kind, _, name, _) in ROLES {
+            for (i, item) in self.refs.iter().filter(|r| r.kind == kind).enumerate() {
+                text = text.replace(&kind.mention(item.id), &format!("〔{name} {}〕", i + 1));
+            }
+        }
+        Cow::Owned(text)
+    }
+
     pub(super) fn journal_trace(&self, plan: WorkflowPlan, params: &GenParams) -> WorkflowTrace {
         // RefItem IDs belong to this standalone shot. No paths, labels, raw
         // bytes, or preview locations are retained or resolved on restart.
@@ -155,22 +231,8 @@ impl CreationState {
         if self.missing.take().is_none() {
             return;
         }
-        let mut text = self.prompt.text.clone();
-        for (_, _, name, limit) in ROLES {
-            for n in 1..=limit {
-                text = text.replace(&placeholder(name, n), "");
-            }
-        }
-        let mut marks: Vec<_> = render::image_mentions(&text)
-            .chain(render::video_mentions(&text))
-            .chain(render::audio_mentions(&text))
-            .map(|(range, _)| range)
-            .collect();
-        marks.sort_by_key(|r| r.start);
-        for range in marks.into_iter().rev() {
-            text.replace_range(range, "");
-        }
-        self.prompt = crate::studio::panel::media_editor(text.trim());
+        let text = without_bindings(&self.prompt.text, true);
+        self.prompt = crate::studio::panel::media_editor(&text);
         self.handoff_note = None;
     }
 }

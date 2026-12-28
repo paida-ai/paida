@@ -465,11 +465,16 @@ fn active_job_stage(job: &super::ActiveJob, w: f32, h: f32) -> El {
 
     body = body
         .child(
-            caption(&job.prompt, font::CONTROL, font::MEDIUM, INK)
-                .single_line()
-                .max_w(w)
-                .truncate_fade()
-                .absolute(0., top),
+            caption(
+                job.shot.prompt_label(&job.prompt),
+                font::CONTROL,
+                font::MEDIUM,
+                INK,
+            )
+            .single_line()
+            .max_w(w)
+            .truncate_fade()
+            .absolute(0., top),
         )
         .child(
             txt(meta, font::CAPTION, LESS, 0., top + 27.)
@@ -550,7 +555,7 @@ fn results(s: &Studio, entry: &HistoryEntry, w: f32, h: f32) -> El {
 
     body = body
         .child(
-            caption(&entry.prompt, font::CONTROL, font::MEDIUM, INK)
+            caption(entry.prompt_label(), font::CONTROL, font::MEDIUM, INK)
                 .single_line()
                 .max_w(w)
                 .truncate_fade()

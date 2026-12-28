@@ -53,10 +53,11 @@ pub(super) fn send_to_canvas(s: &mut Studio, entry: &HistoryEntry) -> Result<u64
         -s.board.view.offset[0] / s.board.view.zoom.max(0.1) + 160.,
         -s.board.view.offset[1] / s.board.view.zoom.max(0.1) + 140.,
     ];
-    let title = if entry.prompt.chars().count() > 16 {
-        format!("{}…", entry.prompt.chars().take(15).collect::<String>())
-    } else if !entry.prompt.trim().is_empty() {
-        entry.prompt.trim().to_owned()
+    let prompt = entry.canvas_prompt();
+    let title = if prompt.chars().count() > 16 {
+        format!("{}…", prompt.chars().take(15).collect::<String>())
+    } else if !prompt.trim().is_empty() {
+        prompt.trim().to_owned()
     } else {
         match entry.mode {
             CreateMode::Image => "生成图片".into(),
@@ -75,7 +76,7 @@ pub(super) fn send_to_canvas(s: &mut Studio, entry: &HistoryEntry) -> Result<u64
             kind,
             position: pos,
             title: Some(title),
-            prompt: Some(entry.prompt.clone()),
+            prompt: Some(prompt),
             inputs: vec![],
         }),
         None,
