@@ -60,6 +60,8 @@ impl Studio {
 
 mod asset_card;
 mod character;
+mod dialogue;
+mod dialogue_mix;
 mod draw;
 mod duration;
 mod footer;
@@ -84,6 +86,7 @@ pub(super) use asset_card::{
 pub(super) use character::{
     Editor as CharacterEditor, actions as character_actions, sheet as character_sheet,
 };
+pub(super) use dialogue::{DialogueEditor, sheet as dialogue_sheet};
 pub(super) use duration::key as duration_key;
 pub(super) use footer::footer;
 pub(super) use menu::panel as menu;

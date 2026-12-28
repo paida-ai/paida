@@ -26,9 +26,9 @@ fn call(session: &mut Session, tool: &str, params: Value) -> Result<Value, Strin
 #[test]
 fn access_and_discovery_match() {
     let all = catalogue(access());
-    assert_eq!(all.len(), 83);
+    assert_eq!(all.len(), 87);
     let restricted = catalogue(Access::default());
-    assert_eq!(restricted.len(), 7);
+    assert_eq!(restricted.len(), 8);
     assert!(restricted.iter().all(|s| s.permission == Permission::Read));
     let count = |a: Access| catalogue(a).len();
     assert_eq!(
@@ -36,21 +36,21 @@ fn access_and_discovery_match() {
             allow_director: true,
             ..Default::default()
         }),
-        7
-    );
-    assert_eq!(
-        count(Access {
-            read_media: true,
-            ..Default::default()
-        }),
         8
     );
     assert_eq!(
         count(Access {
+            read_media: true,
+            ..Default::default()
+        }),
+        9
+    );
+    assert_eq!(
+        count(Access {
             write: true,
             ..Default::default()
         }),
-        61
+        65
     );
     assert_eq!(
         count(Access {
@@ -58,7 +58,7 @@ fn access_and_discovery_match() {
             allow_director: true,
             ..Default::default()
         }),
-        61
+        65
     );
     assert_eq!(
         count(Access {
@@ -66,7 +66,7 @@ fn access_and_discovery_match() {
             read_media: true,
             ..Default::default()
         }),
-        62
+        66
     );
     assert_eq!(
         count(Access {
@@ -75,7 +75,7 @@ fn access_and_discovery_match() {
             allow_copy: true,
             ..Default::default()
         }),
-        63
+        67
     );
     assert_eq!(
         count(Access {
@@ -83,45 +83,16 @@ fn access_and_discovery_match() {
             allow_generation: true,
             ..Default::default()
         }),
-        68
-    );
-    assert_eq!(
-        count(Access {
-            write: true,
-            read_media: true,
-            allow_generation: true,
-            ..Default::default()
-        }),
-        69
-    );
-    assert_eq!(
-        count(Access {
-            write: true,
-            read_media: true,
-            allow_copy: true,
-            allow_generation: true,
-            ..Default::default()
-        }),
-        70
-    );
-    assert_eq!(
-        count(Access {
-            write: true,
-            allow_generation: true,
-            allow_director: true,
-            ..Default::default()
-        }),
-        78
+        72
     );
     assert_eq!(
         count(Access {
             write: true,
             read_media: true,
             allow_generation: true,
-            allow_director: true,
             ..Default::default()
         }),
-        79
+        73
     );
     assert_eq!(
         count(Access {
@@ -129,10 +100,39 @@ fn access_and_discovery_match() {
             read_media: true,
             allow_copy: true,
             allow_generation: true,
+            ..Default::default()
+        }),
+        74
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            allow_generation: true,
             allow_director: true,
             ..Default::default()
         }),
-        80
+        82
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            allow_generation: true,
+            allow_director: true,
+            ..Default::default()
+        }),
+        83
+    );
+    assert_eq!(
+        count(Access {
+            write: true,
+            read_media: true,
+            allow_copy: true,
+            allow_generation: true,
+            allow_director: true,
+            ..Default::default()
+        }),
+        84
     );
     assert_eq!(
         count(Access {
@@ -143,9 +143,9 @@ fn access_and_discovery_match() {
             desktop: true,
             ..Default::default()
         }),
-        73
+        77
     );
-    assert_eq!(count(access()), 83);
+    assert_eq!(count(access()), 87);
     let mut names = std::collections::HashSet::new();
     for op in &all {
         assert!(names.insert(op.name));

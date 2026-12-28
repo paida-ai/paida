@@ -26,7 +26,8 @@ pub(crate) mod tela;
 mod validate;
 
 pub use controls::{
-    AnchorStrength, MAX_NEGATIVE_PROMPT_BYTES, MotionGuidance, RefImageRole,
+    AnchorStrength, LipSyncWindow, MAX_LIP_SYNC_WINDOW_MS, MAX_NEGATIVE_PROMPT_BYTES,
+    MotionGuidance, PerformanceMode, RefImageRole, validate_lip_sync_window,
     validate_negative_prompt,
 };
 pub use creation::{CreationSlot, CreationSpec, editable_scalar_target};
@@ -386,6 +387,10 @@ pub enum ReferenceAudioUse {
     Soundtrack,
 }
 
+fn is_default_performance_mode(mode: &Option<PerformanceMode>) -> bool {
+    matches!(mode, None | Some(PerformanceMode::Auto))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowPlan {
@@ -402,6 +407,10 @@ pub struct WorkflowPlan {
     pub generate_audio: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_audio_use: Option<ReferenceAudioUse>,
+    #[serde(default, skip_serializing_if = "is_default_performance_mode")]
+    pub performance_mode: Option<PerformanceMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lip_sync_window: Option<LipSyncWindow>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub anchored_reference: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -596,6 +605,64 @@ pub fn workflow_idempotency_key_v2(
             RefImageRole::Scene => 2,
             RefImageRole::Prop => 3,
         });
+    }
+    sha256_hex(&bytes)
+}
+
+/// Preserves v2/v1 hashes byte-for-byte when dialogue performance mode is
+/// unset/`Auto` and no lip-sync window is set (in both inputs and plan);
+/// otherwise mixes domain tag `paida-dialogue-v3`, mode, and window bounds.
+#[allow(clippy::too_many_arguments)]
+pub fn workflow_idempotency_key_v3(
+    base: &str,
+    plan: Option<&WorkflowPlan>,
+    videos: &[Vec<u8>],
+    audios: &[Vec<u8>],
+    first_frame: Option<&[u8]>,
+    last_frame: Option<&[u8]>,
+    negative_prompt: Option<&str>,
+    anchor_strength: Option<AnchorStrength>,
+    motion_guidance: Option<MotionGuidance>,
+    image_roles: &[RefImageRole],
+    performance_mode: Option<PerformanceMode>,
+    lip_sync_window: Option<LipSyncWindow>,
+) -> String {
+    let mode = performance_mode
+        .filter(|m| !m.is_default())
+        .or_else(|| plan.and_then(|p| p.performance_mode.filter(|m| !m.is_default())));
+    let window = lip_sync_window.or_else(|| plan.and_then(|p| p.lip_sync_window));
+    let v2 = workflow_idempotency_key_v2(
+        base,
+        plan,
+        videos,
+        audios,
+        first_frame,
+        last_frame,
+        negative_prompt,
+        anchor_strength,
+        motion_guidance,
+        image_roles,
+    );
+    if mode.is_none() && window.is_none() {
+        return v2;
+    }
+    let mut bytes = b"paida-dialogue-v3".to_vec();
+    bytes.extend_from_slice(&(v2.len() as u64).to_be_bytes());
+    bytes.extend_from_slice(v2.as_bytes());
+    bytes.push(match mode {
+        None | Some(PerformanceMode::Auto) => 0,
+        Some(PerformanceMode::LipSync) => 1,
+        Some(PerformanceMode::VoiceGuide) => 2,
+        Some(PerformanceMode::SilentListen) => 3,
+        Some(PerformanceMode::AmbientOnly) => 4,
+    });
+    match window {
+        Some(w) => {
+            bytes.push(1);
+            bytes.extend_from_slice(&w.start_ms.to_be_bytes());
+            bytes.extend_from_slice(&w.end_ms.to_be_bytes());
+        }
+        None => bytes.push(0),
     }
     sha256_hex(&bytes)
 }

@@ -3,7 +3,8 @@
 use super::Studio;
 use crate::canvas::Kind;
 use paida_feature_audio::{
-    AudioHost, AudioPlayState, retry_playback, seek_ratio, stop_playback, toggle_playback,
+    AudioHost, AudioPlayState, play_range, retry_playback, seek_ratio, stop_playback,
+    toggle_playback,
 };
 use paida_service::{AudioPlayer, AudioPlayerAction, Output};
 use serde_json::{Value, json};
@@ -39,7 +40,7 @@ impl Studio {
             .node_id
             .or_else(|| active.map(|t| t.node_id))
             .ok_or("找不到此音频节点")?;
-        let node = self.board.get(node_id).ok_or("找不到此音频节点")?;
+        let node = self.board.project_node(node_id).ok_or("找不到此音频节点")?;
         if node.kind != Kind::Audio {
             return Err("目标节点不是音频节点".into());
         }
@@ -61,7 +62,7 @@ impl Studio {
         let fallback_active = engine.active_target().map(|t| {
             let duration_ms = self
                 .board
-                .get(t.node_id)
+                .project_node(t.node_id)
                 .and_then(|n| n.audio.as_ref())
                 .filter(|a| a.id == t.asset_id)
                 .map_or(0, |a| a.duration_ms);
@@ -90,6 +91,7 @@ impl Studio {
         } else {
             (None, None, 0., 0., "Idle", None)
         };
+        let active_range = engine.active_range();
         json!({
             "revision": self.session.revision,
             "node_id": node_id,
@@ -98,6 +100,9 @@ impl Studio {
             "duration": duration,
             "mode": mode,
             "muted": engine.muted(),
+            "start_ms": active_range.and_then(|(s, _, _)| s),
+            "end_ms": active_range.and_then(|(_, e, _)| e),
+            "phone_filter": active_range.is_some_and(|(_, _, phone)| phone),
             "error": error,
         })
     }
@@ -121,15 +126,38 @@ impl Studio {
                 if AudioHost::resolve_audio_path(self, target.node_id, target.asset_id).is_none() {
                     return Err("找不到安全的本地 WAV 音频文件".into());
                 }
-                let state =
-                    AudioHost::audio_engine(self).state_for(target.node_id, target.asset_id);
-                match state {
-                    AudioPlayState::Playing => {}
-                    AudioPlayState::Failed(_) => {
-                        retry_playback(self, target.node_id, target.asset_id, target.duration_ms);
-                    }
-                    _ => {
-                        toggle_playback(self, target.node_id, target.asset_id, target.duration_ms);
+                if p.start_ms.is_some() || p.end_ms.is_some() || p.phone_filter {
+                    play_range(
+                        self,
+                        target.node_id,
+                        target.asset_id,
+                        target.duration_ms,
+                        p.start_ms,
+                        p.end_ms,
+                        p.phone_filter,
+                    )?;
+                } else {
+                    let state =
+                        AudioHost::audio_engine(self).state_for(target.node_id, target.asset_id);
+                    match state {
+                        AudioPlayState::Playing
+                            if AudioHost::audio_engine(self).active_range().is_none() => {}
+                        AudioPlayState::Failed(_) => {
+                            retry_playback(
+                                self,
+                                target.node_id,
+                                target.asset_id,
+                                target.duration_ms,
+                            );
+                        }
+                        _ => {
+                            toggle_playback(
+                                self,
+                                target.node_id,
+                                target.asset_id,
+                                target.duration_ms,
+                            );
+                        }
                     }
                 }
                 Some(target)

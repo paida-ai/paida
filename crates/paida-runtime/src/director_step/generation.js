@@ -8,6 +8,7 @@
   const videoOnly = [
     "video_mode", "seconds", "generate_audio", ...tracks,
     "first_frame_id", "last_frame_id", "anchor_strength", "motion_guidance",
+    "performance_mode", "lip_sync_window",
   ];
   const allowed = new Set([
     ...required, ...videoOnly, "text_reference_ids", "target_node_id",
@@ -16,6 +17,9 @@
   ]);
   const anchorStrengths = new Set(["strict", "balanced", "loose"]);
   const motionGuidances = new Set(["balanced", "semantic_only", "full"]);
+  const performanceModes = new Set(["auto", "lip_sync", "voice_guide", "silent_listen", "ambient_only"]);
+  const windowAllowed = new Set(["start_ms", "end_ms"]);
+  const windowRequired = ["start_ms", "end_ms"];
 
   function line(value, key, limit) {
     if (typeof value !== "string" || value.length === 0 || value.trim() !== value ||
@@ -61,10 +65,12 @@
     references(args.reference_ids, "reference_ids", seen);
     if (has("text_reference_ids")) references(args.text_reference_ids, "text_reference_ids", seen);
     let videoCount = 0;
+    let audioCount = 0;
     for (const key of tracks) {
       if (!has(key)) continue;
       references(args[key], key, seen);
       if (key === "video_reference_ids") videoCount = args[key].length;
+      else audioCount = args[key].length;
       if (args[key].length > 3 || (args[key].length && args.video_mode === "first_last_frame")) {
         throw new Error("use at most 3 videos or audios in reference mode only");
       }
@@ -120,6 +126,49 @@
     }
     if (has("generate_audio") && typeof args.generate_audio !== "boolean") {
       throw new Error("generate_audio must be a boolean");
+    }
+    let perfMode = null;
+    if (has("performance_mode")) {
+      if (typeof args.performance_mode !== "string" || !performanceModes.has(args.performance_mode)) {
+        throw new Error("invalid performance_mode");
+      }
+      perfMode = args.performance_mode;
+    }
+    if (has("lip_sync_window")) {
+      if (perfMode !== "lip_sync") {
+        throw new Error("lip_sync_window requires performance_mode=lip_sync");
+      }
+      const win = args.lip_sync_window;
+      if (win === null || typeof win !== "object" || Array.isArray(win)) {
+        throw new Error("lip_sync_window must be an object");
+      }
+      validateObjectKeys(win, windowAllowed, windowRequired, "lip_sync_window");
+      if (!Number.isSafeInteger(win.start_ms) || win.start_ms < 0 || win.start_ms > 600000 ||
+          !Number.isSafeInteger(win.end_ms) || win.end_ms <= win.start_ms || win.end_ms > 600000) {
+        throw new Error("lip_sync_window requires 0 <= start_ms < end_ms <= 600000");
+      }
+    }
+    if (perfMode === "lip_sync") {
+      if (args.video_mode === "first_last_frame" || audioCount !== 1) {
+        throw new Error("lip_sync requires reference mode with exactly one audio_reference_id");
+      }
+      if (has("generate_audio") && args.generate_audio === false) {
+        throw new Error("lip_sync cannot set generate_audio=false");
+      }
+    } else if (perfMode === "voice_guide") {
+      if (args.video_mode === "first_last_frame" || audioCount === 0) {
+        throw new Error("voice_guide requires reference mode with at least one audio_reference_id");
+      }
+      if (has("generate_audio") && args.generate_audio === false) {
+        throw new Error("voice_guide cannot set generate_audio=false");
+      }
+    } else if (perfMode === "silent_listen") {
+      if (audioCount > 0) throw new Error("silent_listen cannot upload audio_reference_ids");
+      if (has("generate_audio") && args.generate_audio === true) {
+        throw new Error("silent_listen cannot set generate_audio=true");
+      }
+    } else if (perfMode === "ambient_only") {
+      if (audioCount > 0) throw new Error("ambient_only cannot upload audio_reference_ids");
     }
     if (utf8ByteLength(JSON.stringify(args)) > 16384) {
       throw new Error("generation arguments exceed 16384 UTF-8 bytes");

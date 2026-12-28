@@ -13,6 +13,7 @@ enum Command {
     Download,
     Attach,
     Takes,
+    Dialogue,
     Retake(u64),
     Edit,
     Scene,
@@ -97,13 +98,7 @@ impl Toolbar {
                     Button::menu(M::Cut, "cut", "基础剪辑"),
                     Button::menu(M::Clip, "segment", "片段创作"),
                     Button::menu(M::Edit, "rewrite", "专业剪辑"),
-                    Button::muted(
-                        "shot-lines",
-                        "dialogue",
-                        "台词调整",
-                        "当前未接入对白重配服务",
-                        90.,
-                    ),
+                    Button::direct("shot-lines", Dialogue, "dialogue", "台词调整", 90.),
                     Button::direct("shot-stage", Menu(M::Stage), "shot-3d", "3D 预演", 85.),
                 ]);
                 if !busy && let Some(main) = n.roll.main() {
@@ -348,8 +343,8 @@ impl Toolbar {
             } else {
                 b.key.into()
             };
-            let active =
-                matches!(command,Command::Menu(m) if s.draft.popover==Some(NodePopover::Drama(m)));
+            let active = matches!(command, Command::Menu(m) if s.draft.popover == Some(NodePopover::Drama(m)))
+                || (command == Command::Dialogue && s.draft.popover == Some(NodePopover::Dialogue));
             let disabled = if let Command::Disabled(reason) = command {
                 Some(reason)
             } else {
@@ -398,6 +393,7 @@ impl Toolbar {
                             s.sync_text();
                             s.start_comparison(id, 0);
                         }
+                        Command::Dialogue => s.open_dialogue_editor(id, tx),
                         Command::Edit => s.open_sheet(id, lab::Entry::Edit, true),
                         Command::Scene => s.open_sheet(id, lab::Entry::Scene, true),
                         Command::Reveal => s.reveal_audio_file(id, tx),

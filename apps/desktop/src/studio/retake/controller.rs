@@ -176,6 +176,18 @@ impl Studio {
         let patch = page == Page::Assemble && ed.patch.is_some();
         self.retake_show(patch, None);
     }
+    pub(super) fn retake_select_dialogue_line(&mut self, line_id: u64) {
+        let start = if let Some(mut ed) = self.retake.take() {
+            let s = ed.apply_dialogue_line(self, line_id);
+            self.retake = Some(ed);
+            s
+        } else {
+            None
+        };
+        if let Some(frame) = start {
+            self.retake_seek(frame, false);
+        }
+    }
     pub(super) fn retake_cycle(&mut self, delta: i32) {
         let Some(ed) = self.retake.as_ref().filter(|ed| ed.ready(self)) else {
             return;
@@ -196,6 +208,7 @@ impl Studio {
         ed.patch = next;
         ed.error = None;
         ed.fit = RetakeFit::Stretch;
+        ed.audio_mode = RetakeAudioMode::KeepOriginal;
         self.retake_show(true, None);
     }
     pub(super) fn retake_back(&mut self, discard: bool) {

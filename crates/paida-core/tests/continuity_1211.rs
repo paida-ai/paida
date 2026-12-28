@@ -321,6 +321,9 @@ fn asset_card_validation_and_a7_cross_canvas_variant_preserves_mother_and_ep1() 
         locked_traits: vec!["细圆框金属眼镜".into(), "右眉尾小痣".into()],
         variable_traits: vec!["浅灰针织外套".into()],
         voice_node_id: Some(voice),
+        voice_label: None,
+        voice_default_delivery: None,
+        voice_tts_preset: None,
         stage_anchor: Some(StageAnchor {
             stage_node_id: stage,
             snapshot_id: None,

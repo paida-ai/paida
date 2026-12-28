@@ -73,7 +73,7 @@ pub(super) fn overlay(
     let pop = match which {
         NodePopover::Drama(which) => super::drama::menu(s, n, which, bounds),
         NodePopover::Character => super::drama::character_sheet(s, bounds),
-        NodePopover::AssetCard => return stage,
+        NodePopover::AssetCard | NodePopover::Dialogue => return stage,
         NodePopover::TextReference(source) => super::composer::ref_picker::preview(
             s,
             n.id,
@@ -246,7 +246,14 @@ pub(super) fn keep_tools_live(s: &Studio, n: &Node) -> bool {
         )
         && n.camera().is_none()
         && !s.draft.expanded
-        && matches!(s.draft.popover,Some(which) if which!=NodePopover::Character)
+        && matches!(
+            s.draft.popover,
+            Some(which)
+                if !matches!(
+                    which,
+                    NodePopover::Character | NodePopover::AssetCard | NodePopover::Dialogue
+                )
+        )
 }
 pub(super) fn dismiss(w: f32, h: f32) -> El {
     el().key("dismiss-node-popover")

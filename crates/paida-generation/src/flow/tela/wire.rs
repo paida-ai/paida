@@ -29,7 +29,9 @@ pub(crate) fn validate_options(profile: &Profile) -> Result<()> {
                 | "seconds"
                 | "frames"
                 | "audio"
+                | "audio_mode"
                 | "audios"
+                | "dub"
                 | "videos"
                 | "video"
                 | "images"
@@ -254,17 +256,66 @@ pub(crate) fn fields(
         }
         _ => return Err("Tela H3 未声明此生成方式".into()),
     }
-    let audio = match (
-        plan.generate_audio,
-        plan.reference_audio_use,
-        extra.audios.len(),
-    ) {
-        (Some(false), None, 0) => "none",
-        (Some(true), None, 0) | (Some(true), Some(ReferenceAudioUse::Guide), 1..) => "generate",
-        (Some(true), Some(ReferenceAudioUse::Soundtrack), 1) => "forced",
-        _ => return Err("音轨与参考素材不一致，请重新选择成片声音".into()),
+    let frames = plan.frames.ok_or("请指定时长")?;
+    let mode = plan.performance_mode.unwrap_or(PerformanceMode::Auto);
+    let audio: String = match mode {
+        PerformanceMode::Auto => match (
+            plan.generate_audio,
+            plan.reference_audio_use,
+            extra.audios.len(),
+        ) {
+            (Some(false), None, 0) => "none".into(),
+            (Some(true), None, 0) | (Some(true), Some(ReferenceAudioUse::Guide), 1..) => {
+                "generate".into()
+            }
+            (Some(true), Some(ReferenceAudioUse::Soundtrack), 1) => "forced".into(),
+            _ => return Err("音轨与参考素材不一致，请重新选择成片声音".into()),
+        },
+        PerformanceMode::LipSync => {
+            if plan.generate_audio != Some(true) || extra.audios.len() != 1 {
+                return Err("口型同步模式必须开启视频声音并提供 1 段音频参考".into());
+            }
+            if let Some(window) = plan.lip_sync_window {
+                validate_lip_sync_window(window)?;
+                let duration_ms = u64::from(frames) * 1000 / u64::from(TelaModel::FPS);
+                if u64::from(window.start_ms) >= duration_ms {
+                    return Err("局部口型同步起始时间超出视频时长".into());
+                }
+                format!("forced:{}ms-{}ms", window.start_ms, window.end_ms)
+            } else {
+                "forced".into()
+            }
+        }
+        PerformanceMode::VoiceGuide => {
+            if plan.generate_audio != Some(true)
+                || extra.audios.is_empty()
+                || plan.lip_sync_window.is_some()
+            {
+                return Err("音色引导模式必须开启视频声音并提供音频参考".into());
+            }
+            "generate".into()
+        }
+        PerformanceMode::SilentListen => {
+            if plan.generate_audio != Some(false)
+                || !extra.audios.is_empty()
+                || plan.lip_sync_window.is_some()
+            {
+                return Err("闭嘴聆听模式必须静音且不能上传参考音频".into());
+            }
+            "none".into()
+        }
+        PerformanceMode::AmbientOnly => {
+            if !extra.audios.is_empty() || plan.lip_sync_window.is_some() {
+                return Err("纯环境模式不能上传参考音频".into());
+            }
+            match plan.generate_audio {
+                Some(false) => "none".into(),
+                Some(true) => "generate".into(),
+                None => return Err("音轨与参考素材不一致，请重新选择成片声音".into()),
+            }
+        }
     };
     output.insert("audio".into(), json!(audio));
-    output.insert("frames".into(), json!(plan.frames.ok_or("请指定时长")?));
+    output.insert("frames".into(), json!(frames));
     Ok(output)
 }

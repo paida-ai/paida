@@ -407,6 +407,8 @@ fn creation_request_prepare_defaults_motion_guidance_when_model_and_profile_mode
         negative_prompt: None,
         anchor_strength: None,
         motion_guidance: None,
+        performance_mode: None,
+        lip_sync_window: None,
     };
     let prepared = req
         .prepare(

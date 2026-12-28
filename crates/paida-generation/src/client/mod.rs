@@ -15,8 +15,8 @@ pub use receipt::{
 pub(crate) use wire::{AUDIO_LIMIT, MediaKind, Reply, Wire, json_echoes_secret};
 
 use crate::{
-    Capability, Driver, Input, Observer, Profile, RequestExtras, Result, check_stop,
-    plugin::PluginMediaRequest,
+    AudioControl, Capability, Driver, Input, Observer, PerformanceMode, Profile, RequestExtras,
+    Result, check_stop, plugin::PluginMediaRequest,
 };
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -214,7 +214,7 @@ pub fn generate_with_local_receipt(
                 extras.and_then(|e| e.resolution.as_deref()),
                 extras.and_then(|e| e.generate_audio),
             );
-            super::workflow_idempotency_key_v2(
+            super::workflow_idempotency_key_v3(
                 &base,
                 plan.as_ref(),
                 &opts.videos,
@@ -225,8 +225,29 @@ pub fn generate_with_local_receipt(
                 opts.anchor_strength,
                 opts.motion_guidance,
                 &opts.image_roles,
+                opts.performance_mode,
+                opts.lip_sync_window,
             )
         });
+    let plugin_generate_audio = if profile.driver == Driver::Plugin {
+        match (opts.performance_mode, opts.generate_audio) {
+            (Some(PerformanceMode::SilentListen), None)
+                if selected.audio_control == AudioControl::Toggle
+                    && super::media_limits::fetch_dynamic_limits(
+                        profile,
+                        model_id,
+                        input.capability,
+                    )
+                    .supports_audio_toggle
+                        != Some(false) =>
+            {
+                Some(false)
+            }
+            (_, explicit) => explicit,
+        }
+    } else {
+        opts.generate_audio
+    };
     let receipt_file = receipts_path().ok();
     event_loop()?.block_on(async {
         let mut wire = Wire::new(
@@ -269,7 +290,9 @@ pub fn generate_with_local_receipt(
                         resolution: extras.and_then(|e| e.resolution.as_deref()),
                         seconds: input.seconds.or(profile.seconds),
                         voice: None,
-                        generate_audio: extras.and_then(|e| e.generate_audio),
+                        generate_audio: plugin_generate_audio,
+                        performance_mode: extras.and_then(|e| e.performance_mode),
+                        lip_sync_window: extras.and_then(|e| e.lip_sync_window),
                         images: &scoped_images,
                         mask: input.mask.as_deref(),
                         media_kind: if input.capability.video() {

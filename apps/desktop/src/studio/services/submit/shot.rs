@@ -81,6 +81,8 @@ impl Review {
         p.negative_prompt = self.negative_prompt_opt();
         p.no_onscreen_text = self.no_onscreen_text;
         p.shot_scale = self.shot_scale.clone();
+        p.performance_mode = self.performance_mode;
+        p.lip_sync_window = self.lip_sync_window;
         p
     }
 
@@ -90,6 +92,26 @@ impl Review {
         self.motion_guidance = v.motion_guidance;
         self.no_onscreen_text = v.no_onscreen_text;
         self.shot_scale = v.shot_scale.clone();
+        self.performance_mode = v.performance_mode.filter(|m| !m.is_default());
+        self.lip_sync_window = if self.performance_mode == Some(paida_generation::PerformanceMode::LipSync) {
+            v.lip_sync_window
+        } else {
+            None
+        };
+        let next_start = self
+            .lip_sync_window
+            .map(|w| w.start_ms.to_string())
+            .unwrap_or_default();
+        let next_end = self
+            .lip_sync_window
+            .map(|w| w.end_ms.to_string())
+            .unwrap_or_default();
+        if self.lip_sync_start_edit.text != next_start {
+            self.lip_sync_start_edit = TextEdit::new(&next_start);
+        }
+        if self.lip_sync_end_edit.text != next_end {
+            self.lip_sync_end_edit = TextEdit::new(&next_end);
+        }
         let next_neg = v.negative_prompt.as_deref().unwrap_or("");
         if self.negative_prompt.text != next_neg {
             self.negative_prompt = TextEdit::new(next_neg);
@@ -155,6 +177,8 @@ impl Review {
             negative_prompt: self.negative_prompt_opt(),
             no_onscreen_text: self.no_onscreen_text,
             shot_scale: self.shot_scale.clone(),
+            performance_mode: self.performance_mode,
+            lip_sync_window: self.lip_sync_window,
             ..Default::default()
         };
         let old = render::AlternateShot {
@@ -204,6 +228,8 @@ impl Review {
                 negative_prompt: p.negative_prompt,
                 no_onscreen_text: p.no_onscreen_text,
                 shot_scale: p.shot_scale,
+                performance_mode: p.performance_mode,
+                lip_sync_window: p.lip_sync_window,
             });
         } else {
             self.prompt = TextEdit::new("");
@@ -316,6 +342,8 @@ impl Review {
         p.negative_prompt = self.negative_prompt_opt();
         p.no_onscreen_text = self.no_onscreen_text;
         p.shot_scale = self.shot_scale.clone();
+        p.performance_mode = self.performance_mode;
+        p.lip_sync_window = self.lip_sync_window;
         p.alternate = self.binding.inactive.clone();
         if self.kind == Kind::Video && self.video_mode == render::VideoMode::FirstLastFrame {
             p.video_reference_ids.clear();

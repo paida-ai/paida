@@ -28,6 +28,7 @@ enum Action {
     AssetCard,
     CreateVariant,
     Voice,
+    Dialogue,
     Board(usize),
     Prompt(&'static str),
     Copy,
@@ -111,6 +112,7 @@ impl Action {
             Self::AssetCard => s.open_asset_card(id, tx),
             Self::CreateVariant => s.open_variant_creator(id, tx),
             Self::Voice => s.open_character_audio(id, tx),
+            Self::Dialogue => s.open_dialogue_editor(id, tx),
             Self::Board(index) => super::character::select_board(s, id, index, tx),
             Self::Go(next) => {
                 s.draft.toggle_popover(NodePopover::Drama(next));
@@ -390,6 +392,7 @@ fn choices(s: &Studio, n: &Node, which: Menu) -> Vec<Entry> {
             options
         }
         Menu::Sound if video => vec![
+            E::new("dialogue", "台词调整与对白轨", Action::Dialogue),
             helps(
                 "volume",
                 "补充环境声要求",
@@ -594,6 +597,7 @@ pub(in crate::studio::panel) fn panel(s: &Studio, n: &Node, which: Menu, bounds:
             Action::Upload => "shot-import-source".into(),
             Action::AssetCard => "shot-asset-card".into(),
             Action::CreateVariant => "shot-create-variant".into(),
+            Action::Dialogue => "shot-dialogue".into(),
             Action::Model => "shot-model-settings".into(),
             Action::Generate => "image-generate".into(),
             _ => format!("{}-item-{i}", which.key()),

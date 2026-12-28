@@ -21,6 +21,10 @@ fn request(edit: &Retake) -> PrepareRetake {
         continuity_pack_id: None,
         anchor_strength: None,
         no_onscreen_text: None,
+        dialogue_line_id: None,
+        lip_sync: false,
+        lip_sync_audio_node_id: None,
+        performance_mode: None,
         prompt: "只改变最后一次抬手".into(),
         source: None,
     }

@@ -405,6 +405,12 @@ impl Session {
         if let ResultMedia::Recut(result) = media {
             return self.publish_recut(*result);
         }
+        if let ResultMedia::DialogueAudio(result) = media {
+            return self.publish_dialogue_audio(*result);
+        }
+        if let ResultMedia::DialogueMix(result) = media {
+            return self.publish_dialogue_mix(*result);
+        }
         if let ResultMedia::RetakeDraft(draft) = media {
             return self.publish_retake_draft(*draft);
         }
@@ -425,6 +431,8 @@ impl Session {
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
             | ResultMedia::Recut(_)
+            | ResultMedia::DialogueAudio(_)
+            | ResultMedia::DialogueMix(_)
             | ResultMedia::RetakeDraft(_)
             | ResultMedia::Retake(_)
             | ResultMedia::Timeline(_)
@@ -500,6 +508,8 @@ impl Session {
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
             | ResultMedia::Recut(_)
+            | ResultMedia::DialogueAudio(_)
+            | ResultMedia::DialogueMix(_)
             | ResultMedia::RetakeDraft(_)
             | ResultMedia::Retake(_)
             | ResultMedia::Timeline(_)
@@ -607,6 +617,8 @@ impl Session {
             | Destination::Picture(_)
             | Destination::StageVideo(_)
             | Destination::Recut(_)
+            | Destination::DialogueAudio(_)
+            | Destination::DialogueMix(_)
             | Destination::Retake(_)
             | Destination::Timeline(_)
             | Destination::Recover { .. } => Err("无效的音频导入目标".into()),
@@ -628,6 +640,8 @@ impl Session {
             | ResultMedia::Written(_)
             | ResultMedia::StageVideo(_)
             | ResultMedia::Recut(_)
+            | ResultMedia::DialogueAudio(_)
+            | ResultMedia::DialogueMix(_)
             | ResultMedia::RetakeDraft(_)
             | ResultMedia::Retake(_)
             | ResultMedia::Timeline(_)

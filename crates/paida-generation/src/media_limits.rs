@@ -1,7 +1,10 @@
 //! Runtime constraints for the active capability. A device's model catalogue
 //! can be older or less specific than the installed plugin. The native sheet
 //! and headless submission both use this same local, non-network hook.
-use crate::{Capability, Dimensions, Driver, Profile, Result, VideoProfile, provider_parameters};
+use crate::{
+    Capability, Dimensions, Driver, LipSyncWindow, PerformanceMode, Profile, Result, VideoProfile,
+    provider_parameters,
+};
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
@@ -22,6 +25,10 @@ pub struct DynamicLimits {
     pub video_profiles: Option<Vec<VideoProfile>>,
     pub image_profiles: Option<Vec<ImagePair>>,
     pub supports_audio_toggle: Option<bool>,
+    pub supports_lip_sync: Option<bool>,
+    pub supports_lip_sync_window: Option<bool>,
+    pub supports_voice_guide: Option<bool>,
+    pub supports_performance_mode: Option<bool>,
     pub max_input_images: Option<usize>,
     pub error: Option<String>,
 }
@@ -161,6 +168,12 @@ fn parse_dynamic_limits(val: &Value) -> DynamicLimits {
         out
     });
     let supports_audio_toggle = obj.get("supports_audio_toggle").and_then(Value::as_bool);
+    let supports_lip_sync = obj.get("supports_lip_sync").and_then(Value::as_bool);
+    let supports_lip_sync_window = obj.get("supports_lip_sync_window").and_then(Value::as_bool);
+    let supports_voice_guide = obj.get("supports_voice_guide").and_then(Value::as_bool);
+    let supports_performance_mode = obj
+        .get("supports_performance_mode")
+        .and_then(Value::as_bool);
     let max_input_images = obj
         .get("max_input_images")
         .and_then(Value::as_u64)
@@ -173,6 +186,10 @@ fn parse_dynamic_limits(val: &Value) -> DynamicLimits {
         video_profiles,
         image_profiles,
         supports_audio_toggle,
+        supports_lip_sync,
+        supports_lip_sync_window,
+        supports_voice_guide,
+        supports_performance_mode,
         max_input_images,
         error: None,
     }
@@ -229,6 +246,41 @@ impl DynamicLimits {
         } else {
             Err("该模型当前不支持所选参数组合，请检查画幅、分辨率、时长或参考数量".into())
         }
+    }
+
+    pub(crate) fn check_performance(
+        &self,
+        mode: PerformanceMode,
+        lip_sync_window: Option<LipSyncWindow>,
+    ) -> Result<()> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if mode == PerformanceMode::Auto {
+            return Ok(());
+        }
+        if self.supports_performance_mode == Some(false) {
+            return Err("该插件模型不支持对白与口型表演模式".into());
+        }
+        match mode {
+            PerformanceMode::LipSync => {
+                if self.supports_lip_sync != Some(true) {
+                    return Err("该插件模型未声明口型同步能力，未提交".into());
+                }
+                if lip_sync_window.is_some() && self.supports_lip_sync_window != Some(true) {
+                    return Err("该插件模型未声明局部口型同步区间能力，未提交".into());
+                }
+            }
+            PerformanceMode::VoiceGuide => {
+                if self.supports_voice_guide != Some(true) {
+                    return Err("该插件模型未声明音色引导能力，未提交".into());
+                }
+            }
+            PerformanceMode::SilentListen
+            | PerformanceMode::AmbientOnly
+            | PerformanceMode::Auto => {}
+        }
+        Ok(())
     }
 
     fn plain_sizes(&self, resolution: Option<&str>, ratio: Option<&str>) -> bool {
@@ -306,5 +358,73 @@ mod tests {
         assert!(check(3, 6, None).is_err());
         assert!(check(1, 7, None).is_err());
         assert!(check(1, 6, Some("1:1")).is_err());
+    }
+
+    #[test]
+    fn dynamic_performance_flags_gate_lip_sync_window_and_voice_guide() {
+        let plain = parse_dynamic_limits(&json!({}));
+        assert!(plain.check_performance(PerformanceMode::Auto, None).is_ok());
+        assert!(
+            plain
+                .check_performance(PerformanceMode::SilentListen, None)
+                .is_ok()
+        );
+        assert!(
+            plain
+                .check_performance(PerformanceMode::AmbientOnly, None)
+                .is_ok()
+        );
+        assert!(
+            plain
+                .check_performance(PerformanceMode::LipSync, None)
+                .is_err()
+        );
+        assert!(
+            plain
+                .check_performance(PerformanceMode::VoiceGuide, None)
+                .is_err()
+        );
+
+        let disabled = parse_dynamic_limits(&json!({ "supports_performance_mode": false }));
+        assert!(
+            disabled
+                .check_performance(PerformanceMode::SilentListen, None)
+                .is_err()
+        );
+        assert!(
+            disabled
+                .check_performance(PerformanceMode::Auto, None)
+                .is_ok()
+        );
+
+        let full = parse_dynamic_limits(&json!({
+            "supports_lip_sync": true,
+            "supports_lip_sync_window": true,
+            "supports_voice_guide": true
+        }));
+        let win = LipSyncWindow {
+            start_ms: 200,
+            end_ms: 1200,
+        };
+        assert!(
+            full.check_performance(PerformanceMode::LipSync, Some(win))
+                .is_ok()
+        );
+        assert!(
+            full.check_performance(PerformanceMode::VoiceGuide, None)
+                .is_ok()
+        );
+
+        let no_win = parse_dynamic_limits(&json!({ "supports_lip_sync": true }));
+        assert!(
+            no_win
+                .check_performance(PerformanceMode::LipSync, None)
+                .is_ok()
+        );
+        assert!(
+            no_win
+                .check_performance(PerformanceMode::LipSync, Some(win))
+                .is_err()
+        );
     }
 }

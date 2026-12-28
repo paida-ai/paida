@@ -19,6 +19,7 @@ fn retake_prepare_defaults_inherit_continuity_anti_text_and_anchored_reference()
         clip: Clip::new(1, PathBuf::from("media/v.mp4"), [1024, 576], 26.0),
         marks: Ends::new(361, 409),
         info: None,
+        keyframes: Vec::new(),
         probe: None,
         error: None,
     };
@@ -36,6 +37,9 @@ fn retake_prepare_defaults_inherit_continuity_anti_text_and_anchored_reference()
         anchored_reference: true,
         inherit_continuity: true,
         no_onscreen_text: true,
+        dialogue_line_id: None,
+        lip_sync: false,
+        audio_mode: RetakeAudioMode::KeepOriginal,
         use_previous: true,
         use_next: false,
         fit: RetakeFit::Stretch,
@@ -75,4 +79,24 @@ fn retake_prepare_defaults_inherit_continuity_anti_text_and_anchored_reference()
     assert!(!plain_ref.anchored_reference);
     assert!(!plain_ref.inherit_continuity);
     assert_eq!(plain_ref.no_onscreen_text, Some(false));
+    assert_eq!(plain_ref.dialogue_line_id, None);
+    assert!(!plain_ref.lip_sync);
+    assert_eq!(plain_ref.performance_mode, None);
+
+    // Lip-sync retake sets dialogue_line_id, lip_sync=true, and PerformanceMode::LipSync.
+    ed.guide = Guide::Reference;
+    ed.anchored_reference = true;
+    ed.dialogue_line_id = Some(42);
+    ed.lip_sync = true;
+    let lip = ed.build_prepare(361, 409, 24, 360, Some(408), None);
+    assert!(lip.anchored_reference);
+    assert_eq!(lip.dialogue_line_id, Some(42));
+    assert!(lip.lip_sync);
+    assert_eq!(
+        lip.performance_mode,
+        Some(paida_generation::PerformanceMode::LipSync)
+    );
+    assert_eq!(ed.audio_mode, RetakeAudioMode::KeepOriginal);
+    ed.audio_mode = RetakeAudioMode::ReplaceWindowFromPatch;
+    assert_eq!(ed.audio_mode, RetakeAudioMode::ReplaceWindowFromPatch);
 }

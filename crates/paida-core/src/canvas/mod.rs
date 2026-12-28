@@ -164,6 +164,8 @@ pub struct Node {
     pub asset_role: Option<AssetRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_card: Option<Box<crate::continuity::AssetCard>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialogue: Option<Box<crate::dialogue::DialogueTrack>>,
     #[serde(default, skip_serializing_if = "TextPaper::is_default")]
     pub paper: TextPaper,
     #[serde(default, skip_serializing_if = "NodeTag::is_empty")]
@@ -281,6 +283,12 @@ impl Board {
                 card.validate(node.kind, node.role(), node.id)
                     .map_err(serde_json::Error::custom)?;
             }
+            if let Some(dialogue) = &node.dialogue {
+                if node.kind != Kind::Video {
+                    return Err(serde_json::Error::custom("对白轨仅适用于视频节点"));
+                }
+                dialogue.validate().map_err(serde_json::Error::custom)?;
+            }
             if node
                 .recipe
                 .as_ref()
@@ -383,6 +391,7 @@ impl Board {
             retake_plan: None,
             asset_role: None,
             asset_card: None,
+            dialogue: None,
             paper: TextPaper::Default,
             tag: NodeTag::None,
             roll: Roll::default(),

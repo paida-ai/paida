@@ -49,6 +49,8 @@ fn preview() -> GenerationPreview {
         negative_prompt: None,
         no_onscreen_text: None,
         shot_scale: None,
+        performance_mode: None,
+        lip_sync_window: None,
     }
 }
 
@@ -200,6 +202,8 @@ fn generation_seeds_only_new_targets_and_never_drops_an_approved_poster() {
             cfg_active: false,
             no_onscreen_text: false,
             shot_scale: None,
+            performance_mode: None,
+            lip_sync_window: None,
             warnings: Vec::new(),
             wire_prompt: String::new(),
             wire_negative_prompt: None,

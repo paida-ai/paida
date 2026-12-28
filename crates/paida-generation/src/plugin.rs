@@ -2,7 +2,8 @@
 //! with `client::Wire` HTTP execution. JS scripts never receive credentials,
 //! headers, raw media bytes, local paths, or direct network access.
 use crate::{
-    Capability, Driver, ModelEntry, ModelModality, PluginSource, Profile, Result, check_stop,
+    Capability, Driver, LipSyncWindow, ModelEntry, ModelModality, PerformanceMode, PluginSource,
+    Profile, Result, check_stop,
     client::{GenError, MediaKind, Reply, Wire, event_loop, json_echoes_secret},
     provider_js::{
         self, HttpMethod, Manifest, ParseKind, Quote, RequestPlan, TaskResult, TaskState,
@@ -31,6 +32,7 @@ const SELECTION_KEYS: &[&str] = &[
     "image_count",
     "has_mask",
     "generate_audio",
+    "performance_mode",
 ];
 
 const MODEL_ENTRY_KEYS: &[&str] = &[
@@ -63,6 +65,8 @@ pub(crate) struct PluginMediaRequest<'a> {
     pub seconds: Option<u32>,
     pub voice: Option<&'a str>,
     pub generate_audio: Option<bool>,
+    pub performance_mode: Option<PerformanceMode>,
+    pub lip_sync_window: Option<LipSyncWindow>,
     pub images: &'a [Vec<u8>],
     pub mask: Option<&'a [u8]>,
     pub media_kind: MediaKind,
@@ -309,6 +313,12 @@ pub(crate) async fn execute_media(
     }
     if let Some(ga) = req.generate_audio {
         payload.insert("generate_audio".into(), json!(ga));
+    }
+    if let Some(mode) = req.performance_mode.filter(|m| !m.is_default()) {
+        payload.insert("performance_mode".into(), json!(mode));
+    }
+    if let Some(window) = req.lip_sync_window {
+        payload.insert("lip_sync_window".into(), json!(window));
     }
 
     let raw_plan = provider_js::invoke_pinned(
@@ -706,6 +716,12 @@ fn sanitize_selection(
             "has_mask" | "generate_audio" => {
                 let b = v.as_bool().ok_or_else(|| format!("{k} 必须是布尔值"))?;
                 out.insert(k.clone(), json!(b));
+            }
+            "performance_mode" => {
+                let s = v.as_str().ok_or("performance_mode 必须是字符串")?;
+                let mode: PerformanceMode =
+                    serde_json::from_value(json!(s)).map_err(|_| "未知的表演模式")?;
+                out.insert(k.clone(), json!(mode));
             }
             _ => unreachable!(),
         }

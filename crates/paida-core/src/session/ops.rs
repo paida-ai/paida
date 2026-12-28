@@ -188,6 +188,10 @@ impl Session {
                         card.remap_copy(&map);
                         card.validate(kind, role, new_id)?;
                     }
+                    if let Some(dialogue) = &mut node.dialogue {
+                        dialogue.remap_copy(&map);
+                        dialogue.validate()?;
+                    }
                 }
             }
             let links_to_add: Vec<(Id, Id)> = s

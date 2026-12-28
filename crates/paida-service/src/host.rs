@@ -62,7 +62,10 @@ pub fn commit(session: &mut Session, request: Request) -> Result<Reply, String> 
         | ContinuityPackCreate(_)
         | ContinuityPackUpdate(_)
         | ContinuityPackDelete(_)
-        | AssetVariantCreate(_) => (true, false),
+        | AssetVariantCreate(_)
+        | DialogueTrackUpdate(_)
+        | DialoguePrepareAudio(_)
+        | VideoDialogueMix(_) => (true, false),
         _ => (false, false),
     };
     let (value, queued) = dispatch::apply(session, request)?;

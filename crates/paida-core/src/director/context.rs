@@ -403,6 +403,9 @@ fn fingerprint_and_image(
     if !cont.is_null() {
         doc["continuity"] = cont;
     }
+    if let v @ serde_json::Value::Object(_) = crate::dialogue::summary::ref_dialogue_fingerprint(node) {
+        doc["dialogue"] = v;
+    }
     let payload = serde_json::to_vec(&doc).map_err(|_| "无法计算引用指纹".to_owned())?;
     Ok((
         format!("sha256:{}", sha256_hex(&payload)),
@@ -591,6 +594,7 @@ fn build_ref_data_entry(
         obj.insert("generation_reference".into(), json!(label));
     }
     crate::continuity::summary::append_ref_continuity(node, board, &mut obj);
+    crate::dialogue::summary::append_ref_dialogue(node, board, &mut obj);
     match node.kind {
         Kind::Image => {
             obj.insert("has_image".into(), json!(has_asset));

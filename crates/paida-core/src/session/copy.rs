@@ -208,6 +208,10 @@ fn remap(n: &mut Node, map: &BTreeMap<Id, Id>) -> Result<()> {
         card.remap_copy(map);
         card.validate(kind, role, id)?;
     }
+    if let Some(dialogue) = &mut n.dialogue {
+        dialogue.remap_copy(map);
+        dialogue.validate()?;
+    }
     if let Some(origin) = &mut n.generation {
         rewrite_origin(origin, map);
     }
@@ -229,6 +233,23 @@ fn remap(n: &mut Node, map: &BTreeMap<Id, Id>) -> Result<()> {
             }
             if let Some(edit) = &mut take.retake {
                 edit.patch_node_id = map[&edit.patch_node_id];
+            }
+            if let Some(mix) = &mut take.dialogue_mix {
+                if let Some(amb) = &mut mix.ambience_node_id
+                    && let Some(&mapped) = map.get(amb)
+                {
+                    *amb = mapped;
+                }
+                for line in &mut mix.lines {
+                    if let Some(sid) = &mut line.speaker_node_id
+                        && let Some(&mapped) = map.get(sid)
+                    {
+                        *sid = mapped;
+                    }
+                    if let Some(&mapped) = map.get(&line.audio_node_id) {
+                        line.audio_node_id = mapped;
+                    }
+                }
             }
             if !roll.receive(take) {
                 return Err("视频候选编号重复，无法复制".into());

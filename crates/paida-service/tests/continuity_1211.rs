@@ -109,7 +109,7 @@ fn import_video(s: &mut Session, bytes: &[u8]) -> (u64, u64) {
 #[test]
 fn permission_matrix_all_11_combinations_and_schema_hardening() {
     let all = catalogue(full_access());
-    assert_eq!(all.len(), 83);
+    assert_eq!(all.len(), 87);
 
     let mut by_perm: BTreeMap<&'static str, usize> = BTreeMap::new();
     for spec in &all {
@@ -124,8 +124,8 @@ fn permission_matrix_all_11_combinations_and_schema_hardening() {
         };
         *by_perm.entry(key).or_default() += 1;
     }
-    assert_eq!(by_perm["read"], 7);
-    assert_eq!(by_perm["write"], 54);
+    assert_eq!(by_perm["read"], 8);
+    assert_eq!(by_perm["write"], 57);
     assert_eq!(by_perm["media"], 1);
     assert_eq!(by_perm["generation"], 7);
     assert_eq!(by_perm["director"], 10);
@@ -134,50 +134,50 @@ fn permission_matrix_all_11_combinations_and_schema_hardening() {
 
     // All 11 documented permission combinations across headless & desktop window.
     let matrix: &[(Access, usize, usize)] = &[
-        (Access::default(), 7, 7),
+        (Access::default(), 8, 8),
         (
             Access {
                 read_media: true,
                 ..Default::default()
             },
-            8,
-            8,
+            9,
+            9,
         ),
         (
             Access {
                 write: true,
                 ..Default::default()
             },
-            61,
-            64,
-        ),
-        (
-            Access {
-                write: true,
-                read_media: true,
-                ..Default::default()
-            },
-            62,
             65,
-        ),
-        (
-            Access {
-                write: true,
-                read_media: true,
-                allow_copy: true,
-                ..Default::default()
-            },
-            63,
-            66,
-        ),
-        (
-            Access {
-                write: true,
-                allow_generation: true,
-                ..Default::default()
-            },
             68,
-            71,
+        ),
+        (
+            Access {
+                write: true,
+                read_media: true,
+                ..Default::default()
+            },
+            66,
+            69,
+        ),
+        (
+            Access {
+                write: true,
+                read_media: true,
+                allow_copy: true,
+                ..Default::default()
+            },
+            67,
+            70,
+        ),
+        (
+            Access {
+                write: true,
+                allow_generation: true,
+                ..Default::default()
+            },
+            72,
+            75,
         ),
         (
             Access {
@@ -186,8 +186,8 @@ fn permission_matrix_all_11_combinations_and_schema_hardening() {
                 allow_generation: true,
                 ..Default::default()
             },
-            69,
-            72,
+            73,
+            76,
         ),
         (
             Access {
@@ -197,8 +197,8 @@ fn permission_matrix_all_11_combinations_and_schema_hardening() {
                 allow_generation: true,
                 ..Default::default()
             },
-            70,
-            73,
+            74,
+            77,
         ),
         (
             Access {
@@ -207,8 +207,8 @@ fn permission_matrix_all_11_combinations_and_schema_hardening() {
                 allow_director: true,
                 ..Default::default()
             },
-            78,
-            81,
+            82,
+            85,
         ),
         (
             Access {
@@ -218,8 +218,8 @@ fn permission_matrix_all_11_combinations_and_schema_hardening() {
                 allow_director: true,
                 ..Default::default()
             },
-            79,
-            82,
+            83,
+            86,
         ),
         (
             Access {
@@ -230,8 +230,8 @@ fn permission_matrix_all_11_combinations_and_schema_hardening() {
                 allow_director: true,
                 desktop: false,
             },
-            80,
-            83,
+            84,
+            87,
         ),
     ];
     for &(base, headless_expected, desktop_expected) in matrix {

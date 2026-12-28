@@ -6,12 +6,14 @@
 
 mod editor;
 mod playback;
+mod range;
 mod waveform;
 
 pub use editor::{AudioGenDraft, AudioPlanSummary, editor_key, editor_view};
 pub use playback::{
     AudioEngine, AudioPlayState, AudioTarget, MAX_AUDIO_FILE_BYTES, format_time_ms, resample_peaks,
 };
+pub use range::render_wav_range_bytes;
 pub use waveform::{card_view, compact_card_view};
 
 use paida_kernel::HostFeedback;
@@ -239,6 +241,43 @@ pub fn seek_ratio(
             .record_error(node_id, asset_id, "找不到该音频文件，无法定位进度");
     }
     host.emit(paida_kernel::HostEvent::RequestRedraw);
+}
+
+/// Plays a `[start_ms, end_ms)` slice of `(node_id, asset_id)` in memory with
+/// optional 300–3400 Hz telephony bandpass preview. Stops competing media first.
+pub fn play_range(
+    host: &mut dyn AudioHost,
+    node_id: u64,
+    asset_id: u64,
+    duration_ms: u64,
+    start_ms: Option<u32>,
+    end_ms: Option<u32>,
+    phone_filter: bool,
+) -> Result<(), String> {
+    host.stop_competing_media();
+    let Some(path) = host.resolve_audio_path(node_id, asset_id) else {
+        let msg = "找不到该音频文件，请重新导入".to_owned();
+        host.audio_engine_mut()
+            .record_error(node_id, asset_id, msg.clone());
+        host.emit(paida_kernel::HostEvent::RequestRedraw);
+        return Err(msg);
+    };
+    let waker = host.audio_waker();
+    let target = AudioTarget {
+        node_id,
+        asset_id,
+        path,
+    };
+    let res = host.audio_engine_mut().play_range(
+        target,
+        duration_ms,
+        start_ms,
+        end_ms,
+        phone_filter,
+        waker,
+    );
+    host.emit(paida_kernel::HostEvent::RequestRedraw);
+    res
 }
 
 /// Retry loading a previously failed audio file and begin playback.

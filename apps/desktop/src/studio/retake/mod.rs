@@ -12,7 +12,7 @@ pub(super) use view::draw as view;
 use super::*;
 use paida_core::{
     retake_plan::{PrepareRetake, RetakeLink},
-    video::{Retake, RetakeFit, RetakeSource, probe_retake_cached},
+    video::{Retake, RetakeAudioMode, RetakeFit, RetakeSource, probe_retake_cached},
 };
 use paida_service::Operation;
 use rune::TextEdit;
@@ -32,7 +32,44 @@ pub(super) fn node_label(n: &paida_core::canvas::Node) -> std::borrow::Cow<'_, s
 
 struct Probe {
     stop: Arc<AtomicBool>,
-    answers: Receiver<Result<RetakeSource, String>>,
+    answers: Receiver<(Result<RetakeSource, String>, Vec<bool>)>,
+}
+fn probe_keyframes(root: &std::path::Path, clip: &Clip, stop: &AtomicBool) -> Vec<bool> {
+    if stop.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    let path = root.join(&clip.file);
+    let mut cmd = std::process::Command::new(paida_core::media::binary("ffprobe"));
+    cmd.args([
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        "mov",
+        "-enable_drefs",
+        "0",
+        "-select_streams",
+        "v:0",
+        "-read_intervals",
+        "%+#901",
+        "-show_entries",
+        "packet=flags",
+        "-of",
+        "csv=p=0",
+    ])
+    .arg(&path);
+    let Ok(out) = paida_core::media::capture_bounded(&mut cmd, Duration::from_secs(15), Some(stop))
+    else {
+        return Vec::new();
+    };
+    if !out.stderr.is_empty() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim().contains('K'))
+        .collect()
 }
 impl Probe {
     fn start(root: PathBuf, clip: Clip, hint: Option<RetakeSource>) -> Self {
@@ -40,7 +77,13 @@ impl Probe {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         std::thread::spawn(move || {
-            let _ = send.send(probe_retake_cached(&root, &clip, &flag, hint.as_ref()));
+            let res = probe_retake_cached(&root, &clip, &flag, hint.as_ref());
+            let kfs = if res.is_ok() {
+                probe_keyframes(&root, &clip, &flag)
+            } else {
+                Vec::new()
+            };
+            let _ = send.send((res, kfs));
         });
         Self { stop, answers }
     }
@@ -88,6 +131,7 @@ struct Take {
     clip: Clip,
     marks: Ends,
     info: Option<RetakeSource>,
+    keyframes: Vec<bool>,
     probe: Option<Probe>,
     error: Option<String>,
 }
@@ -108,6 +152,7 @@ impl Take {
             clip,
             marks: Ends::new(0, 2),
             info: None,
+            keyframes: Vec::new(),
             probe: Some(probe),
             error: None,
         })
@@ -121,23 +166,33 @@ impl Take {
         let Some(p) = &self.probe else {
             return false;
         };
-        let result = match p.answers.try_recv() {
+        let (result, kfs) = match p.answers.try_recv() {
             Ok(r) => r,
             Err(TryRecvError::Empty) => {
                 tx.wake_after(Duration::from_millis(65));
                 return false;
             }
-            Err(TryRecvError::Disconnected) => Err("未能完成候选核验".into()),
+            Err(TryRecvError::Disconnected) => (Err("未能完成候选核验".into()), Vec::new()),
         };
         self.probe = None;
         match result {
             Ok(source) => {
                 self.marks = Ends::new(0, source.frames);
+                self.keyframes = kfs;
                 self.info = Some(source);
             }
             Err(e) => self.error = Some(e),
         }
         true
+    }
+    fn hits_keyframe_boundary(&self, start: u32, end: u32) -> Option<bool> {
+        let info = self.info.as_ref()?;
+        if self.keyframes.len() != info.frames as usize {
+            return (start == 0 && end >= info.frames).then_some(true);
+        }
+        let start_ok = start == 0 || self.keyframes.get(start as usize).copied() == Some(true);
+        let end_ok = end >= info.frames || self.keyframes.get(end as usize).copied() == Some(true);
+        Some(start_ok && end_ok)
     }
     fn range(&self) -> Result<(u32, u32), String> {
         self.marks.span(self.verified()?.frames)
@@ -182,6 +237,9 @@ pub(super) struct Editor {
     anchored_reference: bool,
     inherit_continuity: bool,
     no_onscreen_text: bool,
+    dialogue_line_id: Option<u64>,
+    lip_sync: bool,
+    audio_mode: RetakeAudioMode,
     use_previous: bool,
     use_next: bool,
     fit: RetakeFit,
@@ -271,6 +329,32 @@ impl Editor {
             Some(info.clone()),
         ))
     }
+    fn dialogue_line_frames(&self, s: &Studio, line_id: u64) -> Option<(u32, u32)> {
+        let info = self.base.info.as_ref()?;
+        let line = s
+            .board
+            .get(self.base.target.node)?
+            .dialogue
+            .as_deref()?
+            .line(line_id)?;
+        let fps = u64::from(info.fps);
+        let frames = info.frames;
+        if frames < 2 {
+            return None;
+        }
+        let start = ((u64::from(line.start_ms) * fps) / 1000).min(u64::from(frames - 2)) as u32;
+        let end = ((u64::from(line.end_ms) * fps).div_ceil(1000))
+            .clamp(u64::from(start + 2), u64::from(frames)) as u32;
+        Some((start, end))
+    }
+    fn apply_dialogue_line(&mut self, s: &Studio, line_id: u64) -> Option<u32> {
+        let (start, end) = self.dialogue_line_frames(s, line_id)?;
+        self.base.marks = Ends::new(start, end);
+        self.dialogue_line_id = Some(line_id);
+        self.dirty = true;
+        self.error = None;
+        Some(start)
+    }
     fn build_prepare(
         &self,
         start: u32,
@@ -296,6 +380,12 @@ impl Editor {
             continuity_pack_id: None,
             anchor_strength: None,
             no_onscreen_text: Some(self.no_onscreen_text),
+            dialogue_line_id: self.dialogue_line_id,
+            lip_sync: self.lip_sync,
+            lip_sync_audio_node_id: None,
+            performance_mode: self
+                .lip_sync
+                .then_some(paida_generation::PerformanceMode::LipSync),
             prompt: self.prompt.text.trim().to_owned(),
             source,
         }
@@ -325,6 +415,7 @@ impl Editor {
             patch_end,
             fps: base.fps,
             fit: self.fit,
+            audio_mode: self.audio_mode,
             source: Some(base.clone()),
             patch: Some(b.clone()),
         };
@@ -358,6 +449,23 @@ impl Editor {
 }
 
 impl Studio {
+    pub(in crate::studio) fn open_retake_for_dialogue_line(
+        &mut self,
+        node: u64,
+        take: u64,
+        line_id: u64,
+        tx: &mut Tx,
+    ) {
+        self.open_retake(node, take, tx);
+        if let Some(ed) = self.retake.as_mut() {
+            ed.page = Page::Prepare;
+            ed.preview_patch = false;
+            ed.guide = Guide::Reference;
+            ed.anchored_reference = true;
+            ed.dialogue_line_id = Some(line_id);
+            ed.lip_sync = true;
+        }
+    }
     pub(super) fn open_retake(&mut self, node: u64, take: u64, tx: &mut Tx) {
         if self.recut.is_some() || self.retake.is_some() || self.project_transition_pending() {
             return;
@@ -414,6 +522,7 @@ impl Studio {
         } else {
             Page::Prepare
         };
+        let dialogue_line_id = link.as_ref().and_then(|l| l.dialogue_line_id);
         self.retake = Some(Editor {
             base,
             patch,
@@ -428,6 +537,9 @@ impl Studio {
             anchored_reference: true,
             inherit_continuity: true,
             no_onscreen_text: true,
+            dialogue_line_id,
+            lip_sync: false,
+            audio_mode: RetakeAudioMode::KeepOriginal,
             use_previous: false,
             use_next: false,
             fit: RetakeFit::Stretch,
@@ -481,11 +593,20 @@ impl Studio {
         }
         if base_ready && ed.base.info.is_some() {
             self.retake_sources.remember(&ed.base);
+            let preselected_line = ed.dialogue_line_id.filter(|_| ed.page == Page::Prepare);
             let ed = self.retake.as_ref().unwrap();
             let range = recall::recall(self, ed, ed.base.info.as_ref().unwrap());
+            let pre_frames = preselected_line.and_then(|lid| ed.dialogue_line_frames(self, lid));
             let ed = self.retake.as_mut().unwrap();
             match range {
-                Ok(range) => range.apply(ed),
+                Ok(range) => {
+                    range.apply(ed);
+                    if let Some((start, end)) = pre_frames {
+                        ed.base.marks = Ends::new(start, end);
+                        ed.guide = Guide::Reference;
+                        ed.anchored_reference = true;
+                    }
+                }
                 Err(message) => {
                     ed.base.error = Some(message);
                     ed.base.info = None;

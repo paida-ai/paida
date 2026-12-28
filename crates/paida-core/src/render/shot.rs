@@ -4,7 +4,10 @@
 use super::{Id, Kind, VideoMode};
 use crate::{
     continuity::MAX_SAFE_ID,
-    generation::{AnchorStrength, MotionGuidance, validate_negative_prompt},
+    generation::{
+        AnchorStrength, LipSyncWindow, MotionGuidance, PerformanceMode, validate_lip_sync_window,
+        validate_negative_prompt,
+    },
     session::Result,
 };
 use schemars::JsonSchema;
@@ -69,6 +72,12 @@ pub struct ShotSettings {
     /// Shot framing / scale tag (e.g. `近景`, `中景`, `全景`, `特写`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shot_scale: Option<String>,
+    /// Dialogue performance & lip-sync mode (ADR 0016, video only).
+    #[serde(skip_serializing_if = "crate::dialogue::is_default_performance_mode")]
+    pub performance_mode: Option<PerformanceMode>,
+    /// Optional local lip-sync window in milliseconds (video + `lip_sync` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lip_sync_window: Option<LipSyncWindow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alternate: Option<AlternateShot>,
 }
@@ -166,6 +175,12 @@ impl super::Origin {
             shot_scale: cont
                 .and_then(|c| c.shot_scale.clone())
                 .or(request.shot_scale),
+            performance_mode: cont
+                .and_then(|c| c.performance_mode)
+                .or(request.performance_mode),
+            lip_sync_window: cont
+                .and_then(|c| c.lip_sync_window)
+                .or(request.lip_sync_window),
             ..Default::default()
         };
         shot.validate(Kind::Video).ok()?;
@@ -188,10 +203,18 @@ impl ShotSettings {
                 || self.keyframes.is_some()
                 || self.anchor_strength.is_some()
                 || self.motion_guidance.is_some()
+                || self.performance_mode.is_some()
+                || self.lip_sync_window.is_some()
                 || !self.video_reference_ids.is_empty()
                 || !self.audio_reference_ids.is_empty())
         {
             return Err("图片节点不能保存视频选项".into());
+        }
+        if let Some(win) = self.lip_sync_window {
+            if self.performance_mode != Some(PerformanceMode::LipSync) {
+                return Err("局部口型同步区间仅在「口型同步」模式下有效".into());
+            }
+            validate_lip_sync_window(win)?;
         }
         if let Some(pid) = self.continuity_pack_id
             && (pid == 0 || pid > MAX_SAFE_ID)

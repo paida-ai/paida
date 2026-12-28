@@ -37,11 +37,12 @@ pub use comfy::Workflow;
 pub use custom::{Encoding, HttpMapping};
 pub use flow::tela::TelaModel;
 pub use flow::{
-    AnchorStrength, CreationSlot, CreationSpec, MAX_NEGATIVE_PROMPT_BYTES, MotionGuidance,
-    Placement, RefImageRole, ReferenceAudioUse, SlotKind, Timing, WorkflowAnalysis, WorkflowChange,
-    WorkflowFormat, WorkflowParameter, WorkflowPlan, WorkflowPreset, WorkflowSelection,
-    WorkflowSlot, resolve_plan, select_workflow, validate_negative_prompt,
-    workflow_idempotency_key, workflow_idempotency_key_v2,
+    AnchorStrength, CreationSlot, CreationSpec, LipSyncWindow, MAX_LIP_SYNC_WINDOW_MS,
+    MAX_NEGATIVE_PROMPT_BYTES, MotionGuidance, PerformanceMode, Placement, RefImageRole,
+    ReferenceAudioUse, SlotKind, Timing, WorkflowAnalysis, WorkflowChange, WorkflowFormat,
+    WorkflowParameter, WorkflowPlan, WorkflowPreset, WorkflowSelection, WorkflowSlot, resolve_plan,
+    select_workflow, validate_lip_sync_window, validate_negative_prompt, workflow_idempotency_key,
+    workflow_idempotency_key_v2, workflow_idempotency_key_v3,
 };
 pub use plugin::{install_plugin, plugin_models, provider_parameters, provider_quote};
 use schemars::JsonSchema;
@@ -108,6 +109,8 @@ pub struct RequestExtras {
     pub anchor_strength: Option<AnchorStrength>,
     pub motion_guidance: Option<MotionGuidance>,
     pub image_roles: Vec<RefImageRole>,
+    pub performance_mode: Option<PerformanceMode>,
+    pub lip_sync_window: Option<LipSyncWindow>,
     pub idempotency_key: Option<String>,
     /// Only for replaying an internally prepared version. New creative
     /// requests leave this empty and rely on the model's input routing.
@@ -132,6 +135,8 @@ impl std::fmt::Debug for RequestExtras {
             .field("anchor_strength", &self.anchor_strength)
             .field("motion_guidance", &self.motion_guidance)
             .field("image_role_count", &self.image_roles.len())
+            .field("performance_mode", &self.performance_mode)
+            .field("lip_sync_window", &self.lip_sync_window)
             .field("video_count", &self.videos.len())
             .field("audio_count", &self.audios.len())
             .finish_non_exhaustive()
@@ -297,8 +302,45 @@ pub fn validate_inputs_with(
         }
     }
     let mut has_negative_prompt = false;
+    let mut perf_mode = PerformanceMode::Auto;
+    let mut lip_sync_window = None;
     if let Some(e) = extras {
         has_negative_prompt = validate_negative_prompt(e.negative_prompt.as_deref())?.is_some();
+        perf_mode = e.performance_mode.unwrap_or(PerformanceMode::Auto);
+        if let Some(window) = e.lip_sync_window {
+            let checked = validate_lip_sync_window(window)?;
+            if perf_mode != PerformanceMode::LipSync {
+                return Err("局部口型同步区间仅在口型同步模式下有效".into());
+            }
+            lip_sync_window = Some(checked);
+        }
+        if perf_mode != PerformanceMode::Auto {
+            if !capability.video() {
+                return Err("对白与口型表演模式仅支持视频生成".into());
+            }
+            if perf_mode == PerformanceMode::SilentListen {
+                if e.generate_audio == Some(true) {
+                    return Err("闭嘴聆听模式不能开启视频声音".into());
+                }
+                if model.audio_control == AudioControl::AlwaysOn {
+                    return Err("当前模型固定开启视频声音，不支持闭嘴聆听静音模式".into());
+                }
+            }
+            if matches!(
+                perf_mode,
+                PerformanceMode::LipSync | PerformanceMode::VoiceGuide
+            ) {
+                if e.generate_audio == Some(false) {
+                    return Err("口型同步与音色引导模式不能关闭视频声音".into());
+                }
+                if model.audio_control == AudioControl::Unsupported {
+                    return Err("当前模型固定为静音视频，不支持口型同步或音色引导".into());
+                }
+            }
+            if matches!(service.driver, Driver::Openai | Driver::Tela) {
+                return Err("当前模型不支持对白与口型表演模式".into());
+            }
+        }
         if !e.image_roles.is_empty() && e.image_roles.len() != count {
             return Err("参考图角色数量必须与参考图数量一致".into());
         }
@@ -358,7 +400,8 @@ pub fn validate_inputs_with(
         return Err("参考图数量与生成方式不匹配".into());
     }
     if service.driver == Driver::Plugin {
-        media_limits::fetch_dynamic_limits(service, &model.id, capability).check(
+        let limits = media_limits::fetch_dynamic_limits(service, &model.id, capability);
+        limits.check(
             capability,
             effective_count,
             effective_seconds,
@@ -366,6 +409,7 @@ pub fn validate_inputs_with(
             clean_ratio,
             extras.and_then(|e| e.generate_audio),
         )?;
+        limits.check_performance(perf_mode, lip_sync_window)?;
     }
     if capability.video()
         && service.options.contains_key("frames")
@@ -397,6 +441,14 @@ pub fn validate_inputs_with(
             if has_last_frame {
                 return Err("旧版 ComfyUI 工作流未绑定尾帧，请先为模型配置首尾帧工作流".into());
             }
+            if lip_sync_window.is_some()
+                || matches!(
+                    perf_mode,
+                    PerformanceMode::LipSync | PerformanceMode::VoiceGuide
+                )
+            {
+                return Err("旧版 ComfyUI 工作流未配置音频参考槽位，不支持口型同步或音色引导".into());
+            }
             let flow = service.workflow.as_ref().ok_or("未指定 ComfyUI 工作流")?;
             let graph = flow.prepare(capability, count, true)?;
             if has_negative_prompt {
@@ -419,6 +471,18 @@ pub fn validate_inputs_with(
             }
             if has_negative_prompt && !keys.contains(&"negative_prompt") {
                 return Err("自定义接口未绑定 {{negative_prompt}}，无法发送负向提示词，未提交".into());
+            }
+            if lip_sync_window.is_some() {
+                return Err("自定义接口不支持局部口型同步区间，未提交".into());
+            }
+            if matches!(
+                perf_mode,
+                PerformanceMode::LipSync | PerformanceMode::VoiceGuide
+            ) {
+                return Err("自定义接口未声明音频口型参考能力，不支持口型同步或音色引导，未提交".into());
+            }
+            if perf_mode != PerformanceMode::Auto && !keys.contains(&"performance_mode") {
+                return Err("自定义接口未绑定 {{performance_mode}}，无法发送表演模式，未提交".into());
             }
             dry.fill(&mapping.body)?;
         }

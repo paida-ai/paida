@@ -26,6 +26,8 @@ impl From<&ShotSettings> for NodePrefs {
             negative_prompt: p.negative_prompt.clone(),
             no_onscreen_text: p.no_onscreen_text,
             shot_scale: p.shot_scale.clone(),
+            performance_mode: p.performance_mode,
+            lip_sync_window: p.lip_sync_window,
             alternate: p.alternate.clone(),
             ..Default::default()
         }
@@ -55,6 +57,8 @@ impl From<&NodePrefs> for ShotSettings {
             negative_prompt: p.negative_prompt.clone(),
             no_onscreen_text: p.no_onscreen_text,
             shot_scale: p.shot_scale.clone(),
+            performance_mode: p.performance_mode.filter(|m| !m.is_default()),
+            lip_sync_window: p.lip_sync_window,
             alternate: p.alternate.clone(),
         }
     }
@@ -88,13 +92,31 @@ impl Draft {
                 if self.owner == Some(id) {
                     self.negative_prompt_edit =
                         rune::TextEdit::new(p.negative_prompt.as_deref().unwrap_or(""));
+                    self.lip_sync_start_edit = rune::TextEdit::new(
+                        p.lip_sync_window
+                            .map(|w| w.start_ms.to_string())
+                            .unwrap_or_default(),
+                    );
+                    self.lip_sync_end_edit = rune::TextEdit::new(
+                        p.lip_sync_window
+                            .map(|w| w.end_ms.to_string())
+                            .unwrap_or_default(),
+                    );
                 }
                 self.saved_prefs.insert(id, NodePrefs::from(p));
                 true
             }
             None => {
-                if self.owner == Some(id) && !self.negative_prompt_edit.text.is_empty() {
-                    self.negative_prompt_edit = rune::TextEdit::new("");
+                if self.owner == Some(id) {
+                    if !self.negative_prompt_edit.text.is_empty() {
+                        self.negative_prompt_edit = rune::TextEdit::new("");
+                    }
+                    if !self.lip_sync_start_edit.text.is_empty() {
+                        self.lip_sync_start_edit = rune::TextEdit::new("");
+                    }
+                    if !self.lip_sync_end_edit.text.is_empty() {
+                        self.lip_sync_end_edit = rune::TextEdit::new("");
+                    }
                 }
                 self.saved_prefs.remove(&id).is_some()
             }

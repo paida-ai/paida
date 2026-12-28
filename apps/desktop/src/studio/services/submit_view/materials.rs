@@ -336,11 +336,15 @@ pub(super) fn shot_editor(s: &Studio, r: &Review, w: f32, h: f32) -> El {
     let body = if let Ok((p, m)) = r.resolve_active(&s.session.services) {
         let ctx = shot_ui::ContinuityContext::for_review(
             s,
+            r.id,
             r.continuity_pack_id,
             r.kind == Kind::Video,
             r.has_anchors(),
             !r.binding.videos.is_empty(),
+            r.binding.audios.len(),
             r.negative_prompt.clone(),
+            r.lip_sync_start_edit.clone(),
+            r.lip_sync_end_edit.clone(),
         );
         shot_ui::panel_with_continuity(
             p,

@@ -211,6 +211,8 @@ impl Session {
                     "negative_prompt",
                     "no_onscreen_text",
                     "shot_scale",
+                    "performance_mode",
+                    "lip_sync_window",
                 ] {
                     object.remove(key);
                 }
@@ -399,6 +401,8 @@ impl Session {
             negative_prompt: intent.negative_prompt.clone(),
             no_onscreen_text: intent.no_onscreen_text,
             shot_scale: intent.shot_scale.clone(),
+            performance_mode: intent.performance_mode,
+            lip_sync_window: intent.lip_sync_window,
             ..Default::default()
         };
         let mut plan = local.plan_from_inputs(target, kind, &intent.prompt, options)?;

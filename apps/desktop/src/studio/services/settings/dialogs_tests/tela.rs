@@ -159,7 +159,10 @@ fn opt_in_is_model_local_and_persists_on_disk_without_switching_other_models() {
         .unwrap();
     assert_eq!(spec.frames_default(), Some(124));
     assert_eq!(spec.slot_limit(SlotKind::Video), 2);
-    assert_eq!(spec.slot_limit(SlotKind::Audio), 1);
+    // ADR 0016 §4: `force_reference_audio` no longer statically clamps audio slots to 1;
+    // per-shot modes (`Auto`/`LipSync`/`VoiceGuide`) enforce counts dynamically in `tela/plan.rs`.
+    assert_eq!(spec.slot_limit(SlotKind::Audio), 2);
+    assert!(spec.supports_lip_sync && spec.supports_lip_sync_window && spec.supports_voice_guide);
     let mut reopened = Form::from(saved.clone(), true, false);
     reopened.open_model_modal_edit(1);
     let rebuilt = reopened

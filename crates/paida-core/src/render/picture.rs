@@ -166,6 +166,8 @@ impl Session {
             negative_prompt: None,
             anchor_strength: None,
             motion_guidance: None,
+            performance_mode: None,
+            lip_sync_window: None,
         }
         .prepare(profile, 1, CreationMedia::default())?;
         let request = prepared.request;
@@ -231,6 +233,8 @@ impl Session {
             pack_asset_ids: vec![],
             anchor_strength: None,
             motion_guidance: None,
+            performance_mode: None,
+            lip_sync_window: None,
             negative_prompt_active,
             cfg_active,
             no_onscreen_text: false,

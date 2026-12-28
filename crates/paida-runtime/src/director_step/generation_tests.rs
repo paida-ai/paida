@@ -294,3 +294,119 @@ fn consistency_and_motion_control_fields_match_between_rust_and_quickjs() {
     bad_text_flag["no_onscreen_text"] = json!("true");
     reject(&step, &bad_text_flag, "bad_text_flag");
 }
+
+#[test]
+fn dialogue_performance_mode_and_lip_sync_window_match_between_rust_and_quickjs() {
+    let step = Step::new().unwrap();
+    let lip_sync = json!({
+        "kind": "video",
+        "title": "林岚回应电话",
+        "prompt": "林岚抬头开口回答",
+        "reference_ids": [10],
+        "audio_reference_ids": [21],
+        "first_frame_id": 11,
+        "video_mode": "reference",
+        "performance_mode": "lip_sync",
+        "lip_sync_window": {"start_ms": 200, "end_ms": 2400},
+        "seconds": 3,
+        "generate_audio": true,
+        "no_onscreen_text": true
+    });
+    validate_generation_args(&lip_sync).unwrap();
+    js_call(&Step::new().unwrap(), &lip_sync).unwrap();
+
+    let voice_guide = json!({
+        "kind": "video",
+        "title": "双人办公室对话",
+        "prompt": "林岚与许川在窗边交谈",
+        "reference_ids": [10],
+        "audio_reference_ids": [21, 22],
+        "video_mode": "reference",
+        "performance_mode": "voice_guide",
+        "seconds": 3
+    });
+    validate_generation_args(&voice_guide).unwrap();
+    js_call(&Step::new().unwrap(), &voice_guide).unwrap();
+
+    let silent_listen = json!({
+        "kind": "video",
+        "title": "林岚听电话",
+        "prompt": "林岚握着电话安静倾听",
+        "reference_ids": [10],
+        "first_frame_id": 11,
+        "video_mode": "reference",
+        "performance_mode": "silent_listen",
+        "seconds": 3,
+        "generate_audio": false
+    });
+    validate_generation_args(&silent_listen).unwrap();
+    js_call(&Step::new().unwrap(), &silent_listen).unwrap();
+
+    let ambient = json!({
+        "kind": "video",
+        "title": "办公室空镜",
+        "prompt": "窗边桌面与雨声环境",
+        "reference_ids": [10],
+        "video_mode": "reference",
+        "performance_mode": "ambient_only",
+        "seconds": 2
+    });
+    validate_generation_args(&ambient).unwrap();
+    js_call(&Step::new().unwrap(), &ambient).unwrap();
+
+    // Reject provider-private audio fields.
+    for private in ["audio", "audio_mode", "forced", "dub"] {
+        let mut args = lip_sync.clone();
+        args[private] = json!("forced");
+        reject(&step, &args, private);
+    }
+    // Reject on images.
+    for key in ["performance_mode", "lip_sync_window"] {
+        let mut img = json!({"kind":"image","title":"定妆","prompt":"办公室定妆","reference_ids":[1]});
+        img[key] = lip_sync[key].clone();
+        reject(&step, &img, key);
+    }
+    // Reject lip_sync without exactly 1 audio or with generate_audio=false.
+    let mut lip_zero = lip_sync.clone();
+    lip_zero["audio_reference_ids"] = json!([]);
+    reject(&step, &lip_zero, "lip_zero");
+    let mut lip_two = lip_sync.clone();
+    lip_two["audio_reference_ids"] = json!([21, 22]);
+    reject(&step, &lip_two, "lip_two");
+    let mut lip_muted = lip_sync.clone();
+    lip_muted["generate_audio"] = json!(false);
+    reject(&step, &lip_muted, "lip_muted");
+
+    // Reject silent_listen with audio or generate_audio=true.
+    let mut silent_audio = silent_listen.clone();
+    silent_audio["audio_reference_ids"] = json!([21]);
+    reject(&step, &silent_audio, "silent_audio");
+    let mut silent_on = silent_listen.clone();
+    silent_on["generate_audio"] = json!(true);
+    reject(&step, &silent_on, "silent_on");
+
+    // Reject ambient_only with audio or voice_guide without audio.
+    let mut amb_audio = ambient.clone();
+    amb_audio["audio_reference_ids"] = json!([21]);
+    reject(&step, &amb_audio, "amb_audio");
+    let mut guide_empty = voice_guide.clone();
+    guide_empty["audio_reference_ids"] = json!([]);
+    reject(&step, &guide_empty, "guide_empty");
+
+    // Reject invalid lip_sync_window cases.
+    let mut win_wrong_mode = silent_listen.clone();
+    win_wrong_mode["lip_sync_window"] = json!({"start_ms": 0, "end_ms": 1000});
+    reject(&step, &win_wrong_mode, "win_wrong_mode");
+    for bad_win in [
+        json!({"start_ms": 500, "end_ms": 500}),
+        json!({"start_ms": 600, "end_ms": 500}),
+        json!({"start_ms": 0, "end_ms": 600_001}),
+        json!({"start_ms": -1, "end_ms": 500}),
+        json!({"start_ms": 0, "end_ms": 500, "extra": 1}),
+        json!("0-500"),
+    ] {
+        let mut args = lip_sync.clone();
+        args["lip_sync_window"] = bad_win;
+        reject(&step, &args, "bad_win");
+    }
+}

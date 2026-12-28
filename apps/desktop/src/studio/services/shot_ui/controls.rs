@@ -295,6 +295,9 @@ pub(in crate::studio) fn panel_with_continuity(
         for block in continuity::sections(Some(&spec), ctx, &current, w, set) {
             list = list.child(block);
         }
+        for block in dialogue::sections(Some(&spec), ctx, &current, w, set) {
+            list = list.child(block);
+        }
     }
     if current != ShotParameters::default() {
         list = list.child(button(

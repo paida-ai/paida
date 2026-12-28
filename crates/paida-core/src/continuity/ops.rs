@@ -493,6 +493,9 @@ impl Session {
                 return Err(format!("角色声线节点 {vid} 必须是音频节点"));
             }
         }
+        let voice_label = inherited.and_then(|c| c.voice_label.clone());
+        let voice_default_delivery = inherited.and_then(|c| c.voice_default_delivery);
+        let voice_tts_preset = inherited.and_then(|c| c.voice_tts_preset.clone());
         let stage_anchor = inherited.and_then(|c| c.stage_anchor.clone());
         let card = AssetCard {
             subject_key,
@@ -501,6 +504,9 @@ impl Session {
             locked_traits,
             variable_traits,
             voice_node_id,
+            voice_label,
+            voice_default_delivery,
+            voice_tts_preset,
             stage_anchor,
         };
         let title = match req.title {

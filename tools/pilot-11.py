@@ -65,7 +65,12 @@ _gen_meta_ok = gen_meta_ok
 
 # Studio 12 advertises two more read operations. Keep the actual call
 # allowlist as narrow as the original pilot and reject every other catalogue.
-READ_CATALOGUES = (READ_MEDIA_TOOLS, READ_MEDIA_TOOLS | {"stage_get", "stage_catalog"})
+READ_CATALOGUES = (
+    READ_MEDIA_TOOLS,
+    READ_MEDIA_TOOLS | {"stage_get", "stage_catalog"},
+    READ_MEDIA_TOOLS | {"stage_get", "stage_catalog", "continuity_pack_list"},
+    READ_MEDIA_TOOLS | {"stage_get", "stage_catalog", "continuity_pack_list", "voice_cast_list"},
+)
 
 
 def _prepare_ref_and_plan(

@@ -620,6 +620,8 @@ pub(in crate::studio) struct QuoteKey {
     pub generate_audio: Option<bool>,
     pub image_count: usize,
     pub has_mask: bool,
+    pub performance_mode: Option<paida_generation::PerformanceMode>,
+    pub lip_sync_window: Option<paida_generation::LipSyncWindow>,
 }
 
 impl QuoteKey {
@@ -642,7 +644,24 @@ impl QuoteKey {
             generate_audio: tuple.generate_audio,
             image_count,
             has_mask,
+            performance_mode: None,
+            lip_sync_window: None,
         }
+    }
+
+    pub(super) fn with_dialogue(
+        mut self,
+        performance_mode: Option<paida_generation::PerformanceMode>,
+        lip_sync_window: Option<paida_generation::LipSyncWindow>,
+    ) -> Self {
+        self.performance_mode = performance_mode.filter(|m| !m.is_default());
+        self.lip_sync_window =
+            if self.performance_mode == Some(paida_generation::PerformanceMode::LipSync) {
+                lip_sync_window
+            } else {
+                None
+            };
+        self
     }
 }
 

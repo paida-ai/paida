@@ -39,6 +39,23 @@ pub enum RetakeFit {
     Stretch,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetakeAudioMode {
+    /// Preserve the original AAC soundtrack bit-for-bit untouched (default).
+    #[default]
+    KeepOriginal,
+    /// Replace `[start, end)` audio with the patch clip's audio at 48 kHz while
+    /// preserving original samples outside `[start, end)` bit-for-bit before AAC encode.
+    ReplaceWindowFromPatch,
+}
+
+impl RetakeAudioMode {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::KeepOriginal)
+    }
+}
+
 /// Bind independently previewed candidates to their actual media, not the playback proxy.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RetakeSource {
@@ -139,6 +156,8 @@ pub struct Retake {
     pub fps: u32,
     #[serde(default)]
     pub fit: RetakeFit,
+    #[serde(default)]
+    pub audio_mode: RetakeAudioMode,
     #[serde(skip)]
     #[schemars(skip)]
     pub source: Option<RetakeSource>,
@@ -195,6 +214,9 @@ impl Retake {
             if self.fit == RetakeFit::Exact && self.fps != p.fps {
                 return Err("逐帧替换需帧率一致，或改用适配时长".into());
             }
+            if self.audio_mode == RetakeAudioMode::ReplaceWindowFromPatch && !p.has_audio {
+                return Err("补拍素材缺少音轨，无法替换区间音频，请改用保留原片音轨".into());
+            }
         }
         Ok(len)
     }
@@ -218,6 +240,8 @@ pub struct RetakeRecord {
     pub fit: RetakeFit,
     pub copied_surroundings: bool,
     pub kept_audio: bool,
+    #[serde(default, skip_serializing_if = "RetakeAudioMode::is_default")]
+    pub audio_mode: RetakeAudioMode,
     source_sha256: String,
     patch_sha256: String,
 }
@@ -256,7 +280,8 @@ impl RetakeRecord {
             && self.source_sha256 == source.digest
             && self.fps == source.fps
             && self.source_frames == source.frames
-            && self.kept_audio == source.has_audio
+            && (self.audio_mode != RetakeAudioMode::KeepOriginal
+                || self.kept_audio == source.has_audio)
     }
 
     pub fn matches_patch(&self, patch: &RetakeSource) -> bool {
@@ -272,6 +297,7 @@ impl Clip {
     pub fn is_local_retake(&self) -> bool {
         self.generation.is_none()
             && self.recut.is_none()
+            && self.dialogue_mix.is_none()
             && self.file.parent() == Some(Path::new(MEDIA))
             && self.file.extension().is_some_and(|v| v == "mp4")
             && self
@@ -318,7 +344,10 @@ impl Session {
         let id = uid();
         let stop = Arc::new(AtomicBool::new(false));
         let worker = stop.clone();
-        self.jobs.note("正在合成补拍画面，保留原片声音与时长…");
+        self.jobs.note(match recipe.audio_mode {
+            RetakeAudioMode::KeepOriginal => "正在合成补拍画面，保留原片声音与时长…",
+            RetakeAudioMode::ReplaceWindowFromPatch => "正在合成补拍画面并替换区间对白音轨…",
+        });
         self.jobs.start(
             id,
             stop,
@@ -370,7 +399,12 @@ impl Session {
         Ok((
             recipe.node_id,
             Some(take),
-            "已添加局部重拍候选，主片和声音不变",
+            match recipe.audio_mode {
+                RetakeAudioMode::KeepOriginal => "已添加局部重拍候选，主片和声音不变",
+                RetakeAudioMode::ReplaceWindowFromPatch => {
+                    "已添加区间替音补拍候选，区间外原声与主片不变"
+                }
+            },
         ))
     }
 }
@@ -423,11 +457,11 @@ fn assemble(
     check(stop)?;
     let mut clip = media::inspect_video(&root, pending.rel.clone(), uid())?;
     check(stop)?;
-    let kept_audio = full.has_audio;
-    let audio = if kept_audio {
-        "沿用原声"
-    } else {
-        "原片无声"
+    let kept_audio = recipe.audio_mode == RetakeAudioMode::KeepOriginal && full.has_audio;
+    let audio = match recipe.audio_mode {
+        RetakeAudioMode::KeepOriginal if kept_audio => "沿用原声",
+        RetakeAudioMode::KeepOriginal => "原片无声",
+        RetakeAudioMode::ReplaceWindowFromPatch => "区间替音",
     };
     clip.prompt = Some(format!(
         "{LABEL}{}–{} 帧 · {audio}",
@@ -451,6 +485,7 @@ fn assemble(
         patch_sha256: patch_digest,
         copied_surroundings: copied,
         kept_audio,
+        audio_mode: recipe.audio_mode,
     }));
     Ok(ResultMedia::Retake(Box::new(RetakeResult {
         recipe,

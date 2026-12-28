@@ -95,9 +95,10 @@ pub struct DirectorGenerationSubmit {
     pub accept_unknown_cost: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioPlayerAction {
+    #[default]
     Status,
     Play,
     Pause,
@@ -105,11 +106,18 @@ pub enum AudioPlayerAction {
     Seek,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AudioPlayer {
     pub action: AudioPlayerAction,
     pub node_id: Option<Id>,
     pub asset_id: Option<u64>,
     pub seconds: Option<f64>,
+    /// Optional segment start offset in milliseconds for line audition (`action = "play"`).
+    pub start_ms: Option<u32>,
+    /// Optional segment exclusive end offset in milliseconds for line audition (`action = "play"`).
+    pub end_ms: Option<u32>,
+    /// Apply 300-3400 Hz telephony filter preview during audition (`action = "play"`).
+    #[serde(default)]
+    pub phone_filter: bool,
 }

@@ -31,8 +31,13 @@ SAMPLE_TURN = (api.ROOT / "samples/turn.mp4").read_bytes()
 API_KEY = "sk-qa-recovery-" + secrets.token_hex(12)
 # Independent expected catalogue, never inferred from the server under test.
 # A count alone misses a leaked grant replacing a legitimately granted tool.
-READ_ONLY = {"canvas_state", "node_get", "task_get", "task_list", "stage_get", "stage_catalog"}
+READ_ONLY = {
+    "canvas_state", "continuity_pack_list", "node_get", "stage_catalog",
+    "stage_get", "task_get", "task_list", "voice_cast_list",
+}
 WRITE = {
+    "asset_variant_create", "continuity_pack_create", "continuity_pack_delete",
+    "continuity_pack_update", "dialogue_prepare_audio", "dialogue_track_update",
     "project_rename", "project_save", "project_set_cut",
     "canvas_create", "canvas_rename", "canvas_switch", "canvas_pin", "canvas_move",
     "canvas_delete", "canvas_restore", "canvas_undo", "canvas_redo", "canvas_select",
@@ -44,7 +49,8 @@ WRITE = {
     "panorama_capture", "panorama_create", "panorama_view",
     "stage_create", "stage_apply", "stage_import_model", "stage_snapshot_restore",
     "stage_capture", "stage_render_video", "task_cancel", "task_dismiss",
-    "timeline_export", "video_choose", "video_recut", "video_retake", "video_retake_prepare",
+    "timeline_export", "video_choose", "video_dialogue_mix", "video_recut",
+    "video_retake", "video_retake_prepare",
 }
 GENERATION = {
     "generation_plan", "generation_services", "task_reconcile", "image_generate",

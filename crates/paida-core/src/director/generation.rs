@@ -6,7 +6,7 @@ mod submit;
 use super::context;
 use crate::{
     canvas::{Board, Id, Kind, Node},
-    generation::{AnchorStrength, MotionGuidance},
+    generation::{AnchorStrength, LipSyncWindow, MotionGuidance, PerformanceMode},
     imagery::Operation,
     render::{self, VideoMode},
     session::Result,
@@ -83,6 +83,13 @@ pub struct GenerationPreview {
     pub no_onscreen_text: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shot_scale: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::dialogue::is_default_performance_mode"
+    )]
+    pub performance_mode: Option<PerformanceMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lip_sync_window: Option<LipSyncWindow>,
 }
 
 /// The wire prompt includes linked text. It is available to the native
@@ -145,6 +152,10 @@ pub(crate) struct Intent {
     no_onscreen_text: Option<bool>,
     #[serde(default)]
     shot_scale: Option<String>,
+    #[serde(default)]
+    performance_mode: Option<PerformanceMode>,
+    #[serde(default)]
+    lip_sync_window: Option<LipSyncWindow>,
 }
 
 impl Intent {
@@ -277,6 +288,8 @@ impl Intent {
             negative_prompt: self.negative_prompt.clone(),
             no_onscreen_text: self.no_onscreen_text,
             shot_scale: self.shot_scale.clone(),
+            performance_mode: self.performance_mode,
+            lip_sync_window: self.lip_sync_window,
         })
     }
 

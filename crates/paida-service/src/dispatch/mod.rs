@@ -11,6 +11,7 @@ use std::io::{Read as _, Seek, SeekFrom};
 
 mod canvas;
 mod continuity;
+mod dialogue;
 mod director;
 mod stage;
 
@@ -59,17 +60,50 @@ impl Request {
                         || !a.audio_reference_ids.is_empty()
                         || a.first_frame_id.is_some()
                         || a.last_frame_id.is_some()
+                        || matches!(
+                            a.performance_mode,
+                            Some(
+                                paida_core::generation::PerformanceMode::LipSync
+                                    | paida_core::generation::PerformanceMode::VoiceGuide
+                            )
+                        )
                 }
                 Operation::Generate(a) | Operation::ImageGenerate(a) => {
                     !a.video_reference_ids.is_empty()
                         || !a.audio_reference_ids.is_empty()
                         || a.first_frame_id.is_some()
                         || a.last_frame_id.is_some()
+                        || matches!(
+                            a.performance_mode,
+                            Some(
+                                paida_core::generation::PerformanceMode::LipSync
+                                    | paida_core::generation::PerformanceMode::VoiceGuide
+                            )
+                        )
                 }
                 _ => false,
             }
         {
             return Err("使用视频画面、音频素材或起收幅锚点需要同时授权 --read-media".into());
+        }
+        if let Operation::AudioPlayer(a) = &operation {
+            if a.start_ms
+                .is_some_and(|s| s > paida_core::dialogue::MAX_DIALOGUE_MS)
+                || a.end_ms
+                    .is_some_and(|e| e == 0 || e > paida_core::dialogue::MAX_DIALOGUE_MS)
+            {
+                return Err("试听区间需在 0 至 600000 毫秒之间".into());
+            }
+            if let (Some(start), Some(end)) = (a.start_ms, a.end_ms)
+                && start >= end
+            {
+                return Err("试听区间起点必须小于终点".into());
+            }
+            if a.action != AudioPlayerAction::Play
+                && (a.start_ms.is_some() || a.end_ms.is_some() || a.phone_filter)
+            {
+                return Err("start_ms、end_ms 与 phone_filter 仅适用于 play 动作".into());
+            }
         }
         if let Operation::DirectorSend(a) = &operation {
             if a.include_images && !access.read_media {
@@ -138,8 +172,13 @@ fn node(session: &Session, id: Id) -> Result<Value> {
                     "patch_start":r.patch_start, "patch_end":r.patch_end, "fps":r.fps,
                     "source_frames":r.source_frames, "patch_frames":r.patch_frames,
                     "patch_fps":r.patch_fps, "fit":r.fit, "kept_audio":r.kept_audio,
-                    "copied_surroundings":r.copied_surroundings
+                    "copied_surroundings":r.copied_surroundings, "audio_mode":r.audio_mode
                 });
+            }
+            if t.is_local_dialogue_mix()
+                && let Some(m) = t.dialogue_mix.as_deref()
+            {
+                item["dialogue_mix"] = dialogue::safe_dialogue_mix_json(m);
             }
             item
         })
@@ -194,13 +233,22 @@ fn node(session: &Session, id: Id) -> Result<Value> {
         "has_stage":n.stage.is_some(),"stage":stage,
         "timeline":session.board.timeline(id),
         "recipe":detail,"generation":n.generation,"shot":n.shot,"busy":session.jobs.waiting(id),
-        "retake_plan":n.retake_plan.as_ref().map(|p| json!({
-            "node_id":p.node_id, "take_id":p.take_id, "start":p.start, "end":p.end,
-            "fps":p.fps, "first_frame":p.first_frame, "last_frame":p.last_frame,
-        })),
+        "retake_plan":n.retake_plan.as_ref().map(|p| {
+            let mut plan = json!({
+                "node_id":p.node_id, "take_id":p.take_id, "start":p.start, "end":p.end,
+                "fps":p.fps, "first_frame":p.first_frame, "last_frame":p.last_frame,
+            });
+            if let Some(line_id) = p.dialogue_line_id {
+                plan["dialogue_line_id"] = json!(line_id);
+            }
+            plan
+        }),
         "pending_tasks":session.jobs.pending_count(id),"recoverable_tasks":session.jobs.recoverable_for(id).len()});
     if let Some(card) = n.asset_card.as_deref() {
         reply["asset_card"] = json!(card);
+    }
+    if let Some(track) = n.dialogue.as_deref() {
+        reply["dialogue"] = json!(track);
     }
     Ok(reply)
 }
@@ -219,6 +267,7 @@ fn state(s: &Session, page: Page, access: Access) -> Result<Value> {
         "project_kind":s.board.project_kind(), "canvases":s.board.canvas_pages(),"active_canvas":s.board.active_canvas_id(),
         "deleted_canvases":s.board.deleted_canvases(), "cut_node_ids":s.board.cut_ids(),
         "continuity_packs":continuity::pack_summaries(s),
+        "voice_cast_count":dialogue::voice_cast_count(s),
         "selected":s.selected,"view":s.board.view,"total":total,
         "next_offset":(offset.saturating_add(nodes.len())<total).then(||offset+nodes.len()),
         "nodes":nodes,"groups":canvas::groups_json(s),"links":s.board.link_count(),"undo":s.can_undo(),"redo":s.can_redo(),
@@ -448,10 +497,14 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
         }
         Op::State(page) => state(s, page, access)?,
         Op::ContinuityPackList(_) => continuity::list(s),
+        Op::VoiceCastList(_) => dialogue::voice_cast_list(s),
         Op::ContinuityPackCreate(a) => continuity::create(s, a)?,
         Op::ContinuityPackUpdate(a) => continuity::update(s, a)?,
         Op::ContinuityPackDelete(a) => continuity::delete(s, a)?,
         Op::AssetVariantCreate(a) => continuity::variant_create(s, a)?,
+        Op::DialogueTrackUpdate(a) => dialogue::track_update(s, a)?,
+        Op::DialoguePrepareAudio(a) => queued(dialogue::prepare_audio(s, a)?),
+        Op::VideoDialogueMix(a) => queued(dialogue::mix(s, a)?),
         Op::CanvasCreate(a) => {
             let id = s.create_canvas(&a.name)?;
             json!({"canvas_id":id, "name":s.board.active_canvas_name()})
@@ -716,6 +769,8 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                     || a.negative_prompt.is_some()
                     || a.no_onscreen_text.is_some()
                     || a.shot_scale.is_some()
+                    || a.performance_mode.is_some()
+                    || a.lip_sync_window.is_some()
                 {
                     return Err("蒙版操作只发送原图或投影图，尺寸由原图或全景配置决定".into());
                 }
@@ -759,6 +814,8 @@ pub(super) fn apply(s: &mut Session, request: Request) -> Result<(Value, Option<
                     negative_prompt: a.negative_prompt,
                     no_onscreen_text: a.no_onscreen_text,
                     shot_scale: a.shot_scale,
+                    performance_mode: a.performance_mode,
+                    lip_sync_window: a.lip_sync_window,
                 };
                 let plan =
                     s.generation_plan(a.node_id, s.node(a.node_id)?.kind, &a.prompt, opts)?;

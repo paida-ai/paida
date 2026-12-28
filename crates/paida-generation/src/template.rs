@@ -1,4 +1,4 @@
-use crate::{Input, Profile, RequestExtras, Result};
+use crate::{Input, PerformanceMode, Profile, RequestExtras, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -112,6 +112,11 @@ impl Bindings<'_> {
                     .ok_or("接口需要指定分辨率档位")?
             ),
             "generate_audio" => json!(self.extras.and_then(|e| e.generate_audio).unwrap_or(false)),
+            "performance_mode" => json!(
+                self.extras
+                    .and_then(|e| e.performance_mode)
+                    .unwrap_or(PerformanceMode::Auto)
+            ),
             "last_frame" => json!(
                 self.extras
                     .and_then(|e| e.last_frame.as_deref())

@@ -25,8 +25,12 @@ pub(in crate::studio) struct ContinuityContext {
     pub inherited_no_onscreen_text: bool,
     pub has_anchors: bool,
     pub has_videos: bool,
+    pub audio_count: usize,
     pub is_video: bool,
     pub negative_field: Option<TextEdit>,
+    pub lip_window_start: Option<TextEdit>,
+    pub lip_window_end: Option<TextEdit>,
+    pub default_lip_window: Option<paida_generation::LipSyncWindow>,
 }
 
 impl ContinuityContext {
@@ -43,7 +47,13 @@ impl ContinuityContext {
             .into_iter()
             .map(|h| (h.pack.id, h.pack.name, h.healthy))
             .collect();
-        let selected_pack_id = s.draft.prefs_for(id).and_then(|p| p.continuity_pack_id);
+        let prefs = s.draft.prefs_for(id);
+        let selected_pack_id = prefs.and_then(|p| p.continuity_pack_id);
+        let audio_count = if is_video {
+            prefs.map_or(0, |p| p.audio_reference_ids.len())
+        } else {
+            0
+        };
         let inherited_no_onscreen_text = selected_pack_id
             .and_then(|pid| s.board.continuity_packs.get(&pid))
             .is_some_and(|p| p.no_onscreen_text);
@@ -51,12 +61,45 @@ impl ContinuityContext {
             s.draft.negative_prompt_edit.clone()
         } else {
             TextEdit::new(
-                s.draft
-                    .prefs_for(id)
+                prefs
                     .and_then(|p| p.negative_prompt.as_deref())
                     .unwrap_or(""),
             )
         });
+        let (lip_window_start, lip_window_end) = if s.draft.owner == Some(id) {
+            (
+                Some(s.draft.lip_sync_start_edit.clone()),
+                Some(s.draft.lip_sync_end_edit.clone()),
+            )
+        } else {
+            let win = prefs.and_then(|p| p.lip_sync_window);
+            (
+                Some(TextEdit::new(
+                    win.map(|w| w.start_ms.to_string()).unwrap_or_default(),
+                )),
+                Some(TextEdit::new(
+                    win.map(|w| w.end_ms.to_string()).unwrap_or_default(),
+                )),
+            )
+        };
+        let default_lip_window = s
+            .board
+            .get(id)
+            .and_then(|n| n.dialogue.as_deref())
+            .and_then(|t| {
+                t.lines
+                    .iter()
+                    .find(|l| {
+                        !l.muted
+                            && l.delivery
+                                == paida_core::dialogue::DialogueDelivery::SpeakingOnCamera
+                    })
+                    .or_else(|| t.lines.iter().find(|l| !l.muted))
+            })
+            .map(|l| paida_generation::LipSyncWindow {
+                start_ms: l.start_ms,
+                end_ms: l.end_ms,
+            });
         Self {
             target: ContinuityTarget::Canvas(id),
             packs,
@@ -64,18 +107,27 @@ impl ContinuityContext {
             inherited_no_onscreen_text,
             has_anchors,
             has_videos,
+            audio_count,
             is_video,
             negative_field,
+            lip_window_start,
+            lip_window_end,
+            default_lip_window,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::studio) fn for_review(
         s: &Studio,
+        node_id: Id,
         selected_pack_id: Option<Id>,
         is_video: bool,
         has_anchors: bool,
         has_videos: bool,
+        audio_count: usize,
         negative_field: TextEdit,
+        lip_window_start: TextEdit,
+        lip_window_end: TextEdit,
     ) -> Self {
         let packs = s
             .session
@@ -86,6 +138,24 @@ impl ContinuityContext {
         let inherited_no_onscreen_text = selected_pack_id
             .and_then(|pid| s.board.continuity_packs.get(&pid))
             .is_some_and(|p| p.no_onscreen_text);
+        let default_lip_window = s
+            .board
+            .get(node_id)
+            .and_then(|n| n.dialogue.as_deref())
+            .and_then(|t| {
+                t.lines
+                    .iter()
+                    .find(|l| {
+                        !l.muted
+                            && l.delivery
+                                == paida_core::dialogue::DialogueDelivery::SpeakingOnCamera
+                    })
+                    .or_else(|| t.lines.iter().find(|l| !l.muted))
+            })
+            .map(|l| paida_generation::LipSyncWindow {
+                start_ms: l.start_ms,
+                end_ms: l.end_ms,
+            });
         Self {
             target: ContinuityTarget::Review,
             packs,
@@ -93,8 +163,12 @@ impl ContinuityContext {
             inherited_no_onscreen_text,
             has_anchors,
             has_videos,
+            audio_count,
             is_video,
             negative_field: Some(negative_field),
+            lip_window_start: Some(lip_window_start),
+            lip_window_end: Some(lip_window_end),
+            default_lip_window,
         }
     }
 
@@ -110,8 +184,12 @@ impl ContinuityContext {
             inherited_no_onscreen_text: false,
             has_anchors,
             has_videos,
+            audio_count: 0,
             is_video,
             negative_field: None,
+            lip_window_start: None,
+            lip_window_end: None,
+            default_lip_window: None,
         }
     }
 }
@@ -562,6 +640,9 @@ pub(in crate::studio::services) fn preview_details(s: &Studio, est: &Estimate) -
     }
     if !controls.is_empty() {
         lines.push(controls.join("  ·  "));
+    }
+    if let Some(proto) = super::dialogue::protocol_summary(s, est) {
+        lines.push(proto);
     }
     lines.push(if est.cfg_active {
         "CFG 负向引导：已启用（模型按 CFG + prompt_neg 执行双通道引导）".into()

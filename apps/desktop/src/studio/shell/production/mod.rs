@@ -22,6 +22,7 @@ pub(super) use local::Local;
 mod picker;
 mod placement;
 pub(in crate::studio) mod storyboard;
+mod voices;
 mod welcome;
 use menus::Menu;
 pub(super) use menus::popover;
@@ -33,6 +34,7 @@ pub(super) enum DrawerTab {
     Assets,
     Folders,
     Continuity,
+    Voices,
 }
 
 #[derive(Default)]

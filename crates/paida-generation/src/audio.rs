@@ -177,6 +177,8 @@ pub fn generate_audio(
                         seconds: input.seconds,
                         voice: input.voice.as_deref(),
                         generate_audio: None,
+                        performance_mode: None,
+                        lip_sync_window: None,
                         images: &[],
                         mask: None,
                         media_kind: MediaKind::Audio,

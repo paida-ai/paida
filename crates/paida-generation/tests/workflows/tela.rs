@@ -481,9 +481,11 @@ fn audio_modes_and_declared_media_slots_are_independent_from_video_guide_capacit
     assert!(resolve_plan(&p, ReferenceToVideo, 0, None, None, &q).is_err());
     p.models[0].audio_control = AudioControl::Toggle;
     p.models[0].tela.as_mut().unwrap().force_reference_audio = true;
+    // Studio 12.12 unlocks static slot limits so per-shot VoiceGuide can attach up to 3 audios,
+    // while default Auto mode with force_reference_audio=true still dynamically enforces 1 audio.
     assert_eq!(
         p.model_slot_limit("first", ReferenceToVideo, SlotKind::Audio),
-        1
+        3
     );
     assert!(
         resolve_plan(&p, ReferenceToVideo, 0, None, None, &q)

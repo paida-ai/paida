@@ -337,8 +337,18 @@ pub(in crate::studio::panel) fn panel(
             s.set_node_values(id, v);
         },
     );
+    let dlg_sections = shot_ui::dialogue::sections(
+        m.spec.as_ref(),
+        &ctx,
+        &m.values,
+        inner,
+        move |s, v| {
+            s.pin_node_model(id);
+            s.set_node_values(id, v);
+        },
+    );
     let mut cont_col = col().w(inner).gap(space::XS).shrink_by(0.);
-    for block in cont_sections {
+    for block in cont_sections.into_iter().chain(dlg_sections) {
         cont_col = cont_col.child(block);
     }
     let bounds = col()

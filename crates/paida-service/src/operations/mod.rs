@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 mod canvas;
 mod continuity;
+mod dialogue;
 mod director;
 mod stage;
 pub use canvas::{
@@ -20,6 +21,7 @@ pub use canvas::{
 pub use continuity::{
     ContinuityPackCreate, ContinuityPackDelete, ContinuityPackUpdate, VariantCreate,
 };
+pub use dialogue::{DialogueMix, DialoguePrepareAudio, DialogueTrackUpdate};
 pub use director::{
     AudioPlayer, AudioPlayerAction, DirectorDecide, DirectorGenerationPlan,
     DirectorGenerationSubmit, DirectorId, DirectorSend,
@@ -278,6 +280,10 @@ pub struct Plan {
     pub no_onscreen_text: Option<bool>,
     /// Optional shot framing/scale label (e.g. `近景`, `中景`, `全景`, `特写`).
     pub shot_scale: Option<String>,
+    /// Optional semantic dialogue/lip-sync performance mode (`auto`, `lip_sync`, `voice_guide`, `silent_listen`, `ambient_only`).
+    pub performance_mode: Option<paida_core::generation::PerformanceMode>,
+    /// Optional millisecond lip-sync window (`start_ms < end_ms <= 600000`), valid only with `performance_mode = "lip_sync"`.
+    pub lip_sync_window: Option<paida_core::generation::LipSyncWindow>,
 }
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -336,6 +342,10 @@ pub struct Generate {
     pub no_onscreen_text: Option<bool>,
     /// Optional shot framing/scale label (e.g. `近景`, `中景`, `全景`, `特写`).
     pub shot_scale: Option<String>,
+    /// Optional semantic dialogue/lip-sync performance mode (`auto`, `lip_sync`, `voice_guide`, `silent_listen`, `ambient_only`).
+    pub performance_mode: Option<paida_core::generation::PerformanceMode>,
+    /// Optional millisecond lip-sync window (`start_ms < end_ms <= 600000`), valid only with `performance_mode = "lip_sync"`.
+    pub lip_sync_window: Option<paida_core::generation::LipSyncWindow>,
     /// Optional for authorized callers. False cancels this submission.
     #[serde(default = "paida_core::render::submit_by_default")]
     pub confirm: bool,
@@ -364,6 +374,8 @@ impl Generate {
             negative_prompt: self.negative_prompt.clone(),
             no_onscreen_text: self.no_onscreen_text,
             shot_scale: self.shot_scale.clone(),
+            performance_mode: self.performance_mode,
+            lip_sync_window: self.lip_sync_window,
         }
     }
 }
@@ -577,12 +589,16 @@ macro_rules! operations{
     };
 }
 operations! {
-    State(Page) "canvas_state" Read "列出当前项目的画布、活动画布编号和一致性锁定包摘要，读取该画布的节点、编组、引用、视野、候选、任务与版本号。节点分页返回。";
+    State(Page) "canvas_state" Read "列出当前项目的画布、活动画布编号、一致性锁定包摘要与角色声线总数，读取该画布的节点、编组、引用、视野、候选、任务与版本号。节点分页返回。";
     ContinuityPackList(Empty) "continuity_pack_list" Read "列出当前项目全部跨画布一致性锁定包及各引用节点的健康状态（live/missing/archived_canvas、画布、角色分类与变体标签），不含本地路径与服务密钥。";
+    VoiceCastList(Empty) "voice_cast_list" Read "列出当前项目全部活画布的多人角色声线档案（含跨集变体继承、绑定音频健康态与时长）及项目可用音频清单，不含本地路径与服务密钥。";
     ContinuityPackCreate(ContinuityPackCreate) "continuity_pack_create" Write "创建项目级跨画布一致性锁定包，可选传入 stage_node_id 自动从 3D 片场提取角色、场景、道具与机位锚点，单步可撤销。";
     ContinuityPackUpdate(ContinuityPackUpdate) "continuity_pack_update" Write "原子更新一致性锁定包，不改写历史候选的 Origin.continuity 溯源记录，单步可撤销。";
     ContinuityPackDelete(ContinuityPackDelete) "continuity_pack_delete" Write "删除指定一致性锁定包，仅删包记录不删节点或媒体文件，单步可撤销。";
-    AssetVariantCreate(VariantCreate) "asset_variant_create" Write "基于已有角色、场景或道具图片节点同画布或跨画布派生变体卡，继承主体标识与锁定特征，不污染母卡与原集，单步可撤销。";
+    AssetVariantCreate(VariantCreate) "asset_variant_create" Write "基于已有角色、场景或道具图片节点同画布或跨画布派生变体卡，继承主体标识、声线档案与锁定特征，不污染母卡与原集，单步可撤销。";
+    DialogueTrackUpdate(DialogueTrackUpdate) "dialogue_track_update" Write "原子更新视频节点的结构化对白轨（出镜角色、有序对白句、错配发声人改派并继承声线、默认环境声或清空），返回 A5 错配告警，单步可撤销。";
+    DialoguePrepareAudio(DialoguePrepareAudio) "dialogue_prepare_audio" Write "在本机按源区间裁剪并按镜头毫秒偏移精确对齐选中对白句（可选电话带通滤波），生成规范 WAV 音频节点并连入视频节点，离线可用、单步可撤销，返回任务号。";
+    VideoDialogueMix(DialogueMix) "video_dialogue_mix" Write "在本机 48 kHz 采样域按毫秒精确对齐合成多轨对白、电话带通滤波、原声与环境底声，优先 H.264 逐包无损直拷并追加为新视频候选，保留原主片、单步可撤销，返回任务号。";
     CanvasCreate(CanvasCreate) "canvas_create" Write "在当前项目中新建并打开一张空画布，不改变项目目录。";
     CanvasRename(CanvasRename) "canvas_rename" Write "按编号重命名画布，非当前画布须提供原名 expected_name。";
     CanvasPin(CanvasPin) "canvas_pin" Write "在当前短剧内置顶或取消置顶画布。";
@@ -591,7 +607,7 @@ operations! {
     CanvasRestore(CanvasRestore) "canvas_restore" Write "还原本项目已删除的画布，不切换当前画布。";
     ProjectCut(ProjectCut) "project_set_cut" Write "设置本短剧的剪辑序列，按顺序提交不重复的视频节点编号。";
     CanvasSwitch(CanvasSwitch) "canvas_switch" Write "在当前项目内切换到 canvas_state 列出的画布，恢复独立视野并清除选区。";
-    Node(One) "node_get" Read "查看单个节点的内容、资产类别、结构化资产卡、所属编组、上下游关系、候选（含生成溯源与一致性快照）、素材状态和全景相机。";
+    Node(One) "node_get" Read "查看单个节点的内容、资产类别、结构化资产卡、对白轨、所属编组、上下游关系、候选（含生成溯源、一致性快照与脱敏对白合轨记录）、素材状态和全景相机。";
     Create(Create) "node_create" Write "创建文字、图片、视频、音频或 3D 节点。短剧项目还可创建 timeline 剪辑器，显示项目剪辑顺序并接入视频或最多两条同画布声音轨。";
     Duplicate(One) "node_duplicate" Write "复制节点和输入连线，保留原素材。";
     CloneNodes(CloneNodes) "nodes_clone" Write "克隆多个节点并复制内部连线及完全选中的编组，不接受宿主机路径。";
@@ -629,8 +645,8 @@ operations! {
     AudioGenerate(AudioGenerate) "audio_generate" Generation "提交独立语音、音乐或音效生成，仅发送所选文本提示词与参数，返回任务号。已有音频会保留。";
     ImageGenerate(Generate) "image_generate" Generation "提交文生图或带参考的图片编辑。文字参考 text_reference_ids 仅从显式选择的直连文本读取。返回任务号，保留原图。";
     Generate(Generate) "video_generate" Generation "提交文生视频、图生视频、首尾帧或全能参考。视频仅发主候选画面，音频须另选。模型内部参数由服务应用。追加候选，保留原选片。";
-    RetakePrepare(paida_core::retake_plan::PrepareRetake) "video_retake_prepare" Write "按从零开始的左闭右开帧区间在项目内抽取指定参考图，创建关联补拍视频节点。仅本地准备，不发单或覆盖原片，返回任务号。";
-    Retake(paida_core::video::Retake) "video_retake" Write "在原片中按从零开始的左闭右开帧区间替换画面，保留整片时长及原声。两条候选均显式指定，仅追加到原视频节点，返回本地任务号。";
+    RetakePrepare(paida_core::retake_plan::PrepareRetake) "video_retake_prepare" Write "按从零开始的左闭右开帧区间在项目内抽取指定参考图，创建关联补拍视频节点，可选按对白句裁剪对齐口型驱动音频。仅本地准备，不发单或覆盖原片，返回任务号。";
+    Retake(paida_core::video::Retake) "video_retake" Write "在原片中按从零开始的左闭右开帧区间替换画面，保留整片时长及原声或按 audio_mode 仅替换区间对白音轨。两条候选均显式指定，仅追加到原视频节点，返回本地任务号。";
     Recut(paida_core::video::Recut) "video_recut" Write "按指定帧区间在本机重剪定帧率 H.264 MP4，明确用项目环境声替换音轨。仅追加新候选，保留当前主片，返回任务号。";
     TimelineExport(paida_core::video::TimelineExport) "timeline_export" Write "在本机按当前剪辑顺序合成 1 至 32 个主片和至多两条同步声音轨，最长 10 分钟。输出项目内新的 H.264 MP4 视频节点，返回任务号，不接受路径。";
     Choose(Choose) "video_choose" Write "选用已有视频候选，不会生成新片。";
@@ -650,7 +666,7 @@ operations! {
     TextGenerate(TextGenerate) "text_generate" Director "向已授权的文本模型发起节点文本生成任务，写回同一文本节点且可撤销，返回任务号。references 仅限已连接上游；附带图片或视频封面还需 read_media 与 include_images=true；可用 task_get、text_generation_status 查询，task_cancel 取消。";
     TextGenerationStatus(Task) "text_generation_status" Director "按任务号读取当前项目文本生成任务的安全状态与用量元数据，不返回正文或外发内容，不触发网络请求。";
     Player(Player) "video_player" Display "控制已连接桌面的播放、定位、逐帧、静音、放大和候选比较。";
-    AudioPlayer(AudioPlayer) "audio_player" Display "控制已连接桌面的独立音频播放、暂停、定位、停止和状态查询。";
+    AudioPlayer(AudioPlayer) "audio_player" Display "控制已连接桌面的独立音频播放、逐句区间试听（可选电话带通预览）、暂停、定位、停止和状态查询。";
     StageCatalog(Empty) "stage_catalog" Read "列出 3D 导演台内置白模角色、道具、动作姿势、机位运镜预设与本项目已导入的共享 3D 模型资产。";
     StageCreate(StageCreate) "stage_create" Write "在画布上创建 3D 导演台节点并初始化独立片场场景（支持 blank/dialogue/office 模板）。";
     StageGet(StageGet) "stage_get" Read "读取 3D 场景、拍摄历史、模型和镜头描述。可用 guide_node_ids 按时间核对同一机位的 2 到 8 份彩色照片并准备动作引导，不发单。";

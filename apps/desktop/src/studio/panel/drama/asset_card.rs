@@ -3,7 +3,10 @@
 use super::*;
 use crate::canvas::AssetRole;
 use draw::{action, item_text, symbol};
-use paida_core::continuity::{AssetCard, StageAnchor, VariantCreate};
+use paida_core::{
+    continuity::{AssetCard, StageAnchor, VariantCreate},
+    dialogue::DialogueDelivery,
+};
 use rune::{TextStyle, col, row, text_input};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -25,6 +28,9 @@ pub(in crate::studio::panel) struct AssetCardEditor {
     locked_traits: TextEdit,
     variable_traits: TextEdit,
     voice_node_id: Option<Id>,
+    voice_label: TextEdit,
+    voice_default_delivery: Option<DialogueDelivery>,
+    voice_tts_preset: TextEdit,
     stage_node_id: Option<Id>,
     shot_scale: TextEdit,
     target_canvas_id: Option<Id>,
@@ -45,6 +51,9 @@ impl Default for AssetCardEditor {
             locked_traits: TextEdit::new(""),
             variable_traits: TextEdit::new(""),
             voice_node_id: None,
+            voice_label: TextEdit::new(""),
+            voice_default_delivery: None,
+            voice_tts_preset: TextEdit::new(""),
             stage_node_id: None,
             shot_scale: TextEdit::new(""),
             target_canvas_id: None,
@@ -122,6 +131,14 @@ impl AssetCardEditor {
                     .unwrap_or_default(),
             ),
             voice_node_id: card.and_then(|c| c.voice_node_id),
+            voice_label: TextEdit::new(
+                card.and_then(|c| c.voice_label.clone()).unwrap_or_default(),
+            ),
+            voice_default_delivery: card.and_then(|c| c.voice_default_delivery),
+            voice_tts_preset: TextEdit::new(
+                card.and_then(|c| c.voice_tts_preset.clone())
+                    .unwrap_or_default(),
+            ),
             stage_node_id: card.and_then(|c| c.stage_anchor.as_ref().map(|a| a.stage_node_id)),
             shot_scale: TextEdit::new(
                 card.and_then(|c| c.stage_anchor.as_ref().and_then(|a| a.shot_scale.clone()))
@@ -154,6 +171,14 @@ impl AssetCardEditor {
             ),
             variable_traits: TextEdit::new(""),
             voice_node_id: card.and_then(|c| c.voice_node_id),
+            voice_label: TextEdit::new(
+                card.and_then(|c| c.voice_label.clone()).unwrap_or_default(),
+            ),
+            voice_default_delivery: card.and_then(|c| c.voice_default_delivery),
+            voice_tts_preset: TextEdit::new(
+                card.and_then(|c| c.voice_tts_preset.clone())
+                    .unwrap_or_default(),
+            ),
             stage_node_id: card.and_then(|c| c.stage_anchor.as_ref().map(|a| a.stage_node_id)),
             shot_scale: TextEdit::new(""),
             target_canvas_id: Some(active_canvas),
@@ -212,6 +237,8 @@ impl Studio {
             || ed.variant_label.is_composing()
             || ed.locked_traits.is_composing()
             || ed.variable_traits.is_composing()
+            || ed.voice_label.is_composing()
+            || ed.voice_tts_preset.is_composing()
             || ed.shot_scale.is_composing()
         {
             return;
@@ -237,15 +264,19 @@ impl Studio {
             anchor
         });
         let variant = ed.variant_label.text.trim();
+        let is_char = ed.role == AssetRole::Character;
+        let vlabel = ed.voice_label.text.trim();
+        let vpreset = ed.voice_tts_preset.text.trim();
         let card = AssetCard {
             subject_key: ed.subject_key.text.trim().to_owned(),
             base_node_id: ed.base_node_id,
             variant_label: (!variant.is_empty()).then(|| variant.to_owned()),
             locked_traits: parse_traits(&ed.locked_traits.text),
             variable_traits: parse_traits(&ed.variable_traits.text),
-            voice_node_id: (ed.role == AssetRole::Character)
-                .then_some(ed.voice_node_id)
-                .flatten(),
+            voice_node_id: is_char.then_some(ed.voice_node_id).flatten(),
+            voice_label: (is_char && !vlabel.is_empty()).then(|| vlabel.to_owned()),
+            voice_default_delivery: is_char.then_some(ed.voice_default_delivery).flatten(),
+            voice_tts_preset: (is_char && !vpreset.is_empty()).then(|| vpreset.to_owned()),
             stage_anchor,
         };
         match self
@@ -586,6 +617,108 @@ pub(in crate::studio::panel) fn sheet(s: &Studio, bounds: [f32; 4]) -> El {
                 ));
             }
             form = form.child(chip_selector("跨集参考声线", voice_choices, inner));
+            let phone_preview = ed.voice_default_delivery == Some(DialogueDelivery::PhoneLine);
+            let playable = ed.voice_node_id.filter(|&vid| {
+                s.board
+                    .project_node(vid)
+                    .is_some_and(|n| n.kind == Kind::Audio && n.audio.is_some())
+            });
+            let playing = playable
+                .is_some_and(|vid| s.is_auditioning_audio(vid, None, None, phone_preview));
+            let play_label = if playing {
+                "停止试听当前声线"
+            } else if phone_preview {
+                "试听当前声线（电话听感）"
+            } else {
+                "一键试听当前声线"
+            };
+            form = form
+                .child(
+                    action(
+                        "asset-card-voice-play",
+                        play_label,
+                        inner,
+                        28.,
+                        playing,
+                        playable.is_none().then_some("请先选择已导入的参考声线音频"),
+                        move |s, tx| {
+                            if let Some(vid) = playable {
+                                s.toggle_audio_audition(vid, None, None, phone_preview);
+                            }
+                            tx.instant();
+                        },
+                    )
+                    .fill(c(if playing {
+                        tone::ACCENT_SOFT
+                    } else {
+                        ink::SEGMENTS
+                    }))
+                    .center()
+                    .child(
+                        row()
+                            .gap(6.)
+                            .items_center()
+                            .child(symbol(
+                                if playing { "stop" } else { "play" },
+                                12.,
+                                if playable.is_none() {
+                                    ink::PLACEHOLDER
+                                } else if playing {
+                                    tone::BLUE
+                                } else {
+                                    ink::INK
+                                },
+                            ))
+                            .child(item_text(
+                                play_label,
+                                font::CAPTION,
+                                if playable.is_none() {
+                                    ink::PLACEHOLDER
+                                } else if playing {
+                                    tone::BLUE
+                                } else {
+                                    ink::INK
+                                },
+                            )),
+                    ),
+                )
+                .child(input_field(
+                    "asset-card-voice-label",
+                    "声线说明（可选）",
+                    "如：温软略低生活嗓",
+                    &ed.voice_label,
+                    inner,
+                    |e| &mut e.voice_label,
+                ));
+            let deliv_choices: Vec<ChipChoice> = [
+                ("none", "不指定", None),
+                ("on_camera", "出镜开口", Some(DialogueDelivery::SpeakingOnCamera)),
+                ("off_screen", "画外音", Some(DialogueDelivery::OffScreen)),
+                ("phone_line", "电话声", Some(DialogueDelivery::PhoneLine)),
+            ]
+            .into_iter()
+            .map(|(suffix, name, val)| {
+                (
+                    format!("asset-card-delivery-{suffix}"),
+                    name.to_owned(),
+                    ed.voice_default_delivery == val,
+                    Box::new(move |s: &mut Studio, tx: &mut Tx| {
+                        s.draft.asset_card.voice_default_delivery = val;
+                        tx.instant();
+                    }) as Box<dyn Fn(&mut Studio, &mut Tx)>,
+                )
+            })
+            .collect();
+            form = form
+                .child(chip_selector("默认发声形态", deliv_choices, inner))
+                .child(input_field(
+                    "asset-card-voice-preset",
+                    "音色标签（可选，仅作提示预填，不存服务密钥）",
+                    "如：暖声女中音 / 沉稳男声",
+                    &ed.voice_tts_preset,
+                    inner,
+                    |e| &mut e.voice_tts_preset,
+                ));
         }
         let stages: Vec<&Node> = s
             .board

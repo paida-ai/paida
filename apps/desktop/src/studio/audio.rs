@@ -271,7 +271,7 @@ impl AudioHost for Studio {
     }
 
     fn resolve_audio_path(&self, node_id: Id, asset_id: u64) -> Option<PathBuf> {
-        let asset = self.session.board.get(node_id)?.audio.as_ref()?;
+        let asset = self.session.board.project_node(node_id)?.audio.as_ref()?;
         if asset.id != asset_id {
             return None;
         }
@@ -365,8 +365,68 @@ impl Studio {
         self.audio.draft = None;
     }
 
-    pub(super) fn stop_audio_playback(&mut self) {
+    pub(in crate::studio) fn stop_audio_playback(&mut self) {
         feat::stop_playback(self);
+    }
+
+    pub(in crate::studio) fn is_auditioning_audio(
+        &self,
+        node_id: Id,
+        start_ms: Option<u32>,
+        end_ms: Option<u32>,
+        phone_filter: bool,
+    ) -> bool {
+        let Some(asset) = self
+            .session
+            .board
+            .project_node(node_id)
+            .and_then(|n| n.audio.as_ref())
+        else {
+            return false;
+        };
+        self.audio
+            .engine
+            .is_playing_range(node_id, asset.id, start_ms, end_ms, phone_filter)
+    }
+
+    pub(in crate::studio) fn toggle_audio_audition(
+        &mut self,
+        node_id: Id,
+        start_ms: Option<u32>,
+        end_ms: Option<u32>,
+        phone_filter: bool,
+    ) {
+        let Some(asset) = self
+            .session
+            .board
+            .project_node(node_id)
+            .and_then(|n| n.audio.as_ref())
+            .cloned()
+        else {
+            self.session.jobs.note("找不到可试听的音频素材");
+            return;
+        };
+        if self.audio.engine.is_playing_range(
+            node_id,
+            asset.id,
+            start_ms,
+            end_ms,
+            phone_filter,
+        ) {
+            feat::stop_playback(self);
+            return;
+        }
+        if let Err(err) = feat::play_range(
+            self,
+            node_id,
+            asset.id,
+            asset.duration_ms,
+            start_ms,
+            end_ms,
+            phone_filter,
+        ) {
+            self.session.jobs.note(err);
+        }
     }
 
     pub(super) fn retain_valid_audio(&mut self) {
@@ -381,7 +441,10 @@ impl Studio {
             self.audio.draft = None;
         }
         self.audio.engine.retain_valid(|target| {
-            let Some(asset) = board.get(target.node_id).and_then(|n| n.audio.as_ref()) else {
+            let Some(asset) = board
+                .project_node(target.node_id)
+                .and_then(|n| n.audio.as_ref())
+            else {
                 return false;
             };
             asset.id == target.asset_id

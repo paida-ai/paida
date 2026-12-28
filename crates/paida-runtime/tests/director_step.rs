@@ -83,7 +83,7 @@ fn tool_schemas_are_strict_and_minimal() {
         json!(["kind", "title", "prompt", "reference_ids"])
     );
     let props = &generation["properties"];
-    assert_eq!(props.as_object().unwrap().len(), 21);
+    assert_eq!(props.as_object().unwrap().len(), 23);
     for key in ["video_reference_ids", "audio_reference_ids"] {
         assert_eq!(props[key]["maxItems"], 3);
         assert_eq!(props[key]["uniqueItems"], true);
@@ -109,6 +109,11 @@ fn tool_schemas_are_strict_and_minimal() {
         props["motion_guidance"]["enum"],
         json!(["balanced", "semantic_only", "full"])
     );
+    assert_eq!(
+        props["performance_mode"]["enum"],
+        json!(["auto", "lip_sync", "voice_guide", "silent_listen", "ambient_only"])
+    );
+    assert_eq!(props["lip_sync_window"]["additionalProperties"], false);
     assert_eq!(props["negative_prompt"]["maxLength"], 2048);
     assert_eq!(props["no_onscreen_text"]["type"], "boolean");
     assert_eq!(props["shot_scale"]["maxLength"], 32);

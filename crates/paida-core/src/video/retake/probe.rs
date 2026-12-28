@@ -112,7 +112,7 @@ impl Video {
         compatible(&self.primaries, &other.primaries) && compatible(&self.transfer, &other.transfer)
     }
 
-    pub fn same_canvas(&self, other: &Video) -> bool {
+    pub fn same_picture(&self, other: &Video) -> bool {
         self.width == other.width
             && self.height == other.height
             && self.fps == other.fps
@@ -122,7 +122,10 @@ impl Video {
             && self.matrix == other.matrix
             && self.primaries == other.primaries
             && self.transfer == other.transfer
-            && self.audio_rate == other.audio_rate
+    }
+
+    pub fn same_canvas(&self, other: &Video) -> bool {
+        self.same_picture(other) && self.audio_rate == other.audio_rate
     }
 }
 

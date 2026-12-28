@@ -31,6 +31,7 @@ pub enum AudioPlayState {
 
 struct Loaded {
     target: AudioTarget,
+    range: Option<(Option<u32>, Option<u32>, bool)>,
     player: AudioClipPlayer,
     duration_ms: u64,
     state: AudioPlayState,
@@ -82,6 +83,11 @@ impl AudioEngine {
         }
     }
 
+    /// Switches playback to headless silent output (used by desktop UI tests).
+    pub fn set_silent_output(&mut self, silent: bool) {
+        self.silent_for_tests = silent;
+    }
+
     pub fn muted(&self) -> bool {
         self.muted
     }
@@ -90,10 +96,35 @@ impl AudioEngine {
         self.loaded.as_ref().map(|l| &l.target)
     }
 
+    pub fn active_range(&self) -> Option<(Option<u32>, Option<u32>, bool)> {
+        self.loaded.as_ref().and_then(|l| l.range)
+    }
+
     pub fn is_playing_asset(&self, node_id: u64, asset_id: u64) -> bool {
         self.loaded.as_ref().is_some_and(|l| {
             l.target.node_id == node_id
                 && l.target.asset_id == asset_id
+                && matches!(l.state, AudioPlayState::Playing)
+        })
+    }
+
+    pub fn is_playing_range(
+        &self,
+        node_id: u64,
+        asset_id: u64,
+        start_ms: Option<u32>,
+        end_ms: Option<u32>,
+        phone_filter: bool,
+    ) -> bool {
+        let want = if start_ms.is_none() && end_ms.is_none() && !phone_filter {
+            None
+        } else {
+            Some((start_ms, end_ms, phone_filter))
+        };
+        self.loaded.as_ref().is_some_and(|l| {
+            l.target.node_id == node_id
+                && l.target.asset_id == asset_id
+                && l.range == want
                 && matches!(l.state, AudioPlayState::Playing)
         })
     }
@@ -237,7 +268,10 @@ impl AudioEngine {
         duration_hint_ms: u64,
         waker: Option<Waker>,
     ) -> Result<&mut Loaded, String> {
-        let same = self.loaded.as_ref().is_some_and(|l| l.target == target);
+        let same = self
+            .loaded
+            .as_ref()
+            .is_some_and(|l| l.target == target && l.range.is_none());
         if same {
             return Ok(self.loaded.as_mut().unwrap());
         }
@@ -248,9 +282,8 @@ impl AudioEngine {
             return Err(msg.clone());
         }
         self.stop();
-        let clip = load_wav_checked(&target.path).map_err(|err| {
+        let clip = load_wav_checked(&target.path).inspect_err(|err| {
             self.error = Some((target.node_id, target.asset_id, err.clone()));
-            err
         })?;
         let duration_ms = (clip.duration().as_millis() as u64)
             .max(1)
@@ -273,6 +306,7 @@ impl AudioEngine {
         self.error = None;
         self.loaded = Some(Loaded {
             target,
+            range: None,
             player,
             duration_ms,
             state: AudioPlayState::Paused,
@@ -281,8 +315,70 @@ impl AudioEngine {
         Ok(self.loaded.as_mut().unwrap())
     }
 
+    /// Slices `[start_ms, end_ms)` in memory and optionally applies a 2nd-order
+    /// 300–3400 Hz telephony bandpass filter before playback.
+    pub fn play_range(
+        &mut self,
+        target: AudioTarget,
+        duration_hint_ms: u64,
+        start_ms: Option<u32>,
+        end_ms: Option<u32>,
+        phone_filter: bool,
+        waker: Option<Waker>,
+    ) -> Result<(), String> {
+        let range = if start_ms.is_none() && end_ms.is_none() && !phone_filter {
+            None
+        } else {
+            Some((start_ms, end_ms, phone_filter))
+        };
+        self.clear_error(target.node_id, target.asset_id);
+        self.stop();
+        let (clip, sliced_ms) = if let Some((s, e, phone)) = range {
+            crate::range::load_wav_range_checked(&target.path, s, e, phone).inspect_err(|err| {
+                self.error = Some((target.node_id, target.asset_id, err.clone()));
+            })?
+        } else {
+            let clip = load_wav_checked(&target.path).inspect_err(|err| {
+                self.error = Some((target.node_id, target.asset_id, err.clone()));
+            })?;
+            let ms = (clip.duration().as_millis() as u64)
+                .max(1)
+                .max(duration_hint_ms.min(10 * 60 * 1000));
+            (clip, ms)
+        };
+        let player = if self.silent_for_tests {
+            AudioClipPlayer::open_silent(clip)
+        } else {
+            AudioClipPlayer::open(clip)
+        }
+        .map_err(|err| {
+            let msg = format_output_error(err);
+            self.error = Some((target.node_id, target.asset_id, msg.clone()));
+            msg
+        })?;
+        player.set_looping(false);
+        player.set_muted(self.muted);
+        if let Some(w) = waker {
+            player.set_waker(w);
+        }
+        player.play();
+        self.error = None;
+        self.loaded = Some(Loaded {
+            target,
+            range,
+            player,
+            duration_ms: sliced_ms.max(1),
+            state: AudioPlayState::Playing,
+            last_pos_ms: 0,
+        });
+        Ok(())
+    }
+
     pub fn toggle(&mut self, target: AudioTarget, duration_hint_ms: u64, waker: Option<Waker>) {
-        let is_active = self.loaded.as_ref().is_some_and(|l| l.target == target);
+        let is_active = self
+            .loaded
+            .as_ref()
+            .is_some_and(|l| l.target == target && l.range.is_none());
         if is_active {
             let loaded = self.loaded.as_mut().unwrap();
             match loaded.state {
@@ -491,8 +587,7 @@ fn format_output_error(err: AudioOutputError) -> String {
     }
 }
 
-/// Strictly validates a local regular non-symlink WAV file before pure-Rust decoding.
-pub fn load_wav_checked(path: &Path) -> Result<AudioClip, String> {
+pub(crate) fn read_wav_bytes_checked(path: &Path) -> Result<Vec<u8>, String> {
     let meta = fs::symlink_metadata(path).map_err(|_| "音频文件不存在或无法读取".to_owned())?;
     if !meta.is_file() || meta.is_symlink() {
         return Err("音频文件必须是普通本地文件，不支持外部链接".into());
@@ -508,6 +603,12 @@ pub fn load_wav_checked(path: &Path) -> Result<AudioClip, String> {
     if bytes.len() as u64 > MAX_AUDIO_FILE_BYTES {
         return Err("音频文件超过 128 MiB 限制".into());
     }
+    Ok(bytes)
+}
+
+/// Strictly validates a local regular non-symlink WAV file before pure-Rust decoding.
+pub fn load_wav_checked(path: &Path) -> Result<AudioClip, String> {
+    let bytes = read_wav_bytes_checked(path)?;
     AudioClip::from_wav_bytes(&bytes).map_err(|err| format!("WAV 解码失败：{err}"))
 }
 

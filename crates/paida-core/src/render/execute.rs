@@ -62,6 +62,8 @@ impl Plan {
                 self.no_onscreen_text,
                 &self.options.shot_scale,
                 &self.image_roles,
+                self.options.performance_mode.filter(|m| !m.is_default()),
+                self.options.lip_sync_window,
             ),
             &self.options.text_reference_ids,
             &self.assets.source_fingerprints,
@@ -116,7 +118,7 @@ impl Plan {
             self.options.resolution.as_deref(),
             self.options.generate_audio,
         );
-        generation::workflow_idempotency_key_v2(
+        generation::workflow_idempotency_key_v3(
             &base,
             self.workflow.as_ref(),
             &self.assets.videos,
@@ -127,6 +129,8 @@ impl Plan {
             self.options.anchor_strength,
             self.options.motion_guidance,
             &self.image_roles,
+            self.options.performance_mode,
+            self.options.lip_sync_window,
         )
     }
 
@@ -214,6 +218,8 @@ impl Plan {
             anchor_strength: self.options.anchor_strength,
             motion_guidance: self.options.motion_guidance,
             image_roles: self.image_roles,
+            performance_mode: self.options.performance_mode,
+            lip_sync_window: self.options.lip_sync_window,
             idempotency_key: Some(idem_key),
         };
         let input = Input {

@@ -90,7 +90,14 @@ impl Studio {
                                 || !a.audio_reference_ids.is_empty()))
                             || a.first_frame_id.is_some()
                             || a.last_frame_id.is_some()
-                            || a.continuity_pack_id.is_some())
+                            || a.continuity_pack_id.is_some()
+                            || matches!(
+                                a.performance_mode,
+                                Some(
+                                    paida_generation::PerformanceMode::LipSync
+                                        | paida_generation::PerformanceMode::VoiceGuide
+                                )
+                            ))
             );
         let access = Access {
             write: true,

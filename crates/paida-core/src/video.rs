@@ -1,11 +1,18 @@
+mod dialogue_mix;
+pub(crate) mod packet_verify;
 mod recut;
 mod retake;
 mod timeline;
+pub(crate) use dialogue_mix::DialogueMixResult;
+pub use dialogue_mix::{
+    DIALOGUE_MIX_SAMPLE_RATE, DialogueMix, DialogueMixLineRecord, DialogueMixRecord,
+};
 pub(crate) use recut::RecutResult;
 pub use recut::{Recut, RecutRecord, RecutSource, RecutSpan, probe_recut_source};
 pub(crate) use retake::RetakeResult;
 pub use retake::{
-    Retake, RetakeFit, RetakeRecord, RetakeSource, probe_retake_cached, probe_retake_source,
+    Retake, RetakeAudioMode, RetakeFit, RetakeRecord, RetakeSource, probe_retake_cached,
+    probe_retake_source,
 };
 pub(crate) use timeline::TimelineResult;
 pub use timeline::{TimelineAspect, TimelineExport, timeline_export_available};
@@ -32,6 +39,9 @@ pub struct Clip {
     /// Relative frame bounds and original/insert references for a non-destructive retake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retake: Option<Box<RetakeRecord>>,
+    /// Immutable record for a local 48 kHz sample-accurate dialogue mix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialogue_mix: Option<Box<DialogueMixRecord>>,
 }
 impl Clip {
     pub fn poster(&self) -> PathBuf {
@@ -48,6 +58,7 @@ impl Clip {
             generation: None,
             recut: None,
             retake: None,
+            dialogue_mix: None,
         }
     }
 }

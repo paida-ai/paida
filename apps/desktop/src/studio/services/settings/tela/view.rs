@@ -423,7 +423,13 @@ fn refs(f: &Form, e: &Editor, w: f32, managed: bool) -> El {
                     },
                 ));
             }
-            body = body.child(option_row("参考音频用途", w, group));
+            body = body.child(option_row("参考音频用途", w, group)).child(
+                note(
+                    "镜头在画布选择口型同步、音色引导或闭嘴聆听时，优先按镜头意图自动映射音频协议。",
+                    w,
+                )
+                .key("cfg-tela-dialogue-note"),
+            );
         }
     }
     body.child(divider(w))

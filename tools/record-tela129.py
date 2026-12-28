@@ -165,7 +165,19 @@ class Listener:
             check(isinstance(rows, list) and len(rows) == count, f"wrong {field} count")
             mime = {"videos": "video/mp4", "audios": "audio/wav"}.get(field, "image/png")
             for value in rows:
-                header, data = value.split(",", 1)
+                if field == "videos":
+                    check(
+                        isinstance(value, dict)
+                        and set(value) == {"data", "size"}
+                        and value["size"] == "0.23mp"
+                        and isinstance(value["data"], str),
+                        f"bad {field} object input",
+                    )
+                    uri = value["data"]
+                else:
+                    check(isinstance(value, str), f"bad {field} string input")
+                    uri = value
+                header, data = uri.split(",", 1)
                 raw = base64.b64decode(data, validate=True)
                 check(header == f"data:{mime};base64" and len(raw) > 64, f"bad {field} input")
                 if field == "videos":

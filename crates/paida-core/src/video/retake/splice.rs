@@ -88,6 +88,7 @@ fn assemble_chunks(
     patch: &Temp,
     edit: &Retake,
     base: &Video,
+    spliced_audio: Option<&Temp>,
     stop: &AtomicBool,
 ) -> Result<Temp> {
     // Remove audio and edit lists from the temporary picture copy to keep the
@@ -157,7 +158,11 @@ fn assemble_chunks(
         "-i",
     ])
     .arg(list.name_in(dir)?);
-    probe::mov(&mut cmd, &input.path()?);
+    if let Some(pcm) = spliced_audio {
+        render::add_spliced_audio_input(&mut cmd, pcm)?;
+    } else {
+        probe::mov(&mut cmd, &input.path()?);
+    }
     cmd.args([
         "-map",
         "0:v:0",
@@ -166,12 +171,17 @@ fn assemble_chunks(
         "-video_track_timescale",
         &base.clock.to_string(),
     ]);
-    render::map_audio(&mut cmd, base);
+    if spliced_audio.is_some() {
+        render::map_spliced_audio(&mut cmd, 1);
+    } else {
+        render::map_audio(&mut cmd, base);
+    }
     let output = dir.file("mp4")?;
     render::run(&mut cmd, &output, stop)?;
     Ok(output)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn try_copy(
     dir: &Scratch,
     input: &Temp,
@@ -179,6 +189,7 @@ pub(super) fn try_copy(
     edit: &Retake,
     base: &Video,
     filter: &str,
+    spliced_audio: Option<&Temp>,
     stop: &AtomicBool,
 ) -> Option<Temp> {
     if base.b_frames || base.full || (edit.start == 0 && edit.end == base.frames) {
@@ -194,7 +205,7 @@ pub(super) fn try_copy(
     if before.decoder != middle.decoder {
         return None;
     }
-    let output = assemble_chunks(dir, input, &encoded, edit, base, stop).ok()?;
+    let output = assemble_chunks(dir, input, &encoded, edit, base, spliced_audio, stop).ok()?;
     let after = pictures(&output.path().ok()?, base, base.frames, stop)?;
     if after.decoder != before.decoder
         || after.packets[..a] != before.packets[..a]

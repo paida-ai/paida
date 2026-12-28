@@ -100,11 +100,28 @@ impl Studio {
         prefs.negative_prompt = v.negative_prompt.clone();
         prefs.no_onscreen_text = v.no_onscreen_text;
         prefs.shot_scale = v.shot_scale;
+        prefs.performance_mode = v.performance_mode.filter(|m| !m.is_default());
+        prefs.lip_sync_window = if prefs.performance_mode
+            == Some(paida_generation::PerformanceMode::LipSync)
+        {
+            v.lip_sync_window
+        } else {
+            None
+        };
+        let win = prefs.lip_sync_window;
         prefs.count = 1;
         if self.draft.owner == Some(id) {
             let next_neg = v.negative_prompt.as_deref().unwrap_or("");
             if self.draft.negative_prompt_edit.text != next_neg {
                 self.draft.negative_prompt_edit = rune::TextEdit::new(next_neg);
+            }
+            let ns = win.map(|w| w.start_ms.to_string()).unwrap_or_default();
+            let ne = win.map(|w| w.end_ms.to_string()).unwrap_or_default();
+            if self.draft.lip_sync_start_edit.text != ns {
+                self.draft.lip_sync_start_edit = rune::TextEdit::new(&ns);
+            }
+            if self.draft.lip_sync_end_edit.text != ne {
+                self.draft.lip_sync_end_edit = rune::TextEdit::new(&ne);
             }
         }
     }
@@ -167,6 +184,8 @@ impl Studio {
             no_onscreen_text: prefs.no_onscreen_text,
             negative_prompt: prefs.negative_prompt.clone(),
             shot_scale: prefs.shot_scale.clone(),
+            performance_mode: prefs.performance_mode,
+            lip_sync_window: prefs.lip_sync_window,
             ..Default::default()
         };
         let (mut next, text) = prefs

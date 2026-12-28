@@ -188,6 +188,17 @@ fn validate_counts(
             return Err("当前工作流不支持调节起收幅保护力度".into());
         }
     }
+    let mode = extras.performance_mode.unwrap_or(PerformanceMode::Auto);
+    if let Some(window) = extras.lip_sync_window {
+        validate_lip_sync_window(window)?;
+        if mode != PerformanceMode::LipSync {
+            return Err("局部口型同步区间仅在口型同步模式下有效".into());
+        }
+        return Err("当前 ComfyUI 工作流不支持局部口型同步区间".into());
+    }
+    if !cap.video() && mode != PerformanceMode::Auto {
+        return Err("对白与口型表演模式仅支持视频生成".into());
+    }
     let first = usize::from(has_first);
     let last = usize::from(has_last);
     let images = count
@@ -208,6 +219,57 @@ fn validate_counts(
     }
     if cap != Capability::ReferenceToVideo && (videos > 0 || audios > 0) {
         return Err("视频和音频素材只可用于全能参考模式".into());
+    }
+    let audio_slots = layout
+        .slots
+        .iter()
+        .filter(|s| s.kind == SlotKind::Audio)
+        .count();
+    match mode {
+        PerformanceMode::Auto => {}
+        PerformanceMode::LipSync => {
+            if cap != Capability::ReferenceToVideo || audio_slots == 0 {
+                return Err("当前工作流未配置音频参考槽位，不支持口型同步".into());
+            }
+            if wf.audio == AudioControl::Unsupported || extras.generate_audio == Some(false) {
+                return Err("当前工作流不支持开启视频声音，无法执行口型同步".into());
+            }
+            if audios != 1 {
+                return Err("口型同步模式必须且只能提供 1 段音频参考".into());
+            }
+        }
+        PerformanceMode::VoiceGuide => {
+            if cap != Capability::ReferenceToVideo || audio_slots == 0 {
+                return Err("当前工作流未配置音频参考槽位，不支持音色引导".into());
+            }
+            if wf.audio == AudioControl::Unsupported || extras.generate_audio == Some(false) {
+                return Err("当前工作流不支持开启视频声音，无法执行音色引导".into());
+            }
+            if audios == 0 {
+                return Err("音色引导模式至少需要 1 段音频参考".into());
+            }
+            if audios > audio_slots {
+                return Err(format!(
+                    "当前工作流仅有 {audio_slots} 个音频槽位，无法承载 {audios} 段音色引导音频"
+                ));
+            }
+        }
+        PerformanceMode::SilentListen => {
+            if audios > 0 {
+                return Err("闭嘴聆听模式禁止上传参考音频".into());
+            }
+            if extras.generate_audio == Some(true) {
+                return Err("闭嘴聆听模式不能开启视频声音".into());
+            }
+            if wf.audio == AudioControl::AlwaysOn {
+                return Err("当前工作流固定开启视频声音，不支持闭嘴聆听静音模式".into());
+            }
+        }
+        PerformanceMode::AmbientOnly => {
+            if audios > 0 {
+                return Err("纯环境模式不能上传参考音频".into());
+            }
+        }
     }
     if let Some(guidance) = extras.motion_guidance {
         if cap != Capability::ReferenceToVideo || videos == 0 {
@@ -372,7 +434,17 @@ impl WorkflowPreset {
                 .ok_or(error)?,
             );
         }
-        let generate_audio = self.audio_plan(extras.generate_audio)?;
+        let mode = extras.performance_mode.unwrap_or(PerformanceMode::Auto);
+        let audio_request = match (self.audio, mode, extras.generate_audio) {
+            (AudioControl::Toggle, PerformanceMode::SilentListen, None) => Some(false),
+            (
+                AudioControl::Toggle,
+                PerformanceMode::LipSync | PerformanceMode::VoiceGuide,
+                None,
+            ) => Some(true),
+            (_, _, req) => req,
+        };
+        let generate_audio = self.audio_plan(audio_request)?;
         let selection = self.selection();
         // Kept for decoding historical receipts. Private values are taken
         // directly from the approved catalogue entry only at dispatch.
@@ -414,6 +486,8 @@ impl WorkflowPreset {
             aspect_ratio: format.map(|f| f.ratio.clone()),
             generate_audio,
             reference_audio_use: None,
+            performance_mode: (!mode.is_default()).then_some(mode),
+            lip_sync_window: None,
             anchored_reference: self.capability == Capability::ReferenceToVideo
                 && extras.first_frame.is_some(),
             anchor_strength: extras.anchor_strength,

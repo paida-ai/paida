@@ -5,6 +5,10 @@ mod analysis;
 mod consistency;
 #[path = "workflows/consistency_adapters.rs"]
 mod consistency_adapters;
+#[path = "workflows/dialogue.rs"]
+mod dialogue;
+#[path = "workflows/dialogue_adapters.rs"]
+mod dialogue_adapters;
 #[path = "workflows/fixtures.rs"]
 mod fixtures;
 #[path = "workflows/h3.rs"]

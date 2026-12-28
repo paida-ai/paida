@@ -34,7 +34,7 @@ impl Probe {
 }
 
 impl Review {
-    pub(in crate::studio::services) fn waiting(&self) -> bool {
+    pub(in crate::studio) fn waiting(&self) -> bool {
         self.probe.accept || self.probe.queued.is_some()
     }
 

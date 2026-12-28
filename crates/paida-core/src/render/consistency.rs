@@ -6,8 +6,8 @@ use crate::{
     canvas::{AssetRole, Id, Kind},
     continuity::{ContinuityPack, ContinuityTrace, MAX_SAFE_ID, validate_safe_line},
     generation::{
-        Capability, Driver, MAX_MEDIA_PROMPT_BYTES, MAX_NEGATIVE_PROMPT_BYTES, Profile,
-        RefImageRole, validate_negative_prompt,
+        Capability, Driver, MAX_MEDIA_PROMPT_BYTES, MAX_NEGATIVE_PROMPT_BYTES, PerformanceMode,
+        Profile, RefImageRole, validate_negative_prompt,
     },
     session::Result,
     stage::check_safe_existing_file,
@@ -63,6 +63,7 @@ const REVERSE_TEXT_PHRASES: &[&str] = &[
 ];
 
 pub(super) struct ResolvedInputs {
+    pub target_node_id: Id,
     pub originals: Vec<(Id, PathBuf)>,
     pub roles: Vec<RefImageRole>,
     pub pack: Option<ContinuityPack>,
@@ -129,6 +130,9 @@ impl Session {
             }
             if options.motion_guidance.is_some() {
                 return Err("动作视频引导模式仅适用于视频节点".into());
+            }
+            if options.performance_mode.is_some() || options.lip_sync_window.is_some() {
+                return Err("对白表演与口型同步参数仅适用于视频节点".into());
             }
         }
         if options.last_frame_id.is_some() && options.first_frame_id.is_none() {
@@ -302,6 +306,7 @@ impl Session {
         )?;
 
         Ok(ResolvedInputs {
+            target_node_id: target,
             originals,
             roles,
             pack,
@@ -403,6 +408,27 @@ impl Session {
             preamble_lines.push(format!("景别：{scale}"));
         }
 
+        let (supports_neg, cfg_inactive_tela) = model_negative_support(
+            profile,
+            active_model,
+            cap,
+            total_images,
+            video_count,
+            audio_count,
+        );
+        let dlg = super::dialogue_compile::compile_dialogue(
+            self,
+            resolved.target_node_id,
+            resolved,
+            options,
+            use_picture_tags,
+            audio_count,
+            supports_neg,
+            cfg_inactive_tela,
+        )?;
+        preamble_lines.extend(dlg.preamble_lines);
+        warnings.extend(dlg.warnings);
+
         // 2. Anti-text Defense A (sanitize outgoing wire prompt, never node.prompt).
         let mut body = base_wire_prompt;
         if resolved.no_onscreen_text {
@@ -413,7 +439,10 @@ impl Session {
                         .into(),
                 );
             }
-            if options.generate_audio == Some(false) && contains_dialogue_quotes(&cleaned) {
+            if (options.generate_audio == Some(false)
+                || options.performance_mode == Some(PerformanceMode::SilentListen))
+                && contains_dialogue_quotes(&cleaned)
+            {
                 warnings.push(
                     "当前镜头为静音模式但提示词包含引号对白，模型可能将对白渲染为画内字幕；建议改为动作神态描述"
                         .into(),
@@ -431,11 +460,28 @@ impl Session {
             }
         }
         wire_prompt.push_str(&body);
-        if resolved.no_onscreen_text && !wire_prompt.contains(CLEAN_PHOTOGRAPHY_DIRECTIVE) {
+        if let Some(directive) = dlg.trailing_directive
+            && !wire_prompt.contains(directive)
+        {
             if !wire_prompt.trim().is_empty() {
                 wire_prompt.push('\n');
             }
-            wire_prompt.push_str(CLEAN_PHOTOGRAPHY_DIRECTIVE);
+            wire_prompt.push_str(directive);
+        }
+        let spoken_mode = matches!(
+            options.performance_mode,
+            Some(PerformanceMode::LipSync | PerformanceMode::VoiceGuide)
+        );
+        let clean_directive = if spoken_mode {
+            super::dialogue_compile::CLEAN_SPOKEN_DIRECTIVE
+        } else {
+            CLEAN_PHOTOGRAPHY_DIRECTIVE
+        };
+        if resolved.no_onscreen_text && !wire_prompt.contains(clean_directive) {
+            if !wire_prompt.trim().is_empty() {
+                wire_prompt.push('\n');
+            }
+            wire_prompt.push_str(clean_directive);
         }
         if wire_prompt.len() > MAX_MEDIA_PROMPT_BYTES {
             return Err(format!(
@@ -443,16 +489,8 @@ impl Session {
             ));
         }
 
-        // 3. Anti-text Defense B (negative prompt merging with honest capability check).
-        let (supports_neg, cfg_inactive_tela) = model_negative_support(
-            profile,
-            active_model,
-            cap,
-            total_images,
-            video_count,
-            audio_count,
-        );
-        let wire_negative_prompt = if resolved.no_onscreen_text {
+        // 3. Anti-text & Anti-mouth-speaking Defense B (negative prompt merging).
+        let base_neg = if resolved.no_onscreen_text {
             if supports_neg {
                 merge_negative_parts(
                     Some(ANTI_TEXT_NEGATIVE_BASELINE),
@@ -467,7 +505,15 @@ impl Session {
         } else {
             resolved.explicit_negative_prompt.clone()
         };
-        if wire_negative_prompt.is_some() && cfg_inactive_tela {
+        let wire_negative_prompt = merge_negative_parts(
+            base_neg.as_deref(),
+            dlg.extra_negative,
+            None,
+        )?;
+        if wire_negative_prompt.is_some()
+            && cfg_inactive_tela
+            && options.performance_mode != Some(PerformanceMode::SilentListen)
+        {
             warnings.push(
                 "已发送负向提示词，但当前 Tela 模型未开启 CFG > 1.0，负向引导尚未激活（可在模型设置中调整）"
                     .into(),
@@ -518,6 +564,9 @@ impl Session {
             no_onscreen_text: resolved.no_onscreen_text,
             negative_prompt: resolved.explicit_negative_prompt.clone(),
             stage_snapshot_id,
+            performance_mode: options.performance_mode.filter(|m| !m.is_default()),
+            lip_sync_window: options.lip_sync_window,
+            dialogue_line_ids: dlg.active_line_ids,
         };
         let trace = (!trace.is_empty()).then(|| Box::new(trace));
 

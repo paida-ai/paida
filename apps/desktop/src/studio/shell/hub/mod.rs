@@ -199,10 +199,13 @@ impl Studio {
         tx.instant();
     }
     pub(in crate::studio) fn writing_field(&self, tx: &Tx) -> bool {
-        matches!(
-            tx.focused(),
-            Some("idea" | "director-input" | "drama-idea" | "script-field")
-        )
+        tx.focused().is_some_and(|key| {
+            matches!(key, "idea" | "director-input" | "drama-idea" | "script-field" | "shot-negative-prompt")
+                || key.starts_with("dialogue-line-")
+                || key.starts_with("shot-lip-window-")
+                || key.starts_with("asset-card-")
+                || key.starts_with("asset-variant-")
+        })
     }
 }
 pub(super) fn send(key: &str, title: &str, ready: bool, source: Source) -> El {

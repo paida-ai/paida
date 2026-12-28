@@ -3,6 +3,7 @@
 //! display and preparation time and never materialized in the editable draft.
 pub(in crate::studio) mod continuity;
 mod controls;
+pub(in crate::studio) mod dialogue;
 #[cfg(test)]
 pub(in crate::studio) mod fixtures;
 mod wire;
@@ -161,6 +162,22 @@ fn conflict(t: &ShotParameters, spec: &CreationSpec) -> Option<&'static str> {
             }))
     {
         return Some("原复拍参数不适用于当前模型");
+    }
+    if let Some(mode) = t.performance_mode.filter(|m| !m.is_default()) {
+        match mode {
+            paida_generation::PerformanceMode::LipSync if !spec.supports_lip_sync => {
+                return Some("当前模型不支持口型同步模式");
+            }
+            paida_generation::PerformanceMode::LipSync
+                if t.lip_sync_window.is_some() && !spec.supports_lip_sync_window =>
+            {
+                return Some("当前模型不支持局部时段锁口型");
+            }
+            paida_generation::PerformanceMode::VoiceGuide if !spec.supports_voice_guide => {
+                return Some("当前模型不支持音色引导模式");
+            }
+            _ => {}
+        }
     }
     None
 }
@@ -357,6 +374,21 @@ pub(in crate::studio) fn plan_lines(plan: &WorkflowPlan) -> Vec<String> {
         extra.push("CFG 负向引导已开");
     } else if plan.negative_prompt_active {
         extra.push("已附负向词（未开 CFG）");
+    }
+    if let Some(mode) = plan.performance_mode.filter(|m| !m.is_default()) {
+        let perf = match (mode, plan.lip_sync_window) {
+            (paida_generation::PerformanceMode::LipSync, Some(w)) => {
+                format!("口型同步 {}–{} ms", w.start_ms, w.end_ms)
+            }
+            (paida_generation::PerformanceMode::LipSync, None) => "口型同步".into(),
+            (paida_generation::PerformanceMode::VoiceGuide, _) => "音色引导".into(),
+            (paida_generation::PerformanceMode::SilentListen, _) => "闭嘴聆听（不传画外音）".into(),
+            (paida_generation::PerformanceMode::AmbientOnly, _) => "纯环境无对白".into(),
+            (paida_generation::PerformanceMode::Auto, _) => String::new(),
+        };
+        if !perf.is_empty() {
+            lines.push(format!("对白表演：{perf}"));
+        }
     }
     if !extra.is_empty() {
         lines.push(extra.join(" · "));

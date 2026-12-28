@@ -31,9 +31,6 @@ impl TelaModel {
             return Err("此模型固定为静音视频，无法使用音频参考".into());
         }
         if im > max_im || vid > max_vid || aud > max_aud {
-            if self.force_reference_audio && aud > 1 {
-                return Err("原声锁定仅支持 1 段音频，请调整模型设置或移除多余声音".into());
-            }
             return Err(format!(
                 "超出所选模型的参考上限，最多 {max_im} 张图片、{max_vid} 段视频、{max_aud} 段音频"
             ));
@@ -101,7 +98,7 @@ impl TelaModel {
                 ));
             }
         }
-        let [max_images, max_videos, _] = self.limits(p, m);
+        let [max_images, max_videos, max_audios] = self.limits(p, m);
         let supports_anchored_reference =
             cap == Capability::ReferenceToVideo && max_images >= 1;
         let supports_anchor_strength = matches!(
@@ -110,6 +107,9 @@ impl TelaModel {
         ) || supports_anchored_reference;
         let supports_motion_guidance =
             cap == Capability::ReferenceToVideo && max_videos >= 1;
+        let supports_audio_dialogue = cap == Capability::ReferenceToVideo
+            && audio != AudioControl::Unsupported
+            && max_audios >= 1;
         let mut spec = CreationSpec {
             capability: cap,
             dimensions: Some(formats[0].dimensions()),
@@ -126,6 +126,9 @@ impl TelaModel {
             supports_negative_prompt: true,
             supports_anchor_strength,
             supports_motion_guidance,
+            supports_lip_sync: supports_audio_dialogue,
+            supports_lip_sync_window: supports_audio_dialogue,
+            supports_voice_guide: supports_audio_dialogue,
             cfg_active: self.cfg_active(),
         };
         spec.apply_model_limits(m)?;
@@ -284,6 +287,57 @@ pub(crate) fn resolve(
     {
         return Err("动作视频引导模式仅在携带参考视频时有效".into());
     }
+    let mode = extra.performance_mode.unwrap_or(PerformanceMode::Auto);
+    let lip_sync_window = match extra.lip_sync_window {
+        Some(window) => {
+            if mode != PerformanceMode::LipSync {
+                return Err("局部口型同步区间仅在口型同步模式下有效".into());
+            }
+            Some(validate_lip_sync_window(window)?)
+        }
+        None => None,
+    };
+    if !cap.video() && mode != PerformanceMode::Auto {
+        return Err("对白与口型表演模式仅支持视频生成".into());
+    }
+    match mode {
+        PerformanceMode::Auto => {}
+        PerformanceMode::LipSync => {
+            if cap != Capability::ReferenceToVideo {
+                return Err("口型同步模式需要使用全能参考并绑定 1 段音频".into());
+            }
+            if extra.generate_audio == Some(false) {
+                return Err("口型同步模式不能关闭视频声音".into());
+            }
+            if extra.audios.len() != 1 {
+                return Err("口型同步模式必须且只能提供 1 段音频参考".into());
+            }
+        }
+        PerformanceMode::VoiceGuide => {
+            if cap != Capability::ReferenceToVideo {
+                return Err("音色引导模式需要使用全能参考并绑定音频参考".into());
+            }
+            if extra.generate_audio == Some(false) {
+                return Err("音色引导模式不能关闭视频声音".into());
+            }
+            if extra.audios.is_empty() {
+                return Err("音色引导模式至少需要 1 段音频参考".into());
+            }
+        }
+        PerformanceMode::SilentListen => {
+            if !extra.audios.is_empty() {
+                return Err("闭嘴聆听模式禁止上传参考音频，请勿将画外或电话人声发往视频模型".into());
+            }
+            if extra.generate_audio == Some(true) {
+                return Err("闭嘴聆听模式必须静音，不能开启视频声音".into());
+            }
+        }
+        PerformanceMode::AmbientOnly => {
+            if !extra.audios.is_empty() {
+                return Err("纯环境模式不能上传参考音频".into());
+            }
+        }
+    }
     let images = count
         .checked_add(usize::from(has_first) + usize::from(has_last))
         .ok_or("参考图片数量超出限制")?;
@@ -307,8 +361,50 @@ pub(crate) fn resolve(
         }
         None
     };
+    let frames = seconds.map(TelaModel::frames);
     model.check_workflow_output(cap, seconds, Some(format))?;
-    let generate_audio = mapping.output_audio(&spec, extra.generate_audio, extra.audios.len())?;
+    let (generate_audio, reference_audio_use) = match mode {
+        PerformanceMode::Auto => {
+            if mapping.force_reference_audio && extra.audios.len() > 1 {
+                return Err("原声锁定仅支持 1 段音频，请改用音色引导模式、调整模型设置或移除多余声音".into());
+            }
+            let ga = mapping.output_audio(&spec, extra.generate_audio, extra.audios.len())?;
+            let audio_use = (!extra.audios.is_empty()).then_some(
+                if mapping.force_reference_audio {
+                    ReferenceAudioUse::Soundtrack
+                } else {
+                    ReferenceAudioUse::Guide
+                },
+            );
+            (ga, audio_use)
+        }
+        PerformanceMode::LipSync => {
+            if spec.audio == AudioControl::Unsupported {
+                return Err("此模型固定为静音视频，不支持口型同步".into());
+            }
+            if let Some(window) = lip_sync_window {
+                let total_frames = frames.ok_or("请指定视频时长")?;
+                let duration_ms = u64::from(total_frames) * 1000 / u64::from(TelaModel::FPS);
+                if u64::from(window.start_ms) >= duration_ms {
+                    return Err("局部口型同步起始时间超出视频时长".into());
+                }
+            }
+            (Some(true), Some(ReferenceAudioUse::Soundtrack))
+        }
+        PerformanceMode::VoiceGuide => {
+            if spec.audio == AudioControl::Unsupported {
+                return Err("此模型固定为静音视频，不支持音色引导".into());
+            }
+            (Some(true), Some(ReferenceAudioUse::Guide))
+        }
+        PerformanceMode::SilentListen => {
+            if spec.audio == AudioControl::AlwaysOn {
+                return Err("当前模型固定开启视频声音，不支持闭嘴聆听静音模式".into());
+            }
+            (Some(false), None)
+        }
+        PerformanceMode::AmbientOnly => (mapping.output_audio(&spec, extra.generate_audio, 0)?, None),
+    };
     media::validate_tela_media(extra, false)?;
     for frame in [&extra.first_frame, &extra.last_frame]
         .into_iter()
@@ -336,18 +432,14 @@ pub(crate) fn resolve(
         capability: cap,
         dimensions: Some(format.dimensions()),
         seconds,
-        frames: seconds.map(TelaModel::frames),
+        frames,
         fps: spec.fps,
         resolution: Some(format.resolution.clone()),
         aspect_ratio: Some(format.ratio.clone()),
         generate_audio,
-        reference_audio_use: (!extra.audios.is_empty()).then_some(
-            if mapping.force_reference_audio {
-                ReferenceAudioUse::Soundtrack
-            } else {
-                ReferenceAudioUse::Guide
-            },
-        ),
+        reference_audio_use,
+        performance_mode: (!mode.is_default()).then_some(mode),
+        lip_sync_window,
         anchored_reference: cap == Capability::ReferenceToVideo && has_first,
         anchor_strength: extra.anchor_strength,
         motion_guidance: extra.motion_guidance,

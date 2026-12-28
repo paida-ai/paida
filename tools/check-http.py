@@ -13,7 +13,10 @@ import urllib.request
 service = __import__("check-service")
 expect = service.expect
 
-READ_ONLY_TOOLS = {"canvas_state", "node_get", "task_get", "task_list", "stage_get", "stage_catalog"}
+READ_ONLY_TOOLS = {
+    "canvas_state", "continuity_pack_list", "node_get", "stage_catalog",
+    "stage_get", "task_get", "task_list", "voice_cast_list",
+}
 
 
 class HTTP:
@@ -169,6 +172,10 @@ def verify_readonly(address, token):
         ("stage_create", {"position": [0, 0]}),
         ("stage_viewport", {"action": "status"}),
         ("stage_apply", {"node_id": 1, "ops": []}),
+        ("continuity_pack_create", {"name": "只读"}),
+        ("dialogue_track_update", {"node_id": 1}),
+        ("dialogue_prepare_audio", {"node_id": 1, "target_duration_ms": 1000}),
+        ("video_dialogue_mix", {"node_id": 1, "take_id": 1}),
     ]:
         c.rpc("tools/call", {"name": blocked, "arguments": payload}, unlisted=True)
         c.request(f"/v1/operations/{blocked}", payload, deny=422)
@@ -266,13 +273,13 @@ def main():
         expect(all(not n.startswith("director_") for n in write_names), write_names)
         expect("text_generate" not in write_names and "text_generation_status" not in write_names, write_names)
         expect({"audio_player", "stage_viewport"}.isdisjoint(write_names), write_names)
-        expect(write_count == 56, f"unexpected write tool count: {write_count}")
+        expect(write_count == 65, f"unexpected write tool count: {write_count}")
 
         ro_count = run_server(
             args.binary, project, [], env,
             lambda url: verify_readonly(url, token),
         )
-        expect(ro_count == 6, ro_count)
+        expect(ro_count == 8, ro_count)
 
         gen_env = dict(env)
         gen_env["PAIDA_GENERATION_CONFIG"] = str(write_dummy_gen_config(root))
@@ -287,12 +294,12 @@ def main():
         )
         expect(all(not n.startswith("director_") for n in gen_names), gen_names)
         expect("text_generate" not in gen_names and "text_generation_status" not in gen_names, gen_names)
-        expect(gen_count == 63, f"unexpected write+generation tool count: {gen_count}")
+        expect(gen_count == 72, f"unexpected write+generation tool count: {gen_count}")
 
         def verify_director(url):
             c = HTTP(url, token)
             schemas = c.initialize()
-            expect(len(schemas) == 73, f"unexpected director tool count: {len(schemas)}")
+            expect(len(schemas) == 82, f"unexpected director tool count: {len(schemas)}")
             expect(
                 {
                     "director_send",
@@ -317,8 +324,14 @@ def main():
             parameter_schema = json.dumps(plan_schema["properties"]["parameters"])
             expect("#/$defs/ShotParameters" in parameter_schema, "director bypasses shot parameters")
             expect(parameters["additionalProperties"] is False, "open parameter overrides")
-            expect(set(parameters["properties"]) == {"aspect_ratio", "resolution", "seconds", "generate_audio", "seed"},
-                   "unsupported director generation parameter override")
+            expect(
+                set(parameters["properties"]) == {
+                    "aspect_ratio", "resolution", "seconds", "generate_audio", "seed",
+                    "anchor_strength", "motion_guidance", "negative_prompt",
+                    "no_onscreen_text", "shot_scale", "performance_mode", "lip_sync_window",
+                },
+                "unsupported director generation parameter override",
+            )
             submit_schema = schemas["director_generation_submit"]
             expect(set(submit_schema["required"]) == set(proposal) | {"plan_id"},
                    "submission identity changed or requires an extra approval")
@@ -346,12 +359,12 @@ def main():
 
         media_flags = ["--write", "--read-media", "--allow-generation", "--allow-director"]
         media_count = run_server(args.binary, project, media_flags, gen_env, verify_media_director)
-        expect(media_count == (74, False), "unexpected director+media catalogue")
+        expect(media_count == (83, False), "unexpected director+media catalogue")
         copies = root / "copies"
         copies.mkdir()
         full_count = run_server(args.binary, project, media_flags + ["--copy-to", str(copies)],
                                 gen_env, verify_media_director)
-        expect(full_count == (75, True), "unexpected fully authorized headless catalogue")
+        expect(full_count == (84, True), "unexpected fully authorized headless catalogue")
 
         print(
             "Shared MCP/HTTP verified: readonly=", ro_count,

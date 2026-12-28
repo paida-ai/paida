@@ -24,6 +24,8 @@ const ALLOWED: &[&str] = &[
     "negative_prompt",
     "no_onscreen_text",
     "shot_scale",
+    "performance_mode",
+    "lip_sync_window",
     "target_node_id",
     "aspect_ratio",
     "resolution",
@@ -41,10 +43,13 @@ const VIDEO_ONLY: &[&str] = &[
     "last_frame_id",
     "anchor_strength",
     "motion_guidance",
+    "performance_mode",
+    "lip_sync_window",
 ];
 const MAX_REFS: usize = 8;
 const MAX_PROMPT: usize = 8192;
 const MAX_NEGATIVE_PROMPT: usize = 2048;
+const MAX_LIP_SYNC_WINDOW_MS: u64 = 600_000;
 // Match the serialized argument budget for a device-local conversation proposal.
 const MAX_ARGS: usize = 16 * 1024;
 
@@ -114,6 +119,20 @@ pub(super) fn tool() -> Value {
                     "type":"string", "minLength":1, "maxLength":32,
                     "description":"Optional shot framing scale label (e.g. 中景, 近景)."
                 },
+                "performance_mode":{
+                    "type":"string", "enum":["auto","lip_sync","voice_guide","silent_listen","ambient_only"],
+                    "description":"Video only. Dialogue performance and lip-sync mode."
+                },
+                "lip_sync_window":{
+                    "type":"object",
+                    "additionalProperties":false,
+                    "required":["start_ms","end_ms"],
+                    "properties":{
+                        "start_ms":{"type":"integer", "minimum":0, "maximum":599999},
+                        "end_ms":{"type":"integer", "minimum":1, "maximum":600000}
+                    },
+                    "description":"Video lip_sync mode only. Optional [start_ms, end_ms) lip-sync window in milliseconds."
+                },
                 "target_node_id":{
                     "type":"integer", "minimum":1, "maximum":MAX_NODE_ID,
                     "description":"An explicitly referenced empty target of matching kind, distinct from all input nodes. Omit to create a new node."
@@ -166,11 +185,14 @@ pub(super) fn validate(args: &Value) -> Result<(), String> {
         validate_ids(ids, "text_reference_ids", &mut seen)?;
     }
     let mut video_count = 0usize;
+    let mut audio_count = 0usize;
     for key in ["video_reference_ids", "audio_reference_ids"] {
         if let Some(ids) = obj.get(key) {
             let n = validate_ids(ids, key, &mut seen)?;
             if key == "video_reference_ids" {
                 video_count = n;
+            } else {
+                audio_count = n;
             }
             if n > 3 || (n > 0 && mode == Some("first_last_frame")) {
                 return Err("use at most 3 videos or audios in reference mode only".into());
@@ -254,6 +276,57 @@ pub(super) fn validate(args: &Value) -> Result<(), String> {
     if obj.get("generate_audio").is_some_and(|v| !v.is_boolean()) {
         return Err("generate_audio must be a boolean".into());
     }
+    let generate_audio = obj.get("generate_audio").and_then(Value::as_bool);
+    let perf_mode = if let Some(val) = obj.get("performance_mode") {
+        let Some(s) = val.as_str() else {
+            return Err("invalid performance_mode".into());
+        };
+        if !matches!(
+            s,
+            "auto" | "lip_sync" | "voice_guide" | "silent_listen" | "ambient_only"
+        ) {
+            return Err("invalid performance_mode".into());
+        }
+        Some(s)
+    } else {
+        None
+    };
+    if let Some(win) = obj.get("lip_sync_window") {
+        if perf_mode != Some("lip_sync") {
+            return Err("lip_sync_window requires performance_mode=lip_sync".into());
+        }
+        validate_lip_sync_window(win)?;
+    }
+    match perf_mode {
+        Some("lip_sync") => {
+            if mode == Some("first_last_frame") || audio_count != 1 {
+                return Err("lip_sync requires reference mode with exactly one audio_reference_id".into());
+            }
+            if generate_audio == Some(false) {
+                return Err("lip_sync cannot set generate_audio=false".into());
+            }
+        }
+        Some("voice_guide") => {
+            if mode == Some("first_last_frame") || audio_count == 0 {
+                return Err("voice_guide requires reference mode with at least one audio_reference_id".into());
+            }
+            if generate_audio == Some(false) {
+                return Err("voice_guide cannot set generate_audio=false".into());
+            }
+        }
+        Some("silent_listen") => {
+            if audio_count > 0 {
+                return Err("silent_listen cannot upload audio_reference_ids".into());
+            }
+            if generate_audio == Some(true) {
+                return Err("silent_listen cannot set generate_audio=true".into());
+            }
+        }
+        Some("ambient_only") if audio_count > 0 => {
+            return Err("ambient_only cannot upload audio_reference_ids".into());
+        }
+        _ => {}
+    }
     let encoded = serde_json::to_vec(args).map_err(|_| "invalid generation arguments")?;
     if encoded.len() > MAX_ARGS {
         return Err("generation arguments exceed 16384 UTF-8 bytes".into());
@@ -297,4 +370,26 @@ fn validate_ids(value: &Value, key: &str, seen: &mut BTreeSet<u64>) -> Result<us
         }
     }
     Ok(ids.len())
+}
+
+fn validate_lip_sync_window(value: &Value) -> Result<(), String> {
+    let obj = value
+        .as_object()
+        .ok_or("lip_sync_window must be an object")?;
+    validate_object_keys(
+        obj,
+        &["start_ms", "end_ms"],
+        &["start_ms", "end_ms"],
+        "lip_sync_window",
+    )?;
+    let start = obj["start_ms"]
+        .as_u64()
+        .ok_or("lip_sync_window.start_ms must be a non-negative integer")?;
+    let end = obj["end_ms"]
+        .as_u64()
+        .ok_or("lip_sync_window.end_ms must be a non-negative integer")?;
+    if start >= end || end > MAX_LIP_SYNC_WINDOW_MS {
+        return Err("lip_sync_window requires 0 <= start_ms < end_ms <= 600000".into());
+    }
+    Ok(())
 }

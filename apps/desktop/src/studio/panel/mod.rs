@@ -31,6 +31,7 @@ pub(super) enum NodePopover {
     Drama(drama::Menu),
     Character,
     AssetCard,
+    Dialogue,
     Params,
     VideoMode,
     FrameSlot(bool),
@@ -70,6 +71,8 @@ pub(in crate::studio) struct NodePrefs {
     pub negative_prompt: Option<String>,
     pub no_onscreen_text: Option<bool>,
     pub shot_scale: Option<String>,
+    pub performance_mode: Option<paida_generation::PerformanceMode>,
+    pub lip_sync_window: Option<paida_generation::LipSyncWindow>,
     pub audio_cap: Option<AudioCapabilityKind>,
     pub audio_voice: Option<String>,
     pub audio_seconds: Option<u32>,
@@ -95,7 +98,10 @@ pub(super) struct Draft {
     drama_origin: Option<drama::Menu>,
     character: drama::CharacterEditor,
     asset_card: drama::AssetCardEditor,
+    pub(in crate::studio::panel) dialogue: drama::DialogueEditor,
     pub(in crate::studio) negative_prompt_edit: TextEdit,
+    pub(in crate::studio) lip_sync_start_edit: TextEdit,
+    pub(in crate::studio) lip_sync_end_edit: TextEdit,
     pub(super) strength_open: bool,
     saved_prefs: HashMap<Id, NodePrefs>,
     changed_prefs: std::collections::BTreeSet<Id>,
@@ -155,11 +161,26 @@ impl Draft {
             drama_origin: None,
             character: Default::default(),
             asset_card: Default::default(),
+            dialogue: Default::default(),
             negative_prompt_edit: TextEdit::new(
                 id.and_then(|v| board.get(v))
                     .and_then(|n| n.shot.as_deref())
                     .and_then(|sh| sh.negative_prompt.as_deref())
                     .unwrap_or(""),
+            ),
+            lip_sync_start_edit: TextEdit::new(
+                id.and_then(|v| board.get(v))
+                    .and_then(|n| n.shot.as_deref())
+                    .and_then(|sh| sh.lip_sync_window)
+                    .map(|w| w.start_ms.to_string())
+                    .unwrap_or_default(),
+            ),
+            lip_sync_end_edit: TextEdit::new(
+                id.and_then(|v| board.get(v))
+                    .and_then(|n| n.shot.as_deref())
+                    .and_then(|sh| sh.lip_sync_window)
+                    .map(|w| w.end_ms.to_string())
+                    .unwrap_or_default(),
             ),
             strength_open: false,
             saved_prefs: persist::load(board),
@@ -181,6 +202,13 @@ impl Draft {
             .and_then(|p| p.negative_prompt.as_deref())
             .unwrap_or("");
         self.negative_prompt_edit = TextEdit::new(neg);
+        let win = id
+            .and_then(|v| self.saved_prefs.get(&v))
+            .and_then(|p| p.lip_sync_window);
+        self.lip_sync_start_edit =
+            TextEdit::new(win.map(|w| w.start_ms.to_string()).unwrap_or_default());
+        self.lip_sync_end_edit =
+            TextEdit::new(win.map(|w| w.end_ms.to_string()).unwrap_or_default());
         let text = id
             .and_then(|v| board.get(v))
             .map(|n| n.prompt.as_str())
@@ -215,6 +243,7 @@ impl Draft {
         self.drama_origin = None;
         self.character = Default::default();
         self.asset_card = Default::default();
+        self.dialogue = Default::default();
         self.popover = None;
         self.model_search = TextEdit::new("");
         self.duration_edit = None;
@@ -435,7 +464,10 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
     {
         return stage;
     }
-    if s.draft.popover == Some(NodePopover::AssetCard) {
+    if matches!(
+        s.draft.popover,
+        Some(NodePopover::AssetCard | NodePopover::Dialogue)
+    ) {
         let top_safe = if s.shell.enabled { 96. } else { 12. };
         let left_safe = if s.shell.enabled {
             s.shell.left(w) + 16.
@@ -443,9 +475,12 @@ pub(super) fn inspector(s: &Studio, w: f32, h: f32, mut stage: El, headers: &[[f
             12.
         };
         let bounds = [left_safe, top_safe, w - 12., h - 12.];
-        return stage
-            .child(popovers::dismiss(w, h))
-            .child(drama::asset_card_sheet(s, bounds));
+        let sheet = if s.draft.popover == Some(NodePopover::Dialogue) {
+            drama::dialogue_sheet(s, bounds)
+        } else {
+            drama::asset_card_sheet(s, bounds)
+        };
+        return stage.child(popovers::dismiss(w, h)).child(sheet);
     }
     if s.session.selected.len() >= 2 {
         return multi::toolbar(s, w, h, stage);

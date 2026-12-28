@@ -600,9 +600,11 @@ def check(command, root, server):
     with api.start(command, project, rights, device_env) as c:
         names = c.initialize()
         expected = set("""
-            audio_generate audio_plan canvas_apply_template canvas_batch canvas_redo canvas_select
+            asset_variant_create audio_generate audio_plan canvas_apply_template canvas_batch canvas_redo canvas_select
             canvas_create canvas_rename canvas_switch canvas_state canvas_undo canvas_view
-            canvas_pin canvas_move canvas_delete canvas_restore project_set_cut
+            canvas_pin canvas_move canvas_delete canvas_restore
+            continuity_pack_create continuity_pack_delete continuity_pack_list continuity_pack_update
+            dialogue_prepare_audio dialogue_track_update project_set_cut
             generation_plan generation_services group_update
             image_generate image_retouch media_import media_read media_upload node_create
             node_duplicate node_get node_resize node_update nodes_arrange nodes_clone nodes_connect
@@ -610,8 +612,8 @@ def check(command, root, server):
             panorama_capture panorama_create panorama_view project_rename project_save task_cancel
             stage_catalog stage_get stage_create stage_apply stage_import_model
             stage_snapshot_restore stage_capture stage_render_video
-            task_dismiss task_get task_list task_reconcile timeline_export video_choose video_generate video_recut
-            video_retake video_retake_prepare
+            task_dismiss task_get task_list task_reconcile timeline_export video_choose video_dialogue_mix
+            video_generate video_recut video_retake video_retake_prepare voice_cast_list
         """.split())
         if "--mcp-window" in command:
             expected.update({"video_player", "audio_player", "stage_viewport"})

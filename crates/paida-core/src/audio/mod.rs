@@ -17,8 +17,11 @@ use std::{
 };
 
 pub(crate) mod ambience;
+pub(crate) mod dialogue_render;
 mod jobs;
 mod normalize;
+pub use dialogue_render::DialoguePrepareAudio;
+pub(crate) use dialogue_render::DialogueAudioResult;
 pub use jobs::AudioOptions;
 pub(crate) use jobs::{AudioBinding, AudioOutcome, finalize_audio_bytes};
 pub(crate) use normalize::open_normalized_wav;

@@ -5,7 +5,8 @@ use super::{
     Capability, Dimensions, Input, Profile, RequestExtras, Result, generation, normalize_param,
 };
 use crate::generation::{
-    AnchorStrength, MotionGuidance, RefImageRole, validate_negative_prompt,
+    AnchorStrength, LipSyncWindow, MotionGuidance, PerformanceMode, RefImageRole,
+    validate_lip_sync_window, validate_negative_prompt,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,10 @@ pub struct ShotParameters {
     pub no_onscreen_text: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shot_scale: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::dialogue::is_default_performance_mode")]
+    pub performance_mode: Option<PerformanceMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lip_sync_window: Option<LipSyncWindow>,
 }
 
 impl From<&super::Options> for ShotParameters {
@@ -50,6 +55,8 @@ impl From<&super::Options> for ShotParameters {
             negative_prompt: input.negative_prompt.clone(),
             no_onscreen_text: input.no_onscreen_text,
             shot_scale: input.shot_scale.clone(),
+            performance_mode: input.performance_mode,
+            lip_sync_window: input.lip_sync_window,
         }
     }
 }
@@ -75,6 +82,10 @@ pub struct CreationRequest {
     pub anchor_strength: Option<AnchorStrength>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_guidance: Option<MotionGuidance>,
+    #[serde(default, skip_serializing_if = "crate::dialogue::is_default_performance_mode")]
+    pub performance_mode: Option<PerformanceMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lip_sync_window: Option<LipSyncWindow>,
 }
 
 /// The ordered stills (including the start in anchor mode) are provided by
@@ -109,6 +120,12 @@ impl CreationRequest {
         self.resolution = normalize_param(self.resolution.as_deref(), "分辨率档位", 64)?;
         self.negative_prompt =
             validate_negative_prompt(self.negative_prompt.as_deref())?.map(str::to_owned);
+        if let Some(win) = self.lip_sync_window {
+            if self.performance_mode != Some(PerformanceMode::LipSync) {
+                return Err("局部口型同步区间仅在「口型同步」模式下有效".into());
+            }
+            validate_lip_sync_window(win)?;
+        }
         // #16 memo: models that support motion guidance (e.g. Tela H3) default
         // reference videos to `Balanced` (0.23mp) so 3D white-model pre-vis
         // never pollutes textures unless the creator explicitly chooses `Full`.
@@ -142,6 +159,8 @@ impl CreationRequest {
             anchor_strength: self.anchor_strength,
             motion_guidance: self.motion_guidance,
             image_roles: media.image_roles,
+            performance_mode: self.performance_mode,
+            lip_sync_window: self.lip_sync_window,
             ..Default::default()
         };
         let mut workflow = generation::resolve_plan(
@@ -162,11 +181,15 @@ impl CreationRequest {
             self.generate_audio = plan.generate_audio;
             self.anchor_strength = plan.anchor_strength;
             self.motion_guidance = plan.motion_guidance;
+            self.performance_mode = plan.performance_mode;
+            self.lip_sync_window = plan.lip_sync_window;
             extras.aspect_ratio = self.aspect_ratio.clone();
             extras.resolution = self.resolution.clone();
             extras.generate_audio = self.generate_audio;
             extras.anchor_strength = self.anchor_strength;
             extras.motion_guidance = self.motion_guidance;
+            extras.performance_mode = self.performance_mode;
+            extras.lip_sync_window = self.lip_sync_window;
             // The only place a newly prepared shot acquires a routing pin.
             // This value comes from the local, trusted model catalogue.
             extras.flow = Some(plan.selection.clone());

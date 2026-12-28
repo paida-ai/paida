@@ -171,6 +171,8 @@ fn creation_request(
         negative_prompt: None,
         anchor_strength: None,
         motion_guidance: None,
+        performance_mode: None,
+        lip_sync_window: None,
     }
 }
 

@@ -32,6 +32,12 @@ pub struct CreationSpec {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_motion_guidance: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_lip_sync: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_lip_sync_window: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_voice_guide: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cfg_active: bool,
 }
 
@@ -150,6 +156,9 @@ impl WorkflowPreset {
         });
         let supports_anchored_reference = self.capability == Capability::ReferenceToVideo
             && slots.iter().any(|s| s.kind == SlotKind::First);
+        let has_audio_slot = self.capability == Capability::ReferenceToVideo
+            && self.audio != AudioControl::Unsupported
+            && slots.iter().any(|s| s.kind == SlotKind::Audio);
         let supports_negative_prompt = self.workflow.as_ref().is_some_and(|w| {
             w.bindings.contains_key("negative_prompt")
                 || graph::active(w, self.capability)
@@ -178,6 +187,9 @@ impl WorkflowPreset {
             supports_negative_prompt,
             supports_anchor_strength: false,
             supports_motion_guidance: false,
+            supports_lip_sync: has_audio_slot,
+            supports_lip_sync_window: false,
+            supports_voice_guide: has_audio_slot,
             cfg_active: false,
         }
     }
@@ -311,6 +323,12 @@ impl Profile {
         });
         spec.supports_anchored_reference = spec.capability == Capability::ReferenceToVideo
             && spec.slots.iter().any(|s| s.kind == SlotKind::First);
+        let has_audio_slot = spec.capability == Capability::ReferenceToVideo
+            && spec.audio != AudioControl::Unsupported
+            && spec.slots.iter().any(|s| s.kind == SlotKind::Audio);
+        spec.supports_lip_sync = has_audio_slot;
+        spec.supports_lip_sync_window = false;
+        spec.supports_voice_guide = has_audio_slot;
         Ok(spec)
     }
 

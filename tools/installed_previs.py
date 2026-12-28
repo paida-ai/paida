@@ -220,8 +220,13 @@ def check_previs(binary: Path) -> dict:
                     "Recut did not append to the original node")
             api.call("project_save")
         with START(cmd, project, [], isolated_env(base, host=base / "viewer")) as api:
-            require(api.initialize() == {"canvas_state", "node_get", "stage_get", "stage_catalog",
-                                         "task_get", "task_list"}, "Unexpected read-only permissions")
+            require(
+                api.initialize() == {
+                    "canvas_state", "continuity_pack_list", "node_get", "stage_get",
+                    "stage_catalog", "task_get", "task_list", "voice_cast_list",
+                },
+                "Unexpected read-only permissions",
+            )
             require(guide_plan(api, guides) == plan, "Guide changed after reopening")
             stage = api.call("stage_get", node_id=1)
             record, = [row for row in stage["history"] if row.get("node_id") == video]

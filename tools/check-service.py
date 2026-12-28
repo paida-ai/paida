@@ -15,7 +15,10 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 VERSION="2025-11-25"
 INIT={"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"paida-check","version":"1"}}
-READ_ONLY_TOOLS = {"node_get", "canvas_state", "task_get", "task_list", "stage_get", "stage_catalog"}
+READ_ONLY_TOOLS = {
+    "node_get", "canvas_state", "task_get", "task_list", "stage_get", "stage_catalog",
+    "continuity_pack_list", "voice_cast_list",
+}
 def expect(ok, detail):
     if not ok:
         raise RuntimeError(detail)
@@ -367,9 +370,95 @@ def exercise_drama(command, parent):
     return successful
 
 
+def exercise_continuity_dialogue(command, parent, media):
+    """Exercise Studio 12.11 continuity + 12.12 voice cast & dialogue tools."""
+    import io
+    import math
+    import struct
+    import wave
+
+    project = parent / "对白连续性"
+    doc = project / "episodes" / "ep01" / "canvases" / "main.canvas.json"
+    doc.parent.mkdir(parents=True)
+    doc.write_text(json.dumps({
+        "project_kind": "drama", "project_title": "声线对白检查",
+        "view": {"offset": [0, 0], "zoom": 1}, "nodes": {}, "links": [], "next": 0,
+    }, ensure_ascii=False), encoding="utf8")
+    env = isolated_env(parent)
+    wav_buf = io.BytesIO()
+    with wave.open(wav_buf, "wb") as wav:
+        wav.setparams((1, 2, 44100, 44100, "NONE", "not compressed"))
+        pcm = b"".join(
+            struct.pack("<h", int(12000 * math.sin(2.0 * math.pi * 440.0 * i / 44100.0)))
+            for i in range(44100)
+        )
+        wav.writeframes(pcm)
+    wav_b64 = base64.b64encode(wav_buf.getvalue()).decode("ascii")
+    img_b64 = base64.b64encode((ROOT / "samples/tram.jpg").read_bytes()).decode("ascii")
+    with start(command, project, ["--write"], env) as wire:
+        wire.initialize()
+        ep2 = wire.call("canvas_create", name="第二集")["canvas_id"]
+        wire.call("canvas_switch", canvas_id=0)
+        char_a = wire.call("node_create", kind="image", position=[120, 120],
+                           title="主角甲", asset_role="character")["node_id"]
+        wire.task("media_import", node_id=char_a, extension="jpg", data_base64=img_b64)
+        voice_a = wire.task("media_import", extension="wav", data_base64=wav_b64)["node_id"]
+        wire.call("node_update", node_id=char_a, asset_card={
+            "subject_key": "char-check-a",
+            "voice_node_id": voice_a,
+            "voice_label": "清朗生活嗓",
+            "voice_default_delivery": "speaking_on_camera",
+        })
+        variant = wire.call("asset_variant_create", base_node_id=char_a,
+                            target_canvas_id=ep2, variant_label="夜场变体")
+        expect(variant["asset_card"]["voice_node_id"] == voice_a, "variant lost voice_node_id")
+        pack = wire.call("continuity_pack_create", name="连续性包", character_node_ids=[char_a])
+        pid = pack["pack_id"]
+        listed = wire.call("continuity_pack_list")
+        expect(listed["total"] == 1 and listed["packs"][0]["healthy"], listed)
+        wire.call("continuity_pack_update", pack_id=pid, no_onscreen_text=True)
+        wire.call("continuity_pack_delete", pack_id=pid)
+        cast = wire.call("voice_cast_list")
+        expect(cast["total_cast"] == 2 and cast["total_audios"] == 1, cast)
+        expect("media/" not in json.dumps(cast), "voice_cast_list leaked path")
+        if media:
+            sid = wire.call("stage_create", position=[420, 120], template="office")["node_id"]
+            rendered = wire.task("stage_render_video", node_id=sid, start_frame=0, end_frame=24, fps=24)
+            vid, take1 = rendered["node_id"], rendered["take_id"]
+        else:
+            vid, take1 = wire.call("node_create", kind="video", position=[420, 120], title="对白镜")["node_id"], None
+        track = wire.call("dialogue_track_update", node_id=vid, on_camera_node_ids=[char_a], lines=[{
+            "speaker_node_id": char_a, "delivery": "speaking_on_camera",
+            "text": "我们马上开始。", "start_ms": 100, "end_ms": 800,
+        }])
+        line_id = track["dialogue"]["lines"][0]["line_id"]
+        if media:
+            prep = wire.task("dialogue_prepare_audio", node_id=vid, line_ids=[line_id],
+                             target_duration_ms=1000, title="驱动音频")
+            expect(wire.call("node_get", node_id=prep["node_id"])["audio_available"], "missing prepared wav")
+            mixed = wire.task("video_dialogue_mix", node_id=vid, take_id=take1,
+                              include_original_audio=False, phone_filter_enabled=True)
+            expect(mixed["take_id"] != take1, "dialogue mix overwrote main take")
+            after = wire.call("node_get", node_id=vid)
+            expect(after["main_take"] == take1 and "source_sha256" not in json.dumps(after), after)
+        wire.call("project_save")
+        successful = set(wire.successful)
+    with start(command, project, [], env) as wire:
+        expect(wire.initialize() == READ_ONLY_TOOLS, "continuity/dialogue read-only mismatch")
+        for blocked, payload in [
+            ("continuity_pack_create", {"name": "只读"}),
+            ("dialogue_track_update", {"node_id": vid}),
+            ("dialogue_prepare_audio", {"node_id": vid, "target_duration_ms": 1000}),
+            ("video_dialogue_mix", {"node_id": vid, "take_id": 1}),
+        ]:
+            wire.send("tools/call", {"name": blocked, "arguments": payload}, unlisted=True)
+    return successful
+
+
 def exercise(command,project,live,media):
     drama_tools = exercise_drama(command, project.parent)
     stage_tools = exercise_stage(command, project.parent, live, media)
+    dialogue_tools = exercise_continuity_dialogue(command, project.parent, media)
     copies=project.parent / "copies"
     env=isolated_env(project.parent)
     with start(command,project,["--write","--read-media","--copy-to",str(copies.absolute())],env) as c:
@@ -535,7 +624,7 @@ def exercise(command,project,live,media):
         snapshot=json.loads((copied/"episodes/ep01/canvases/main.canvas.json").read_text(encoding="utf8"))
         expect(snapshot["project_title"]=="蓝调 · 副本","missing copy")
         expect(c.call("canvas_state")["total"]==base+5+int(media),"wrong node count")
-        successful = c.successful | drama_tools | stage_tools
+        successful = c.successful | drama_tools | stage_tools | dialogue_tools
         if media:
             expect(tools == successful, "missing successful calls: " + str(sorted(tools - successful)))
     return {"tools":len(tools),"successful_tools":sorted(successful),"drama_pages":2,"scene_id":scene,"lens":lens,"shot_id":shot,"video":media}

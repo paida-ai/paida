@@ -410,11 +410,102 @@ fn draft(s: &Studio, ed: &Editor, w: f32, h: f32) -> El {
         Guide::Reference => "画面只供参考，回画布可再添加人物或动作。",
         Guide::First => "约束起幅，接下来的动作由提示词引导。",
     };
-    root.child(text(tip, font::CAPTION, tone::LESS, w).absolute(0., next_y))
+    let track = s
+        .board
+        .get(ed.base.target.node)
+        .and_then(|n| n.dialogue.as_deref())
+        .filter(|t| !t.lines.is_empty());
+    if let Some(track) = track {
+        let mut dlg_col = rune::col()
+            .w(w)
+            .gap(space::XXS)
+            .shrink_by(0.)
+            .child(heading("按对白句快速定位区间", w));
+        for (idx, line) in track.lines.iter().take(4).enumerate() {
+            let lid = line.line_id;
+            let active = ed.dialogue_line_id == Some(lid);
+            let frames_hint = ed
+                .dialogue_line_frames(s, lid)
+                .map(|(a, b)| {
+                    let kf = match ed.base.hits_keyframe_boundary(a, b) {
+                        Some(true) => "I帧无损",
+                        Some(false) => "重编边界",
+                        None => "区间",
+                    };
+                    format!("{a}–{}f · {kf}", b.saturating_sub(1))
+                })
+                .unwrap_or_default();
+            let snippet: String = line.text.chars().take(12).collect();
+            let title = format!("#{} {} · {frames_hint}", idx + 1, snippet);
+            dlg_col = dlg_col.child(
+                option(&format!("retake-dialogue-line-{lid}"), &title, w, active, move |s| {
+                    s.retake_select_dialogue_line(lid);
+                }),
+            );
+        }
+        let first_bound = ed
+            .dialogue_line_id
+            .or_else(|| {
+                track
+                    .lines
+                    .iter()
+                    .find(|l| !l.muted && s.session.resolve_line_audio_node(l).is_some())
+                    .map(|l| l.line_id)
+            });
+        let lip_tip = if first_bound.is_some() {
+            "开启后自动裁剪对齐该句驱动 WAV 并启用口型同步（LipSync）"
+        } else {
+            "需先在「台词调整」为对白句绑定可用音频"
+        };
+        let lip_chip = toggle_chip(
+            "retake-lip-sync-toggle",
+            "口型驱动补拍（绑定该句对白 WAV）",
+            lip_tip,
+            w,
+            ed.lip_sync,
+            move |s| {
+                if let Some(e) = &mut s.retake {
+                    if !e.lip_sync {
+                        if e.dialogue_line_id.is_none() {
+                            e.dialogue_line_id = first_bound;
+                        }
+                        if e.dialogue_line_id.is_some() {
+                            e.lip_sync = true;
+                            e.guide = Guide::Reference;
+                            e.anchored_reference = true;
+                        } else {
+                            e.error = Some("请先为对白句绑定音频后再开启口型驱动补拍".into());
+                        }
+                    } else {
+                        e.lip_sync = false;
+                    }
+                    e.dirty = true;
+                }
+            },
+        );
+        dlg_col = dlg_col.child(lip_chip);
+        let dlg_h = 24. + track.lines.len().min(4) as f32 * 38. + 34.;
+        root = root.child(dlg_col.absolute(0., next_y));
+        next_y += dlg_h + 6.;
+    }
+    let prompt_y = next_y + 46.;
+    let content_h = (prompt_y + 72.).max(h);
+    let inner_body = root
+        .size(w, content_h)
+        .shrink_by(0.)
+        .child(text(tip, font::CAPTION, tone::LESS, w).absolute(0., next_y))
         .child(heading("补拍要求", w).absolute(0., next_y + 22.))
         .child(
-            field(ed, Field::Prompt, w, (h - next_y - 46.).max(48.)).absolute(0., next_y + 46.),
-        )
+            field(ed, Field::Prompt, w, (content_h - prompt_y).max(52.)).absolute(0., prompt_y),
+        );
+    rune::col()
+        .key("retake-prepare-scroll")
+        .size(w, h)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .clip_rounded(radius::ELEMENT)
+        .child(inner_body)
 }
 fn assembly(s: &Studio, ed: &Editor, w: f32, h: f32) -> El {
     let options = ed.available(s);
@@ -518,8 +609,52 @@ fn assembly(s: &Studio, ed: &Editor, w: f32, h: f32) -> El {
     } else {
         "素材与原片需要同帧率、同帧数。"
     };
-    root = root.child(text(note, font::CAPTION, tone::LESS, w).absolute(0., 195.));
-    if h > 252.
+    root = root
+        .child(text(note, font::CAPTION, tone::LESS, w).absolute(0., 195.))
+        .child(heading("音轨合并方式", w).absolute(0., 222.));
+    for (i, (mode, key, name, enabled)) in [
+        (
+            RetakeAudioMode::KeepOriginal,
+            "retake-audio-keep",
+            "保留原片音轨",
+            true,
+        ),
+        (
+            RetakeAudioMode::ReplaceWindowFromPatch,
+            "retake-audio-replace",
+            "替换选区音轨",
+            source.has_audio,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tip = if mode == RetakeAudioMode::KeepOriginal {
+            "逐包无损保留原片 AAC 音轨，只换画面"
+        } else if source.has_audio {
+            "仅替换选区为补拍音轨，区间外原音逐采样点无损"
+        } else {
+            "补拍素材缺少音轨，无法替换选区音轨"
+        };
+        let opt = option(key, name, half, ed.audio_mode == mode, move |s| {
+            if enabled && let Some(e) = &mut s.retake {
+                e.audio_mode = mode;
+                e.dirty = true;
+                e.error = None;
+            }
+        })
+        .disabled(!enabled);
+        root = root.child(
+            paida_ui::hint::<Studio>(opt, key, tip).absolute(i as f32 * (half + 10.), 248.),
+        );
+    }
+    let audio_note = if ed.audio_mode == RetakeAudioMode::ReplaceWindowFromPatch {
+        "区间外原音逐采样点无损，仅替换选区对白（48 kHz）。"
+    } else {
+        "逐包无损保留原片音轨，不改动原始声音。"
+    };
+    root = root.child(text(audio_note, font::CAPTION, tone::LESS, w).absolute(0., 288.));
+    if h > 332.
         && let (Ok((a, b)), Ok((x, y))) = (ed.base.range(), t.range())
     {
         root = root.child(
@@ -530,7 +665,7 @@ fn assembly(s: &Studio, ed: &Editor, w: f32, h: f32) -> El {
                 w,
             )
             .key("retake-conversion")
-            .absolute(0., 224.),
+            .absolute(0., 314.),
         );
     }
     root
@@ -632,7 +767,9 @@ fn footer(s: &Studio, ed: &Editor, w: f32) -> El {
         Page::Assemble => (
             ed.recipe(s).map(|_| ()),
             "合成候选",
-            if ed.base.info.as_ref().is_some_and(|a| a.has_audio) {
+            if ed.audio_mode == RetakeAudioMode::ReplaceWindowFromPatch {
+                "替换选区为补拍音轨，区间外原音逐采样无损、画面逐包无损。主片不变。"
+            } else if ed.base.info.as_ref().is_some_and(|a| a.has_audio) {
                 "只换画面，保留整片时长和原声。对比选用前主片不变。"
             } else {
                 "保留整片时长和静音。对比选用前主片不变。"

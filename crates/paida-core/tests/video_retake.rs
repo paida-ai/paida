@@ -174,6 +174,7 @@ fn setup_in(mut session: Session) -> (Session, Retake) {
         patch_end: 28,
         fps: 24,
         fit: RetakeFit::Exact,
+        audio_mode: paida_core::video::RetakeAudioMode::KeepOriginal,
         source: None,
         patch: None,
     };
@@ -373,6 +374,7 @@ fn a_silent_original_stays_silent_and_an_alternate_take_can_supply_the_insert() 
         patch_end: 22,
         fps: 24,
         fit: RetakeFit::Exact,
+        audio_mode: paida_core::video::RetakeAudioMode::KeepOriginal,
         source: None,
         patch: None,
     };

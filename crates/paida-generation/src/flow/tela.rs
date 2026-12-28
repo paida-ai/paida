@@ -226,14 +226,11 @@ impl TelaModel {
                 .unwrap_or(DEFAULT_IMAGES)
                 .min(profile.max_references.unwrap_or(16)),
             model.max_input_videos.unwrap_or(MAX_AV).min(MAX_AV),
-            self.max_input_audios
-                .min(if model.audio_control == AudioControl::Unsupported {
-                    0
-                } else if self.force_reference_audio {
-                    1
-                } else {
-                    MAX_AV
-                }),
+            if model.audio_control == AudioControl::Unsupported {
+                0
+            } else {
+                self.max_input_audios.min(MAX_AV)
+            },
         ]
     }
 

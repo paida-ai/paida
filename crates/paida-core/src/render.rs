@@ -2,6 +2,8 @@
 //! Returned bytes pass through the same validation as imported media.
 mod consistency;
 pub use consistency::ANTI_TEXT_NEGATIVE_BASELINE;
+mod dialogue_compile;
+pub use dialogue_compile::{ANTI_MOUTH_SPEAKING_NEGATIVE_BASELINE, CLEAN_SPOKEN_DIRECTIVE};
 mod execute;
 mod picture;
 pub use picture::PictureOptions;
@@ -84,6 +86,10 @@ pub struct Options {
     pub no_onscreen_text: Option<bool>,
     /// Shot framing / scale tag (e.g. `近景`, `中景`, `全景`, `特写`).
     pub shot_scale: Option<String>,
+    /// Dialogue performance and audio-visual sync intent (ADR 0016).
+    pub performance_mode: Option<generation::PerformanceMode>,
+    /// Optional [start_ms, end_ms) lip-sync window when `performance_mode == Some(LipSync)`.
+    pub lip_sync_window: Option<generation::LipSyncWindow>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Origin {
@@ -189,6 +195,10 @@ pub struct Estimate {
     pub no_onscreen_text: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shot_scale: Option<String>,
+    #[serde(skip_serializing_if = "crate::dialogue::is_default_performance_mode")]
+    pub performance_mode: Option<generation::PerformanceMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lip_sync_window: Option<generation::LipSyncWindow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     #[serde(skip)]
@@ -424,6 +434,8 @@ impl Session {
             negative_prompt: compiled.wire_negative_prompt.clone(),
             anchor_strength: options.anchor_strength,
             motion_guidance: options.motion_guidance,
+            performance_mode: options.performance_mode,
+            lip_sync_window: options.lip_sync_window,
         };
         let media = CreationMedia {
             first_frame: if resolved.first_frame.is_some() {
@@ -463,6 +475,8 @@ impl Session {
         normalized.generate_audio = request.generate_audio;
         normalized.anchor_strength = request.anchor_strength;
         normalized.motion_guidance = request.motion_guidance;
+        normalized.performance_mode = request.performance_mode;
+        normalized.lip_sync_window = request.lip_sync_window;
         if routed {
             normalized.video_mode = match cap {
                 Capability::FirstLastFrame | Capability::ImageToVideo => {
@@ -472,12 +486,18 @@ impl Session {
                 _ => None,
             };
         }
-        if request.motion_guidance.is_some() || request.anchor_strength.is_some() {
+        if request.motion_guidance.is_some()
+            || request.anchor_strength.is_some()
+            || request.performance_mode.is_some_and(|m| !m.is_default())
+            || request.lip_sync_window.is_some()
+        {
             let trace = compiled
                 .trace
                 .get_or_insert_with(|| Box::new(crate::continuity::ContinuityTrace::default()));
             trace.motion_guidance = request.motion_guidance;
             trace.anchor_strength = request.anchor_strength;
+            trace.performance_mode = request.performance_mode.filter(|m| !m.is_default());
+            trace.lip_sync_window = request.lip_sync_window;
         }
         assets.first_frame = if resolved.first_frame.is_some() {
             extras.first_frame
@@ -604,6 +624,16 @@ impl Plan {
                 .as_deref()
                 .and_then(|c| c.shot_scale.clone())
                 .or_else(|| p.options.shot_scale.clone()),
+            performance_mode: p
+                .workflow
+                .as_ref()
+                .and_then(|w| w.performance_mode)
+                .or_else(|| p.options.performance_mode.filter(|m| !m.is_default())),
+            lip_sync_window: p
+                .workflow
+                .as_ref()
+                .and_then(|w| w.lip_sync_window)
+                .or(p.options.lip_sync_window),
             warnings: p.warnings.clone(),
             wire_prompt: p.wire_prompt.clone(),
             wire_negative_prompt: p.wire_negative_prompt.clone(),

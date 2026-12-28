@@ -61,6 +61,7 @@ pub(crate) enum Change {
     Text(Id, NodeFields),
     GroupState(Vec<(Id, Option<Group>)>),
     ContinuityPack(Id, Option<Box<crate::continuity::ContinuityPack>>),
+    Dialogue(Id, Option<Box<crate::dialogue::DialogueTrack>>),
     Group(Vec<Change>),
 }
 
@@ -290,6 +291,12 @@ impl Session {
                     None => self.board.continuity_packs.remove(&id).map(Box::new),
                 };
                 Change::ContinuityPack(id, prev)
+            }
+            Change::Dialogue(id, mut state) => {
+                if let Some(n) = self.board.nodes.get_mut(&id) {
+                    std::mem::swap(&mut n.dialogue, &mut state);
+                }
+                Change::Dialogue(id, state)
             }
             Change::GroupState(mut entries) => {
                 for (gid, state) in &mut entries {

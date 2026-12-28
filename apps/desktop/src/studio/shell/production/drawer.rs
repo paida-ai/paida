@@ -153,11 +153,27 @@ fn content(s: &Studio, w: f32, h: f32, win: [f32; 2]) -> El {
             .absolute(w - 144., 18.),
         );
     }
-    let tabs = [
-        (DrawerTab::Assets, "全部资产", 56., 12.),
-        (DrawerTab::Folders, "本地文件夹", 70., 84.),
-        (DrawerTab::Continuity, "锁定包", 46., 170.),
-    ];
+    let compact_tabs = w < 332.;
+    let tab_font = if compact_tabs {
+        font::CAPTION
+    } else {
+        font::CONTROL
+    };
+    let tabs = if compact_tabs {
+        [
+            (DrawerTab::Assets, "全部资产", 52., 12.),
+            (DrawerTab::Folders, "本地文件夹", 64., 76.),
+            (DrawerTab::Continuity, "锁定包", 40., 152.),
+            (DrawerTab::Voices, "声线", 32., 204.),
+        ]
+    } else {
+        [
+            (DrawerTab::Assets, "全部资产", 56., 12.),
+            (DrawerTab::Folders, "本地文件夹", 70., 84.),
+            (DrawerTab::Continuity, "锁定包", 46., 170.),
+            (DrawerTab::Voices, "声线", 36., 232.),
+        ]
+    };
     for (i, (tab_kind, label, width, tx_x)) in tabs.into_iter().enumerate() {
         let active = state.tab == tab_kind;
         let mut tab = controls::action(
@@ -179,10 +195,10 @@ fn content(s: &Studio, w: f32, h: f32, win: [f32; 2]) -> El {
         .press(c(ROW.pressed))
         .child(txt(
             label,
-            font::CONTROL,
+            tab_font,
             if active { INK } else { LESS },
             6.,
-            6.,
+            if compact_tabs { 8. } else { 6. },
         ));
         if active {
             tab = tab.child(rect(6., 34., width, 2., 1., INK));
@@ -192,6 +208,11 @@ fn content(s: &Studio, w: f32, h: f32, win: [f32; 2]) -> El {
     if state.tab == DrawerTab::Continuity {
         return root.child(
             continuity::body(s, w - 2. * space::MD, h - 114.).absolute(space::MD, 102.),
+        );
+    }
+    if state.tab == DrawerTab::Voices {
+        return root.child(
+            voices::body(s, w - 2. * space::MD, h - 114., win).absolute(space::MD, 102.),
         );
     }
     let folders = state.tab == DrawerTab::Folders;

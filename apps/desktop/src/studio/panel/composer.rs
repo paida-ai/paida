@@ -185,6 +185,8 @@ pub(super) fn resolve_media<'a>(s: &'a Studio, n: &Node) -> ResolvedMedia<'a> {
     values.negative_prompt = prefs.negative_prompt.clone();
     values.no_onscreen_text = prefs.no_onscreen_text;
     values.shot_scale = prefs.shot_scale.clone();
+    values.performance_mode = prefs.performance_mode;
+    values.lip_sync_window = prefs.lip_sync_window;
     let pack_assets = anchors::pack_assets(s, n.id);
     let (ref_first, ref_last) = if n.kind == Kind::Video
         && prefs.video_mode == render::VideoMode::Reference

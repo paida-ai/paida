@@ -10,7 +10,11 @@ pub use ops::{
 
 use crate::{
     canvas::{AssetRole, Id, Kind},
-    generation::{AnchorStrength, MotionGuidance, RefImageRole, validate_negative_prompt},
+    dialogue::DialogueDelivery,
+    generation::{
+        AnchorStrength, LipSyncWindow, MotionGuidance, PerformanceMode, RefImageRole,
+        validate_lip_sync_window, validate_negative_prompt,
+    },
     session::Result,
 };
 use schemars::JsonSchema;
@@ -90,6 +94,15 @@ pub struct AssetCard {
     /// Optional reference voice audio node ID for cross-episode character voice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_node_id: Option<Id>,
+    /// Optional human-readable voice profile note (Character cards only, <= 64 bytes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_label: Option<String>,
+    /// Optional default delivery style (e.g. `phone_line` for off-screen callers).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_default_delivery: Option<DialogueDelivery>,
+    /// Optional sanitized TTS voice preset label (never stores URLs or secrets, <= 64 bytes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_tts_preset: Option<String>,
     /// Optional bound 3D stage anchor for scene/character framing continuity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage_anchor: Option<StageAnchor>,
@@ -120,6 +133,21 @@ impl AssetCard {
             if voice == 0 || voice > MAX_SAFE_ID || voice == self_id {
                 return Err("角色声线节点编号无效".into());
             }
+        }
+        if let Some(label) = &self.voice_label {
+            if role != AssetRole::Character {
+                return Err("声线说明仅适用于角色资产卡".into());
+            }
+            validate_safe_line(label, "声线说明", 64)?;
+        }
+        if self.voice_default_delivery.is_some() && role != AssetRole::Character {
+            return Err("默认发声形态仅适用于角色资产卡".into());
+        }
+        if let Some(preset) = &self.voice_tts_preset {
+            if role != AssetRole::Character {
+                return Err("声线音色标签仅适用于角色资产卡".into());
+            }
+            validate_safe_line(preset, "声线音色标签", 64)?;
         }
         if let Some(anchor) = &self.stage_anchor {
             anchor.validate()?;
@@ -243,6 +271,12 @@ pub struct ContinuityTrace {
     pub negative_prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage_snapshot_id: Option<String>,
+    #[serde(skip_serializing_if = "crate::dialogue::is_default_performance_mode")]
+    pub performance_mode: Option<PerformanceMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lip_sync_window: Option<LipSyncWindow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dialogue_line_ids: Vec<Id>,
 }
 
 impl ContinuityTrace {
@@ -258,6 +292,16 @@ impl ContinuityTrace {
             && !self.no_onscreen_text
             && self.negative_prompt.is_none()
             && self.stage_snapshot_id.is_none()
+            && crate::dialogue::is_default_performance_mode(&self.performance_mode)
+            && self.lip_sync_window.is_none()
+            && self.dialogue_line_ids.is_empty()
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if let Some(win) = self.lip_sync_window {
+            validate_lip_sync_window(win)?;
+        }
+        Ok(())
     }
 }
 
